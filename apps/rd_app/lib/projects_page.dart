@@ -43,12 +43,56 @@ class _ProjectsPageState extends State<ProjectsPage> {
   Widget build(BuildContext context) {
     final r = widget.remote;
     return Scaffold(
-      appBar: AppBar(title: const Text('项目'), actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: r.refreshProjects)]),
-      body: ValueListenableBuilder<List<ProjectInfo>>(
-        valueListenable: r.projects,
-        builder: (_, list, __) => list.isEmpty
-            ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('没有发现 git 项目\n\n请在宿主机上用 --root 指定项目所在的目录', textAlign: TextAlign.center)))
-            : ListView.separated(
+      appBar: AppBar(
+        title: const Text('项目'),
+        actions: [
+          ValueListenableBuilder<bool>(
+            valueListenable: r.projectsLoading,
+            builder: (_, loading, __) => IconButton(icon: const Icon(Icons.refresh), tooltip: '重新读取', onPressed: loading ? null : r.refreshProjects),
+          ),
+        ],
+      ),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([r.projects, r.projectsLoading, r.projectsError]),
+        builder: (_, __) {
+          final list = r.projects.value;
+          final loading = r.projectsLoading.value;
+          final error = r.projectsError.value;
+          // 先看是不是还在读：读完之前“空列表”只表示还没拿到，不能说“没有项目”
+          if (list.isEmpty && loading) {
+            return const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 16),
+                  Text('正在读取项目…\n宿主机在扫描项目目录，目录大时要几秒', textAlign: TextAlign.center),
+                ]),
+              ),
+            );
+          }
+          if (list.isEmpty && error != null) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.error_outline, size: 36),
+                  const SizedBox(height: 12),
+                  Text('读取项目失败：$error', textAlign: TextAlign.center),
+                  const SizedBox(height: 16),
+                  FilledButton(onPressed: r.refreshProjects, child: const Text('重试')),
+                ]),
+              ),
+            );
+          }
+          if (list.isEmpty) {
+            return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('没有发现 git 项目\n\n请在宿主机的设置里添加项目所在的目录', textAlign: TextAlign.center)));
+          }
+          return Column(children: [
+            if (loading) const LinearProgressIndicator(minHeight: 2),
+            if (error != null) Container(width: double.infinity, color: Colors.orange.shade900, padding: const EdgeInsets.all(8), child: Text('刷新失败：$error')),
+            Expanded(
+              child: ListView.separated(
                 itemCount: list.length,
                 separatorBuilder: (_, __) => const Divider(height: 1),
                 itemBuilder: (_, i) {
@@ -67,6 +111,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   );
                 },
               ),
+            ),
+          ]);
+        },
       ),
     );
   }

@@ -111,6 +111,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
     if (_saving || _readOnlyReason != null) return;
     final text = _text.text;
     setState(() => _saving = true);
+    var conflict = false;
     try {
       var base = _rev;
       if (overwrite) {
@@ -128,13 +129,15 @@ class _MarkdownPageState extends State<MarkdownPage> {
       if (!mounted) return;
       final msg = '$e';
       if (msg.startsWith('conflict')) {
-        await _onConflict();
+        // 不能在这里弹对话框：此时 _saving 还是 true，用户选“覆盖保存”后再调 _save 会被开头的检查直接挡回去
+        conflict = true;
       } else {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存失败：$msg'), duration: const Duration(seconds: 6)));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+    if (conflict && mounted) await _onConflict();
   }
 
   Future<void> _onConflict() async {
@@ -187,6 +190,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
     final theme = Theme.of(context);
     final sheet = MarkdownStyleSheet.fromTheme(theme).copyWith(
       code: const TextStyle(fontFamily: 'monospace', fontSize: 13, backgroundColor: Color(0x33888888)),
+      checkbox: TextStyle(color: theme.colorScheme.primary),
       codeblockPadding: const EdgeInsets.all(10),
       codeblockDecoration: BoxDecoration(color: const Color(0x33888888), borderRadius: BorderRadius.circular(6)),
       blockquoteDecoration: const BoxDecoration(border: Border(left: BorderSide(color: Colors.grey, width: 3))),

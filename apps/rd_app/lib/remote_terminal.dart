@@ -51,11 +51,19 @@ class RemoteTerminal {
   final ValueNotifier<LinkState> state = ValueNotifier(LinkState.idle);
   final ValueNotifier<List<SessionInfo>> sessions = ValueNotifier(const []);
   final ValueNotifier<List<String>> tools = ValueNotifier(const []);
+  /// 第一份会话列表与工具列表是否已经收到。没收到之前，空列表只表示“还没拿到”，界面不能说“没有会话”。
+  final ValueNotifier<bool> sessionsLoaded = ValueNotifier(false);
+  final ValueNotifier<bool> toolsLoaded = ValueNotifier(false);
   final ValueNotifier<int?> attachedSession = ValueNotifier(null);
   final ValueNotifier<String?> lastError = ValueNotifier(null);
   final ValueNotifier<int?> exitCode = ValueNotifier(null);
   final ValueNotifier<bool> ctrlArmed = ValueNotifier(false);
   final ValueNotifier<List<ProjectInfo>> projects = ValueNotifier(const []);
+  /// 正在向宿主机读取项目列表。宿主机要扫描目录，家目录大时要几秒；界面据此显示“读取中”，而不是误报“没有项目”。
+  final ValueNotifier<bool> projectsLoading = ValueNotifier(false);
+  /// 最近一次读取项目失败的原因；成功后清空。
+  final ValueNotifier<String?> projectsError = ValueNotifier(null);
+  Timer? _projectsTimer;
 
   // 目录、文件、git 的应答走这里，由 [_ask] 按条件取走；错误单独成流，让等待中的请求立刻失败而不是超时
   final StreamController<HostEvent> _browse = StreamController<HostEvent>.broadcast();
@@ -100,8 +108,10 @@ class RemoteTerminal {
   void _onEvent(HostEvent e) {
     switch (e) {
       case HostEvent_Sessions(:final list):
+        sessionsLoaded.value = true;
         sessions.value = list;
       case HostEvent_Tools(:final names):
+        toolsLoaded.value = true;
         tools.value = names;
       case HostEvent_Attached(:final session):
         if (_shownSession != session) {
@@ -130,12 +140,17 @@ class RemoteTerminal {
         attachedSession.value = null;
         _wantSession = null;
       case HostEvent_Projects(:final list):
+        _projectsTimer?.cancel();
+        projectsLoading.value = false;
+        projectsError.value = null;
         projects.value = list;
       case HostEvent_Dir() || HostEvent_File() || HostEvent_Written() || HostEvent_GitStatus() || HostEvent_GitDiff():
         _browse.add(e);
       case HostEvent_Error(:final message):
         _errors.add(message);
         lastError.value = message;
+        // 正在读取项目时收到错误，多半就是这次读取失败了
+        if (projectsLoading.value) _projectsFailed(message);
         // 重连时会话已不存在：放弃重新挂接，回到列表
         if (message == 'no such session') {
           _wantSession = null;
@@ -150,6 +165,10 @@ class RemoteTerminal {
     _sub?.cancel();
     _sub = null;
     _client = null;
+    if (projectsLoading.value) _projectsFailed('连接已断开');
+    // 重连后会重新取一遍列表，这段时间不要拿旧的“空”当结论
+    sessionsLoaded.value = false;
+    toolsLoaded.value = false;
     if (_userClosed) {
       state.value = LinkState.closed;
       return;
@@ -196,7 +215,27 @@ class RemoteTerminal {
 
   // ---- 项目与文件 ----
 
-  void refreshProjects() => _client?.listProjects();
+  void refreshProjects() {
+    final c = _client;
+    if (c == null) {
+      projectsError.value = '还没有连上宿主机';
+      return;
+    }
+    projectsLoading.value = true;
+    projectsError.value = null;
+    _projectsTimer?.cancel();
+    // 兜底：宿主机一直不应答时不能让转圈永远转下去
+    _projectsTimer = Timer(const Duration(seconds: 60), () {
+      if (projectsLoading.value) _projectsFailed('宿主机 60 秒内没有应答');
+    });
+    c.listProjects();
+  }
+
+  void _projectsFailed(String message) {
+    _projectsTimer?.cancel();
+    projectsLoading.value = false;
+    projectsError.value = message;
+  }
 
   /// 发出请求并等待匹配的应答；宿主机返回错误或 15 秒无应答则抛出。
   Future<T> _ask<T extends HostEvent>(void Function(RdClient c) send, bool Function(T) match) async {

@@ -51,7 +51,8 @@ class _SessionsPageState extends State<SessionsPage> {
             shrinkWrap: true,
             children: [
               const ListTile(title: Text('选择工具', style: TextStyle(fontWeight: FontWeight.bold))),
-              if (tools.isEmpty) const ListTile(title: Text('宿主机没有登记任何工具')),
+              if (tools.isEmpty && !r.toolsLoaded.value) const ListTile(leading: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('正在读取工具…')),
+              if (tools.isEmpty && r.toolsLoaded.value) const ListTile(title: Text('宿主机没有登记任何工具')),
               for (final t in tools)
                 ListTile(
                   leading: const Icon(Icons.terminal),
@@ -97,9 +98,15 @@ class _SessionsPageState extends State<SessionsPage> {
           ),
         ],
       ),
-      body: ValueListenableBuilder<List<SessionInfo>>(
-        valueListenable: r.sessions,
-        builder: (_, list, __) => list.isEmpty
+      body: ListenableBuilder(
+        listenable: Listenable.merge([r.sessions, r.sessionsLoaded]),
+        builder: (_, __) {
+          final list = r.sessions.value;
+          // 第一份列表到达之前，空只表示还没拿到，不能说“没有会话”
+          if (list.isEmpty && !r.sessionsLoaded.value) {
+            return const Center(child: Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(), SizedBox(height: 16), Text('正在读取会话…')]));
+          }
+          return list.isEmpty
             ? const Center(child: Text('宿主机上还没有会话\n点右下角新建', textAlign: TextAlign.center))
             : ListView.separated(
                 itemCount: list.length,
@@ -139,7 +146,8 @@ class _SessionsPageState extends State<SessionsPage> {
                     },
                   );
                 },
-              ),
+              );
+        },
       ),
       floatingActionButton: FloatingActionButton.extended(onPressed: _newSession, icon: const Icon(Icons.add), label: const Text('新建会话')),
     );
