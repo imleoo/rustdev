@@ -22,8 +22,8 @@ async fn start() -> Env {
     let identity = Identity::generate().unwrap();
     let server_key = identity.public.clone();
     let (tx, tap) = mpsc::unbounded_channel();
-    // 本文件测试转发与端到端行为，不涉及配对；配对与防护见 hardening.rs
-    let limits = Limits { require_pairing: false, ..Limits::default() };
+    // 本文件测试转发与端到端行为，不涉及账号授权；路由授权与防护见 hardening.rs 与 accounts.rs
+    let limits = Limits { require_account: false, ..Limits::default() };
     tokio::spawn(serve(listener, ServerOpts { identity, tap: Some(tx), limits , accounts: None, admin: None }));
     Env { url, tap, server_key }
 }

@@ -1,6 +1,10 @@
-//! 全栈测试：真实 server、真实 host（真实 PTY）、完整 Noise 链路。
+//! 全栈测试：真实 server（带账号库）、真实 host（真实 PTY）、完整 Noise 链路。
+//! 宿主机只放行同一账号的设备：每个测试把要用的客户端设备登记进宿主机所在的账号。
+
+mod common;
 
 use anyhow::Result;
+use common::*;
 use rd_core::{
     e2e::{self, Conn},
     link::Link,
@@ -10,14 +14,11 @@ use rd_core::{
 };
 use rd_host::{
     config::{Tool, ToolRegistry},
-    policy::Policy,
-    serve_link, HostState,
+    HostState,
 };
-use rd_server::{serve, Limits, ServerOpts};
+use rd_server::Limits;
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, time::timeout};
-
-const T: Duration = Duration::from_secs(15);
+use tokio::time::timeout;
 
 struct Stack {
     url: String,
@@ -46,42 +47,17 @@ fn registry() -> ToolRegistry {
     ])
 }
 
-/// 启动真实 server 与 host。`limits` 决定 server 是否要求配对。
-async fn start_with(policy: Policy, limits: Limits) -> (Stack, std::sync::Arc<HostState>) {
-    start_full(policy, limits, vec![]).await
+/// 启动真实 server 与 host，并把 `clients` 都登记进宿主机所在的账号；没有列出的设备会被拒绝。
+async fn start(clients: &[&Identity]) -> Stack {
+    start_full(clients, vec![]).await.0
 }
 
-async fn start_full(policy: Policy, limits: Limits, roots: Vec<std::path::PathBuf>) -> (Stack, std::sync::Arc<HostState>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-    tokio::spawn(serve(listener, ServerOpts { identity: Identity::generate().unwrap(), tap: None, limits , accounts: None, admin: None }));
-
+async fn start_full(clients: &[&Identity], roots: Vec<std::path::PathBuf>) -> (Stack, Arc<HostState>) {
     let host = Arc::new(Identity::generate().unwrap());
-    let state = HostState::new(host, policy, Arc::new(registry()), roots);
-    attach_host(&url, &state).await;
+    let state = HostState::new(host, Arc::new(registry()), roots);
+    let url = start_stack("e2e", Limits::default(), state.clone(), clients).await;
     let host_pub = state.id.public.clone();
     (Stack { url, host_pub }, state)
-}
-
-/// 让 host 连上某个 server，并等到 server 登记该设备。
-async fn attach_host(url: &str, state: &std::sync::Arc<HostState>) {
-    let mut link = Link::connect(url, &state.id, None).await.unwrap();
-    // 等 server 登记该设备：Ping 往返说明认证后的主循环已在运行
-    link.tx.send(Frame::new(FrameType::Ping, 0, vec![])).await.unwrap();
-    assert_eq!(timeout(T, link.rx.recv()).await.unwrap().unwrap().ftype, FrameType::Ping);
-    tokio::spawn(serve_link(link, state.clone()));
-}
-
-fn permissive() -> Limits {
-    Limits { require_pairing: false, ..Limits::default() }
-}
-
-async fn start(policy: Policy) -> Stack {
-    start_with(policy, permissive()).await.0
-}
-
-fn allow(ids: &[&Identity]) -> Policy {
-    Policy::new().with_static_keys(ids.iter().map(|i| i.public.clone()))
 }
 
 async fn connect(stack: &Stack, id: &Identity) -> Result<MsgConn> {
@@ -125,7 +101,7 @@ async fn expect_attached(m: &mut MsgConn) -> u64 {
 #[tokio::test]
 async fn session_survives_client_disconnect_and_can_be_reattached() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
 
     // 第一次连接：新建会话并执行命令
     let mut a = connect(&stack, &client).await.unwrap();
@@ -162,7 +138,7 @@ async fn session_survives_client_disconnect_and_can_be_reattached() {
 async fn unlisted_device_is_rejected() {
     let allowed = Identity::generate().unwrap();
     let stranger = Identity::generate().unwrap();
-    let stack = start(allow(&[&allowed])).await;
+    let stack = start(&[&allowed]).await;
     assert!(connect(&stack, &stranger).await.is_err(), "未在白名单的设备必须被拒绝");
     assert!(connect(&stack, &allowed).await.is_ok());
 }
@@ -170,7 +146,7 @@ async fn unlisted_device_is_rejected() {
 #[tokio::test]
 async fn bad_requests_get_errors_not_crashes() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
     let mut m = connect(&stack, &client).await.unwrap();
 
     m.send(&ClientMsg::NewSession { tool: "rm-rf".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
@@ -200,7 +176,7 @@ async fn bad_requests_get_errors_not_crashes() {
 #[tokio::test]
 async fn wrong_protocol_version_is_refused() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
     // 手工走握手，发送错误版本
     let mut link = Link::connect(&stack.url, &client, None).await.unwrap();
     link.tx.send(Frame::new(FrameType::Route, 0, stack.host_pub.clone())).await.unwrap();
@@ -222,7 +198,7 @@ async fn wrong_protocol_version_is_refused() {
 #[tokio::test]
 async fn kill_is_reported_as_exit() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
     let mut m = connect(&stack, &client).await.unwrap();
     m.send(&ClientMsg::NewSession { tool: "sh".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
     let session = expect_attached(&mut m).await;
@@ -242,7 +218,7 @@ async fn kill_is_reported_as_exit() {
 #[tokio::test]
 async fn resize_reaches_the_remote_program() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
     let mut m = connect(&stack, &client).await.unwrap();
     m.send(&ClientMsg::NewSession { tool: "sh".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
     expect_attached(&mut m).await;
@@ -255,7 +231,7 @@ async fn resize_reaches_the_remote_program() {
 #[tokio::test]
 async fn snapshot_larger_than_one_noise_chunk_is_reassembled() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
 
     let mut a = connect(&stack, &client).await.unwrap();
     a.send(&ClientMsg::NewSession { tool: "big".into(), cwd: None, rows: 500, cols: 300 }).await.unwrap();
@@ -283,7 +259,7 @@ async fn snapshot_larger_than_one_noise_chunk_is_reassembled() {
 #[tokio::test]
 async fn slow_client_under_flood_recovers_by_reconnecting() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
 
     let mut a = connect(&stack, &client).await.unwrap();
     a.send(&ClientMsg::NewSession { tool: "flood".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
@@ -310,128 +286,6 @@ async fn slow_client_under_flood_recovers_by_reconnecting() {
     expect_attached(&mut b).await;
     let mut sb = Screen::new(24, 80);
     assert!(read_until(&mut b, &mut sb, 30, |s| s.text().contains("END-MARK")).await.unwrap(), "{}", sb.text());
-}
-
-
-// ---------------- 配对 ----------------
-
-fn tmp_devices(tag: &str) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!("rd-e2e-{}-{tag}.devices", std::process::id()));
-    let _ = std::fs::remove_file(&p);
-    p
-}
-
-/// host 的配对窗口通过信号异步同步给 server，窗口刚打开时可能还没到：对 "not paired" 重试。
-async fn pair_when_open(stack: &Stack, id: &Identity, token: &[u8], name: &str) -> Result<()> {
-    for _ in 0..40 {
-        match rd_core::client::pair_host(&stack.url, id, &stack.host_pub, None, token, name).await {
-            Err(e) if e.to_string().contains("not paired") => tokio::time::sleep(Duration::from_millis(100)).await,
-            other => return other,
-        }
-    }
-    anyhow::bail!("pairing window never reached the server")
-}
-
-#[tokio::test]
-async fn pairing_flow_end_to_end_with_a_strict_server() {
-    let devices = tmp_devices("flow");
-    let (stack, state) = start_with(Policy::new().with_file(&devices).unwrap(), Limits::default()).await;
-    let (tablet, stranger, late) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
-
-    // 未打开配对窗口：任何人都进不来
-    assert!(connect(&stack, &tablet).await.is_err(), "未配对设备必须被拒绝");
-
-    let token = state.open_pairing(Duration::from_secs(60)).unwrap();
-    pair_when_open(&stack, &tablet, &token, "我的平板").await.expect("正确令牌应配对成功");
-
-    // 配对后正常使用
-    let mut m = connect(&stack, &tablet).await.expect("已配对设备应能连接");
-    m.send(&ClientMsg::ListTools).await.unwrap();
-    assert!(matches!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Tools(_)));
-    m.send(&ClientMsg::Pair { token: vec![0; 16], name: "x".into() }).await.unwrap();
-    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error("already paired".into()));
-
-    // 令牌单次有效：窗口已关闭，其他设备既不能复用令牌，也进不来
-    assert!(pair_when_open(&stack, &late, &token, "late").await.is_err(), "令牌不可复用");
-    assert!(connect(&stack, &stranger).await.is_err());
-
-    // 落盘
-    let saved = state.policy.devices();
-    assert_eq!(saved.len(), 1);
-    assert_eq!((saved[0].key.clone(), saved[0].name.as_str()), (tablet.public.clone(), "我的平板"));
-    std::fs::remove_file(devices).unwrap();
-}
-
-#[tokio::test]
-async fn wrong_token_is_rejected_and_the_device_stays_unauthorized() {
-    let (stack, state) = start_with(Policy::new(), Limits::default()).await;
-    let tablet = Identity::generate().unwrap();
-    state.open_pairing(Duration::from_secs(60)).unwrap();
-
-    let err = pair_when_open(&stack, &tablet, &[9u8; 16], "t").await.unwrap_err().to_string();
-    assert!(err.contains("pairing rejected"), "{err}");
-    assert!(state.policy.devices().is_empty(), "猜错不得留下任何白名单记录");
-
-    // 窗口仍开着时，陌生设备能握手，但除 Pair 外什么都做不了
-    let mut m = connect(&stack, &tablet).await.unwrap();
-    m.send(&ClientMsg::ListSessions).await.unwrap();
-    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error("pairing required".into()));
-}
-
-#[tokio::test]
-async fn repeated_wrong_guesses_shut_the_window_even_for_the_right_token() {
-    let (stack, state) = start_with(Policy::new(), Limits::default()).await;
-    let attacker = Identity::generate().unwrap();
-    let token = state.open_pairing(Duration::from_secs(60)).unwrap();
-    for _ in 0..5 {
-        let _ = pair_when_open(&stack, &attacker, &[1u8; 16], "bad").await;
-    }
-    // 窗口已作废：连正确令牌也不再有效，且 server 侧的窗口也已同步关闭
-    let legit = Identity::generate().unwrap();
-    assert!(pair_when_open(&stack, &legit, &token, "legit").await.is_err());
-    assert!(state.policy.devices().is_empty());
-}
-
-#[tokio::test]
-async fn pairing_survives_host_restart_and_a_fresh_server() {
-    let devices = tmp_devices("restart");
-    let tablet = Identity::generate().unwrap();
-    let host_id = Arc::new(Identity::generate().unwrap());
-
-    // 第一阶段：配对
-    let url1 = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-        tokio::spawn(serve(listener, ServerOpts { identity: Identity::generate().unwrap(), tap: None, limits: Limits::default() , accounts: None, admin: None }));
-        url
-    };
-    let state1 = HostState::new(host_id.clone(), Policy::new().with_file(&devices).unwrap(), Arc::new(registry()), vec![]);
-    attach_host(&url1, &state1).await;
-    let stack1 = Stack { url: url1, host_pub: host_id.public.clone() };
-    let token = state1.open_pairing(Duration::from_secs(60)).unwrap();
-    pair_when_open(&stack1, &tablet, &token, "tablet").await.unwrap();
-    assert!(connect(&stack1, &tablet).await.is_ok());
-
-    // 第二阶段：host 进程重启（新的 HostState，从文件读回白名单）+ 一个全新的、没有任何配对记忆的 server
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url2 = format!("ws://{}/ws", listener.local_addr().unwrap());
-    tokio::spawn(serve(listener, ServerOpts { identity: Identity::generate().unwrap(), tap: None, limits: Limits::default() , accounts: None, admin: None }));
-    let state2 = HostState::new(host_id.clone(), Policy::new().with_file(&devices).unwrap(), Arc::new(registry()), vec![]);
-    attach_host(&url2, &state2).await;
-    let stack2 = Stack { url: url2, host_pub: host_id.public.clone() };
-
-    // host 连上新 server 时重新声明了已配对设备，所以平板无需重新配对
-    let mut ok = false;
-    for _ in 0..30 {
-        if connect(&stack2, &tablet).await.is_ok() {
-            ok = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(ok, "已配对设备在 host 重启与 server 更换后应仍可连接");
-    assert!(connect(&stack2, &Identity::generate().unwrap()).await.is_err(), "陌生设备仍被拒绝");
-    std::fs::remove_file(devices).unwrap();
 }
 
 
@@ -472,7 +326,7 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
 
     let client = Identity::generate().unwrap();
     let canon_root = root.canonicalize().unwrap();
-    let (stack, _state) = start_full(allow(&[&client]), permissive(), vec![canon_root.clone()]).await;
+    let (stack, _state) = start_full(&[&client], vec![canon_root.clone()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
 
     // 项目列表：只有 git 仓库，且客户端看不到绝对路径
@@ -545,37 +399,10 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
 #[tokio::test]
 async fn without_configured_roots_no_projects_are_visible() {
     let client = Identity::generate().unwrap();
-    let stack = start(allow(&[&client])).await;
+    let stack = start(&[&client]).await;
     let mut m = connect(&stack, &client).await.unwrap();
     assert_eq!(ask(&mut m, ClientMsg::ListProjects).await, HostMsg::Projects(vec![]));
     assert!(matches!(ask(&mut m, ClientMsg::ListDir { project: "0:.".into(), path: "".into() }).await, HostMsg::Error(_)));
-}
-
-#[tokio::test]
-async fn revoking_a_paired_device_takes_effect_for_new_connections_without_restart() {
-    let devices = tmp_devices("revoke");
-    // 隔离 host 侧的策略：server 不要求配对，也不开配对窗口（窗口开着时被撤销的设备会被当作陌生设备，仍能握手）
-    let (stack, state) = start_with(Policy::new().with_file(&devices).unwrap(), permissive()).await;
-    let (keep, revoke) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    state.policy.add(keep.public.clone(), "keep").unwrap();
-    state.policy.add(revoke.public.clone(), "revoke").unwrap();
-    for d in [&keep, &revoke] {
-        let mut m = connect(&stack, d).await.expect("已配对设备应能连接");
-        m.send(&ClientMsg::ListTools).await.unwrap();
-        assert!(matches!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Tools(_)));
-    }
-
-    // 管理员用命令撤销（与 `rd-host devices remove` 走同一段代码；另一个 Policy 实例改同一个文件）
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let admin = Policy::new().with_file(&devices).unwrap();
-    let gone = admin.remove(&hex::encode(&revoke.public)[..16]).unwrap();
-    assert_eq!(gone.name, "revoke");
-
-    assert!(connect(&stack, &revoke).await.is_err(), "被撤销的设备必须立即被拒绝，无需重启 host");
-    let mut m = connect(&stack, &keep).await.expect("其他设备不受影响");
-    m.send(&ClientMsg::ListTools).await.unwrap();
-    assert!(matches!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Tools(_)));
-    std::fs::remove_file(devices).unwrap();
 }
 
 #[tokio::test]
@@ -594,7 +421,7 @@ async fn markdown_can_be_read_edited_and_saved_over_the_wire_with_conflict_and_h
 
     let client = Identity::generate().unwrap();
     let canon_root = root.canonicalize().unwrap();
-    let (stack, _state) = start_full(allow(&[&client]), permissive(), vec![canon_root.clone()]).await;
+    let (stack, _state) = start_full(&[&client], vec![canon_root.clone()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
     let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!() };
     let id = list[0].id.clone();

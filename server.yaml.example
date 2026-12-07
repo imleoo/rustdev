@@ -13,6 +13,7 @@ server:
   domain: "<站点域名>"                   # App 与宿主机界面的地址是 wss://<domain>/rustdev/ws
   pin: "<64 位十六进制>"                 # rd-server 的公钥：服务器上 sed -n 2p ~/rustdev/server.key
   baseline_paths: [/, /nonexistent-path-xyz]   # 部署前后对比状态码的路径；建议再加一个现有业务的接口
+  admin_allow_ips: []                    # 可选：运营后台公网入口只允许这些 IP 访问（令牌之外的第二道门），如 [203.0.113.7]；空表示不限
 
 # 邮件验证码：Resend
 resend:

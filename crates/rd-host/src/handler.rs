@@ -1,13 +1,9 @@
-//! 一条已通过白名单的端到端连接上的终端协议处理。
+//! 一条已被放行（同一账号）的端到端连接上的终端协议处理。
 
-use crate::{config::ToolRegistry, files, git, projects, HostState};
+use crate::{config::ToolRegistry, files, git, projects};
 use crate::session::{Session, SessionEvent, SessionManager, SpawnSpec};
 use anyhow::{bail, Result};
-use rd_core::{
-    link::LinkTx,
-    proto::{ClientMsg, HostMsg, MsgConn, SessionInfo, PROTO_VERSION},
-    wire::{Frame, FrameType},
-};
+use rd_core::proto::{ClientMsg, HostMsg, MsgConn, SessionInfo, PROTO_VERSION};
 use std::{path::PathBuf, sync::Arc};
 
 /// 同时运行的会话数上限，避免被远端耗尽宿主机资源。
@@ -51,33 +47,6 @@ async fn hello(conn: &mut MsgConn) -> Result<()> {
             bail!("bad hello");
         }
     }
-}
-
-/// 对尚未被授权的设备：只接受一条 `Pair`。令牌正确则加入白名单，并告诉 server 允许它路由过来。
-/// 返回是否配对成功。
-pub async fn serve_pairing(mut conn: MsgConn, peer: &[u8], state: &HostState, link: &LinkTx) -> Result<bool> {
-    hello(&mut conn).await?;
-    let (token, name) = match conn.recv::<ClientMsg>().await? {
-        ClientMsg::Pair { token, name } => (token, name),
-        _ => {
-            let _ = conn.send(&HostMsg::Error("pairing required".into())).await;
-            return Ok(false);
-        }
-    };
-    if !state.pairing.consume(&token) {
-        // 猜错次数达到上限时窗口已作废：同步关闭 server 侧的窗口，别让它白白开到超时
-        if state.pairing.remaining().is_none() {
-            let _ = link.send(Frame::new(FrameType::PairWindow, 0, 0u16.to_be_bytes().to_vec())).await;
-        }
-        let _ = conn.send(&HostMsg::Error("pairing rejected".into())).await;
-        return Ok(false);
-    }
-    state.policy.add(peer.to_vec(), &name)?;
-    // 先让 server 允许该设备，再回复 Paired：设备收到后立刻重连，那时 server 必须已有这条配对关系
-    link.send(Frame::new(FrameType::Allow, 0, peer.to_vec())).await?;
-    link.send(Frame::new(FrameType::PairWindow, 0, 0u16.to_be_bytes().to_vec())).await?;
-    conn.send(&HostMsg::Paired).await?;
-    Ok(true)
 }
 
 pub async fn serve_terminal(mut conn: MsgConn, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>, roots: Arc<Vec<PathBuf>>) -> Result<()> {
@@ -163,7 +132,6 @@ async fn handle(
     let err = |m: &str| HostMsg::Error(m.to_string());
     match msg {
         ClientMsg::Hello { .. } => conn.send(&err("duplicate Hello")).await?,
-        ClientMsg::Pair { .. } => conn.send(&err("already paired")).await?,
         ClientMsg::ListTools => conn.send(&HostMsg::Tools(tools.names())).await?,
         ClientMsg::ListSessions => {
             conn.send(&HostMsg::Sessions(mgr.list().into_iter().map(to_wire).collect())).await?

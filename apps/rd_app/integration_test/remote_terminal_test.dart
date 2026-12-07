@@ -7,6 +7,10 @@ import 'package:rd_app/src/rust/frb_generated.dart';
 
 // 运行方式：flutter test integration_test/remote_terminal_test.dart -d <设备> \
 //   --dart-define=RD_SERVER=ws://127.0.0.1:18443/ws --dart-define=RD_HOST=<宿主机公钥> --dart-define=RD_PIN=<server 公钥>
+//
+// 前提：宿主机只放行与它同一个账号的设备，所以本测试用的设备密钥（device-test.key，运行时会打印公钥）
+// 必须先登记到宿主机所在的账号，否则会被 server 拒绝（not allowed）。目前没有自动化的办法做到这一点，
+// 这个测试需要人工准备，不在自动化测试之内。
 const server = String.fromEnvironment('RD_SERVER');
 const hostPub = String.fromEnvironment('RD_HOST');
 const pin = String.fromEnvironment('RD_PIN');

@@ -1,6 +1,6 @@
 # RustDev 设计
 
-手机 App 经公网 server 中转，端到端加密地操控宿主机上的 CLI AI 编程工具（claude / codex / codebuddy / agy），并浏览、编辑宿主机上的 git 项目与 Markdown 文件。用户用邮箱（或手机号）账号登录，宿主机用 8 位数字设备码加入账号，不再接触公钥与令牌（见 [账号体系](Accounts)）；旧的公钥配对方式仍保留。
+手机 App 经公网 server 中转，端到端加密地操控宿主机上的 CLI AI 编程工具（claude / codex / codebuddy / agy），并浏览、编辑宿主机上的 git 项目与 Markdown 文件。用户用邮箱（或手机号）账号登录，宿主机用 8 位数字设备码加入账号，不再接触公钥与令牌（见 [账号体系](Accounts)）。旧的公钥配对方式已于 2026-12-07 移除。
 
 状态图例：✅ 已实现并验证　⏳ 未实现　❓ 待验证
 
@@ -73,7 +73,7 @@ flowchart LR
 
 | 组件 | 职责 | 信任边界 |
 |---|---|---|
-| `rd-host` | 常驻守护；会话、项目、文件、设备放行（账号成员或旧白名单） | 持有明文；默认拒绝一切设备 |
+| `rd-host` | 常驻守护；会话、项目、文件、设备放行（只放行同一账号的设备） | 持有明文；默认拒绝一切设备 |
 | `rd-host-ui` | 宿主机的桌面界面：启停、配置、显示设备码、已连设备与活动（内嵌 `rd-host`） | 同 `rd-host` |
 | `rd-server` | 设备认证、账号与验证码、按账号或公钥路由、原样转发、运营后台 | 不持有会话密钥；被攻破泄露元数据，并可伪造账号内设备（见 [账号体系](Accounts) §3） |
 | `rd-app` | 登录、我的宿主机、终端、项目、文件、Markdown、diff | 私钥目前存在应用私有目录的文件里，计划改系统安全存储 |
@@ -98,13 +98,12 @@ flowchart LR
 |---|---|---|---|
 | 1 | Auth | 设备 ⇄ server | Noise_XX 握手消息 |
 | 2 | Route | 设备 → server | 目标设备公钥（32 字节） |
-| 3 | ConnOpen | server → 双方 | 对端公钥（32 字节）；`conn_id` 为 server 分配。账号路由放行时末尾多一个字节 `0x01`（共 33 字节），表示“server 声明两端属于同一账号”；旧模式没有该字节 |
+| 3 | ConnOpen | server → 双方 | 对端公钥（32 字节）；`conn_id` 为 server 分配。账号路由放行时末尾多一个字节 `0x01`（共 33 字节），表示“server 声明两端属于同一账号”；只有开发用的开放模式（`--dev-open-routing`）下没有该字节，宿主机会因此拒绝 |
 | 4 | Data | 设备 ⇄ 设备 | 端到端密文，server 原样转发 |
 | 5 | Close | 双向 | 空 |
 | 6 | Ping | 双向 | 空；server 原样回应 |
 | 7 | Error | server → 设备 | UTF-8 说明 |
-| 8 | Allow | host → server | 允许某个 app 公钥（32 字节）路由到我。授权只能授给发送者自己，无法替别人授权；每个 host 最多 256 个 |
-| 9 | PairWindow | host → server | 打开配对窗口，载荷为有效秒数（u16 大端），0 表示关闭；server 按 `max_pair_window`（默认 600 秒）截断 |
+| 8、9 | （已移除） | — | 曾是旧配对方式的 `Allow`、`PairWindow`。编号保留不再使用，收到按未知类型处理 |
 | 10 | Ctl | 设备 → server | 账号控制请求（postcard 编码的 `CtlRequest`），`conn_id` 作请求 ID；请求清单见 [账号体系](Accounts) §5.2 |
 | 11 | CtlReply | server → 设备 | 对应的应答，或 server 主动推送（如 `HostEnrolled`） |
 
@@ -116,13 +115,13 @@ flowchart LR
 
 ### 4.4 端到端（Noise_IK）
 
-模式 `Noise_IK_25519_ChaChaPoly_BLAKE2s`。发起方（App）已知宿主机公钥（二维码带入），第一条消息即发出自己的加密身份。
+模式 `Noise_IK_25519_ChaChaPoly_BLAKE2s`。发起方（App）已知宿主机公钥（来自账号的设备列表），第一条消息即发出自己的加密身份。
 
 | 校验 | 位置 |
 |---|---|
 | server 路由到的设备必须等于发起方请求的设备 | `initiate` 早期检查 |
 | 握手得到的对端公钥必须等于 server 在 ConnOpen 里声称的 | `accept` |
-| 对端公钥必须在白名单内 | `rd-host`，默认拒绝 |
+| `ConnOpen` 必须带 server 的“同一账号”声明，否则关闭连接 | `rd-host`，默认拒绝 |
 | 握手超时 10 秒 | 两端 |
 
 ### 4.5 分片与顺序
@@ -143,7 +142,7 @@ flowchart LR
 | 目标不在线返回 `peer offline`；目标长度错误返回 `bad destination` | ✅ |
 | 设备发送 Auth / ConnOpen / Error 帧：回 Error | ✅ |
 | 转发队列满（慢消费者）：关闭整条连接，绝不静默丢帧 | ✅ 逻辑已实现，未做压力测试 |
-| 配对校验：仅转发 host 已声明的 (app, host)，或 host 打开的配对窗口内的路由；否则回 `not paired`。配对关系只放内存，host 每次连上都重新声明，所以 server 重启不丢状态 | ✅ 7 项测试，并做过变异检查 |
+| 路由校验：只转发同一账号下两台设备之间的连接，否则回 `not allowed`；账号库持久化，server 重启不丢状态。没有账号体系（不给 `--accounts`）时任何设备之间都不放行 | ✅ `tests/accounts.rs`、`tests/hardening.rs`，并做过变异检查 |
 | 按 IP 限流：并发连接数上限 16、每分钟新连接 60，超限在 WebSocket 升级前返回 429。IP 仅在连接来自环回（反向代理）时取 `X-Real-IP`，直连伪造无效 | ✅ |
 | 单设备同时参与的路由连接数上限 32，超限回 `too many connections` | ✅ |
 | 未认证握手并发上限 32（全局），认证超时 10 秒 | ✅ |
@@ -154,7 +153,7 @@ flowchart LR
 
 ### 4.7 L3 终端协议
 
-编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须等于当前的 `PROTO_VERSION`（现为 **2**），否则回 `Error`（`expected Hello with version 2`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。
+编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须等于当前的 `PROTO_VERSION`（现为 **3**），否则回 `Error`（`expected Hello with version 3`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。版本 3 相对 2：移除旧配对方式的 `Pair`、`Paired`，其后的变体序号整体前移，所以版本号随之升高。
 
 | 客户端 → 宿主机 | 含义 |
 |---|---|
@@ -206,53 +205,43 @@ flowchart LR
 | 错误信息 | 不包含宿主机的绝对路径 |
 | 并发 | 文件与目录操作放进阻塞线程，不拖慢同一连接上的终端输出 |
 
-已知限制：`git status` 的输出会包含被敏感名单隐藏的未跟踪文件的**名称**（不含内容）；所有已配对设备拥有相同的文件读取权限，尚无按设备授权。
+已知限制：`git status` 的输出会包含被敏感名单隐藏的未跟踪文件的**名称**（不含内容）；同一账号下所有设备拥有相同的文件读取权限，尚无按设备授权。
 
 慢客户端有两道保护：host 端每个订阅者队列满即丢弃，随后自动重新挂接并下发新快照；server 端转发队列满则关闭整条连接，客户端重连后重新挂接即可，不会因丢帧导致 Noise 失步。
 
-## 5. 身份与配对
+## 5. 身份与放行
 
-本节是**旧的公钥配对方式**，仍可用但不再是推荐路径；账号模式（邮箱或手机号登录、设备码加宿主机）见 [账号体系](Accounts)，两套并存，计划在账号模式稳定后移除（[账号体系](Accounts) §8）。
-
-每台设备一把长期 X25519 密钥。密钥文件两行 hex（私钥、公钥），权限 0600，已存在则不覆盖。
+每台设备一把长期 X25519 密钥。密钥文件两行 hex（私钥、公钥），权限 0600，已存在则不覆盖。设备之间能不能互相连接，只由**账号**决定：
 
 ```mermaid
 sequenceDiagram
-    participant H as rd-host
+    participant H as 宿主机
     participant S as rd-server
-    participant A as rd-app
-    H->>H: rustdev pair：生成限时一次性令牌 T，终端显示二维码
-    Note over H,A: 二维码 = server 地址 + host 公钥 + T
-    A->>S: Noise_XX 认证
-    A->>S: Route(host 公钥)
-    S->>H: ConnOpen
-    A->>H: Noise_IK 握手，载荷带 T 与设备名
-    H->>H: 校验 T 单次有效、未过期
-    H->>H: 终端提示"批准设备 ab12…？"，用户在宿主机确认
-    H->>H: 公钥写入白名单并设置权限
-    H->>S: 允许该设备连接我
-    Note over A,H: 此后凭自己的公钥直接连接，无需再扫码
+    participant P as 手机 App（已登录）
+    H->>S: Noise_XX 认证后发 HostEnroll
+    S-->>H: 8 位数字设备码（10 分钟有效）
+    P->>S: ClaimHost(设备码)
+    S->>S: 把宿主机的密钥登记到手机所在的账号
+    S-->>H: HostEnrolled
+    P->>S: Route(宿主机公钥)
+    S->>H: ConnOpen（带“同一账号”声明）
+    P->>H: Noise_IK 握手，之后的内容 server 看不到
+    H->>H: 没有同账号声明就关闭连接
 ```
 
-状态：✅ 已实现，与上图有两处差异：
+登记只做一次，之后两端互相路由由 server 按账号判断，**宿主机自己再检查一遍 server 的声明**：server 的账号目录被信任，这个信任边界见 [账号体系](Accounts) §3。设备码的强度与限流见 [账号体系](Accounts) §5.3。
 
-| 上图 | 实际 | 原因 |
-|---|---|---|
-| 二维码 | 宿主机打印一条 `rustdev://pair?server=…&host=…&token=…[&pin=…]` 配对链接，App 粘贴即可；二维码扫描尚未做 | 先打通流程，扫码只是输入方式 |
-| 宿主机终端人工确认 | 一次性令牌本身即授权：128 位随机、默认 300 秒有效、单次有效、连续猜错 5 次整个窗口作废 | 令牌只显示在宿主机上，等同于物理在场；headless 宿主机上没有可交互的确认界面 |
-
-配对窗口在启动时用 `--pair [秒数]` 打开，或在运行中对 host 进程发 `SIGUSR1`。已配对设备落盘到 `<密钥文件>.devices`（权限 0600，原子替换写入）。
+旧的公钥配对方式（一次性令牌、配对窗口、宿主机白名单文件、`Allow` 与 `PairWindow` 帧、`--pair`、`SIGUSR1`、`rd-host devices`、手机上的“粘贴配对链接”）已于 2026-12-07 整体移除，协议版本升到 3。`host.devices` 文件如果还留在磁盘上，不再被读取，可以删除。
 
 | 威胁 | 对策 | 状态 |
 |---|---|---|
-| server 被攻破 | 只见元数据，读不到内容 | ✅ 测试已断言 server 看不到明文 |
+| server 被攻破 | 只见元数据，读不到内容；但可以给账号登记一台伪造设备 | ⚠️ 内容安全 ✅（测试已断言 server 看不到明文）；伪造设备靠 App 与宿主机显示的设备指纹让用户核对 |
 | 恶意中继冒充宿主机 | IK 握手要求对端持有宿主机私钥 | ✅ |
 | 第三方注入或关闭他人会话 | server 只接受会话参与者的帧 | ✅ |
 | 密文篡改、乱序 | AEAD 与递增 nonce | ✅ |
-| 配对时被中间人替换 | 配对链接带 host 公钥，端到端握手要求对端持有该私钥；令牌在加密隧道内传输，server 看不到 | ✅ |
-| 配对链接或令牌泄露 | 限时、单次有效、猜错 5 次作废；窗口同时受 server 侧上限约束 | ✅ |
-| 手机丢失 | 旧方式：`rd-host devices remove <公钥前缀>` 或编辑 `.devices` 文件，新连接即时失效，server 侧残留的配对关系无害，因为 host 才是最终裁决者；账号模式：在另一台设备的 App 里移除，或运营后台移除 | ✅ |
-| 未配对设备骚扰宿主机 | server 配对校验、按 IP 限流、握手并发上限、空闲超时 | ✅ |
+| 猜设备码把别人的宿主机加进自己的账号 | 8 位数字、10 分钟有效、单次有效；认领失败按账号 5 次、按 IP 20 次后冷却 10 分钟 | ⚠️ 残余风险，见 [账号体系](Accounts) §5.3 |
+| 手机丢失 | 在另一台已登录设备的 App 里移除，或运营后台移除，立即断开 | ✅ |
+| 未登记设备骚扰宿主机 | server 路由校验、按 IP 限流、握手并发上限、空闲超时 | ✅ |
 | 钉扎缺失导致假 server | 设备钉扎 server 公钥 | ✅ |
 
 ## 6. 各组件设计
@@ -262,14 +251,14 @@ sequenceDiagram
 | 模块 | 设计 | 状态 |
 |---|---|---|
 | 连接管理 | 出站连接；断线指数退避 1 秒起，上限 30 秒；连上即重置 | ✅ |
-| 设备白名单 | 默认拒绝；`--allow` 列公钥；`--allow-any` 仅供开发 | ✅ |
+| 设备放行 | 默认拒绝；只放行 server 声明与本机同一账号的设备，宿主机自己检查这个声明 | ✅ `rd-host/tests/account_e2e.rs` |
 | 会话守护 | `portable-pty` 常驻 PTY，生命周期独立于客户端；每个订阅者有独立有界队列，队列满即丢弃该订阅者，绝不阻塞 PTY 读取；程序退出后会话保留，可查询退出码 | ✅ `rd-host::session`，10 项测试 |
 | 重连还原 | host 用 `vt100` 终端状态机实时解析输出；挂接时下发整屏还原序列，并在前缀显式切换备用屏幕模式；取快照与登记订阅在同一把锁内完成，快照与后续实时输出之间无缺口无重复。**弃用**原 v1（回放缓冲 + 触发 resize 重绘）：它依赖程序响应 resize，属未验证的推断 | ✅ 真实 claude、codex、less 逐单元格验证，见 [P0 验证报告](P0-Validation-Report) §10 |
 | 项目扫描 | 在根目录（默认用户家目录，`--root` 指定，`--no-root` 关闭）下 3 层内找 `.git`，调用 `git` 取分支、dirty、最近提交 | ✅ `rd-host::projects`、`git` |
 | 工具注册表 | 只允许启动登记过的程序，不接受任意命令行。内置 `shell`，以及本机 PATH 里找得到的 `claude`、`codex`；可用 `--tools tools.toml` 叠加或覆盖；工具名限制为 `[A-Za-z0-9_-]`，1–64 字符 | ✅ `rd-host::config` |
 | 文件服务 | 目录树、预览、`git diff`；Markdown 可保存（§4.8）；路径必须在项目根内；敏感名单 | ✅ `rd-host::files`，Windows 路径语义未做（[Windows 宿主机](Windows-Host) §4） |
 | 权限 | 每设备独立授权：终端 / 文件只读 / 文件写入 | ⏳ |
-| 账号模式 | `--trust-accounts`：接受 server 声明“同账号”的设备；未加入账号时自动申请 8 位数字设备码并等待认领，每 30 秒向 server 确认归属，被移除后自动换新码；`rd-host login` 供手工加入 | ✅ `rd-host/tests/account_e2e.rs` |
+| 账号放行 | 总是开启：未加入账号时自动申请 8 位数字设备码并等待认领，每 30 秒向 server 确认归属，被移除后自动换新码；`rd-host login` 供手工加入 | ✅ `rd-host/tests/account_e2e.rs` |
 | 状态与命令 | `HostState` 提供状态订阅（连接、账号、设备码、已连设备、最近 50 条事件）与命令（退出账号、换新码），供界面使用 | ✅ 同上 |
 | 审计 | 记录设备、会话、起止时间 | ⚠️ 只有日志和界面里的“最近活动”（内存，重启即丢），没有持久审计 |
 | 常驻 | macOS launchd；Ubuntu systemd | ⚠️ 配置写在 [宿主机部署](Host-Setup) §4，没有安装脚本 |
@@ -282,7 +271,7 @@ sequenceDiagram
 |---|---|---|
 | 接入 | axum WebSocket 升级；帧大小上限；认证超时 | ✅ |
 | 路由表 | 公钥 → 当前连接；conn_id → 两端设备，均在内存 | ✅ |
-| 持久化 | 账号库用 `redb`（嵌入式，纯 Rust），见 [账号体系](Accounts) §5.4；旧的配对关系仍只放内存 | ✅ |
+| 持久化 | 账号库用 `redb`（嵌入式，纯 Rust），见 [账号体系](Accounts) §5.4 | ✅ |
 | 部署 | 单二进制 + 域名 + TLS + systemd | ✅ 已部署，见 [VPS 部署](Deployment)；构建用 Docker（glibc） |
 | 账号 | 邮箱与手机号规范化、验证码、限流与熔断、设备登记与按账号路由、设备码流程、停用与注销、审计、每日备份；发送器：开发、Resend、腾讯云短信 | ✅ `tests/accounts.rs`；线上只开邮件，短信缺模板 |
 | 运营后台 | 内置 axum，只监听环回，Bearer 令牌；概览、用户、审计、设置、`/metrics`、备份 | ✅ `tests/admin.rs`，见 [运营后台与运维](Operations) |
@@ -294,7 +283,7 @@ sequenceDiagram
 | UI | Flutter + xterm.dart：`Terminal.write` 喂输出，`onOutput` 回传输入，`onResize` 回传尺寸 | ✅ 真机 |
 | 核心 | 复用 `rd-core`，经 flutter_rust_bridge 暴露：`RdClient.connect()` 返回客户端，`events()` 返回 `Stream<HostEvent>`；发送类方法为同步且不阻塞（写入无界队列），保证按键延迟最低 | ✅ 真机验证 |
 | 输入 | 底部快捷键栏（Esc、Tab、粘滞 Ctrl、^C、^D、方向键、Enter、y、n、/、-、\|、~、PgUp、PgDn），特殊键经 xterm 的 `keyInput` 按当前终端模式编码；应用栏有收起 / 唤出软键盘按钮 | ✅ 真机截图验证；整行输入框未做 |
-| 页面 | 启动页（按登录状态分流）、登录页（邮箱或手机号 + 验证码）、我的宿主机（添加宿主机：数字键盘输入设备码）、账号与设备（指纹、重命名、移除、退出、注销）、会话列表、终端页、项目列表、项目详情（文件与改动两个标签、在此启动）、文件查看器、diff 着色、**Markdown 阅读器**（预览与源码，横屏并排，保存与冲突处理）；旧的“粘贴配对链接”页保留在“高级”里 | ✅ 真机截图验证；Markdown 阅读器、数字码输入框、账号页的重命名与移除未在真机点过 |
+| 页面 | 启动页（按登录状态分流）、登录页（邮箱或手机号 + 验证码）、我的宿主机（添加宿主机：数字键盘输入设备码）、账号与设备（指纹、重命名、移除、退出、注销）、会话列表、终端页、项目列表、项目详情（文件与改动两个标签、在此启动）、文件查看器、diff 着色、**Markdown 阅读器**（预览与源码，横屏并排，保存与冲突处理） | ✅ 真机截图验证；Markdown 阅读器、数字码输入框、账号页的重命名与移除未在真机点过 |
 | 密钥 | 目前是应用私有目录下的文件（`device.key`）；计划改为系统安全存储，可加生物识别 | ⏳ |
 | 交叉编译 | cargokit + NDK r28.2 编译到 `aarch64-linux-android`，含 TLS | ✅ |
 
@@ -308,7 +297,7 @@ xterm.dart 的来源信誉为中等，维护活跃度待查；渲染全屏 TUI �
 | `rd-server` | lib（`serve`、`accounts`、`admin`）+ bin | ✅ |
 | `rd-host` | lib（会话、项目、文件、git、策略、状态、`run_forever`）+ bin（`rd-host`、`login`、`devices`） | ✅ |
 | `rd-host-ui` | bin：egui 桌面界面，内嵌 `rd-host`；`settings`、`engine`、`env_path`、`fonts`、`app` | ✅ 状态层与设置有测试；界面交互未自动化 |
-| `rd-cli` | bin：`pair`、`smoke`、`account …`，协议验证与账号调试用客户端 | ✅ |
+| `rd-cli` | bin：`smoke`、`account …`，协议验证与账号调试用客户端 | ✅ |
 | `rd-app-bridge` | Rust 核心经 flutter_rust_bridge 暴露给 Dart（`RdClient`、账号接口） | ✅ |
 | `apps/rd_app` | Flutter App（Android） | ✅ |
 

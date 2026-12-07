@@ -6,7 +6,7 @@
 use crate::settings::{self, Settings};
 use anyhow::{Context, Result};
 use rd_core::noise::Identity;
-use rd_host::{config::ToolRegistry, policy::Policy, run_forever, status::HostStatus, HostState};
+use rd_host::{config::ToolRegistry, run_forever, status::HostStatus, HostState};
 use std::{path::Path, sync::Arc};
 use tokio::runtime::Runtime;
 
@@ -20,10 +20,9 @@ impl Running {
     pub fn start(dir: &Path, s: &Settings, on_change: impl Fn() + Send + 'static) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("创建 {} 失败", dir.display()))?;
         let id = Arc::new(Identity::load_or_create(&settings::key_path(dir)).context("读取宿主机密钥失败")?);
-        let policy = Policy::new().with_file(&settings::devices_path(dir)).context("读取已配对设备失败")?;
         let tools = Arc::new(ToolRegistry::builtin());
         println!("tools: {}", tools.names().join(", "));
-        let state = HostState::new(id, policy, tools, s.effective_roots()).with_accounts(true, &s.device_name);
+        let state = HostState::new(id, tools, s.effective_roots()).with_device_name(&s.device_name);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("rd-host").build().context("创建运行时失败")?;
         let mut rx = state.subscribe();
         rt.spawn(async move {

@@ -19,8 +19,6 @@ pub enum LinkState {
 pub enum AccountState {
     /// 还不知道（刚连上，等 server 应答）
     Unknown,
-    /// 没有启用账号模式
-    Disabled,
     /// 还没加入账号，应该有一个待认领的设备码
     NotJoined,
     /// 已加入；`contact` 是脱敏后的联系方式
@@ -40,8 +38,6 @@ pub struct CodeInfo {
 pub struct ActiveDevice {
     pub conn: u64,
     pub fingerprint: String,
-    /// 是经账号放行的（否则是旧的配对方式）
-    pub via_account: bool,
     pub since_unix: u64,
 }
 

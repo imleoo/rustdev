@@ -7,7 +7,8 @@ use crate::e2e::SecureConn;
 use anyhow::{anyhow, bail, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const PROTO_VERSION: u16 = 2;
+/// 协议版本。2→3：移除旧的配对方式（`Pair`、`Paired`），其后的变体序号整体前移。
+pub const PROTO_VERSION: u16 = 3;
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
 pub const MAX_MSG: usize = 4 * 1024 * 1024;
 
@@ -24,8 +25,6 @@ pub enum ClientMsg {
     Resize { rows: u16, cols: u16 },
     Kill { session: u64 },
     ListTools,
-    /// 配对：出示宿主机打印的一次性令牌。只在配对窗口内、对尚未被授权的设备有效。
-    Pair { token: Vec<u8>, name: String },
     /// 列出宿主机配置的根目录下的 git 项目。
     ListProjects,
     /// 列目录。`project` 是 [`ProjectInfo::id`]，`path` 是相对项目根的路径（空串表示项目根）。
@@ -89,8 +88,6 @@ pub enum HostMsg {
     Exited { session: u64, code: Option<i32> },
     Detached,
     Error(String),
-    /// 配对成功，该设备已被加入白名单。
-    Paired,
     Projects(Vec<ProjectInfo>),
     Dir { project: String, path: String, entries: Vec<DirEntry> },
     /// 文件内容。二进制文件只返回大小，`data` 为空；超过上限则截断。

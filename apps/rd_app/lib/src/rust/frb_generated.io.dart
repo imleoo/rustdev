@@ -129,9 +129,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
-  PairingLink dco_decode_pairing_link(dynamic raw);
-
-  @protected
   ProjectInfo dco_decode_project_info(dynamic raw);
 
   @protected
@@ -269,9 +266,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
-
-  @protected
-  PairingLink sse_decode_pairing_link(SseDeserializer deserializer);
 
   @protected
   ProjectInfo sse_decode_project_info(SseDeserializer deserializer);
@@ -440,9 +434,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     PlatformInt64? self,
     SseSerializer serializer,
   );
-
-  @protected
-  void sse_encode_pairing_link(PairingLink self, SseSerializer serializer);
 
   @protected
   void sse_encode_project_info(ProjectInfo self, SseSerializer serializer);

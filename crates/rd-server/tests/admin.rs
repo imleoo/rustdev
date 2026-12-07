@@ -21,10 +21,16 @@ async fn call(env: &Env, method: &str, path: &str, body: Option<serde_json::Valu
 #[tokio::test]
 async fn the_admin_interface_requires_the_token_and_a_loopback_host() {
     let env = start("adm-auth", open_cfg()).await;
+    // 每个请求用不同的来源 IP（经代理时由 X-Real-IP 给出），避免触发下面专门测试的失败限流
+    let mut n = 0;
     for path in ["/api/overview", "/api/users", "/api/audit", "/api/settings", "/metrics"] {
-        let (st, _) = http("GET", format!("{}{path}", env.admin), None, None).await;
+        n += 1;
+        let ip = format!("198.51.100.{n}");
+        let (st, _) = http_h("GET", format!("{}{path}", env.admin), None, None, &[("X-Real-IP", &ip)]).await;
         assert_eq!(st, 401, "{path} 无令牌");
-        let (st, _) = http("GET", format!("{}{path}", env.admin), Some("wrong-token-wrong-token-wrong"), None).await;
+        n += 1;
+        let ip = format!("198.51.100.{n}");
+        let (st, _) = http_h("GET", format!("{}{path}", env.admin), Some("wrong-token-wrong-token-wrong"), None, &[("X-Real-IP", &ip)]).await;
         assert_eq!(st, 401, "{path} 错误令牌");
     }
     let (st, _) = http("GET", format!("{}/api/overview", env.admin), Some(ADMIN_TOKEN), None).await;
@@ -56,7 +62,7 @@ async fn the_admin_interface_refuses_to_listen_on_a_public_address() {
     let bad = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = bad.local_addr().unwrap().port();
     let mut opts = ServerOpts::new(Identity::generate().unwrap());
-    opts.admin = Some(AdminOpts { listener: bad, token: ADMIN_TOKEN.into() });
+    opts.admin = Some(AdminOpts::new(bad, ADMIN_TOKEN.into()));
     tokio::spawn(serve(listener, opts));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "监听 0.0.0.0 必须被拒绝");
@@ -112,7 +118,7 @@ async fn suspending_an_account_cuts_it_off_and_unsuspending_restores_it() {
     let (st, _) = call(&env, "POST", &format!("/api/users/{id}/suspend"), Some(json!({"reason": "abuse report #12"}))).await;
     assert_eq!(st, 200);
     assert_eq!(expect_frame(&mut b, FrameType::Close).await.conn_id, opened.conn_id, "已建立的连接被立即切断");
-    assert_eq!(route(&mut a, &bid.public).await.unwrap_err(), "not paired");
+    assert_eq!(route(&mut a, &bid.public).await.unwrap_err(), "not allowed");
     assert_eq!(code_of(&ctl(&mut a, CtlRequest::ListDevices).await), CtlError::Suspended);
     assert_eq!(code_of(&ctl(&mut a, CtlRequest::Whoami).await), CtlError::Suspended);
     // 换设备重新登录也不行
@@ -391,4 +397,69 @@ async fn maintenance_backs_up_daily_and_keeps_a_week() {
         acc.maintenance().await;
     }
     assert_eq!(count(), BACKUPS_KEPT, "只保留最新的几份");
+}
+
+/// 发一个只带 Host 与令牌的原始请求，返回响应的状态行。
+async fn raw_status(env: &Env, host: &str, token: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = env.admin.trim_start_matches("http://").to_string();
+    let mut sock = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    sock.write_all(format!("GET /api/overview HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let mut resp = String::new();
+    sock.read_to_string(&mut resp).await.unwrap();
+    resp.lines().next().unwrap_or("").to_string()
+}
+
+#[tokio::test]
+async fn the_proxy_domain_is_accepted_only_when_it_is_configured() {
+    use std::sync::{atomic::AtomicU64, Arc};
+    let dir = tmp("adm-host");
+    let env = start_in_with(dir, open_cfg(), Arc::new(Manual(AtomicU64::new(1_000_000))), Default::default(), Default::default(), vec!["Ops.Example.com".into()]).await;
+    assert!(raw_status(&env, "ops.example.com", ADMIN_TOKEN).await.contains(" 200"), "配置过的域名应放行");
+    assert!(raw_status(&env, "OPS.EXAMPLE.COM:443", ADMIN_TOKEN).await.contains(" 200"), "大小写与端口不影响");
+    assert!(raw_status(&env, "127.0.0.1", ADMIN_TOKEN).await.contains(" 200"), "环回名（SSH 隧道）仍然可用");
+    for bad in ["evil.example.com", "ops.example.com.evil.net", "xops.example.com", ""] {
+        assert!(raw_status(&env, bad, ADMIN_TOKEN).await.contains(" 403"), "{bad:?} 必须被拒绝");
+    }
+    // 放行域名不等于免认证
+    assert!(raw_status(&env, "ops.example.com", "wrong-token-wrong-token-wrong").await.contains(" 401"));
+    // 没配置时，同一个域名要被拒绝
+    let plain = start("adm-host2", open_cfg()).await;
+    assert!(raw_status(&plain, "ops.example.com", ADMIN_TOKEN).await.contains(" 403"));
+}
+
+#[tokio::test]
+async fn repeated_bad_tokens_lock_out_that_source_only() {
+    let env = start("adm-lock", open_cfg()).await;
+    let url = format!("{}/api/overview", env.admin);
+    let bad = "wrong-token-wrong-token-wrong";
+    let attacker = [("X-Real-IP", "203.0.113.50")];
+    for i in 1..=8 {
+        let (st, _) = http_h("GET", url.clone(), Some(bad), None, &attacker).await;
+        assert_eq!(st, 401, "第 {i} 次失败");
+    }
+    // 锁定后连正确的令牌也不受理，而且不是 401：不给攻击者“令牌是否正确”的信息
+    let (st, _) = http_h("GET", url.clone(), Some(ADMIN_TOKEN), None, &attacker).await;
+    assert_eq!(st, 429, "被锁定的来源");
+    let (st, _) = http_h("GET", url.clone(), Some(bad), None, &attacker).await;
+    assert_eq!(st, 429);
+    // 别的来源不受影响，包括经 SSH 隧道直连（没有 X-Real-IP）的运营者
+    let (st, _) = http_h("GET", url.clone(), Some(ADMIN_TOKEN), None, &[("X-Real-IP", "203.0.113.51")]).await;
+    assert_eq!(st, 200, "另一个来源");
+    let (st, _) = http("GET", url.clone(), Some(ADMIN_TOKEN), None).await;
+    assert_eq!(st, 200, "隧道直连");
+    // 来源写在请求头里，伪造别人的地址只会让那个地址被锁，攻击者自己的真实连接仍然是同一个环回地址的代理：
+    // 这里代理（nginx）负责覆盖该头，所以后台只信任来自环回的 X-Real-IP
+    let (st, _) = http_h("GET", url.clone(), Some(ADMIN_TOKEN), None, &[("X-Real-IP", "not-an-ip")]).await;
+    assert_eq!(st, 200, "无法解析的头回落到连接地址（环回），不会 panic 也不会误锁");
+}
+
+#[tokio::test]
+async fn the_page_uses_relative_urls_so_it_works_under_a_proxy_path_prefix() {
+    let env = start("adm-rel", open_cfg()).await;
+    let (_, html) = http("GET", format!("{}/", env.admin), None, None).await;
+    assert!(html.contains(r#"src="app.js""#) && !html.contains(r#"src="/"#), "脚本地址必须是相对的");
+    let (_, js) = http("GET", format!("{}/app.js", env.admin), None, None).await;
+    assert!(js.contains("fetch('api' + path"), "接口地址必须是相对的");
+    assert!(!js.contains("fetch('/"), "不得再有绝对路径的 fetch");
 }

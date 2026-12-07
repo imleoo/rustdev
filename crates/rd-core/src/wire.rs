@@ -28,12 +28,7 @@ pub enum FrameType {
     Ping = 6,
     /// server -> 设备：错误说明（UTF-8）
     Error = 7,
-    /// host -> server：允许某个 app 公钥（32 字节）路由到我。host 每次连上 server 都会重新声明，
-    /// 因此 server 侧的配对关系只需放内存，重启不丢状态。
-    Allow = 8,
-    /// host -> server：打开配对窗口，载荷为有效秒数（u16 大端），0 表示关闭。
-    /// 窗口内允许未配对设备路由到该 host，由 host 验证一次性令牌。
-    PairWindow = 9,
+    // 8、9 号曾是旧的公钥配对方式的 Allow 与 PairWindow，已移除；编号保留不再使用，收到按未知类型处理。
     /// 设备 -> server：账号控制请求（postcard 编码的 `account::CtlRequest`），conn_id 为请求 ID。
     Ctl = 10,
     /// server -> 设备：对 Ctl 的应答，或主动推送（`account::CtlReply`）。应答沿用请求的 conn_id。
@@ -51,8 +46,6 @@ impl TryFrom<u8> for FrameType {
             5 => Self::Close,
             6 => Self::Ping,
             7 => Self::Error,
-            8 => Self::Allow,
-            9 => Self::PairWindow,
             10 => Self::Ctl,
             11 => Self::CtlReply,
             _ => bail!("unknown frame type {v}"),

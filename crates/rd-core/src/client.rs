@@ -48,22 +48,3 @@ pub async fn connect_host(server_url: &str, id: &Identity, host_public: &[u8], p
         other => bail!("unexpected reply to Hello: {other:?}"),
     }
 }
-
-/// 配对：在宿主机打开的配对窗口内，凭一次性令牌把本设备加入宿主机白名单。
-/// 成功后宿主机会关闭这条连接，调用方随后用 [`connect_host`] 正常连接。
-pub async fn pair_host(
-    server_url: &str,
-    id: &Identity,
-    host_public: &[u8],
-    pin: Option<&[u8]>,
-    token: &[u8],
-    device_name: &str,
-) -> Result<()> {
-    let mut m = connect_host(server_url, id, host_public, pin).await?;
-    m.send(&ClientMsg::Pair { token: token.to_vec(), name: device_name.to_string() }).await?;
-    match tokio::time::timeout(ROUTE_TIMEOUT, m.recv::<HostMsg>()).await.map_err(|_| anyhow!("host did not answer Pair"))?? {
-        HostMsg::Paired => Ok(()),
-        HostMsg::Error(e) => bail!("pairing refused: {e}"),
-        other => bail!("unexpected reply to Pair: {other:?}"),
-    }
-}

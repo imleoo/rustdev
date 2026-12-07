@@ -9,11 +9,9 @@ import 'src/rust/api/account.dart';
 
 /// 手机号或邮箱 + 验证码登录；新号码自动注册。
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key, required this.env, this.legacyEntry});
+  const LoginPage({super.key, required this.env});
   final AppEnv env;
 
-  /// 旧的“粘贴配对链接”入口（高级）。
-  final VoidCallback? legacyEntry;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -88,7 +86,7 @@ class _LoginPageState extends State<LoginPage> {
       final name = env.deviceName.trim().isEmpty ? 'Android 设备' : env.deviceName.trim();
       await accountVerify(params: env.account, target: _target.text.trim(), code: _code.text.trim(), deviceName: name);
       if (!mounted) return;
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => HomePage(env: env, legacyEntry: widget.legacyEntry)));
+      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => HomePage(env: env)));
     } catch (e) {
       if (mounted) setState(() => _error = shortError(e));
     } finally {
@@ -149,7 +147,6 @@ class _LoginPageState extends State<LoginPage> {
             children: [
               TextField(controller: _server, decoration: const InputDecoration(labelText: '服务地址（wss://…/ws）'), keyboardType: TextInputType.url, onChanged: (_) => setState(() {})),
               TextField(controller: _pin, decoration: const InputDecoration(labelText: '服务公钥（可选，用于钉扎）')),
-              if (widget.legacyEntry != null) Align(alignment: Alignment.centerLeft, child: TextButton(onPressed: widget.legacyEntry, child: const Text('改用配对链接连接（旧方式）'))),
             ],
           ),
         ],

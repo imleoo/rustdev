@@ -2,7 +2,7 @@
 //! 它没有任何端到端会话密钥，看不到 Data 帧的明文。
 //!
 //! 作为公网入口，它自带这些防护（阈值见 [`Limits`]）：
-//! - 配对校验：只转发 host 声明过的 (app, host)，或 host 打开的限时配对窗口内的路由
+//! - 路由校验：只转发同一账号下两台设备之间的连接（账号体系见 `accounts`）
 //! - 按 IP 限制并发连接数与每分钟新连接数；IP 仅在连接来自环回（反向代理）时才取 `X-Real-IP`
 //! - 限制同时进行的未认证握手数量
 //! - 空闲超时，清理半开连接
@@ -28,7 +28,7 @@ use rd_core::account::{CtlError, CtlReply, CtlRequest, MAX_CTL_LEN};
 use rd_core::noise::{Handshake, Identity, XX};
 use rd_core::wire::{Frame, FrameType, DEVICE_ID_LEN, HEADER_LEN, MAX_PAYLOAD};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -43,14 +43,13 @@ use tokio::{
 
 type DeviceId = Vec<u8>;
 const OUT_QUEUE: usize = 256;
-/// 单个 host 最多声明多少个已配对设备，防止被滥用成内存占用。
-const MAX_PAIRINGS_PER_HOST: usize = 256;
 
 /// 防护阈值。`Default` 是面向公网的严格值。
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// 是否要求配对。关闭仅用于本机开发与测试。
-    pub require_pairing: bool,
+    /// 是否要求两台设备属于同一账号才放行路由。关闭仅用于本机开发与测试：关闭后任何已认证的设备
+    /// 都能路由到任何设备（宿主机仍会因为没有“同一账号”声明而拒绝，所以这只用于测试中继本身）。
+    pub require_account: bool,
     /// 同时进行的未认证握手上限（全局）。
     pub max_unauth_handshakes: usize,
     /// 单个 IP 同时保持的连接数上限。
@@ -63,21 +62,18 @@ pub struct Limits {
     pub idle_timeout: Duration,
     /// 认证握手的超时。
     pub auth_timeout: Duration,
-    /// 配对窗口的最长有效期，host 请求更长的会被截断。
-    pub max_pair_window: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            require_pairing: true,
+            require_account: true,
             max_unauth_handshakes: 32,
             per_ip_max_conns: 16,
             per_ip_new_per_min: 60,
             max_routes_per_device: 32,
             idle_timeout: Duration::from_secs(75),
             auth_timeout: Duration::from_secs(10),
-            max_pair_window: Duration::from_secs(600),
         }
     }
 }
@@ -87,7 +83,7 @@ pub struct ServerOpts {
     /// 测试钩子：收到每个 Data 帧时，把 server 看到的载荷字节送出去，用来断言"server 只见密文"。
     pub tap: Option<mpsc::UnboundedSender<Vec<u8>>>,
     pub limits: Limits,
-    /// 账号服务。为 `None` 时账号功能关闭，`Ctl` 请求一律应答 Unavailable，只剩旧的配对模式。
+    /// 账号服务。为 `None` 时账号功能关闭，`Ctl` 请求一律应答 Unavailable，也就没有任何设备能路由到另一台设备。
     pub accounts: Option<Arc<Accounts>>,
     /// 运营后台（只允许监听环回地址）。为 `None` 时不启动。
     pub admin: Option<AdminOpts>,
@@ -222,10 +218,6 @@ struct Hub {
     devices: Mutex<HashMap<DeviceId, Entry>>,
     /// conn_id -> 两端设备
     conns: Mutex<HashMap<u64, (DeviceId, DeviceId)>>,
-    /// (app, host) 配对关系。仅内存：host 每次连上都会重新声明。
-    pairings: Mutex<HashSet<(DeviceId, DeviceId)>>,
-    /// host -> 配对窗口截止时间
-    windows: Mutex<HashMap<DeviceId, Instant>>,
     accounts: Option<Arc<Accounts>>,
     metrics: Metrics,
     next_conn: AtomicU64,
@@ -252,8 +244,6 @@ pub async fn serve(listener: TcpListener, opts: ServerOpts) -> Result<()> {
         limits: opts.limits,
         devices: Mutex::new(HashMap::new()),
         conns: Mutex::new(HashMap::new()),
-        pairings: Mutex::new(HashSet::new()),
-        windows: Mutex::new(HashMap::new()),
         accounts: opts.accounts,
         metrics: Metrics { started: Instant::now(), device_connections: AtomicU64::new(0), routes_ok: AtomicU64::new(0), routes_denied: AtomicU64::new(0), ctl_requests: AtomicU64::new(0), ctl_rate_limited: AtomicU64::new(0) },
         next_conn: AtomicU64::new(1),
@@ -450,8 +440,6 @@ impl Hub {
             FrameType::Ping => {
                 let _ = reply.send(Frame::new(FrameType::Ping, 0, vec![])).await;
             }
-            FrameType::Allow => self.allow(from, f.payload, reply).await,
-            FrameType::PairWindow => self.pair_window(from, &f.payload),
             // 设备不应发送这些类型
             FrameType::Auth | FrameType::ConnOpen | FrameType::Error | FrameType::Ctl | FrameType::CtlReply => {
                 let _ = reply.send(Frame::new(FrameType::Error, f.conn_id, b"unexpected frame type".to_vec())).await;
@@ -459,51 +447,12 @@ impl Hub {
         }
     }
 
-    /// host 声明：允许某个 app 路由到我。授权只能授给发送者自己，所以无法替别人授权。
-    async fn allow(&self, host: &DeviceId, app: Vec<u8>, reply: &mpsc::Sender<Frame>) {
-        if app.len() != DEVICE_ID_LEN {
-            let _ = reply.send(Frame::new(FrameType::Error, 0, b"bad app key".to_vec())).await;
-            return;
-        }
-        let ok = {
-            let mut p = self.pairings.lock().unwrap();
-            let held = p.iter().filter(|(_, h)| h == host).count();
-            if held >= MAX_PAIRINGS_PER_HOST && !p.contains(&(app.clone(), host.clone())) {
-                false
-            } else {
-                p.insert((app, host.clone()));
-                true
-            }
-        };
-        if !ok {
-            let _ = reply.send(Frame::new(FrameType::Error, 0, b"too many pairings".to_vec())).await;
-        }
-    }
-
-    fn pair_window(&self, host: &DeviceId, payload: &[u8]) {
-        let Ok(b) = <[u8; 2]>::try_from(payload) else { return };
-        let secs = u16::from_be_bytes(b) as u64;
-        let mut w = self.windows.lock().unwrap();
-        if secs == 0 {
-            w.remove(host);
-        } else {
-            let d = Duration::from_secs(secs).min(self.limits.max_pair_window);
-            w.insert(host.clone(), Instant::now() + d);
-        }
-    }
-
-    /// 路由是否放行；放行时返回 `verified`：是否因为"同一账号"而放行（旧的配对规则放行则为 false）。
+    /// 路由是否放行；放行时返回 `verified`：是否因为"同一账号"而放行（只有开发与测试的开放模式下才可能是 false）。
     fn route_decision(&self, app: &DeviceId, host: &DeviceId) -> Option<bool> {
         if self.accounts.as_ref().is_some_and(|a| a.same_account(app, host)) {
             return Some(true);
         }
-        if !self.limits.require_pairing {
-            return Some(false);
-        }
-        if self.pairings.lock().unwrap().contains(&(app.clone(), host.clone())) {
-            return Some(false);
-        }
-        self.windows.lock().unwrap().get(host).is_some_and(|t| *t > Instant::now()).then_some(false)
+        (!self.limits.require_account).then_some(false)
     }
 
     async fn route(&self, src: &DeviceId, dst: Vec<u8>, reply: &mpsc::Sender<Frame>) {
@@ -514,7 +463,7 @@ impl Hub {
         }
         let Some(verified) = self.route_decision(src, &dst) else {
             self.metrics.routes_denied.fetch_add(1, Ordering::Relaxed);
-            let _ = reply.send(err("not paired")).await;
+            let _ = reply.send(err("not allowed")).await;
             return;
         };
         self.metrics.routes_ok.fetch_add(1, Ordering::Relaxed);
@@ -621,7 +570,6 @@ impl Hub {
             }
         };
         if removed {
-            self.windows.lock().unwrap().remove(dev); // host 掉线，配对窗口随之关闭
             self.close_conns_of(dev).await;
         }
     }

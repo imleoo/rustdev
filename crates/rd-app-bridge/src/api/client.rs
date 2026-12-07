@@ -22,7 +22,7 @@ pub(crate) fn rt() -> &'static Runtime {
     })
 }
 
-/// 读取本机身份，不存在则生成并保存；返回公钥（hex），用于在宿主机上配对。
+/// 读取本机身份，不存在则生成并保存；返回公钥（hex）。
 #[frb(sync)]
 pub fn load_or_create_identity(key_path: String) -> Result<String> {
     Ok(Identity::load_or_create(Path::new(&key_path))?.public_hex())
@@ -133,8 +133,6 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::Exited { session, code } => HostEvent::Exited { session: session as i64, code },
         HostMsg::Detached => HostEvent::Detached,
         HostMsg::Error(message) => HostEvent::Error { message },
-        // 只出现在配对连接上，由 `pair_host` 处理，事件流里不需要
-        HostMsg::Paired => return None,
         HostMsg::Projects(l) => HostEvent::Projects { list: l.into_iter().map(Into::into).collect() },
         HostMsg::Dir { project, path, entries } => HostEvent::Dir {
             project,
@@ -146,80 +144,6 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::GitStatus { project, text } => HostEvent::GitStatus { project, text },
         HostMsg::GitDiff { project, path, text, truncated } => HostEvent::GitDiff { project, path, text, truncated },
     })
-}
-
-/// 配对：在宿主机打开的配对窗口内，凭一次性令牌把本设备加入宿主机白名单。
-/// 成功后用 [`RdClient::connect`] 正常连接。
-pub async fn pair_host(params: ConnectParams, token_hex: String, device_name: String) -> Result<()> {
-    let host_pub = decode_key("host public key", &params.host_public_hex)?;
-    let pin = params.server_pin_hex.as_deref().filter(|s| !s.trim().is_empty()).map(|s| decode_key("server pin", s)).transpose()?;
-    let token = hex::decode(token_hex.trim()).context("pairing token is not valid hex")?;
-    if token.len() != 16 {
-        return Err(anyhow!("pairing token must be 16 bytes (32 hex chars), got {}", token.len()));
-    }
-    let id = Identity::load_or_create(Path::new(&params.key_path))?;
-    let url = params.server_url;
-    rt().spawn(async move { rd_core::client::pair_host(&url, &id, &host_pub, pin.as_deref(), &token, &device_name).await })
-        .await
-        .map_err(|e| anyhow!("pair task failed: {e}"))?
-}
-
-/// 宿主机打印的配对链接：`rustdev://pair?server=…&host=…&token=…[&pin=…]`
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairingLink {
-    pub server_url: String,
-    pub host_public_hex: String,
-    pub token_hex: String,
-    pub server_pin_hex: Option<String>,
-}
-
-fn pct_decode(s: &str) -> Result<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let h = s.get(i + 1..i + 3).ok_or_else(|| anyhow!("truncated % escape"))?;
-            out.push(u8::from_str_radix(h, 16).map_err(|_| anyhow!("bad % escape"))?);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|_| anyhow!("not valid UTF-8"))
-}
-
-/// 解析并校验配对链接。长度与进制都在这里查，调用方拿到的一定是格式正确的值。
-#[frb(sync)]
-pub fn parse_pairing_link(link: String) -> Result<PairingLink> {
-    let rest = link.trim().strip_prefix("rustdev://pair?").ok_or_else(|| anyhow!("not a rustdev pairing link"))?;
-    let (mut server, mut host, mut token, mut pin) = (None, None, None, None);
-    for kv in rest.split('&').filter(|p| !p.is_empty()) {
-        let (k, v) = kv.split_once('=').ok_or_else(|| anyhow!("malformed parameter"))?;
-        let v = pct_decode(v)?;
-        match k {
-            "server" => server = Some(v),
-            "host" => host = Some(v),
-            "token" => token = Some(v),
-            "pin" => pin = Some(v),
-            _ => {} // 忽略未知参数，便于以后扩展
-        }
-    }
-    let server_url = server.ok_or_else(|| anyhow!("missing server"))?;
-    if !(server_url.starts_with("ws://") || server_url.starts_with("wss://")) {
-        return Err(anyhow!("server must start with ws:// or wss://"));
-    }
-    let host_public_hex = host.ok_or_else(|| anyhow!("missing host"))?;
-    decode_key("host", &host_public_hex)?;
-    let token_hex = token.ok_or_else(|| anyhow!("missing token"))?;
-    if hex::decode(&token_hex).map(|t| t.len()).unwrap_or(0) != 16 {
-        return Err(anyhow!("token must be 32 hex chars"));
-    }
-    if let Some(p) = &pin {
-        decode_key("pin", p)?;
-    }
-    Ok(PairingLink { server_url, host_public_hex, token_hex, server_pin_hex: pin })
 }
 
 enum Cmd {
@@ -383,44 +307,4 @@ async fn run(mut conn: MsgConn, mut cmds: UnboundedReceiver<Cmd>, events: Stream
     };
     let _ = events.add(HostEvent::Closed { reason });
     conn.close().await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const HOST: &str = "16ab20517a5210c7d77080354978eb9cd6523ffdf818c424ada287af33cb1209";
-    const PIN: &str = "a2de5d8ba3011054400e115038549c212266daf0a4a17b735978a7afebe29101";
-    const TOKEN: &str = "00112233445566778899aabbccddeeff";
-
-    fn link(server: &str, extra: &str) -> String {
-        format!("rustdev://pair?server={server}&host={HOST}&token={TOKEN}{extra}")
-    }
-
-    #[test]
-    fn parses_a_valid_link_with_percent_encoding() {
-        let l = parse_pairing_link(link("wss%3A%2F%2Fexample.com%2Frustdev%2Fws", &format!("&pin={PIN}"))).unwrap();
-        assert_eq!(l.server_url, "wss://example.com/rustdev/ws");
-        assert_eq!((l.host_public_hex.as_str(), l.token_hex.as_str()), (HOST, TOKEN));
-        assert_eq!(l.server_pin_hex.as_deref(), Some(PIN));
-        // pin 可省略；多余空白与未知参数不影响
-        let l = parse_pairing_link(format!("  {}&future=1 \n", link("ws%3A%2F%2F127.0.0.1%3A18443%2Fws", ""))).unwrap();
-        assert_eq!(l.server_pin_hex, None);
-    }
-
-    #[test]
-    fn rejects_malformed_links() {
-        for bad in [
-            "https://example.com".to_string(),
-            "rustdev://pair?".to_string(),
-            link("http%3A%2F%2Fexample.com", ""),                      // 不是 ws/wss
-            format!("rustdev://pair?server=ws%3A%2F%2Fa&host=zz&token={TOKEN}"),   // host 不是 hex
-            format!("rustdev://pair?server=ws%3A%2F%2Fa&host={HOST}&token=abcd"),  // 令牌太短
-            format!("rustdev://pair?server=ws%3A%2F%2Fa&host={HOST}"),             // 缺令牌
-            link("ws%3A%2F%2Fa", "&pin=1234"),                          // pin 太短
-            link("ws%3A%2F%2Fa%", ""),                                  // 截断的转义
-        ] {
-            assert!(parse_pairing_link(bad.clone()).is_err(), "应拒绝：{bad}");
-        }
-    }
 }

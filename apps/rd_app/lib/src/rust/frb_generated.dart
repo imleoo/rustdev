@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1488058433;
+  int get rustContentHash => 1049421859;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -208,14 +208,6 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiSimpleInitApp();
 
   String crateApiClientLoadOrCreateIdentity({required String keyPath});
-
-  Future<void> crateApiClientPairHost({
-    required ConnectParams params,
-    required String tokenHex,
-    required String deviceName,
-  });
-
-  PairingLink crateApiClientParsePairingLink({required String link});
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_RdClient;
@@ -1182,65 +1174,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         argNames: ["keyPath"],
       );
 
-  @override
-  Future<void> crateApiClientPairHost({
-    required ConnectParams params,
-    required String tokenHex,
-    required String deviceName,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_box_autoadd_connect_params(params, serializer);
-          sse_encode_String(tokenHex, serializer);
-          sse_encode_String(deviceName, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 30,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_AnyhowException,
-        ),
-        constMeta: kCrateApiClientPairHostConstMeta,
-        argValues: [params, tokenHex, deviceName],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiClientPairHostConstMeta => const TaskConstMeta(
-    debugName: "pair_host",
-    argNames: ["params", "tokenHex", "deviceName"],
-  );
-
-  @override
-  PairingLink crateApiClientParsePairingLink({required String link}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(link, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_pairing_link,
-          decodeErrorData: sse_decode_AnyhowException,
-        ),
-        constMeta: kCrateApiClientParsePairingLinkConstMeta,
-        argValues: [link],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiClientParsePairingLinkConstMeta =>
-      const TaskConstMeta(debugName: "parse_pairing_link", argNames: ["link"]);
-
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_RdClient => wire
       .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRdClient;
@@ -1561,20 +1494,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_i_64(raw);
-  }
-
-  @protected
-  PairingLink dco_decode_pairing_link(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
-    return PairingLink(
-      serverUrl: dco_decode_String(arr[0]),
-      hostPublicHex: dco_decode_String(arr[1]),
-      tokenHex: dco_decode_String(arr[2]),
-      serverPinHex: dco_decode_opt_String(arr[3]),
-    );
   }
 
   @protected
@@ -2061,21 +1980,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  PairingLink sse_decode_pairing_link(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_serverUrl = sse_decode_String(deserializer);
-    var var_hostPublicHex = sse_decode_String(deserializer);
-    var var_tokenHex = sse_decode_String(deserializer);
-    var var_serverPinHex = sse_decode_opt_String(deserializer);
-    return PairingLink(
-      serverUrl: var_serverUrl,
-      hostPublicHex: var_hostPublicHex,
-      tokenHex: var_tokenHex,
-      serverPinHex: var_serverPinHex,
-    );
-  }
-
-  @protected
   ProjectInfo sse_decode_project_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
@@ -2553,15 +2457,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     if (self != null) {
       sse_encode_box_autoadd_i_64(self, serializer);
     }
-  }
-
-  @protected
-  void sse_encode_pairing_link(PairingLink self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.serverUrl, serializer);
-    sse_encode_String(self.hostPublicHex, serializer);
-    sse_encode_String(self.tokenHex, serializer);
-    sse_encode_opt_String(self.serverPinHex, serializer);
   }
 
   @protected

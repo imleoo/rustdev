@@ -8,29 +8,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `decode_key`, `pct_decode`, `rt`, `run`, `send`, `to_event`
+// These functions are ignored because they are not marked as `pub`: `decode_key`, `rt`, `run`, `send`, `to_event`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Cmd`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 /// 读取本机身份，不存在则生成并保存；返回公钥（hex），用于在宿主机上配对。
 String loadOrCreateIdentity({required String keyPath}) =>
     RustLib.instance.api.crateApiClientLoadOrCreateIdentity(keyPath: keyPath);
-
-/// 配对：在宿主机打开的配对窗口内，凭一次性令牌把本设备加入宿主机白名单。
-/// 成功后用 [`RdClient::connect`] 正常连接。
-Future<void> pairHost({
-  required ConnectParams params,
-  required String tokenHex,
-  required String deviceName,
-}) => RustLib.instance.api.crateApiClientPairHost(
-  params: params,
-  tokenHex: tokenHex,
-  deviceName: deviceName,
-);
-
-/// 解析并校验配对链接。长度与进制都在这里查，调用方拿到的一定是格式正确的值。
-PairingLink parsePairingLink({required String link}) =>
-    RustLib.instance.api.crateApiClientParsePairingLink(link: link);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RdClient>>
 abstract class RdClient implements RustOpaqueInterface {
@@ -226,38 +210,6 @@ sealed class HostEvent with _$HostEvent {
 
   /// 连接已结束（对端关闭、网络错误或本端 close）。Dart 侧据此决定是否重连。
   const factory HostEvent.closed({required String reason}) = HostEvent_Closed;
-}
-
-/// 宿主机打印的配对链接：`rustdev://pair?server=…&host=…&token=…[&pin=…]`
-class PairingLink {
-  final String serverUrl;
-  final String hostPublicHex;
-  final String tokenHex;
-  final String? serverPinHex;
-
-  const PairingLink({
-    required this.serverUrl,
-    required this.hostPublicHex,
-    required this.tokenHex,
-    this.serverPinHex,
-  });
-
-  @override
-  int get hashCode =>
-      serverUrl.hashCode ^
-      hostPublicHex.hashCode ^
-      tokenHex.hashCode ^
-      serverPinHex.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is PairingLink &&
-          runtimeType == other.runtimeType &&
-          serverUrl == other.serverUrl &&
-          hostPublicHex == other.hostPublicHex &&
-          tokenHex == other.tokenHex &&
-          serverPinHex == other.serverPinHex;
 }
 
 class ProjectInfo {

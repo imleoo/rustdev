@@ -1,4 +1,4 @@
-//! 公网入口的防护：配对校验、配对窗口、IP 限流、握手并发上限、空闲超时、单设备配额。
+//! 公网入口的防护：路由授权、IP 限流、握手并发上限、空闲超时、单设备配额。
 
 use futures_util::StreamExt;
 use rd_core::{
@@ -55,81 +55,23 @@ fn strict() -> Limits {
 }
 
 #[tokio::test]
-async fn unpaired_route_is_refused_until_the_host_allows_it() {
+async fn without_accounts_no_device_can_route_to_another() {
+    // 没有账号体系（也没有开放模式）：设备之间一律不放行，“不放行”的错误里不泄露对端是否在线
     let url = start(strict()).await;
-    let (h, a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
-    let mut host = online(&url, &h).await;
-    let mut app = online(&url, &a).await;
-    let mut other = online(&url, &b).await;
-
-    assert_eq!(route(&mut app, &h.public).await.unwrap_err(), "not paired");
-
-    host.tx.send(Frame::new(FrameType::Allow, 0, a.public.clone())).await.unwrap();
-    ping(&mut host).await; // 同一连接上 Allow 先于 Ping 被处理
-
-    assert!(route(&mut app, &h.public).await.is_ok(), "被 host 允许后应可路由");
-    assert_eq!(route(&mut other, &h.public).await.unwrap_err(), "not paired", "未被允许的设备仍被拒绝");
-}
-
-#[tokio::test]
-async fn allow_only_grants_access_to_the_sender_itself() {
-    // 攻击者 X 想给自己授权访问 H：它只能声明"X 允许 A 访问 X"，对 H 没有任何效力
-    let url = start(strict()).await;
-    let (h, x, a) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
+    let (h, a) = (Identity::generate().unwrap(), Identity::generate().unwrap());
     let _host = online(&url, &h).await;
-    let mut attacker = online(&url, &x).await;
-    attacker.tx.send(Frame::new(FrameType::Allow, 0, x.public.clone())).await.unwrap();
-    attacker.tx.send(Frame::new(FrameType::Allow, 0, a.public.clone())).await.unwrap();
-    ping(&mut attacker).await;
-    assert_eq!(route(&mut attacker, &h.public).await.unwrap_err(), "not paired");
-}
-
-#[tokio::test]
-async fn pairing_window_admits_strangers_then_closes() {
-    let url = start(strict()).await;
-    let (h, a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
-    let mut host = online(&url, &h).await;
-    let mut stranger = online(&url, &a).await;
-    let mut late = online(&url, &b).await;
-
-    assert_eq!(route(&mut stranger, &h.public).await.unwrap_err(), "not paired");
-
-    host.tx.send(Frame::new(FrameType::PairWindow, 0, 30u16.to_be_bytes().to_vec())).await.unwrap();
-    ping(&mut host).await;
-    assert!(route(&mut stranger, &h.public).await.is_ok(), "窗口内陌生设备可以路由到 host");
-
-    host.tx.send(Frame::new(FrameType::PairWindow, 0, 0u16.to_be_bytes().to_vec())).await.unwrap();
-    ping(&mut host).await;
-    assert_eq!(route(&mut late, &h.public).await.unwrap_err(), "not paired", "窗口关闭后恢复拒绝");
-}
-
-#[tokio::test]
-async fn pairing_window_expires_on_its_own_and_is_capped() {
-    let url = start(Limits { max_pair_window: Duration::from_secs(1), ..strict() }).await;
-    let (h, a) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let mut host = online(&url, &h).await;
     let mut app = online(&url, &a).await;
-    // host 请求 600 秒，但上限只有 1 秒
-    host.tx.send(Frame::new(FrameType::PairWindow, 0, 600u16.to_be_bytes().to_vec())).await.unwrap();
-    ping(&mut host).await;
-    assert!(route(&mut app, &h.public).await.is_ok());
-    tokio::time::sleep(Duration::from_millis(1400)).await;
-    assert_eq!(route(&mut app, &h.public).await.unwrap_err(), "not paired", "超过上限后窗口必须自动失效");
+    assert_eq!(route(&mut app, &h.public).await.unwrap_err(), "not allowed");
+    let ghost = Identity::generate().unwrap();
+    assert_eq!(route(&mut app, &ghost.public).await.unwrap_err(), "not allowed", "不在线的设备与在线但不放行的设备，错误一致");
 }
 
 #[tokio::test]
-async fn pairing_window_closes_when_the_host_disconnects() {
-    let url = start(strict()).await;
-    let (h, a) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-    let mut host = online(&url, &h).await;
-    let mut app = online(&url, &a).await;
-    host.tx.send(Frame::new(FrameType::PairWindow, 0, 60u16.to_be_bytes().to_vec())).await.unwrap();
-    ping(&mut host).await;
-    drop(host);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    // 窗口随 host 掉线而移除；host 之后重新上线也不应恢复旧窗口
-    let _host2 = online(&url, &h).await;
-    assert_eq!(route(&mut app, &h.public).await.unwrap_err(), "not paired");
+async fn the_removed_pairing_frames_are_unknown_types() {
+    // 8、9 号曾是旧配对方式的 Allow 与 PairWindow，已移除；老客户端发来会被当成未知类型拒绝，不会被悄悄接受
+    for t in [8u8, 9u8] {
+        assert!(rd_core::wire::FrameType::try_from(t).is_err(), "帧类型 {t} 不应再被识别");
+    }
 }
 
 #[tokio::test]
@@ -159,7 +101,7 @@ async fn idle_connection_is_closed_but_pings_keep_it_alive() {
 
 #[tokio::test]
 async fn per_device_route_cap_is_enforced() {
-    let url = start(Limits { require_pairing: false, max_routes_per_device: 2, ..strict() }).await;
+    let url = start(Limits { require_account: false, max_routes_per_device: 2, ..strict() }).await;
     let (h, a) = (Identity::generate().unwrap(), Identity::generate().unwrap());
     let _host = online(&url, &h).await;
     let mut app = online(&url, &a).await;

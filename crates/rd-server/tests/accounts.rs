@@ -223,13 +223,13 @@ async fn routing_follows_the_account() {
     let (mut stranger, _) = connect(&env).await;
 
     // 未登录：不能路由
-    assert_eq!(route(&mut phone, &ho.public).await.unwrap_err(), "not paired");
+    assert_eq!(route(&mut phone, &ho.public).await.unwrap_err(), "not allowed");
 
     login(&env, &mut phone, PHONE, PHONE_C).await;
     login(&env, &mut host, "+86 139 0000 0001", "+8613900000001").await;
     login(&env, &mut stranger, PHONE, PHONE_C).await; // stranger 与 phone 同账号，host 是另一个账号
 
-    assert_eq!(route(&mut phone, &ho.public).await.unwrap_err(), "not paired", "不同账号不能互通");
+    assert_eq!(route(&mut phone, &ho.public).await.unwrap_err(), "not allowed", "不同账号不能互通");
     let ok = route(&mut stranger, &ph.public).await.expect("同账号可路由");
     assert_eq!(ok.payload.len(), 33);
     assert_eq!(ok.payload[32], 1, "server 声明同账号");
@@ -237,19 +237,6 @@ async fn routing_follows_the_account() {
     let opened = expect_frame(&mut phone, FrameType::ConnOpen).await;
     assert_eq!(opened.payload.len(), 33);
     assert_eq!(opened.payload[32], 1, "对端也收到同账号声明");
-}
-
-#[tokio::test]
-async fn legacy_pairing_still_works_and_is_not_marked_verified() {
-    let env = start("legacy", open_cfg()).await;
-    let (mut host, h) = connect(&env).await;
-    let (mut app, a) = connect(&env).await;
-    assert_eq!(route(&mut app, &h.public).await.unwrap_err(), "not paired");
-    host.tx.send(Frame::new(FrameType::Allow, 0, a.public.clone())).await.unwrap();
-    host.tx.send(Frame::new(FrameType::Ping, 0, vec![])).await.unwrap();
-    expect_frame(&mut host, FrameType::Ping).await;
-    let ok = route(&mut app, &h.public).await.unwrap();
-    assert_eq!(ok.payload.len(), 32, "旧配对放行不带账号标记");
 }
 
 #[tokio::test]
@@ -264,8 +251,8 @@ async fn removing_a_device_cuts_its_connections_and_access() {
     assert!(matches!(ctl(&mut a, CtlRequest::RemoveDevice { id: bid.public.clone() }).await, CtlReply::Ok));
     let closed = expect_frame(&mut b, FrameType::Close).await;
     assert_eq!(closed.conn_id, opened.conn_id, "撤销立即断开已建立的连接");
-    assert_eq!(route(&mut a, &bid.public).await.unwrap_err(), "not paired");
-    assert_eq!(route(&mut b, &bid.public).await.unwrap_err(), "not paired");
+    assert_eq!(route(&mut a, &bid.public).await.unwrap_err(), "not allowed");
+    assert_eq!(route(&mut b, &bid.public).await.unwrap_err(), "not allowed");
     assert_eq!(code_of(&ctl(&mut b, CtlRequest::ListDevices).await), CtlError::NotLoggedIn);
     let CtlReply::Devices(d) = ctl(&mut a, CtlRequest::ListDevices).await else { panic!() };
     assert_eq!(d.len(), 1);
@@ -317,7 +304,7 @@ async fn switching_accounts_cuts_connections_of_the_old_account() {
     // b 改登另一个账号
     login(&env, &mut b, "+86 139 0000 0001", "+8613900000001").await;
     assert_eq!(expect_frame(&mut b, FrameType::Close).await.conn_id, opened.conn_id);
-    assert_eq!(route(&mut a, &bid.public).await.unwrap_err(), "not paired");
+    assert_eq!(route(&mut a, &bid.public).await.unwrap_err(), "not allowed");
     let CtlReply::Devices(d) = ctl(&mut a, CtlRequest::ListDevices).await else { panic!() };
     assert!(d.iter().all(|v| v.id != bid.public) && d.iter().any(|v| v.id == aid.public));
 }

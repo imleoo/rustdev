@@ -32,6 +32,8 @@ flowchart LR
 | 运营后台、每日备份、部署脚本 | ✅ | [运营后台与运维](Operations)、[VPS 部署](Deployment) |
 | 宿主机桌面界面（macOS） | ⚠️ 状态层已测试，按钮交互未验证 | [宿主机部署](Host-Setup) §3.1 |
 | Markdown 阅读与编辑 | ⚠️ 宿主机侧已测试，App 侧真机未验证 | [使用指南](User-Guide) |
+| 旧的公钥配对方式 | 已移除（协议版本 3），只剩“同一账号”一种放行方式 | [账号体系](Accounts) §8 |
+| 运营后台公网入口（`/rustdev-admin/`，令牌加失败限流） | ✅ 已开放，IP 白名单默认未启用 | [运营后台与运维](Operations) §4 |
 | 图形验证码、开放注册 | ❌ | [运营维度验收](Acceptance) S4 |
 | Windows 宿主机 | ⏳ 仅可行性分析 | [Windows 宿主机](Windows-Host) |
 

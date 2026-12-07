@@ -9,8 +9,8 @@ use rd_server::{serve, AdminOpts, Limits, ServerOpts};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
 
-const USAGE: &str = "usage: rd-server [--bind ADDR] [--key FILE] [--allow-unpaired]
-  账号功能（不给 --accounts 则只有旧的配对模式）：
+const USAGE: &str = "usage: rd-server [--bind ADDR] [--key FILE] [--dev-open-routing]
+  账号功能（必须给 --accounts，否则没有任何设备能路由到另一台设备）：
     --accounts DIR                账号库目录（含 accounts.redb 与 pepper，请备份）
     --registration open|allowlist|closed   默认 allowlist
     --allow-contact VALUE         允许注册的手机号（+国家码）或邮箱，可重复
@@ -22,6 +22,7 @@ const USAGE: &str = "usage: rd-server [--bind ADDR] [--key FILE] [--allow-unpair
   运营后台（需要 --accounts；只监听环回地址，经 SSH 隧道访问）：
     --admin-bind ADDR             如 127.0.0.1:18444；不给则不启动
     --admin-token-file FILE       访问令牌文件，不存在则生成（权限 0600），默认 DIR/admin.token
+    --admin-allow-host HOST       经反向代理公开访问后台时，放行代理转来的 Host（站点域名），可重复；默认只认环回名
   密钥只从环境变量读取（用 systemd EnvironmentFile，权限 0600）：
     RESEND_API_KEY, RESEND_FROM
     TENCENT_SECRET_ID, TENCENT_SECRET_KEY, TENCENT_SMS_APP_ID, TENCENT_SMS_TEMPLATE_ID,
@@ -95,14 +96,15 @@ async fn main() -> Result<()> {
     let (mut registration, mut allow) = ("allowlist".to_string(), HashSet::new());
     let (mut sms, mut email) = ("none".to_string(), "none".to_string());
     let (mut admin_bind, mut admin_token): (Option<String>, Option<PathBuf>) = (None, None);
+    let mut admin_hosts: Vec<String> = vec![];
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = |n: &str| args.next().with_context(|| format!("{n} needs a value"));
         match a.as_str() {
             "--bind" => bind = val("--bind")?,
             "--key" => key = val("--key")?.into(),
-            // 仅本机开发：不要求配对。绝不要在对外暴露的 server 上使用。
-            "--allow-unpaired" => limits.require_pairing = false,
+            // 仅本机开发：不要求同一账号。绝不要在对外暴露的 server 上使用。
+            "--dev-open-routing" => limits.require_account = false,
             "--accounts" => accounts_dir = Some(val("--accounts")?.into()),
             "--registration" => registration = val("--registration")?,
             "--allow-contact" => {
@@ -113,6 +115,7 @@ async fn main() -> Result<()> {
             "--country-codes" => cfg.allowed_country_codes = val("--country-codes")?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             "--admin-bind" => admin_bind = Some(val("--admin-bind")?),
             "--admin-token-file" => admin_token = Some(val("--admin-token-file")?.into()),
+            "--admin-allow-host" => admin_hosts.push(val("--admin-allow-host")?),
             "--sms" => sms = val("--sms")?,
             "--email" => email = val("--email")?,
             "--sms-daily-cap" => cfg.sms_daily_cap = val("--sms-daily-cap")?.parse().context("--sms-daily-cap")?,
@@ -146,8 +149,11 @@ async fn main() -> Result<()> {
     };
     let listener = TcpListener::bind(&bind).await.with_context(|| format!("bind {bind}"))?;
     println!("listening on ws://{bind}/ws");
-    if !limits.require_pairing {
-        eprintln!("warning: --allow-unpaired is on, any authenticated device can reach any host. Development only.");
+    if !limits.require_account {
+        eprintln!("warning: --dev-open-routing is on, any authenticated device can reach any other device. Development only.");
+    }
+    if accounts_dir.is_none() && limits.require_account {
+        eprintln!("warning: no --accounts given, so no device can reach another device. Pass --accounts DIR.");
     }
     let admin = match (&admin_bind, &accounts_dir) {
         (Some(addr), Some(dir)) => {
@@ -157,7 +163,7 @@ async fn main() -> Result<()> {
             let token = load_or_create_token(&path)?;
             let l = TcpListener::bind(ip).await.with_context(|| format!("bind admin {addr}"))?;
             println!("admin console: http://{addr}/  (token file: {})", path.display());
-            Some(AdminOpts { listener: l, token })
+            Some(AdminOpts { listener: l, token, allowed_hosts: admin_hosts.clone() })
         }
         (Some(_), None) => bail!("--admin-bind 需要同时给 --accounts"),
         _ => None,

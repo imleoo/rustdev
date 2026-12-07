@@ -11,6 +11,7 @@
 | `rd-core` | 通过。`noise.rs` 的密钥写入已有 `cfg(unix)` / `cfg(not(unix))` 两个分支 |
 | `rd-host` 库 | 2 处失败共 4 条错误：`config.rs:51` `PermissionsExt`、`policy.rs:119` `OpenOptionsExt::mode(0o600)` |
 | `rd-host` 可执行文件 | 1 处失败：`main.rs:236` `tokio::signal::unix`（SIGUSR1 重开配对窗口） |
+| 2026-12-07 之后 | 旧配对方式整体移除：`policy.rs`（上面的第二处失败）与 SIGUSR1（第三处失败）都已不存在，现在只剩 `config.rs` 的 `is_executable` 一处挡路 |
 | 三处打补丁后 | `rd-host` 在 Windows 目标上整体通过 |
 | 带 TLS 的完整构建 | 在 macOS 上**失败**：`ring` 的 C 代码需要 Windows 的 C 头文件（`assert.h not found`）。这是工具链问题，不是代码问题；在 Windows 本机用 MSVC 构建不会遇到 |
 
@@ -34,8 +35,8 @@
 | 1 | `rd-host/src/config.rs` `is_executable` | 用了 Unix 权限位 | Windows 上只判断是普通文件且扩展名在 `PATHEXT` 内 | S |
 | 2 | `config.rs` `builtin()` | 工具来自 `$SHELL`，回落 `/bin/sh` | Windows 登记 `powershell`：优先 `pwsh.exe`（PowerShell 7），否则 `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`，参数 `-NoLogo`；再登记 `cmd`（`%ComSpec%`）。`shell` 在 Windows 上指向 `powershell` | M |
 | 3 | `config.rs` | npm 装的 `codex` 是 `codex.cmd` 垫片，ConPTY 以可执行文件方式启动不了 `.cmd` | 解析到 `.cmd` / `.bat` 时改为 `cmd.exe /d /c <路径>`；原生安装的 `claude.exe` 不受影响 | M，需真机 |
-| 4 | `policy.rs:119` | 写 `.devices` 用了 `mode(0o600)` | 非 Unix 用默认权限；文件放在用户配置目录，靠该目录的 ACL 保护（见 §5） | S |
-| 5 | `main.rs:236` | SIGUSR1 在 Windows 不存在 | `#[cfg(unix)]`；Windows 只能用启动参数 `--pair` 开配对窗口，账号模式不受影响 | S |
+| 4 | ~~`policy.rs:119`~~ | 已随旧配对方式移除（`policy.rs` 已不存在） | 无需处理 | — |
+| 5 | ~~`main.rs:236`~~ | 已随旧配对方式移除（SIGUSR1 与 `--pair` 都已不存在） | 无需处理 | — |
 | 6 | `main.rs`、`handler.rs:329`、`rd-host-ui/settings.rs` | 用 `HOME` | Windows 用 `USERPROFILE`；界面配置目录用 `%APPDATA%\RustDev` | S |
 | 7 | `git.rs:132` | `GIT_CONFIG_GLOBAL=/dev/null` | Windows 用 `NUL`；同时复查别的加固项（`GIT_CONFIG_SYSTEM`、`safe.directory`）在 Windows 上是否等效 | S–M |
 | 8 | `files.rs` 路径规则 | Windows 路径语义不同，见 §4 | 新增跨平台的纯函数规则，并在 macOS 上就能跑测试 | M |
@@ -77,7 +78,7 @@
 | `.cmd` 垫片无法直接作为可执行文件启动 | `codex` 开不起来 | 方案见 #3，❌ 未验证 |
 | PowerShell 默认执行策略（Windows 客户端为 Restricted）会拦截 `.ps1` 垫片 | 个别以 `.ps1` 安装的工具跑不起来 | 不默认绕过：这是在替用户关掉一项安全设置。需要时让用户自己执行 `Set-ExecutionPolicy RemoteSigned -Scope CurrentUser` |
 | 杀毒软件和 SmartScreen：一个无签名、会开远程 shell 的程序很像远控木马 | 被拦截或隔离，用户第一印象差 | 需要代码签名证书；这是运营成本，先在测试机上加白名单 |
-| 密钥与 `.devices` 没有 `0600` | 同一台电脑上的其他用户理论上可读 | 放在 `%APPDATA%\RustDev`（默认只有本用户和管理员可读）；加固可调用 `icacls` 去掉继承，列为后续 |
+| 密钥 `host.key` 没有 `0600` | 同一台电脑上的其他用户理论上可读 | 放在 `%APPDATA%\RustDev`（默认只有本用户和管理员可读）；加固可调用 `icacls` 去掉继承，列为后续 |
 | 换行符 CRLF | Markdown 编辑后行尾可能混用 | 手机端按原文往返，实测确认 |
 | 文件被其他程序占用 | 保存 Markdown 时改名失败 | 错误会如实返回，可接受 |
 | 长路径、非 ASCII 用户名 | 个别路径失败 | 真机测 |
@@ -102,7 +103,7 @@
 
 | # | 验收项 |
 |---|---|
-| 1 | `rd-host.exe --trust-accounts` 启动，打印 8 位数字设备码，手机输入后加入账号 |
+| 1 | `rd-host.exe` 启动，打印 8 位数字设备码，手机输入后加入账号 |
 | 2 | 手机新建 `powershell` 会话，执行 `echo 你好`、`Get-ChildItem`，输出正确，中文不乱码 |
 | 3 | 手机缩放终端后列宽正确；断开重连后屏幕还原 |
 | 4 | 在会话里运行 `claude` 或 `codex`，界面可交互 |

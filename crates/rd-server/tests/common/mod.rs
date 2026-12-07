@@ -95,6 +95,11 @@ pub async fn start(tag: &str, cfg: AccountConfig) -> Env {
 }
 
 pub async fn start_in(dir: PathBuf, cfg: AccountConfig, clock: Arc<Manual>, sms: Arc<Fake>, email: Arc<Fake>) -> Env {
+    start_in_with(dir, cfg, clock, sms, email, vec![]).await
+}
+
+/// 同 [`start_in`]，并让运营后台额外放行这些 Host（模拟经反向代理用域名访问）。
+pub async fn start_in_with(dir: PathBuf, cfg: AccountConfig, clock: Arc<Manual>, sms: Arc<Fake>, email: Arc<Fake>, admin_hosts: Vec<String>) -> Env {
     // 上一个实例的连接任务可能还没完全退出，redb 的文件锁要等它们释放
     let mut tries = 0;
     let accounts = loop {
@@ -117,7 +122,7 @@ pub async fn start_in(dir: PathBuf, cfg: AccountConfig, clock: Arc<Manual>, sms:
         tap: None,
         limits: Limits::default(),
         accounts: Some(accounts),
-        admin: Some(AdminOpts { listener: admin_listener, token: ADMIN_TOKEN.into() }),
+        admin: Some(AdminOpts { allowed_hosts: admin_hosts, ..AdminOpts::new(admin_listener, ADMIN_TOKEN.into()) }),
     };
     let task = tokio::spawn(serve(listener, opts));
     Env { url, sms, email, clock, dir, task, admin }
@@ -192,12 +197,21 @@ pub async fn expect_frame(l: &mut Link, ft: FrameType) -> Frame {
 
 /// 带令牌的 HTTP 请求，返回（状态码，正文）。
 pub async fn http(method: &str, url: String, token: Option<&str>, body: Option<String>) -> (u16, String) {
+    http_h(method, url, token, body, &[]).await
+}
+
+/// 同 [`http`]，可附加请求头（如模拟反向代理写入的 `X-Real-IP`）。
+pub async fn http_h(method: &str, url: String, token: Option<&str>, body: Option<String>, headers: &[(&str, &str)]) -> (u16, String) {
     let (method, token) = (method.to_string(), token.map(String::from));
+    let headers: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     tokio::task::spawn_blocking(move || {
         let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(10))).build().into();
         let mut req = ureq::http::Request::builder().method(method.as_str()).uri(&url);
         if let Some(t) = &token {
             req = req.header("Authorization", format!("Bearer {t}"));
+        }
+        for (k, v) in &headers {
+            req = req.header(k.as_str(), v.as_str());
         }
         if body.is_some() {
             req = req.header("Content-Type", "application/json");

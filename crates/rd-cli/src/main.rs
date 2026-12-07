@@ -1,18 +1,18 @@
-//! 命令行客户端：配对，以及经 server 连到宿主机的端到端冒烟检查。
+//! 命令行客户端：账号调试，以及经 server 连到宿主机的端到端冒烟检查。
 
 mod account;
 
 use anyhow::{bail, Context, Result};
 use rd_core::{
-    client::{connect_host, pair_host},
+    client::connect_host,
     noise::Identity,
     proto::{ClientMsg, HostMsg},
 };
 use std::{path::PathBuf, time::Duration};
 
 const USAGE: &str = "usage:
-  rd-cli pair  --server URL --host HEX --token HEX [--name NAME] [--key FILE] [--pin HEX]
   rd-cli smoke --server URL --host HEX [--tool NAME] [--key FILE] [--pin HEX]
+      （本机密钥要和宿主机在同一个账号下：先用 rd-cli account login 登录并把宿主机加入账号）
   rd-cli account ...   （账号：见 rd-cli account）";
 
 struct Args {
@@ -20,13 +20,11 @@ struct Args {
     host: Vec<u8>,
     key: PathBuf,
     pin: Option<Vec<u8>>,
-    token: Option<Vec<u8>>,
-    name: String,
     tool: String,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
-    let mut a = Args { server: String::new(), host: vec![], key: "cli.key".into(), pin: None, token: None, name: "rd-cli".into(), tool: "shell".into() };
+    let mut a = Args { server: String::new(), host: vec![], key: "cli.key".into(), pin: None, tool: "shell".into() };
     while let Some(k) = it.next() {
         let mut val = || it.next().with_context(|| format!("{k} needs a value"));
         match k.as_str() {
@@ -34,8 +32,6 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--host" => a.host = hex::decode(val()?).context("--host must be hex")?,
             "--key" => a.key = val()?.into(),
             "--pin" => a.pin = Some(hex::decode(val()?).context("--pin must be hex")?),
-            "--token" => a.token = Some(hex::decode(val()?).context("--token must be hex")?),
-            "--name" => a.name = val()?,
             "--tool" => a.tool = val()?,
             other => bail!("unknown argument {other}\n{USAGE}"),
         }
@@ -58,11 +54,6 @@ async fn main() -> Result<()> {
     println!("client public key: {}", id.public_hex());
 
     match cmd.as_str() {
-        "pair" => {
-            let token = a.token.clone().context("--token is required")?;
-            pair_host(&a.server, &id, &a.host, a.pin.as_deref(), &token, &a.name).await?;
-            println!("paired");
-        }
         "smoke" => smoke(&a, &id).await?,
         _ => bail!("{USAGE}"),
     }

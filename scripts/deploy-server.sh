@@ -17,6 +17,7 @@ BIN="$ROOT/dist/x86_64-linux/rd-server"
 HOST="${DEPLOY_HOST:-$(cfg server.ssh_alias)}"; RUSER="$(cfg server.user)"
 [ -n "$HOST" ] && [ -n "$RUSER" ] || { echo "请在 server.yaml 的 server 分组里写 ssh_alias 与 user（或用 DEPLOY_HOST 指定 SSH 别名）" >&2; exit 1; }
 BASE_PATHS="$(cfg server.baseline_paths)"; BASE_PATHS="${BASE_PATHS:-/,/nonexistent-path-xyz}"
+DOMAIN="$(cfg server.domain)"
 
 render_unit() {
 cat <<UNIT
@@ -28,7 +29,7 @@ After=network.target
 User=$RUSER
 WorkingDirectory=$RHOME/rustdev
 EnvironmentFile=$RHOME/rustdev/secrets.env
-ExecStart=$RHOME/rustdev/rd-server --bind 127.0.0.1:18443 --key $RHOME/rustdev/server.key --accounts $RHOME/rustdev/accounts --registration allowlist --allow-contact delivered@resend.dev --country-codes 86,1 --email resend --admin-bind 127.0.0.1:18444
+ExecStart=$RHOME/rustdev/rd-server --bind 127.0.0.1:18443 --key $RHOME/rustdev/server.key --accounts $RHOME/rustdev/accounts --registration allowlist --allow-contact delivered@resend.dev --country-codes 86,1 --email resend --admin-bind 127.0.0.1:18444 --admin-allow-host $DOMAIN
 Environment=RUST_LOG=info
 UMask=0077
 Restart=on-failure
@@ -54,7 +55,7 @@ if [ "${1:-}" = "--print-unit" ]; then
   exit 0
 fi
 
-DOMAIN="$(cfg server.domain)"; RESEND="$(cfg resend.api_key)"; MAIL_DOMAIN="${MAIL_DOMAIN:-$(cfg resend.mail_domain)}"
+RESEND="$(cfg resend.api_key)"; MAIL_DOMAIN="${MAIL_DOMAIN:-$(cfg resend.mail_domain)}"
 [ -n "$DOMAIN" ] && [ -n "$RESEND" ] && [ -n "$MAIL_DOMAIN" ] || { echo "server.yaml 缺少 server.domain、resend.api_key 或 resend.mail_domain（./scripts/check-config.sh 可检查）" >&2; exit 1; }
 RHOME="$(ssh "$HOST" 'printf %s "$HOME"')"
 

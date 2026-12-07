@@ -15,9 +15,8 @@ import 'src/rust/api/account.dart';
 /// 账号请求与终端会话共用同一个设备密钥，server 上同一密钥只保留一条连接，所以
 /// 进入会话期间暂停自动刷新，回来后再刷新，避免把会话连接顶掉。
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.env, this.legacyEntry});
+  const HomePage({super.key, required this.env});
   final AppEnv env;
-  final VoidCallback? legacyEntry;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -76,7 +75,7 @@ class _HomePageState extends State<HomePage> {
   void _toLogin() {
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => LoginPage(env: env, legacyEntry: widget.legacyEntry)),
+      MaterialPageRoute(builder: (_) => LoginPage(env: env)),
       (_) => false,
     );
   }

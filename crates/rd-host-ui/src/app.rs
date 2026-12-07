@@ -177,9 +177,6 @@ impl App {
                         ui.label(self.t("正在向服务器申请设备码…", "Requesting a device code…"));
                     });
                 }
-                (AccountState::Disabled, _) => {
-                    ui.label(self.t("账号模式未启用", "Account mode is off"));
-                }
             }
         });
     }
@@ -198,9 +195,6 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&d.fingerprint).monospace());
                 ui.label(RichText::new(self.ago(d.since_unix)).small().color(Color32::GRAY));
-                if !d.via_account {
-                    ui.label(RichText::new(self.t("配对", "paired")).small());
-                }
             });
         }
     }

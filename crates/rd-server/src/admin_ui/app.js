@@ -25,7 +25,7 @@ function toast(t) {
 }
 
 async function api(method, path, body) {
-  const r = await fetch('/api' + path, {
+  const r = await fetch('api' + path, {
     method,
     headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,

@@ -1,4 +1,4 @@
-//! 界面的配置：存成 TOML，和宿主机身份密钥、已配对设备文件放在同一个目录里。
+//! 界面的配置：存成 TOML，和宿主机身份密钥放在同一个目录里。
 
 use anyhow::{bail, Context, Result};
 use rd_core::account::clean_device_name;
@@ -76,9 +76,6 @@ pub fn settings_path(dir: &Path) -> PathBuf {
 }
 pub fn key_path(dir: &Path) -> PathBuf {
     dir.join("host.key")
-}
-pub fn devices_path(dir: &Path) -> PathBuf {
-    dir.join("host.devices")
 }
 
 impl Settings {
