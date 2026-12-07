@@ -55,7 +55,7 @@ fn default_device_name() -> String {
 }
 
 pub fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+    rd_host::home_dir()
 }
 
 /// 配置目录。`RD_HOST_DIR` 可以覆盖（调试或同一台机器上跑多个宿主机时用）。
@@ -64,7 +64,10 @@ pub fn dir() -> PathBuf {
         return PathBuf::from(d);
     }
     let home = home().unwrap_or_else(|| PathBuf::from("."));
-    if cfg!(target_os = "macos") {
+    if cfg!(windows) {
+        // %APPDATA%\RustDev，默认只有本用户（和管理员）能读
+        std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join("AppData").join("Roaming")).join("RustDev")
+    } else if cfg!(target_os = "macos") {
         home.join("Library/Application Support/RustDev")
     } else {
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config")).join("rustdev")

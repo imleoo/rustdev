@@ -14,6 +14,7 @@
 - [设计与协议](Design)
 - [路线图](Roadmap)
 - [Windows 宿主机](Windows-Host)
+- [Windows 开发指南](Windows-Dev)
 
 **验收与记录**
 - [运营维度验收](Acceptance)

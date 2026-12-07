@@ -131,6 +131,7 @@ pub async fn list(roots: Arc<Vec<PathBuf>>) -> Vec<ProjectInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     fn tmp(tag: &str) -> PathBuf {
@@ -161,6 +162,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn root_itself_can_be_a_project_and_symlinked_dirs_are_not_followed() {
         let root = tmp("self");
@@ -177,6 +179,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolve_accepts_known_projects_and_rejects_everything_else() {
         let root = tmp("resolve");

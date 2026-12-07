@@ -48,7 +48,7 @@ impl Config {
         }
         // 没指定 --root 时默认用户家目录；扫描只认其中的 git 仓库，隐藏目录、Library 等会被跳过
         if c.roots.is_empty() && !c.no_root {
-            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()) {
+            if let Some(home) = rd_host::home_dir() {
                 c.roots.push(home);
             }
         }

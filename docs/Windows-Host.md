@@ -2,6 +2,29 @@
 
 结论：**可行**。编译层面只有 3 处挡路，改动很小；真正的不确定性在运行时（ConPTY 行为、`.cmd` 启动、Windows 路径语义）和分发（杀毒软件、签名）。这台 Mac 上无法运行 Windows 程序，**运行时一律未验证**，需要一台 Windows 10 1809+ / 11 的机器。
 
+## 0. 进度（2026-12-07）
+
+动手开发、构建、验收的步骤见 [Windows 开发指南](Windows-Dev)。
+
+阶段 1（不需要 Windows 机器的部分）已完成；阶段 2（真机验证）和阶段 3（打包）没做。
+
+| 改动 | 状态 | 证据 |
+|---|---|---|
+| #1 可执行文件判断 | ✅ | `is_executable` 在 Windows 上看 `PATHEXT` 扩展名；查找规则 `which_in` 平台无关，有测试 |
+| #2 工具登记 | ✅ | Windows 登记 `powershell`（优先 `pwsh`，其次 `powershell.exe`）、`cmd`，`shell` 是首选者的别名；不带 `-ExecutionPolicy Bypass`（有测试，变异检查被抓住） |
+| #3 `.cmd`、`.bat` 垫片 | ✅ 逻辑与测试 | 解析到 `.cmd` / `.bat` 时用 `cmd.exe /d /c <路径>`；**能不能真的启动要在 Windows 上验证** |
+| #4、#5 `policy.rs`、SIGUSR1 | ✅ 不再需要 | 随旧配对方式移除 |
+| #6 用户目录 | ✅ | `rd_host::home_dir()`：`HOME`，Windows 上再看 `USERPROFILE`；界面配置目录是 `%APPDATA%\RustDev` |
+| #7 git 环境 | ✅ | 生产代码里本来就没有 `/dev/null`，只有测试用，已改成按平台选 `NUL` |
+| #8 路径规则 | ✅ | `is_windows_unsafe_name`：末尾点与空格、`:`（备用数据流）、非法字符、设备名；只在 Windows 上生效，Unix 上不误伤；有测试，变异检查被抓住 |
+| #9 测试隔离 | ✅ | 依赖 `sh`、符号链接、权限位的测试限定在 Unix；Windows 版要在真机上写 |
+| #10 界面 | ⚠️ 部分 | 登录 shell 取 PATH 仅限 Unix；字体候选加了 Windows 的微软雅黑等；发布版隐藏控制台窗口。**界面在 Windows 上的渲染没验证**（eframe 默认 wgpu） |
+| #11 打包 | ❌ | zip、开机自启、签名都没做 |
+
+检查方法：`scripts/check-windows.sh`（在临时副本里去掉 TLS，对 `x86_64-pc-windows-msvc` 做 `cargo check`，覆盖 `rd-host`、`rd-host-ui` 的库、可执行文件与单元测试）。当前通过。**这只能说明能编译，不说明能运行。**
+
+仍然没有：任何 Windows 真机上的运行验证。
+
 ## 1. 实测证据
 
 在 macOS 上对 `x86_64-pc-windows-msvc` 做 `cargo check`（在临时副本里去掉 TLS 特性，原因见表末）：
@@ -13,6 +36,7 @@
 | `rd-host` 可执行文件 | 1 处失败：`main.rs:236` `tokio::signal::unix`（SIGUSR1 重开配对窗口） |
 | 2026-12-07 之后 | 旧配对方式整体移除：`policy.rs`（上面的第二处失败）与 SIGUSR1（第三处失败）都已不存在，现在只剩 `config.rs` 的 `is_executable` 一处挡路 |
 | 三处打补丁后 | `rd-host` 在 Windows 目标上整体通过 |
+| 现状（2026-12-07，旧配对方式移除后） | 挡路的只剩 `config.rs` 一处，现已修复；`scripts/check-windows.sh` 通过 |
 | 带 TLS 的完整构建 | 在 macOS 上**失败**：`ring` 的 C 代码需要 Windows 的 C 头文件（`assert.h not found`）。这是工具链问题，不是代码问题；在 Windows 本机用 MSVC 构建不会遇到 |
 
 没覆盖：去掉 TLS 后 `rd-core` 的 wss 代码没参与检查；`rd-host-ui`、`rd-cli` 没检查。

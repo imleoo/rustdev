@@ -1,3 +1,7 @@
+//! PTY 会话守护：输出、重连还原、缩放、慢消费者。
+//! 被启动的程序是 `sh`、`printf` 之类，所以只在 Unix 上编译与运行；Windows 的 ConPTY 行为要在真机上另测。
+#![cfg(unix)]
+
 use rd_host::session::{Attachment, SessionEvent, SessionManager, SpawnSpec};
 use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};

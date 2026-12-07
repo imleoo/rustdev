@@ -19,7 +19,7 @@ flowchart LR
 | 服务运营者 | [运营后台与运维](Operations) | [VPS 部署](Deployment)、[账号体系](Accounts)、[数据清单](Data-Inventory) |
 | 开发者 | [设计与协议](Design) | [账号体系](Accounts)、[路线图](Roadmap)、[P0 验证报告](P0-Validation-Report) |
 | 判断能不能对外服务 | [运营维度验收](Acceptance) | [路线图](Roadmap) |
-| 想做 Windows 宿主机 | [Windows 宿主机](Windows-Host) | |
+| 想做 Windows 宿主机 | [Windows 开发指南](Windows-Dev)、[Windows 宿主机](Windows-Host) | |
 
 ## 当前状态（2026-12-07）
 
@@ -35,7 +35,7 @@ flowchart LR
 | 旧的公钥配对方式 | 已移除（协议版本 3），只剩“同一账号”一种放行方式 | [账号体系](Accounts) §8 |
 | 运营后台公网入口（`/rustdev-admin/`，令牌加失败限流） | ✅ 已开放，IP 白名单默认未启用 | [运营后台与运维](Operations) §4 |
 | 图形验证码、开放注册 | ❌ | [运营维度验收](Acceptance) S4 |
-| Windows 宿主机 | ⏳ 仅可行性分析 | [Windows 宿主机](Windows-Host) |
+| Windows 宿主机 | ⚠️ 代码与编译检查完成，未在 Windows 上验证 | [Windows 开发指南](Windows-Dev)、[Windows 宿主机](Windows-Host) |
 
 ## 仓库结构
 

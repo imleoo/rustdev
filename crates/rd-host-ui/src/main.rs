@@ -1,7 +1,11 @@
 //! RustDev 宿主机的桌面界面：启动、配置，并显示设备码。
 
+// Windows 发布版不弹黑色的控制台窗口（调试版保留，方便看日志）
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod engine;
+#[cfg(unix)]
 mod env_path;
 mod fonts;
 mod settings;
@@ -9,7 +13,8 @@ mod settings;
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    // 从 Finder 启动时 PATH 很短，先补全，宿主机才找得到 claude、codex
+    // 从 Finder 启动时 PATH 很短，先补全，宿主机才找得到 claude、codex（Windows 的桌面程序继承的就是用户 PATH，不需要）
+    #[cfg(unix)]
     env_path::extend_from_login_shell();
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into())).init();
     let options = eframe::NativeOptions {

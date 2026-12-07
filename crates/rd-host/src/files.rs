@@ -17,6 +17,34 @@ const BINARY_SNIFF: usize = 8192;
 /// 名称是否敏感：这些文件在列表里隐藏，读取时拒绝。覆盖常见的密钥、令牌与凭据，以及 `.git` 内部
 /// （其中的 config 可能带有仓库令牌）。这是纵深防御，不是穷举，不应当作唯一的保护。
 pub fn is_sensitive(name: &str) -> bool {
+    is_sensitive_for(name, cfg!(windows))
+}
+
+/// Windows 保留的设备名。无论带不带扩展名都是设备（`aux.md` 也是 `AUX`），不是普通文件。
+const WINDOWS_RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+
+/// 这个名字在 Windows 上是否可能绕过按名字的过滤。平台无关，所以在没有 Windows 的机器上也能测。
+///
+/// - 末尾的点和空格会被系统去掉：`.env ` 打开的就是 `.env`
+/// - `:` 是 NTFS 备用数据流的分隔符：`note.md:secret`、`.env::$DATA` 读的是同一个文件里别的数据
+/// - `CON`、`NUL`、`COM1`、`aux.md` 这类是设备名
+/// - `<>"|?*` 与控制字符本来就不能出现在文件名里
+pub fn is_windows_unsafe_name(name: &str) -> bool {
+    if name.ends_with('.') || name.ends_with(' ') {
+        return true;
+    }
+    if name.chars().any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*')) {
+        return true;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    WINDOWS_RESERVED.contains(&stem.as_str())
+}
+
+/// `windows` 为真时按 Windows 的规则判断（大小写不敏感本来就是小写比较，额外加上 [`is_windows_unsafe_name`]）。
+pub fn is_sensitive_for(name: &str, windows: bool) -> bool {
+    if windows && is_windows_unsafe_name(name) {
+        return true;
+    }
     let n = name.to_ascii_lowercase();
     n == ".git"
         || n == ".env"
@@ -194,6 +222,7 @@ pub fn write_text(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     struct Tmp(PathBuf);
@@ -241,6 +270,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_symlinks_that_escape_the_project() {
         let (t, p) = project();
@@ -255,6 +285,7 @@ mod tests {
         assert!(safe_join(&p, "link-inside").is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn sensitive_names_are_denied_even_through_symlinks() {
         let (_t, p) = project();
@@ -271,6 +302,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn listing_hides_sensitive_entries_sorts_and_does_not_follow_links() {
         let (t, p) = project();
@@ -295,7 +327,9 @@ mod tests {
         assert!(f.binary && f.data.is_empty() && f.size == 4);
 
         assert!(read_file(&p.join("src"), MAX_READ).is_err(), "目录不是普通文件");
-        assert!(read_file(Path::new("/dev/null"), MAX_READ).is_err(), "设备文件被拒绝");
+        if cfg!(unix) {
+            assert!(read_file(Path::new("/dev/null"), MAX_READ).is_err(), "设备文件被拒绝");
+        }
     }
 
     // ---- 写入 ----
@@ -304,6 +338,7 @@ mod tests {
         read_file(p, MAX_READ).unwrap().rev
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_replaces_a_markdown_file_atomically_and_keeps_its_mode() {
         use std::os::unix::fs::PermissionsExt;
@@ -366,6 +401,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&big).unwrap().len(), MAX_READ as u64 + 10);
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_paths_still_go_through_safe_join() {
         let (t, proj) = project();
@@ -379,4 +415,61 @@ mod tests {
         assert!(safe_join(&proj, ".env").is_err());
         assert_eq!(std::fs::read_to_string(t.0.join("outside.md")).unwrap(), "outside\n");
     }
+
+    // ---- Windows 路径规则：纯函数，在没有 Windows 的机器上也能测 ----
+
+    #[test]
+    fn windows_swallows_trailing_dots_and_spaces_so_those_names_are_unsafe() {
+        for bad in [".env ", ".env.", ".env..", ".git ", "id_rsa.", "README.md ", "x. "] {
+            assert!(is_windows_unsafe_name(bad), "{bad:?}");
+            assert!(is_sensitive_for(bad, true), "{bad:?} 在 Windows 上必须被拒绝");
+        }
+        // 同一个名字在 Unix 上是另一个普通文件，不能误伤
+        assert!(!is_sensitive_for("README.md ", false));
+        assert!(!is_sensitive_for("notes.", false));
+        // 只是点或空格在中间，没问题
+        assert!(!is_windows_unsafe_name("my notes.md") && !is_windows_unsafe_name("a.b.c"));
+    }
+
+    #[test]
+    fn ntfs_alternate_data_streams_and_illegal_characters_are_refused_on_windows() {
+        for bad in ["note.md:secret", ".env::$DATA", "a:b", "x<y", "x>y", "x\"y", "x|y", "x?y", "x*y", "bell\x07"] {
+            assert!(is_windows_unsafe_name(bad), "{bad:?}");
+            assert!(is_sensitive_for(bad, true));
+        }
+        assert!(!is_sensitive_for("a:b.md", false), "Unix 上冒号是合法字符，不能隐藏这样的文件");
+    }
+
+    #[test]
+    fn windows_device_names_are_refused_with_or_without_extension_and_in_any_case() {
+        for bad in ["CON", "con", "Nul", "AUX", "aux.md", "NUL.txt", "com1", "COM9.log", "lpt1", "LPT9.md", "prn.", "con ", "Aux .md"] {
+            assert!(is_windows_unsafe_name(bad), "{bad:?}");
+        }
+        for ok in ["console", "auxiliary.md", "com10", "com0", "lpt", "null.md", "icon.png", "NUL_x"] {
+            assert!(!is_windows_unsafe_name(ok), "{ok:?} 不是设备名");
+        }
+        assert!(is_sensitive_for("aux.md", true) && !is_sensitive_for("aux.md", false));
+    }
+
+    #[test]
+    fn existing_sensitive_rules_are_unchanged_on_both_platforms() {
+        for windows in [false, true] {
+            for n in [".env", ".ENV", ".env.local", "server.pem", "my.KEY", "id_rsa", ".ssh", ".aws", ".git", "credentials.json"] {
+                assert!(is_sensitive_for(n, windows), "{n} windows={windows}");
+            }
+            for n in ["README.md", "src", "environment.md", "keyboard.md", "main.rs"] {
+                assert!(!is_sensitive_for(n, windows), "{n} windows={windows}");
+            }
+        }
+    }
+
+    #[test]
+    fn safe_join_on_this_platform_still_rejects_hostile_relative_paths() {
+        // 与平台无关的部分：绝对路径、`..`、NUL
+        let tmp = std::env::temp_dir();
+        for bad in ["../x", "a/../../x", "a\0b"] {
+            assert!(safe_join(&tmp, bad).is_err(), "{bad:?}");
+        }
+    }
 }
+

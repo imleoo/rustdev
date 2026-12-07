@@ -6,6 +6,12 @@ pub mod projects;
 pub mod session;
 pub mod status;
 
+/// 当前用户的主目录：Unix 看 `HOME`，Windows 看 `USERPROFILE`（也认 `HOME`）。必须是绝对路径。
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    let var = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+    var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None })
+}
+
 use config::ToolRegistry;
 use rd_core::{
     account::{ctl_call, describe_error, fingerprint, format_device_code, AccountView, CtlError, CtlReply, CtlRequest},

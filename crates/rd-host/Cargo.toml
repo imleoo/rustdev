@@ -18,5 +18,6 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 vt100 = "0.18.1"
 
-[dev-dependencies]
+# rd-server 用到 Unix 专用的文件权限接口，Windows 上编译不了；依赖它的集成测试也只在 Unix 上跑
+[target.'cfg(unix)'.dev-dependencies]
 rd-server = { path = "../rd-server" }

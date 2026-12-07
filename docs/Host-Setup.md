@@ -60,6 +60,17 @@ program = "agy"
 
 工具名限 `[A-Za-z0-9_-]`，1–64 字符。同名条目整体覆盖内置项。
 
+Windows 上的内置项（**未经真机验证**，见 [Windows 宿主机](Windows-Host)）：
+
+| 名称 | 启动的程序 |
+|---|---|
+| `powershell` | 优先 `pwsh`，其次 `powershell.exe`，参数 `-NoLogo`，不带 `-ExecutionPolicy Bypass` |
+| `cmd` | `%ComSpec%` |
+| `shell` | 上面两者中首选的那个 |
+| `claude`、`codex` | 按 `PATH` 与 `PATHEXT` 找到的完整路径；`.cmd`、`.bat` 垫片经 `cmd.exe /d /c` 启动 |
+
+Windows 上界面的配置目录是 `%APPDATA%\RustDev`；"家目录"取 `HOME`，没有则取 `USERPROFILE`。
+
 ## 3. 加入账号（推荐）
 
 ### 3.1 桌面界面 `rd-host-ui`（有显示器的机器）

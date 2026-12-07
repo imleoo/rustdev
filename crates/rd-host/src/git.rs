@@ -124,12 +124,15 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// 空设备：让 git 不读用户的全局配置。
+    const NULL_DEV: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
     fn sh(dir: &Path, args: &[&str]) {
         let st = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", NULL_DEV)
             .status()
             .unwrap();
         assert!(st.success(), "git {args:?}");
@@ -200,6 +203,7 @@ mod tests {
     }
 
     /// 不可信仓库的配置不得让我们的 git 调用执行命令。
+    #[cfg(unix)] // 陷阱用的是 sh 脚本，Windows 上需要另写
     #[tokio::test]
     async fn malicious_repo_config_cannot_run_commands() {
         let d = repo("evil");
@@ -219,7 +223,7 @@ mod tests {
         std::fs::write(d.join("a.txt"), "changed\n").unwrap();
 
         // 先确认陷阱真的会触发：用不带防护的 git 直接跑一次
-        let _ = std::process::Command::new("git").args(["status"]).current_dir(&d).env("GIT_CONFIG_GLOBAL", "/dev/null").output();
+        let _ = std::process::Command::new("git").args(["status"]).current_dir(&d).env("GIT_CONFIG_GLOBAL", NULL_DEV).output();
         assert!(marker_fsm.exists(), "前提不成立：陷阱本身没有生效，这个测试就没有意义");
         std::fs::remove_file(&marker_fsm).unwrap();
 

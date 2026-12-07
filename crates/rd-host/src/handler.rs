@@ -294,7 +294,7 @@ async fn start_session(
     let spec = SpawnSpec {
         program: t.program.clone(),
         args: t.args.clone(),
-        cwd: cwd.or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
+        cwd: cwd.or_else(crate::home_dir),
         env: t.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         rows,
         cols,
