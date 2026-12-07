@@ -1,0 +1,308 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+
+import 'markdown_page.dart';
+import 'remote_terminal.dart';
+import 'src/rust/api/client.dart';
+import 'terminal_page.dart';
+
+String _ago(int? unixSecs) {
+  if (unixSecs == null) return '';
+  final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000));
+  if (d.inMinutes < 1) return '刚刚';
+  if (d.inHours < 1) return '${d.inMinutes} 分钟前';
+  if (d.inDays < 1) return '${d.inHours} 小时前';
+  if (d.inDays < 60) return '${d.inDays} 天前';
+  return '${d.inDays ~/ 30} 个月前';
+}
+
+String _size(int n) {
+  if (n < 1024) return '$n B';
+  if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+  return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
+}
+
+/// 宿主机上配置的根目录下的 git 项目。
+class ProjectsPage extends StatefulWidget {
+  const ProjectsPage({super.key, required this.remote});
+  final RemoteTerminal remote;
+
+  @override
+  State<ProjectsPage> createState() => _ProjectsPageState();
+}
+
+class _ProjectsPageState extends State<ProjectsPage> {
+  @override
+  void initState() {
+    super.initState();
+    widget.remote.refreshProjects();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.remote;
+    return Scaffold(
+      appBar: AppBar(title: const Text('项目'), actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: r.refreshProjects)]),
+      body: ValueListenableBuilder<List<ProjectInfo>>(
+        valueListenable: r.projects,
+        builder: (_, list, __) => list.isEmpty
+            ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('没有发现 git 项目\n\n请在宿主机上用 --root 指定项目所在的目录', textAlign: TextAlign.center)))
+            : ListView.separated(
+                itemCount: list.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (_, i) {
+                  final p = list[i];
+                  return ListTile(
+                    leading: Icon(Icons.folder_special, color: p.dirty ? Colors.orangeAccent : Colors.greenAccent),
+                    title: Text(p.name),
+                    subtitle: Text([
+                      if (p.branch != null) p.branch!,
+                      if (p.dirty) '● 有改动',
+                      if (p.lastCommit != null) p.lastCommit!,
+                      if (p.lastCommitTime != null) _ago(p.lastCommitTime!.toInt()),
+                    ].join('　')),
+                    isThreeLine: false,
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProjectPage(remote: r, project: p))),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+}
+
+class ProjectPage extends StatelessWidget {
+  const ProjectPage({super.key, required this.remote, required this.project});
+  final RemoteTerminal remote;
+  final ProjectInfo project;
+
+  void _launch(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ValueListenableBuilder<List<String>>(
+          valueListenable: remote.tools,
+          builder: (_, tools, __) => ListView(shrinkWrap: true, children: [
+            ListTile(title: Text('在 ${project.name} 里启动', style: const TextStyle(fontWeight: FontWeight.bold))),
+            for (final t in tools)
+              ListTile(
+                leading: const Icon(Icons.terminal),
+                title: Text(t),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  remote.newSessionInProject(t, project.id);
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}')));
+                },
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(project.name),
+          bottom: const TabBar(tabs: [Tab(text: '文件'), Tab(text: '改动')]),
+        ),
+        body: TabBarView(children: [
+          DirView(remote: remote, project: project.id, path: ''),
+          ChangesView(remote: remote, project: project.id),
+        ]),
+        floatingActionButton: FloatingActionButton.extended(onPressed: () => _launch(context), icon: const Icon(Icons.play_arrow), label: const Text('在此启动')),
+      ),
+    );
+  }
+}
+
+/// 一个目录的内容。点目录进入下一层，点文件查看。
+class DirView extends StatefulWidget {
+  const DirView({super.key, required this.remote, required this.project, required this.path});
+  final RemoteTerminal remote;
+  final String project;
+  final String path;
+
+  @override
+  State<DirView> createState() => _DirViewState();
+}
+
+class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
+  late Future<List<DirEntry>> _entries;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _entries = widget.remote.listDir(widget.project, widget.path);
+  }
+
+  String _join(String name) => widget.path.isEmpty ? name : '${widget.path}/$name';
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return FutureBuilder<List<DirEntry>>(
+      future: _entries,
+      builder: (_, snap) {
+        if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+        if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')));
+        final list = snap.data!;
+        if (list.isEmpty) return const Center(child: Text('空目录'));
+        return ListView.builder(
+          itemCount: list.length,
+          itemBuilder: (_, i) {
+            final e = list[i];
+            return ListTile(
+              dense: true,
+              leading: Icon(e.isDir ? Icons.folder : Icons.description_outlined, color: e.isDir ? Colors.amberAccent : null),
+              title: Text(e.name),
+              trailing: e.isDir ? null : Text(_size(e.size.toInt()), style: const TextStyle(fontSize: 12)),
+              onTap: () {
+                final next = _join(e.name);
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => e.isDir
+                      ? Scaffold(appBar: AppBar(title: Text(next)), body: DirView(remote: widget.remote, project: widget.project, path: next))
+                      : isMarkdownName(e.name)
+                          ? MarkdownPage(remote: widget.remote, project: widget.project, path: next)
+                          : FilePage(remote: widget.remote, project: widget.project, path: next),
+                ));
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class FilePage extends StatelessWidget {
+  const FilePage({super.key, required this.remote, required this.project, required this.path});
+  final RemoteTerminal remote;
+  final String project;
+  final String path;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(path.split('/').last)),
+      body: FutureBuilder<HostEvent_File>(
+        future: remote.readFile(project, path),
+        builder: (_, snap) {
+          if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+          if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')));
+          final f = snap.data!;
+          if (f.binary) return Center(child: Text('二进制文件，${_size(f.size.toInt())}，不显示内容'));
+          final text = const Utf8Decoder(allowMalformed: true).convert(f.data);
+          return Column(children: [
+            if (f.truncated)
+              Container(width: double.infinity, color: Colors.orange.shade900, padding: const EdgeInsets.all(8), child: Text('文件共 ${_size(f.size.toInt())}，只显示前 ${_size(f.data.length)}')),
+            Expanded(
+              child: SingleChildScrollView(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.all(8),
+                  child: SelectableText(text, style: const TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.35)),
+                ),
+              ),
+            ),
+          ]);
+        },
+      ),
+    );
+  }
+}
+
+/// `git status` 与 diff。
+class ChangesView extends StatefulWidget {
+  const ChangesView({super.key, required this.remote, required this.project});
+  final RemoteTerminal remote;
+  final String project;
+
+  @override
+  State<ChangesView> createState() => _ChangesViewState();
+}
+
+class _ChangesViewState extends State<ChangesView> with AutomaticKeepAliveClientMixin {
+  late Future<(String, HostEvent_GitDiff)> _data;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _load() {
+    _data = () async {
+      // 两个请求依次发出，避免错误应答被张冠李戴
+      final st = await widget.remote.gitStatus(widget.project);
+      final df = await widget.remote.gitDiff(widget.project);
+      return (st, df);
+    }();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return FutureBuilder<(String, HostEvent_GitDiff)>(
+      future: _data,
+      builder: (_, snap) {
+        if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+        if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')));
+        final (status, diff) = snap.data!;
+        return RefreshIndicator(
+          onRefresh: () async {
+            setState(_load);
+            await _data;
+          },
+          child: ListView(padding: const EdgeInsets.all(8), children: [
+            SelectableText(status.isEmpty ? '没有改动' : status, style: const TextStyle(fontFamily: 'monospace', fontSize: 13, color: Colors.lightGreenAccent)),
+            const Divider(height: 24),
+            if (diff.text.isEmpty)
+              const Text('没有已跟踪文件的改动')
+            else
+              DiffText(diff.text),
+            if (diff.truncated) const Padding(padding: EdgeInsets.only(top: 8), child: Text('… diff 过长，已截断', style: TextStyle(color: Colors.orangeAccent))),
+          ]),
+        );
+      },
+    );
+  }
+}
+
+/// 带颜色的 unified diff。
+class DiffText extends StatelessWidget {
+  const DiffText(this.text, {super.key});
+  final String text;
+
+  Color? _color(String l) {
+    if (l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ') || l.startsWith('index ')) return Colors.grey.shade400;
+    if (l.startsWith('@@')) return Colors.cyanAccent;
+    if (l.startsWith('+')) return Colors.lightGreenAccent;
+    if (l.startsWith('-')) return Colors.redAccent.shade100;
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final l in text.split('\n'))
+            Text(l.isEmpty ? ' ' : l, style: TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.3, color: _color(l), fontWeight: l.startsWith('diff ') ? FontWeight.bold : null)),
+        ],
+      ),
+    );
+  }
+}

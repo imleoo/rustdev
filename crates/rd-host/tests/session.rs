@@ -1,0 +1,264 @@
+use rd_host::session::{Attachment, SessionEvent, SessionManager, SpawnSpec};
+use std::time::Duration;
+use tokio::time::{sleep, timeout, Instant};
+
+fn spec(program: &str, args: &[&str]) -> SpawnSpec {
+    SpawnSpec {
+        program: program.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        cwd: None,
+        env: vec![],
+        rows: 24,
+        cols: 80,
+    }
+}
+
+fn sh(script: &str) -> SpawnSpec {
+    spec("sh", &["-c", script])
+}
+
+/// 模拟客户端终端：用 vt100 解析收到的字节。
+struct Term {
+    p: vt100::Parser,
+}
+
+impl Term {
+    fn new(rows: u16, cols: u16) -> Self {
+        Self { p: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0) }
+    }
+    fn from_attach(a: &Attachment) -> Self {
+        let mut t = Self::new(a.size.0, a.size.1);
+        t.feed(&a.snapshot);
+        t
+    }
+    fn feed(&mut self, b: &[u8]) {
+        self.p.process(b);
+    }
+    fn text(&self) -> String {
+        self.p.screen().contents()
+    }
+}
+
+/// 持续读取事件并喂给终端，直到条件满足或超时。
+async fn pump(att: &mut Attachment, term: &mut Term, secs: u64, done: impl Fn(&Term) -> bool) -> bool {
+    if done(term) {
+        return true;
+    }
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match timeout(left, att.events.recv()).await {
+            Ok(Some(SessionEvent::Output(b))) => {
+                term.feed(&b);
+                if done(term) {
+                    return true;
+                }
+            }
+            Ok(Some(SessionEvent::Exited(_))) | Ok(None) | Err(_) => return done(term),
+        }
+    }
+}
+
+async fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if f() {
+            return true;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    f()
+}
+
+fn max_tick(text: &str) -> u32 {
+    text.split_whitespace().filter_map(|w| w.strip_prefix("tick")?.parse().ok()).max().unwrap_or(0)
+}
+
+#[tokio::test]
+async fn output_streams_and_term_env_is_set() {
+    let m = SessionManager::new();
+    let s = m.create("t", sh("echo hello-$TERM; sleep 5")).unwrap();
+    let mut a = s.attach(24, 80).unwrap();
+    let mut t = Term::from_attach(&a);
+    assert!(pump(&mut a, &mut t, 5, |t| t.text().contains("hello-xterm-256color")).await, "{}", t.text());
+}
+
+#[tokio::test]
+async fn input_reaches_the_process() {
+    let m = SessionManager::new();
+    let s = m.create("cat", spec("cat", &[])).unwrap();
+    let mut a = s.attach(24, 80).unwrap();
+    let mut t = Term::from_attach(&a);
+    s.write_input(b"ping-123\n").unwrap();
+    assert!(pump(&mut a, &mut t, 5, |t| t.text().contains("ping-123")).await, "{}", t.text());
+}
+
+#[tokio::test]
+async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
+    let m = SessionManager::new();
+    let s = m.create("ticker", sh("i=0; while true; do i=$((i+1)); echo tick$i; sleep 0.1; done")).unwrap();
+
+    let mut a = s.attach(24, 80).unwrap();
+    let mut t = Term::from_attach(&a);
+    assert!(pump(&mut a, &mut t, 5, |t| max_tick(&t.text()) >= 3).await);
+    let before = max_tick(&t.text());
+    s.detach(a.sub_id);
+    assert_eq!(s.info().attached, 0);
+
+    sleep(Duration::from_millis(3000)).await; // 无人连接期间进程继续运行
+    assert!(s.is_running());
+
+    let b = s.attach(24, 80).unwrap();
+    let t2 = Term::from_attach(&b);
+    let after = max_tick(&t2.text());
+    assert!(after >= before + 15, "断开期间的输出必须出现在快照里：断开时 {before}，重连快照 {after}");
+}
+
+#[tokio::test]
+async fn fullscreen_app_is_restored_exactly_after_reattach() {
+    let dir = std::env::temp_dir().join(format!("rd-less-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("doc.txt");
+    let body: String = (1..=300).map(|i| format!("L{i:03} some text on this line\n")).collect();
+    std::fs::write(&file, body).unwrap();
+
+    let m = SessionManager::new();
+    let mut sp = spec("less", &[file.to_str().unwrap()]);
+    sp.env = vec![("LESSSECURE".into(), "1".into()), ("LESSHISTFILE".into(), "-".into()), ("LESS".into(), "".into())];
+    let s = m.create("less", sp).unwrap();
+
+    // 一直在线的参照终端：吃下全部输出
+    let mut a = s.attach(24, 80).unwrap();
+    let mut reference = Term::from_attach(&a);
+    assert!(pump(&mut a, &mut reference, 5, |t| t.text().contains("L001")).await, "{}", reference.text());
+    assert!(reference.p.screen().alternate_screen(), "less 应使用备用屏幕");
+
+    s.write_input(b"G").unwrap(); // 跳到文件末尾
+    assert!(pump(&mut a, &mut reference, 5, |t| t.text().contains("L300")).await, "{}", reference.text());
+    s.detach(a.sub_id);
+
+    // 重新连接：全新终端只拿快照
+    let mut b = s.attach(24, 80).unwrap();
+    let mut restored = Term::from_attach(&b);
+    assert_eq!(restored.text(), reference.text(), "快照还原的屏幕必须与一直在线的参照终端一致");
+    assert_eq!(restored.p.screen().cursor_position(), reference.p.screen().cursor_position());
+    assert!(restored.p.screen().alternate_screen());
+
+    // 重连后继续操作：回到顶部，状态应连续
+    s.write_input(b"g").unwrap();
+    assert!(pump(&mut b, &mut restored, 5, |t| t.text().contains("L001") && !t.text().contains("L300")).await);
+    s.detach(b.sub_id);
+
+    // 第三次连接仍能还原
+    let c = s.attach(24, 80).unwrap();
+    let t3 = Term::from_attach(&c);
+    assert!(t3.text().contains("L001") && !t3.text().contains("L300"), "{}", t3.text());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn resize_reaches_the_process() {
+    let m = SessionManager::new();
+    let s = m.create("winch", sh("trap 'stty size' WINCH; stty size; while true; do sleep 0.1; done")).unwrap();
+    let mut a = s.attach(24, 80).unwrap();
+    let mut ta = Term::from_attach(&a);
+    assert!(pump(&mut a, &mut ta, 5, |t| t.text().contains("24 80")).await, "{}", ta.text());
+
+    let mut b = s.attach(30, 100).unwrap(); // 与当前尺寸不同，触发 resize
+    let mut tb = Term::from_attach(&b);
+    assert_eq!(b.size, (30, 100));
+    assert!(pump(&mut b, &mut tb, 5, |t| t.text().contains("30 100")).await, "{}", tb.text());
+    assert_eq!((s.info().rows, s.info().cols), (30, 100));
+}
+
+#[tokio::test]
+async fn slow_consumer_is_dropped_without_blocking_the_session() {
+    let m = SessionManager::new();
+    let s = m.create("flood", sh("yes abc | head -c 4000000; echo FLOOD-DONE; sleep 30")).unwrap();
+
+    let mut slow = s.attach(24, 80).unwrap(); // 故意不读
+    let mut fast = s.attach(24, 80).unwrap();
+    let mut tf = Term::from_attach(&fast);
+    assert!(
+        pump(&mut fast, &mut tf, 30, |t| t.text().contains("FLOOD-DONE")).await,
+        "快速订阅者必须能看到结尾，说明 PTY 读取没有被慢订阅者拖住"
+    );
+
+    // 慢订阅者：只能收到队列深度以内的事件，随后通道被关闭
+    let mut got = 0;
+    while let Ok(Some(_)) = timeout(Duration::from_secs(2), slow.events.recv()).await {
+        got += 1;
+    }
+    assert!(got <= 256, "慢订阅者收到 {got} 条，超出队列深度");
+    assert_eq!(s.info().attached, 1, "慢订阅者应已被移除，只剩快速订阅者");
+
+    // 重新挂接即得到最新整屏，不会失步
+    let c = s.attach(24, 80).unwrap();
+    assert!(Term::from_attach(&c).text().contains("FLOOD-DONE"));
+}
+
+#[tokio::test]
+async fn exit_is_reported_live_and_to_late_attachers() {
+    let m = SessionManager::new();
+
+    let s = m.create("live", sh("sleep 0.5; exit 4")).unwrap();
+    let mut a = s.attach(24, 80).unwrap();
+    let ev = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(SessionEvent::Exited(c)) = a.events.recv().await {
+                return c;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ev, Some(4));
+
+    let s = m.create("late", sh("echo bye; exit 3")).unwrap();
+    assert!(wait_until(5, || !s.is_running()).await);
+    let mut late = s.attach(24, 80).unwrap();
+    assert_eq!(late.exited, Some(Some(3)));
+    assert!(Term::from_attach(&late).text().contains("bye"));
+    assert!(late.events.recv().await.is_none(), "已结束会话不再有实时事件");
+    assert_eq!(s.info().exit_code, Some(3));
+}
+
+#[tokio::test]
+async fn kill_terminates_the_session() {
+    let m = SessionManager::new();
+    let s = m.create("sleeper", sh("sleep 60")).unwrap();
+    assert!(s.is_running());
+    s.kill().unwrap();
+    assert!(wait_until(5, || !s.is_running()).await);
+}
+
+#[tokio::test]
+async fn manager_lists_and_removes() {
+    let m = SessionManager::new();
+    let a = m.create("a", sh("sleep 30")).unwrap();
+    let b = m.create("b", sh("sleep 30")).unwrap();
+    let ids: Vec<_> = m.list().iter().map(|i| (i.id, i.name.clone())).collect();
+    assert_eq!(ids, vec![(a.id, "a".to_string()), (b.id, "b".to_string())]);
+    assert!(m.get(a.id).is_some() && m.get(999).is_none());
+    assert!(m.remove(a.id) && !m.remove(a.id));
+    assert_eq!(m.list().len(), 1);
+}
+
+#[tokio::test]
+async fn screen_mode_follows_the_program_into_and_out_of_the_alternate_screen() {
+    let m = SessionManager::new();
+
+    // 仍在备用屏幕：快照必须让客户端进入备用屏幕
+    let alt = m.create("alt", sh("printf '\\033[?1049h\\033[HALT-SCREEN'; sleep 30")).unwrap();
+    assert!(wait_until(5, || { Term::from_attach(&alt.attach(24, 80).unwrap()).text().contains("ALT-SCREEN") }).await);
+    let t = Term::from_attach(&alt.attach(24, 80).unwrap());
+    assert!(t.p.screen().alternate_screen(), "客户端应处于备用屏幕");
+
+    // 已退出备用屏幕：快照必须让客户端回到主屏幕，且看到主屏幕内容
+    let main = m.create("main", sh("printf '\\033[?1049h\\033[HALT-SCREEN'; sleep 0.5; printf '\\033[?1049lMAIN-SCREEN'; sleep 30")).unwrap();
+    assert!(wait_until(5, || { Term::from_attach(&main.attach(24, 80).unwrap()).text().contains("MAIN-SCREEN") }).await);
+    let t = Term::from_attach(&main.attach(24, 80).unwrap());
+    assert!(!t.p.screen().alternate_screen(), "客户端应回到主屏幕");
+    assert!(t.text().contains("MAIN-SCREEN") && !t.text().contains("ALT-SCREEN"), "{}", t.text());
+}

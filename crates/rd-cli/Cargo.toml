@@ -1,0 +1,11 @@
+[package]
+name = "rd-cli"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+futures-util = "0.3.34"
+hex = "0.4.3"
+rd-core = { version = "0.0.1", path = "../rd-core", features = ["tls"] }
+tokio = { version = "1.54.1", features = ["full"] }

@@ -1,0 +1,178 @@
+import 'package:flutter/material.dart';
+
+import 'app_env.dart';
+import 'remote_terminal.dart' show shortError;
+import 'src/rust/api/account.dart';
+
+/// 账号与设备：查看登录标识、设备指纹，重命名或移除设备，退出登录，注销账号。
+/// 退出或注销成功时以 `true` 返回上一页。
+class AccountPage extends StatefulWidget {
+  const AccountPage({super.key, required this.env});
+  final AppEnv env;
+
+  @override
+  State<AccountPage> createState() => _AccountPageState();
+}
+
+class _AccountPageState extends State<AccountPage> {
+  AccountInfo? _account;
+  List<AccountDevice> _devices = const [];
+  String? _error;
+  bool _busy = false;
+
+  AppEnv get env => widget.env;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _snack(String m) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(m)));
+
+  Future<void> _load() async {
+    setState(() => _busy = true);
+    try {
+      final s = await accountStatus(params: env.account);
+      final d = s.loggedIn ? await accountDevices(params: env.account) : <AccountDevice>[];
+      if (mounted) {
+        setState(() {
+          _account = s.account;
+          _devices = d;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = shortError(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<bool> _confirm(String title, String body, String ok) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text(ok)),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _run(Future<void> Function() f, {bool leave = false}) async {
+    setState(() => _busy = true);
+    try {
+      await f();
+      if (leave && mounted) {
+        Navigator.of(context).pop(true);
+        return;
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) _snack(shortError(e));
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _rename(AccountDevice d) async {
+    final ctl = TextEditingController(text: d.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('重命名设备'),
+        content: TextField(controller: ctl, autofocus: true, maxLength: 64),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctl.text), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (name == null || name.trim().isEmpty) return;
+    await _run(() => accountRenameDevice(params: env.account, idHex: d.idHex, name: name.trim()));
+  }
+
+  Future<void> _remove(AccountDevice d) async {
+    final ok = await _confirm('移除设备', '移除“${d.name}”后，它会立刻断开，需要重新登录或重新添加才能再用。', '移除');
+    if (ok) await _run(() => accountRemoveDevice(params: env.account, idHex: d.idHex));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('账号与设备')),
+      body: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          if (_busy) const LinearProgressIndicator(),
+          if (_error != null) Padding(padding: const EdgeInsets.all(8), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.account_circle),
+              title: Text(_account?.contact ?? '—'),
+              subtitle: const Text('当前登录的账号'),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 12, 4, 4),
+            child: Text('设备', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          for (final d in _devices)
+            Card(
+              child: ListTile(
+                leading: Icon(d.isHost ? Icons.computer : Icons.smartphone),
+                title: Text('${d.name}${d.isSelf ? '（本机）' : ''}'),
+                subtitle: Text('${d.isHost ? '宿主机' : '手机'}  ·  ${d.online ? '在线' : '离线'}\n指纹 ${d.fingerprint}', style: const TextStyle(fontSize: 12)),
+                isThreeLine: true,
+                trailing: PopupMenuButton<String>(
+                  onSelected: (v) => v == 'rename' ? _rename(d) : _remove(d),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'rename', child: Text('重命名')),
+                    if (!d.isSelf) const PopupMenuItem(value: 'remove', child: Text('移除')),
+                  ],
+                ),
+              ),
+            ),
+          const Padding(
+            padding: EdgeInsets.all(8),
+            child: Text(
+              '指纹是设备公钥的摘要，可以和宿主机日志里的指纹核对。账号模式下，哪些设备属于同一账号由 server 的账号目录决定。',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+          const Divider(height: 32),
+          OutlinedButton.icon(
+            onPressed: _busy
+                ? null
+                : () async {
+                    if (await _confirm('退出登录', '退出后本设备不再属于这个账号，需要重新用验证码登录。宿主机上的会话不受影响。', '退出')) {
+                      await _run(() => accountLogout(params: env.account), leave: true);
+                    }
+                  },
+            icon: const Icon(Icons.logout),
+            label: const Text('退出登录'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            onPressed: _busy
+                ? null
+                : () async {
+                    if (await _confirm('注销账号', '将永久删除这个账号和它名下的全部设备登记，不可恢复。宿主机上正在运行的会话不会被删除，但这些设备都将无法再通过账号连接。', '永久注销')) {
+                      await _run(() => accountDelete(params: env.account), leave: true);
+                    }
+                  },
+            icon: const Icon(Icons.delete_forever),
+            label: const Text('注销账号'),
+          ),
+        ],
+      ),
+    );
+  }
+}

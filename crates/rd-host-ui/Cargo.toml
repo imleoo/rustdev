@@ -1,0 +1,17 @@
+[package]
+name = "rd-host-ui"
+edition.workspace = true
+version.workspace = true
+description = "RustDev 宿主机的桌面界面：启动、配置，并显示设备码"
+
+[dependencies]
+anyhow = "1.0.105"
+eframe = "0.37"
+hex = "0.4.3"
+rd-core = { version = "0.0.1", path = "../rd-core", features = ["tls"] }
+rd-host = { version = "0.0.1", path = "../rd-host" }
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["full"] }
+toml = "1.2.3"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

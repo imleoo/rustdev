@@ -1,0 +1,382 @@
+//! 项目内文件的只读访问。所有路径都必须相对项目根，并且规范化之后仍落在项目目录内。
+
+use anyhow::{anyhow, bail, Context, Result};
+use rd_core::proto::DirEntry;
+use std::{
+    io::Read,
+    path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+/// 单次读取文件内容的上限。
+pub const MAX_READ: usize = 1024 * 1024;
+/// 单个目录最多返回多少项。
+pub const MAX_ENTRIES: usize = 2000;
+const BINARY_SNIFF: usize = 8192;
+
+/// 名称是否敏感：这些文件在列表里隐藏，读取时拒绝。覆盖常见的密钥、令牌与凭据，以及 `.git` 内部
+/// （其中的 config 可能带有仓库令牌）。这是纵深防御，不是穷举，不应当作唯一的保护。
+pub fn is_sensitive(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == ".git"
+        || n == ".env"
+        || n.starts_with(".env.")
+        || n.ends_with(".pem")
+        || n.ends_with(".key")
+        || n.ends_with(".p12")
+        || n.ends_with(".pfx")
+        || n.starts_with("id_rsa")
+        || n.starts_with("id_ed25519")
+        || n.starts_with("id_ecdsa")
+        || n.starts_with("id_dsa")
+        || n == ".ssh"
+        || n == ".aws"
+        || n == ".gnupg"
+        || n == ".netrc"
+        || n == ".npmrc"
+        || n == ".pypirc"
+        || n == ".git-credentials"
+        || n == "credentials"
+        || n == "credentials.json"
+}
+
+/// 把客户端给的相对路径解析为项目内的真实路径。
+///
+/// 拒绝：绝对路径、`..`、NUL、敏感名称；并在 canonicalize 之后确认仍在项目目录内，
+/// 因此指向项目外的符号链接也会被拒绝。
+pub fn safe_join(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    if rel.contains('\0') {
+        bail!("invalid path");
+    }
+    let rel_path = Path::new(rel);
+    let mut clean = PathBuf::new();
+    for c in rel_path.components() {
+        match c {
+            Component::Normal(n) => {
+                let n = n.to_string_lossy();
+                if is_sensitive(&n) {
+                    bail!("access to this path is not allowed");
+                }
+                clean.push(&*n);
+            }
+            Component::CurDir => {}
+            // 绝对路径、盘符、`..` 一律拒绝
+            _ => bail!("path must be relative and stay inside the project"),
+        }
+    }
+    let root = project_dir.canonicalize().context("project directory")?;
+    let joined = root.join(&clean);
+    let real = joined.canonicalize().map_err(|_| anyhow!("no such file or directory"))?;
+    if !real.starts_with(&root) {
+        bail!("path escapes the project");
+    }
+    // canonicalize 之后的路径也要再查一遍敏感名称：符号链接可能指向项目内的敏感文件
+    if real.strip_prefix(&root).ok().is_some_and(|r| r.components().any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))) {
+        bail!("access to this path is not allowed");
+    }
+    Ok(real)
+}
+
+pub fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
+    if !dir.is_dir() {
+        bail!("not a directory");
+    }
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).context("read directory")?.flatten().take(MAX_ENTRIES * 2) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if is_sensitive(&name) {
+            continue;
+        }
+        // 不跟随符号链接：链接本身按普通条目显示
+        let Ok(md) = e.metadata() else { continue };
+        out.push(DirEntry {
+            name,
+            is_dir: md.is_dir(),
+            size: if md.is_file() { md.len() } else { 0 },
+            modified: md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64),
+        });
+        if out.len() >= MAX_ENTRIES {
+            break;
+        }
+    }
+    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(out)
+}
+
+pub struct FileData {
+    pub size: u64,
+    pub truncated: bool,
+    pub binary: bool,
+    pub data: Vec<u8>,
+    /// 完整内容的 SHA-256（hex）；二进制或被截断时为空，表示不可写回。
+    pub rev: String,
+}
+
+/// 内容的 SHA-256，hex。
+pub fn rev_of(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(data))
+}
+
+/// 读取普通文件。二进制（前 8KB 内出现 NUL）只返回大小；超过 `max` 则截断。
+pub fn read_file(path: &Path, max: usize) -> Result<FileData> {
+    let md = std::fs::metadata(path).context("stat")?;
+    if !md.is_file() {
+        bail!("not a regular file"); // 拒绝设备文件、管道等，避免读取阻塞
+    }
+    let size = md.len();
+    let mut f = std::fs::File::open(path).context("open")?;
+    let mut buf = Vec::with_capacity((size as usize).min(max + 1));
+    f.by_ref().take(max as u64 + 1).read_to_end(&mut buf).context("read")?;
+    let binary = buf[..buf.len().min(BINARY_SNIFF)].contains(&0);
+    if binary {
+        return Ok(FileData { size, truncated: false, binary: true, data: vec![], rev: String::new() });
+    }
+    let truncated = buf.len() > max;
+    buf.truncate(max);
+    let rev = if truncated { String::new() } else { rev_of(&buf) };
+    Ok(FileData { size, truncated, binary: false, data: buf, rev })
+}
+
+/// 允许从手机写回的文件类型。写入面越窄越好：目前只有 Markdown。
+pub fn is_writable_name(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown"))
+}
+
+/// 覆盖写入一个已存在的 Markdown 文件，返回（新大小，新 rev）。
+///
+/// 只改已有文件，不新建、不改名、不删除；内容必须是 UTF-8 且不超过 [`MAX_READ`]；
+/// `base_rev` 必须等于文件当前内容的 rev，否则报 `conflict`。先写同目录的临时文件再 rename，
+/// 中途失败不会留下写了一半的文件；保留原文件的权限。
+/// 从校验 rev 到 rename 之间不加锁，这段窗口内别处的写入会被覆盖，窗口是毫秒级。
+pub fn write_text(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+    use std::io::Write;
+    if !is_writable_name(path) {
+        bail!("only .md / .markdown files can be written");
+    }
+    if data.len() > MAX_READ {
+        bail!("content is larger than {} bytes", MAX_READ);
+    }
+    if data.contains(&0) || std::str::from_utf8(data).is_err() {
+        bail!("content must be UTF-8 text");
+    }
+    if base_rev.is_empty() {
+        bail!("conflict: the file was opened without a revision, reload it first");
+    }
+    let md = std::fs::metadata(path).context("stat")?;
+    if !md.is_file() {
+        bail!("not a regular file");
+    }
+    // 现状必须完整读得下并且 rev 一致；比上限大的文件当时是被截断打开的，不允许写回
+    let cur = read_file(path, MAX_READ)?;
+    if cur.binary || cur.truncated || cur.rev != base_rev {
+        bail!("conflict: the file changed on the host since it was opened");
+    }
+    let dir = path.parent().ok_or_else(|| anyhow!("no parent directory"))?;
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|e| anyhow!("random: {e}"))?;
+    let tmp = dir.join(format!(".rd-write-{}.tmp", hex::encode(nonce)));
+    let result = (|| -> Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).context("create temp file")?;
+        f.write_all(data).context("write")?;
+        f.sync_all().context("sync")?;
+        std::fs::set_permissions(&tmp, md.permissions()).context("set permissions")?;
+        std::fs::rename(&tmp, path).context("replace file")?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result?;
+    Ok((data.len() as u64, rev_of(data)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("rd-files-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project() -> (Tmp, PathBuf) {
+        let t = Tmp::new(&format!("{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+        let proj = t.0.join("proj");
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        std::fs::create_dir_all(proj.join(".git")).unwrap();
+        std::fs::write(proj.join("README.md"), "hello\n").unwrap();
+        std::fs::write(proj.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(proj.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::write(proj.join("server.pem"), "-----BEGIN-----\n").unwrap();
+        std::fs::write(t.0.join("outside.txt"), "outside secret\n").unwrap();
+        (t, proj)
+    }
+
+    #[test]
+    fn accepts_normal_relative_paths() {
+        let (_t, p) = project();
+        assert!(safe_join(&p, "").unwrap().ends_with("proj"));
+        assert!(safe_join(&p, ".").unwrap().ends_with("proj"));
+        assert!(safe_join(&p, "src/main.rs").unwrap().ends_with("src/main.rs"));
+        assert!(safe_join(&p, "./src/./main.rs").is_ok());
+    }
+
+    #[test]
+    fn rejects_traversal_absolute_and_nul() {
+        let (_t, p) = project();
+        for bad in ["..", "../outside.txt", "src/../../outside.txt", "/etc/passwd", "src/../..", "a\0b", "src/main.rs/../../../outside.txt"] {
+            assert!(safe_join(&p, bad).is_err(), "应拒绝：{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_symlinks_that_escape_the_project() {
+        let (t, p) = project();
+        symlink(t.0.join("outside.txt"), p.join("link-to-file")).unwrap();
+        symlink(&t.0, p.join("link-to-parent")).unwrap();
+        symlink("/etc", p.join("link-to-etc")).unwrap();
+        assert!(safe_join(&p, "link-to-file").is_err());
+        assert!(safe_join(&p, "link-to-parent/outside.txt").is_err());
+        assert!(safe_join(&p, "link-to-etc/hosts").is_err());
+        // 指向项目内部的链接是允许的
+        symlink(p.join("README.md"), p.join("link-inside")).unwrap();
+        assert!(safe_join(&p, "link-inside").is_ok());
+    }
+
+    #[test]
+    fn sensitive_names_are_denied_even_through_symlinks() {
+        let (_t, p) = project();
+        for bad in [".env", "server.pem", ".git", ".git/config", "src/../.env"] {
+            assert!(safe_join(&p, bad).is_err(), "应拒绝：{bad:?}");
+        }
+        symlink(p.join(".env"), p.join("innocent-name")).unwrap();
+        assert!(safe_join(&p, "innocent-name").is_err(), "指向敏感文件的链接也必须拒绝");
+        for n in [".ENV", ".env.local", "my.KEY", "id_rsa", "id_rsa.pub", "id_ed25519", ".ssh", ".aws", ".npmrc", "credentials.json", ".git"] {
+            assert!(is_sensitive(n), "{n}");
+        }
+        for n in ["environment.rs", "keyboard.rs", "README.md", "monkey", "src", ".github", ".gitignore", "pem.rs"] {
+            assert!(!is_sensitive(n), "不应误伤：{n}");
+        }
+    }
+
+    #[test]
+    fn listing_hides_sensitive_entries_sorts_and_does_not_follow_links() {
+        let (t, p) = project();
+        symlink(&t.0, p.join("zz-link")).unwrap();
+        let names: Vec<_> = list_dir(&p).unwrap().into_iter().map(|e| (e.name, e.is_dir)).collect();
+        assert_eq!(names, vec![("src".into(), true), ("README.md".into(), false), ("zz-link".into(), false)]);
+        assert!(list_dir(&p.join("README.md")).is_err());
+    }
+
+    #[test]
+    fn reads_text_truncates_big_files_and_flags_binary() {
+        let (_t, p) = project();
+        let f = read_file(&p.join("README.md"), MAX_READ).unwrap();
+        assert_eq!((f.data.as_slice(), f.truncated, f.binary, f.size), (&b"hello\n"[..], false, false, 6));
+
+        std::fs::write(p.join("big.txt"), vec![b'a'; 5000]).unwrap();
+        let f = read_file(&p.join("big.txt"), 1000).unwrap();
+        assert_eq!((f.data.len(), f.truncated, f.size), (1000, true, 5000));
+
+        std::fs::write(p.join("blob.bin"), [1u8, 2, 0, 3]).unwrap();
+        let f = read_file(&p.join("blob.bin"), MAX_READ).unwrap();
+        assert!(f.binary && f.data.is_empty() && f.size == 4);
+
+        assert!(read_file(&p.join("src"), MAX_READ).is_err(), "目录不是普通文件");
+        assert!(read_file(Path::new("/dev/null"), MAX_READ).is_err(), "设备文件被拒绝");
+    }
+
+    // ---- 写入 ----
+
+    fn rev(p: &Path) -> String {
+        read_file(p, MAX_READ).unwrap().rev
+    }
+
+    #[test]
+    fn write_replaces_a_markdown_file_atomically_and_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, proj) = project();
+        let f = proj.join("README.md");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let (size, new_rev) = write_text(&f, "# 新标题\n正文\n".as_bytes(), &rev(&f)).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "# 新标题\n正文\n");
+        assert_eq!((size, new_rev.clone()), ("# 新标题\n正文\n".len() as u64, rev(&f)));
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
+        let left: Vec<_> = std::fs::read_dir(&proj).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".rd-write")).collect();
+        assert!(left.is_empty(), "不应留下临时文件：{left:?}");
+        // 用新 rev 可以连续保存
+        write_text(&f, b"again\n", &new_rev).unwrap();
+    }
+
+    #[test]
+    fn write_detects_a_changed_file_and_stale_or_missing_revisions() {
+        let (_t, proj) = project();
+        let f = proj.join("README.md");
+        let opened = rev(&f);
+        std::fs::write(&f, "someone else edited\n").unwrap();
+        let e = write_text(&f, b"mine\n", &opened).unwrap_err().to_string();
+        assert!(e.starts_with("conflict"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "someone else edited\n", "冲突时不得改动文件");
+        assert!(write_text(&f, b"mine\n", "").unwrap_err().to_string().starts_with("conflict"));
+        assert!(write_text(&f, b"mine\n", "deadbeef").unwrap_err().to_string().starts_with("conflict"));
+    }
+
+    #[test]
+    fn write_refuses_other_types_bad_content_and_oversize() {
+        let (_t, proj) = project();
+        let md = proj.join("README.md");
+        let r = rev(&md);
+        // 不是 Markdown：即使 rev 对也不行
+        let main = proj.join("src/main.rs");
+        assert!(write_text(&main, b"x", &rev(&main)).is_err());
+        assert!(write_text(&proj.join("README.md.sh"), b"x", "a").is_err());
+        // 非 UTF-8、含 NUL、超过上限
+        assert!(write_text(&md, &[0xff, 0xfe, 0xfd], &r).is_err());
+        assert!(write_text(&md, b"a\0b", &r).is_err());
+        assert!(write_text(&md, &vec![b'a'; MAX_READ + 1], &r).is_err());
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), "hello\n");
+        // 恰好等于上限可以
+        write_text(&md, &vec![b'a'; MAX_READ], &r).unwrap();
+        // 不新建文件
+        assert!(write_text(&proj.join("new.md"), b"x", "a").is_err());
+        assert!(!proj.join("new.md").exists());
+    }
+
+    #[test]
+    fn write_refuses_a_file_that_was_truncated_when_opened() {
+        let (_t, proj) = project();
+        let big = proj.join("big.md");
+        std::fs::write(&big, vec![b'a'; MAX_READ + 10]).unwrap();
+        let opened = read_file(&big, MAX_READ).unwrap();
+        assert!(opened.truncated && opened.rev.is_empty());
+        assert!(write_text(&big, b"short", &opened.rev).is_err());
+        assert!(write_text(&big, b"short", &rev_of(&opened.data)).is_err(), "拿截断内容的 rev 也不行");
+        assert_eq!(std::fs::metadata(&big).unwrap().len(), MAX_READ as u64 + 10);
+    }
+
+    #[test]
+    fn write_paths_still_go_through_safe_join() {
+        let (t, proj) = project();
+        std::fs::write(t.0.join("outside.md"), "outside\n").unwrap();
+        std::fs::write(proj.join(".env.md"), "x").unwrap();
+        symlink(t.0.join("outside.md"), proj.join("link.md")).unwrap();
+        // 解析阶段就被拒绝，写入函数根本不会被调用
+        assert!(safe_join(&proj, "../outside.md").is_err());
+        assert!(safe_join(&proj, "link.md").is_err(), "指向项目外的链接");
+        assert!(safe_join(&proj, ".git/notes.md").is_err());
+        assert!(safe_join(&proj, ".env").is_err());
+        assert_eq!(std::fs::read_to_string(t.0.join("outside.md")).unwrap(), "outside\n");
+    }
+}

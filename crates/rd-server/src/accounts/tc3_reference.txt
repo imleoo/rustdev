@@ -1,0 +1,1 @@
+TC3-HMAC-SHA256 Credential=AKIDexample/2019-02-25/cvm/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=25ec32c56711b4fcd16006bfa999cbbb3936cee2c7f0f5af6eb713e59d78a911

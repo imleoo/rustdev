@@ -1,0 +1,48 @@
+# ---- 构建产物 ----
+target/
+dist/
+
+# ---- 凭据与密钥：绝不进仓库 ----
+# VPS 与第三方服务的凭据与服务器信息（YAML，模板见 server.yaml.example）
+server.yaml
+# 备份、副本；模板 server.yaml.example 要提交
+server.yaml.*
+!server.yaml.example
+# systemd 的环境文件、各类 .env
+secrets.env
+.env
+.env.*
+# 设备与服务器的身份密钥、证书、签名密钥
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+key.properties
+# 宿主机的已配对设备清单（含设备公钥与名称）
+*.devices
+
+# ---- server 运行数据（本机调试时可能出现在仓库根）----
+# 只匹配仓库根下的目录，不影响 crates/rd-server/src/accounts/ 这个源码目录
+/accounts/
+/backups/
+*.redb
+admin.token
+pepper
+
+# ---- 宿主机界面的本机配置 ----
+host.toml
+
+# ---- 系统与编辑器 ----
+.DS_Store
+.idea/
+*.swp
+*.iml
+
+# ---- AI 工具的本机状态 ----
+.claude/
+
+# ---- 日志与临时文件 ----
+*.log
+*.tmp

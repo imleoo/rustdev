@@ -1,0 +1,18 @@
+[package]
+name = "rd_app_bridge"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+anyhow = "1"
+hex = "0.4"
+# 启用 tls：App 要连 wss://。rustls 用 ring 后端，已验证可交叉编译到 Android
+rd-core = { path = "../rd-core", features = ["tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

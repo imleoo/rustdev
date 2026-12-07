@@ -1,0 +1,23 @@
+[package]
+name = "rd-core"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+futures-util = "0.3.34"
+hex = "0.4.3"
+postcard = { version = "1.2.0", features = ["use-std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"], optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.11.3"
+snow = "0.10.3"
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+tokio-tungstenite = "0.30.0"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["full"] }
+
+[features]
+# wss:// 支持。根证书内置（webpki-roots），密码后端用 ring：二者都不依赖系统库，便于交叉编译到 Android。
+tls = ["tokio-tungstenite/rustls-tls-webpki-roots", "dep:rustls"]

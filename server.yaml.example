@@ -1,0 +1,30 @@
+# RustDev 的部署配置模板。复制为 server.yaml 后填写（server.yaml 含凭据，已被 .gitignore 排除，不要提交）：
+#   cp server.yaml.example server.yaml && chmod 600 server.yaml
+# 只给 scripts/ 下的部署与打包脚本读取，格式是 YAML 的一个小子集（scripts/lib/cfg.sh）：
+# 顶层是分组，分组下是两个空格缩进的 key: 值；值可加引号；# 开头是注释；列表写成一行 [a, b]。
+# 检查是否填全（不显示值）：./scripts/check-config.sh
+
+# 要部署到的服务器
+server:
+  name: "<服务器的备注名>"
+  ip: "<服务器公网 IP>"
+  user: "<远程登录用户>"                 # 同时是 rustdev-server 服务的运行用户
+  ssh_alias: "<ssh 别名>"                # ~/.ssh/config 里的别名，deploy-server.sh 用它 ssh
+  domain: "<站点域名>"                   # App 与宿主机界面的地址是 wss://<domain>/rustdev/ws
+  pin: "<64 位十六进制>"                 # rd-server 的公钥：服务器上 sed -n 2p ~/rustdev/server.key
+  baseline_paths: [/, /nonexistent-path-xyz]   # 部署前后对比状态码的路径；建议再加一个现有业务的接口
+
+# 邮件验证码：Resend
+resend:
+  api_key: "<Resend API 密钥>"
+  mail_domain: "<已在 Resend 验证的发信域名>"   # 发件人为 RustDev <login@mail_domain>
+
+# 腾讯云（短信验证码，可选）
+tencent:
+  secret_id: "<SecretId>"
+  secret_key: "<SecretKey>"
+  region: "<地域，如 ap-singapore>"
+  app_id: "<短信应用 SdkAppId>"
+  sms_template_id: "<已审核的短信模板 ID>"
+  # sms_sign: ""                         # 国际短信可留空
+  # sms_params: 2                        # 模板变量个数，1 或 2

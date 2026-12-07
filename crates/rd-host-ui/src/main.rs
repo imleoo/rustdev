@@ -1,0 +1,20 @@
+//! RustDev 宿主机的桌面界面：启动、配置，并显示设备码。
+
+mod app;
+mod engine;
+mod env_path;
+mod fonts;
+mod settings;
+
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    // 从 Finder 启动时 PATH 很短，先补全，宿主机才找得到 claude、codex
+    env_path::extend_from_login_shell();
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into())).init();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("RustDev 宿主机").with_inner_size([480.0, 640.0]).with_min_inner_size([420.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native("RustDev Host", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}

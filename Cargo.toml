@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/rd-core", "crates/rd-server", "crates/rd-host", "crates/rd-cli", "crates/rd-app-bridge", "crates/rd-host-ui"]
+
+[workspace.package]
+edition = "2021"
+version = "0.0.1"
