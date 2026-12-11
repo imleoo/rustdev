@@ -105,10 +105,15 @@ fn tool(program: impl Into<String>, args: Vec<String>) -> Tool {
     Tool { program: program.into(), args, env: HashMap::new() }
 }
 
-/// 把 claude、codex 等“有就登记”的命令加进来。
-fn add_found(tools: &mut BTreeMap<String, Tool>, which: &dyn Fn(&str) -> Option<PathBuf>, windows: bool) {
-    for name in ["claude", "codex"] {
-        if let Some(path) = which(name) {
+/// 把 claude、codex 等“有就登记”的命令加进来；`which` 找不到时再看 `fallback` 兜底探测。
+fn add_found(
+    tools: &mut BTreeMap<String, Tool>,
+    which: &dyn Fn(&str) -> Option<PathBuf>,
+    windows: bool,
+    fallback: &dyn Fn(&str) -> Option<PathBuf>,
+) {
+    for name in ["claude", "codex", "codebuddy", "agy"] {
+        if let Some(path) = which(name).or_else(|| fallback(name)) {
             // Unix 上沿用命令名，由 PTY 按 PATH 解析；Windows 上用找到的完整路径，才能判断要不要包 cmd.exe
             let t = if windows {
                 let (program, args) = launch_command(&path, true);
@@ -121,18 +126,30 @@ fn add_found(tools: &mut BTreeMap<String, Tool>, which: &dyn Fn(&str) -> Option<
     }
 }
 
+/// `which()` 找不到时的兜底探测：`agy`（Antigravity CLI）装在 `%LOCALAPPDATA%\agy\bin\agy.exe`，
+/// 刚装完时老进程的 PATH 里还没有它。其他命令一律不兜底，Unix 上也不兜底。
+fn default_fallback(windows: bool) -> impl Fn(&str) -> Option<PathBuf> {
+    move |name: &str| {
+        if !(windows && name == "agy") {
+            return None;
+        }
+        let p = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute())?.join("agy").join("bin").join("agy.exe");
+        is_executable(&p).then_some(p)
+    }
+}
+
 /// Unix 的内置工具：`shell` 是用户的登录 shell。
-fn builtin_unix(shell_env: Option<String>, which: &dyn Fn(&str) -> Option<PathBuf>) -> BTreeMap<String, Tool> {
+fn builtin_unix(shell_env: Option<String>, which: &dyn Fn(&str) -> Option<PathBuf>, fallback: &dyn Fn(&str) -> Option<PathBuf>) -> BTreeMap<String, Tool> {
     let mut tools = BTreeMap::new();
     let shell = shell_env.filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     tools.insert("shell".into(), tool(shell, vec!["-l".into()]));
-    add_found(&mut tools, which, false);
+    add_found(&mut tools, which, false, fallback);
     tools
 }
 
 /// Windows 的内置工具：`powershell`（优先 PowerShell 7 的 `pwsh`，没有就用系统自带的 5.1）、`cmd`，
 /// `shell` 是它们里首选的那个的别名。不加 `-ExecutionPolicy Bypass`：那是替用户关掉一项安全设置。
-fn builtin_windows(comspec: Option<String>, which: &dyn Fn(&str) -> Option<PathBuf>) -> BTreeMap<String, Tool> {
+fn builtin_windows(comspec: Option<String>, which: &dyn Fn(&str) -> Option<PathBuf>, fallback: &dyn Fn(&str) -> Option<PathBuf>) -> BTreeMap<String, Tool> {
     let mut tools = BTreeMap::new();
     let ps = which("pwsh").or_else(|| which("powershell")).map(|p| tool(p.to_string_lossy(), vec!["-NoLogo".into()]));
     let cmd = comspec.filter(|s| !s.is_empty()).unwrap_or_else(|| "cmd.exe".into());
@@ -142,18 +159,20 @@ fn builtin_windows(comspec: Option<String>, which: &dyn Fn(&str) -> Option<PathB
     }
     tools.insert("cmd".into(), cmd_tool.clone());
     tools.insert("shell".into(), ps.unwrap_or(cmd_tool));
-    add_found(&mut tools, which, true);
+    add_found(&mut tools, which, true, fallback);
     tools
 }
 
 impl ToolRegistry {
     /// 内置：`shell` 始终存在（Unix 是登录 shell，Windows 是 PowerShell，没有 PowerShell 才退回 cmd）；
-    /// `claude`、`codex` 仅在本机 PATH 里找得到时才登记；Windows 上另有 `powershell` 与 `cmd`。
+    /// `claude`、`codex`、`codebuddy`、`agy` 仅在本机找得到时才登记（agy 另有
+    /// `%LOCALAPPDATA%\agy\bin` 的兜底探测，覆盖刚装完 PATH 还没生效的情况）；Windows 上另有 `powershell` 与 `cmd`。
     pub fn builtin() -> Self {
+        let fallback = default_fallback(cfg!(windows));
         let tools = if cfg!(windows) {
-            builtin_windows(std::env::var("ComSpec").ok(), &which)
+            builtin_windows(std::env::var("ComSpec").ok(), &which, &fallback)
         } else {
-            builtin_unix(std::env::var("SHELL").ok(), &which)
+            builtin_unix(std::env::var("SHELL").ok(), &which, &fallback)
         };
         Self { tools }
     }
@@ -289,25 +308,30 @@ env = { X = "1" }
         move |name: &str| found.iter().find(|(n, _)| *n == name).map(|(_, p)| PathBuf::from(p))
     }
 
+    /// 不做任何兜底探测，保持测试不依赖真机装了什么。
+    fn no_fallback() -> impl Fn(&str) -> Option<PathBuf> {
+        |_| None
+    }
+
     #[test]
     fn windows_builtin_prefers_pwsh_then_windows_powershell_then_cmd() {
-        let t = builtin_windows(Some("C:\\Windows\\System32\\cmd.exe".into()), &fake_which(&[("pwsh", "C:\\PS7\\pwsh.exe"), ("powershell", "C:\\WINDOWS\\powershell.exe")]));
+        let t = builtin_windows(Some("C:\\Windows\\System32\\cmd.exe".into()), &fake_which(&[("pwsh", "C:\\PS7\\pwsh.exe"), ("powershell", "C:\\WINDOWS\\powershell.exe")]), &no_fallback());
         assert_eq!(t["shell"], t["powershell"]);
         assert_eq!((t["shell"].program.as_str(), t["shell"].args.clone()), ("C:\\PS7\\pwsh.exe", vec!["-NoLogo".to_string()]));
         assert_eq!(t["cmd"].program, "C:\\Windows\\System32\\cmd.exe");
 
-        let t = builtin_windows(None, &fake_which(&[("powershell", "C:\\WINDOWS\\powershell.exe")]));
+        let t = builtin_windows(None, &fake_which(&[("powershell", "C:\\WINDOWS\\powershell.exe")]), &no_fallback());
         assert_eq!(t["shell"].program, "C:\\WINDOWS\\powershell.exe");
 
         // 没有任何 PowerShell：shell 退回 cmd，且不登记 powershell
-        let t = builtin_windows(None, &fake_which(&[]));
+        let t = builtin_windows(None, &fake_which(&[]), &no_fallback());
         assert!(!t.contains_key("powershell"));
         assert_eq!(t["shell"].program, "cmd.exe");
     }
 
     #[test]
     fn windows_builtin_never_asks_powershell_to_bypass_the_execution_policy() {
-        let t = builtin_windows(None, &fake_which(&[("pwsh", "C:\\PS7\\pwsh.exe")]));
+        let t = builtin_windows(None, &fake_which(&[("pwsh", "C:\\PS7\\pwsh.exe")]), &no_fallback());
         for tool in t.values() {
             let joined = tool.args.join(" ").to_ascii_lowercase();
             assert!(!joined.contains("executionpolicy") && !joined.contains("bypass"), "{tool:?}");
@@ -316,20 +340,55 @@ env = { X = "1" }
 
     #[test]
     fn windows_builtin_starts_claude_exe_directly_and_wraps_codex_cmd() {
-        let t = builtin_windows(None, &fake_which(&[("claude", "C:\\u\\.local\\bin\\claude.exe"), ("codex", "C:\\u\\npm\\codex.cmd")]));
+        let t = builtin_windows(None, &fake_which(&[("claude", "C:\\u\\.local\\bin\\claude.exe"), ("codex", "C:\\u\\npm\\codex.cmd")]), &no_fallback());
         assert_eq!((t["claude"].program.as_str(), t["claude"].args.len()), ("C:\\u\\.local\\bin\\claude.exe", 0));
         assert_eq!(t["codex"].program, "cmd.exe");
         assert_eq!(t["codex"].args, vec!["/d", "/c", "C:\\u\\npm\\codex.cmd"]);
-        let none = builtin_windows(None, &fake_which(&[]));
+        let none = builtin_windows(None, &fake_which(&[]), &no_fallback());
         assert!(!none.contains_key("claude") && !none.contains_key("codex"), "找不到就不登记");
     }
 
     #[test]
     fn unix_builtin_is_unchanged() {
-        let t = builtin_unix(Some("/bin/zsh".into()), &fake_which(&[("claude", "/home/u/.local/bin/claude")]));
+        let t = builtin_unix(Some("/bin/zsh".into()), &fake_which(&[("claude", "/home/u/.local/bin/claude")]), &no_fallback());
         assert_eq!((t["shell"].program.as_str(), t["shell"].args.clone()), ("/bin/zsh", vec!["-l".to_string()]));
         assert_eq!(t["claude"].program, "claude", "Unix 上沿用命令名，由 PTY 按 PATH 解析");
         assert!(!t.contains_key("powershell") && !t.contains_key("cmd"));
-        assert_eq!(builtin_unix(None, &fake_which(&[]))["shell"].program, "/bin/sh");
+        assert_eq!(builtin_unix(None, &fake_which(&[]), &no_fallback())["shell"].program, "/bin/sh");
+    }
+
+    #[test]
+    fn windows_builtin_starts_codebuddy_cmd_shim_via_which() {
+        let t = builtin_windows(None, &fake_which(&[("codebuddy", "C:\\u\\npm\\codebuddy.cmd")]), &no_fallback());
+        assert_eq!(t["codebuddy"].program, "cmd.exe", "npm 的 .cmd 垫片与其他命令一样包 cmd.exe");
+        assert_eq!(t["codebuddy"].args, vec!["/d", "/c", "C:\\u\\npm\\codebuddy.cmd"]);
+    }
+
+    #[test]
+    fn agy_misses_which_but_fallback_finds_the_localappdata_exe() {
+        let fb = fake_which(&[("agy", "C:\\u\\AppData\\Local\\agy\\bin\\agy.exe")]);
+        let t = builtin_windows(None, &fake_which(&[]), &fb);
+        assert_eq!((t["agy"].program.as_str(), t["agy"].args.len()), ("C:\\u\\AppData\\Local\\agy\\bin\\agy.exe", 0), "兜底找到的 .exe 直接启动，不包 cmd");
+
+        // which 命中时优先于兜底
+        let t = builtin_windows(None, &fake_which(&[("agy", "C:\\other\\agy.exe")]), &fb);
+        assert_eq!(t["agy"].program, "C:\\other\\agy.exe");
+
+        // 两处都找不到就不登记
+        let t = builtin_windows(None, &fake_which(&[]), &no_fallback());
+        assert!(!t.contains_key("agy") && !t.contains_key("codebuddy"), "找不到就不登记");
+    }
+
+    #[test]
+    fn default_fallback_only_answers_agy_with_an_existing_exe() {
+        let fb = default_fallback(true);
+        assert_eq!(fb("claude"), None, "只给 agy 兜底");
+        assert_eq!(fb("codebuddy"), None);
+        let expected = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("agy").join("bin").join("agy.exe")).filter(|p| is_executable(p));
+        assert_eq!(fb("agy"), expected, "agy 兜底指向 LOCALAPPDATA 下的固定位置，装了才有");
+
+        #[cfg(unix)]
+        assert_eq!(default_fallback(false)("agy"), None, "Unix 上不兜底");
+        let _ = &fb;
     }
 }
