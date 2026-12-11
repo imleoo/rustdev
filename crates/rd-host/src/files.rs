@@ -225,6 +225,18 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
+    /// 指向 `target` 的目录链接：Unix 上是符号链接；Windows 上用目录连接点（`mklink /J`），
+    /// 它能把项目外的目录接进来，而且创建它不需要管理员权限。
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let ok = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).status().unwrap().success();
+            assert!(ok, "mklink /J {} -> {}", link.display(), target.display());
+        }
+    }
+
     struct Tmp(PathBuf);
     impl Tmp {
         fn new(tag: &str) -> Self {
@@ -285,15 +297,23 @@ mod tests {
         assert!(safe_join(&p, "link-inside").is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn sensitive_names_are_denied_even_through_symlinks() {
+    fn linked_directories_cannot_escape_the_project() {
+        let (t, p) = project();
+        link_dir(&t.0, &p.join("link-to-parent"));
+        assert!(safe_join(&p, "link-to-parent/outside.txt").is_err(), "经链接读到项目外的文件");
+        assert!(safe_join(&p, "link-to-parent").is_err(), "链接本身指向项目外");
+        // 指向项目内部的链接是允许的
+        link_dir(&p.join("src"), &p.join("link-inside"));
+        assert!(safe_join(&p, "link-inside/main.rs").is_ok());
+    }
+
+    #[test]
+    fn sensitive_names_are_denied() {
         let (_t, p) = project();
         for bad in [".env", "server.pem", ".git", ".git/config", "src/../.env"] {
             assert!(safe_join(&p, bad).is_err(), "应拒绝：{bad:?}");
         }
-        symlink(p.join(".env"), p.join("innocent-name")).unwrap();
-        assert!(safe_join(&p, "innocent-name").is_err(), "指向敏感文件的链接也必须拒绝");
         for n in [".ENV", ".env.local", "my.KEY", "id_rsa", "id_rsa.pub", "id_ed25519", ".ssh", ".aws", ".npmrc", "credentials.json", ".git"] {
             assert!(is_sensitive(n), "{n}");
         }
@@ -302,11 +322,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sensitive_names_are_denied_even_through_links() {
+        let (_t, p) = project();
+        link_dir(&p.join(".git"), &p.join("innocent-name"));
+        assert!(safe_join(&p, "innocent-name/config").is_err(), "经链接访问敏感目录也必须拒绝");
+    }
+
     #[cfg(unix)]
+    #[test]
+    fn sensitive_names_are_denied_even_through_symlinks() {
+        let (_t, p) = project();
+        symlink(p.join(".env"), p.join("innocent-name")).unwrap();
+        assert!(safe_join(&p, "innocent-name").is_err(), "指向敏感文件的链接也必须拒绝");
+    }
+
     #[test]
     fn listing_hides_sensitive_entries_sorts_and_does_not_follow_links() {
         let (t, p) = project();
-        symlink(&t.0, p.join("zz-link")).unwrap();
+        link_dir(&t.0, &p.join("zz-link"));
         let names: Vec<_> = list_dir(&p).unwrap().into_iter().map(|e| (e.name, e.is_dir)).collect();
         assert_eq!(names, vec![("src".into(), true), ("README.md".into(), false), ("zz-link".into(), false)]);
         assert!(list_dir(&p.join("README.md")).is_err());

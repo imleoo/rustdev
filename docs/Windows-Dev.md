@@ -93,11 +93,11 @@ cargo test -p rd-host -p rd-host-ui
 
 | 缺口 | 位置 | 做法 |
 |---|---|---|
-| Windows 版会话测试 | `crates/rd-host/tests/session.rs`（目前整体 `cfg(unix)`） | 用 `cmd /c echo`、`powershell -NoProfile -Command` 写等价测试，放进 `#[cfg(windows)]` |
-| ConPTY 光标查询 | `crates/rd-host/src/session.rs` | 验收 #5 失败时，在会话启动时代答 `ESC[1;1R`；先复现再改 |
+| ~~Windows 版会话测试~~ **已补** | `crates/rd-host/tests/session_windows.rs` | 与 Unix 用例一一对应（`cmd /c`、`powershell -NoProfile`），另加 Windows 特有项：中文不乱码、无人挂接启动不卡住、启动查询不转发；2026-12-11 在真机 Windows 11 全部通过 |
+| ~~ConPTY 光标查询~~ **已实现，待真机验收** | `crates/rd-host/src/session.rs` 的 `StartupQuery` | 会话启动时输出流开头的 `ESC[6n` 由宿主机代答 `ESC[1;1R` 并扣下不转发；单元测试与真机测试已过，验收 #5 实际运行 claude/codex 时再最终确认 |
 | 界面的 PATH 补全 | `rd-host-ui` 只在 Unix 上向登录 shell 要 PATH | Windows 上从注册表或环境读取已够用，若找不到 `claude` 再处理 |
 | 打包与自启 | 无 | zip、开机自启（任务计划程序或启动文件夹）、代码签名，阶段 3 |
-| CI | 仓库没有 | 可加 GitHub Actions 的 `windows-latest` 跑 `cargo test -p rd-host -p rd-host-ui` |
+| ~~CI~~ **已加** | `.github/workflows/windows.yml` | `windows-latest` 跑 `cargo test -p rd-host -p rd-host-ui`，push 与 PR 触发 |
 
 ## 6. 开发规则与反馈
 
