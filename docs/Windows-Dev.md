@@ -13,7 +13,7 @@
 | Rust | 通过 rustup 安装，目标 `x86_64-pc-windows-msvc` | 仓库里的 `rust-toolchain.toml` 固定了 1.95，进目录后 rustup 会自动下载 |
 | 编译器 | Visual Studio 2022 Build Tools，勾选“使用 C++ 的桌面开发”（含 MSVC 与 Windows SDK） | `ring` 的 C 代码、链接器都要它；不需要 NASM 和 Perl（来自 crates.io 的 `ring` 自带预生成汇编） |
 | PowerShell 7（可选） | `winget install Microsoft.PowerShell` | 装了则 `powershell` 工具优先用 `pwsh`；没装则用系统自带的 `powershell.exe` |
-| `claude`、`codex`（验收用） | 按各自官方方式安装 | 验收 #4 需要至少一个 |
+| `claude`、`codex`、`codebuddy`、`agy`（验收用） | 按各自官方方式安装 | 验收 #4 需要至少一个；找得到的才出现在工具列表里。`agy`（Antigravity CLI）装在 `%LOCALAPPDATA%\agy\bin`，刚装完 PATH 未生效时宿主机也能兜底识别 |
 
 自检（PowerShell 里）：
 
@@ -32,7 +32,9 @@ cd rustdev
 cargo build --release -p rd-host -p rd-host-ui
 ```
 
-产物在 `target\release\`：`rd-host.exe`（命令行）、`rd-host-ui.exe`（界面）。
+产物在 `target\release\`：`rd-host.exe`（命令行）、`rd-host-ui.exe`（界面）、`rd-spawn.exe`（把本地终端程序放进宿主机会话，见 §4.4）。
+
+构建“预配置版”界面（默认服务器地址与指纹烙进程序，拿到新机器免手填）：构建时设 `RD_SERVER` / `RD_PIN` 环境变量（值只进二进制，不进仓库）。
 
 | 注意 | 原因 |
 |---|---|
@@ -64,7 +66,7 @@ cargo test -p rd-host -p rd-host-ui
 
 | 现象 | 含义 |
 |---|---|
-| 打印 `host public key`、可用工具、项目根目录 | 启动正常；可用工具里应有 `powershell`、`cmd`、`shell`，装了的话还有 `claude`、`codex` |
+| 打印 `host public key`、可用工具、项目根目录 | 启动正常；可用工具里应有 `powershell`、`cmd`、`shell`，装了的话还有 `claude`、`codex`、`codebuddy`、`agy`；另打印 `local spawn pipe: \\.\pipe\rustdev-XXXXXXXX`（本地接管入口） |
 | 打印 `设备码：1234 5678` | 手机 App 里“添加宿主机”输入这 8 位数字 |
 | 日志出现“本机已加入账号” | 加入成功 |
 
@@ -73,6 +75,8 @@ cargo test -p rd-host -p rd-host-ui
 ### 4.2 界面
 
 双击或运行 `rd-host-ui.exe`；在“设置”里填服务器地址与指纹，“保存并重启”。配置在 `%APPDATA%\RustDev\`（`host.toml`、`host.key`）。
+
+界面里的「会话」区列出宿主机上**全部**会话（手机创建的也在内），可以新建（选工具与目录）与结束。查看与控制在手机端：协议里任何客户端都能列出并挂接全部会话，界面新建的会话手机下拉刷新即可接管。
 
 ### 4.3 验收清单（阶段 2）
 
@@ -88,6 +92,26 @@ cargo test -p rd-host -p rd-host-ui
 | 6 | 路径绕过 | 项目文件浏览里这些都被拒绝：`.env `（末尾空格）、`.git.`、`note.md:secret`、`.env::$DATA`、`CON`、`aux.md`、`..\` 逃逸；指向项目外的目录连接点（`mklink /J`）不被进入 |
 | 7 | Markdown 保存与冲突检测 | 改后保存成功；另一处同时改过则提示冲突；CRLF 行尾往返不被改乱 |
 | 8 | 界面渲染 | `rd-host-ui.exe` 能显示、中文不是方块；设备码、倒计时正常 |
+| 9 | 界面新建会话，手机接管 | 界面「＋ 新建会话」选 `powershell` 创建 → 手机会话列表下拉刷新可见 → 点开即接管；界面上「结束」能结束手机建的会话 |
+| 10 | `rd-spawn` 本地接管 | 终端里 `cd 项目目录 && rd-spawn claude` → 打印“✓ 会话 #N”，关掉终端会话仍在 → 手机下拉刷新即接管 |
+
+### 4.4 rd-spawn：把本地终端程序放进宿主机会话
+
+电脑普通终端里已经在跑的程序**无法**事后附加（Windows ConPTY 不支持对已有进程挂接），可接管的只有“放在宿主机会话里启动”的程序。用法：
+
+```powershell
+cd D:\some\project
+.\target\release\rd-spawn.exe claude        # 工具名须是宿主机登记过的
+```
+
+| 现象 | 说明 |
+|---|---|
+| `✓ 会话 #N（claude）已在宿主机里启动` | 成功；本终端随即可以关掉，PTY 由宿主机进程守护 |
+| `找不到宿主机：管道 … 不存在` | 宿主机没在跑；先启动 rd-host-ui 或 rd-host.exe |
+| `创建失败：unknown tool` | 工具没在宿主机工具列表里（看启动横幅的可用工具） |
+| `创建失败：too many running sessions` | 运行会话数达到上限（16） |
+
+可选参数：`--cwd DIR`（默认取当前目录）、`--rows/--cols`、`--pipe NAME`（多实例时指定管道）。管道名 = `\\.\pipe\rustdev-` + 配置目录哈希前 8 位；宿主机与 rd-spawn 都按 `RD_HOST_DIR`（或默认 `%APPDATA%\RustDev`）推导，同一台机器多个宿主机实例互不串扰。安全边界：管道仅限本机当前用户连接，请求与手机协议走同一套校验。
 
 ## 5. 已知缺口
 
@@ -95,8 +119,11 @@ cargo test -p rd-host -p rd-host-ui
 |---|---|---|
 | ~~Windows 版会话测试~~ **已补** | `crates/rd-host/tests/session_windows.rs` | 与 Unix 用例一一对应（`cmd /c`、`powershell -NoProfile`），另加 Windows 特有项：中文不乱码、无人挂接启动不卡住、启动查询不转发；2026-12-11 在真机 Windows 11 全部通过 |
 | ~~ConPTY 光标查询~~ **已实现，待真机验收** | `crates/rd-host/src/session.rs` 的 `StartupQuery` | 会话启动时输出流开头的 `ESC[6n` 由宿主机代答 `ESC[1;1R` 并扣下不转发；单元测试与真机测试已过，验收 #5 实际运行 claude/codex 时再最终确认 |
-| 界面的 PATH 补全 | `rd-host-ui` 只在 Unix 上向登录 shell 要 PATH | Windows 上从注册表或环境读取已够用，若找不到 `claude` 再处理 |
-| 打包与自启 | 无 | zip、开机自启（任务计划程序或启动文件夹）、代码签名，阶段 3 |
+| ~~界面会话入口~~ **已补** | `rd-host-ui` 的「会话」面板 | 界面可新建/列出/结束宿主机上的全部会话（含手机创建的），手机下拉刷新即可接管 |
+| ~~本地终端程序接管~~ **已补** | `crates/rd-host/src/ipc.rs` + `bin/rd-spawn.rs` | 命名管道（仅限本机当前用户，DACL 收紧），`rd-spawn TOOL` 把程序放进宿主机会话，见 §4.4；已在真机上跑通 |
+| 界面的 PATH 补全 | `rd-host-ui` 只在 Unix 上向登录 shell 要 PATH | 已实测 Windows 上继承用户 PATH 能找到 claude/codex/codebuddy，不需要做 |
+| 会话持久化 | 无 | 宿主机重启后会话消失；若需要“宿主机重启后进程还在、可重新接管”，要设计独立守护/复生，阶段 3 |
+| 打包与自启 | 无 | zip（含预填的 host.toml 或构建期 RD_SERVER/RD_PIN）、开机自启、代码签名，阶段 3 |
 | ~~CI~~ **已加** | `.github/workflows/windows.yml` | `windows-latest` 跑 `cargo test -p rd-host -p rd-host-ui`，push 与 PR 触发 |
 
 ## 6. 开发规则与反馈
