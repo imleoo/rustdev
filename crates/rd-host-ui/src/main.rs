@@ -3,6 +3,8 @@
 // Windows 发布版不弹黑色的控制台窗口（调试版保留，方便看日志）
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod autostart;
 mod app;
 mod engine;
 #[cfg(unix)]

@@ -49,6 +49,15 @@ impl App {
         };
         let (ns_tx, ns_result) = mpsc::channel();
         let mut app = Self { dir, draft: saved.clone(), saved, root_input: String::new(), running: None, cjk, message: None, confirm: None, allow_close: false, new_session_open: false, ns_tool: "shell".into(), ns_cwd: String::new(), ns_tx, ns_result };
+        // 自启键值自愈：程序挪位置/重编译后，Run 键自动跟上当前 exe（键已正确就不动）
+        #[cfg(windows)]
+        if app.saved.auto_launch {
+            if let Ok(exe) = std::env::current_exe() {
+                if !crate::autostart::is_enabled(&exe) {
+                    let _ = crate::autostart::set(true);
+                }
+            }
+        }
         match load_error {
             Some(e) => app.message = Some((e, true)),
             None if app.saved.auto_start => app.start(&cc.egui_ctx),
@@ -269,6 +278,11 @@ impl App {
                 }
             });
             ui.checkbox(&mut self.draft.auto_start, l_auto);
+            #[cfg(windows)]
+            {
+                let l_launch = self.t("开机时自动运行宿主机", "Launch the host at Windows sign-in");
+                ui.checkbox(&mut self.draft.auto_launch, l_launch);
+            }
             ui.collapsing(self.t("高级", "Advanced"), |ui| {
                 ui.label(l_server);
                 ui.add(egui::TextEdit::singleline(&mut self.draft.server).desired_width(f32::INFINITY));
@@ -310,6 +324,18 @@ impl App {
         if let Err(e) = d.save(&self.dir) {
             self.message = Some((format!("{e:#}"), true));
             return;
+        }
+        // 开机自启键：保存后同步写入/删除；失败只提示，不阻断配置保存
+        #[cfg(windows)]
+        {
+            let was = self.saved.auto_launch;
+            if d.auto_launch {
+                if let Err(e) = crate::autostart::set(true) {
+                    self.message = Some((format!("开机自启设置失败：{e:#}"), true));
+                }
+            } else if was {
+                let _ = crate::autostart::set(false);
+            }
         }
         let was_running = self.running.is_some();
         self.stop();
