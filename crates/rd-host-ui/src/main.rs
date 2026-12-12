@@ -11,6 +11,8 @@ mod engine;
 mod env_path;
 mod fonts;
 mod settings;
+#[cfg(windows)]
+mod tray;
 
 use eframe::egui;
 

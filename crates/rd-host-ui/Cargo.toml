@@ -4,6 +4,9 @@ edition.workspace = true
 version.workspace = true
 description = "RustDev 宿主机的桌面界面：启动、配置，并显示设备码"
 
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.26"
+
 [dependencies]
 anyhow = "1.0.105"
 eframe = "0.37"
