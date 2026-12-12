@@ -10,15 +10,27 @@
 //! 管道传输部分 `#[cfg(windows)]`；消息与管道名规则不限定平台，便于测试与 Mac 编译检查。
 
 use crate::handler;
-use crate::session::SessionManager;
-use crate::config::ToolRegistry;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// `rd-spawn` → 宿主机的创建请求。`cwd` 是发起目录，宿主机端做规范化校验。
+/// 宿主机管道上的请求：创建会话（`rd-spawn`）或唤醒界面（单实例）。
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HostRequest {
+    Spawn(SpawnRequest),
+    ShowWindow,
+}
+
+/// 宿主机 → 请求方的应答，与 [`HostRequest`] 一一对应。
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HostReply {
+    Spawn(SpawnReply),
+    Ok,
+}
+
+/// `rd-spawn` → 宿主机的创建请求。`cwd` 是发起目录，宿主机端做规范化校验。
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
 pub struct SpawnRequest {
     pub tool: String,
     pub cwd: Option<String>,
@@ -65,13 +77,12 @@ pub fn default_host_dir() -> PathBuf {
 #[cfg(windows)]
 pub fn spawn(state: Arc<crate::HostState>) -> Result<String> {
     let name = pipe_name(&default_host_dir());
-    let (mgr, tools) = (state.mgr.clone(), state.tools.clone());
-    tokio::spawn(serve_loop(name.clone(), mgr, tools));
+    tokio::spawn(serve_loop(name.clone(), state.clone()));
     Ok(name)
 }
 
 #[cfg(windows)]
-async fn serve_loop(name: String, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) -> Result<()> {
+async fn serve_loop(name: String, state: Arc<crate::HostState>) -> Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
     let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
     if let Err(e) = restrict_dacl_to_current_user(&server) {
@@ -82,22 +93,31 @@ async fn serve_loop(name: String, mgr: Arc<SessionManager>, tools: Arc<ToolRegis
         // 立刻建下一个实例接客，手上这个交给会话处理
         let next = ServerOptions::new().reject_remote_clients(true).create(&name)?;
         let old = std::mem::replace(&mut server, next);
-        tokio::spawn(serve_one(old, mgr.clone(), tools.clone()));
+        tokio::spawn(serve_one(old, state.clone()));
     }
 }
 
 #[cfg(windows)]
-async fn serve_one(pipe: tokio::net::windows::named_pipe::NamedPipeServer, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) -> Result<()> {
+async fn serve_one(pipe: tokio::net::windows::named_pipe::NamedPipeServer, state: Arc<crate::HostState>) -> Result<()> {
     let mut pipe = pipe;
-    let reply: SpawnReply = match read_frame(&mut pipe).await.and_then(|bytes| serde_json::from_slice::<SpawnRequest>(&bytes).map_err(|e| anyhow::anyhow!("bad request: {e}"))) {
-        Err(e) => SpawnReply::Err { message: format!("{e:#}") },
-        Ok(req) => match handler::validate_cwd(req.cwd.as_deref()) {
-            Err(e) => SpawnReply::Err { message: format!("{e:#}") },
-            Ok(cwd) => match handler::create_session(&mgr, &tools, &req.tool, cwd, req.rows, req.cols) {
-                Ok(s) => SpawnReply::Ok { session_id: s.id, name: s.name.clone() },
+    let reply: HostReply = match read_frame(&mut pipe).await.and_then(|bytes| serde_json::from_slice::<HostRequest>(&bytes).map_err(|e| anyhow::anyhow!("bad request: {e}"))) {
+        Err(e) => HostReply::Spawn(SpawnReply::Err { message: format!("{e:#}") }),
+        Ok(HostRequest::ShowWindow) => {
+            // 单实例唤醒：界面每帧比对 show_requests 计数，看到增长就显示窗口
+            state.set(|s| s.show_requests += 1);
+            HostReply::Ok
+        }
+        Ok(HostRequest::Spawn(req)) => {
+            let (mgr, tools) = (&state.mgr, &state.tools);
+            let inner = match handler::validate_cwd(req.cwd.as_deref()) {
                 Err(e) => SpawnReply::Err { message: format!("{e:#}") },
-            },
-        },
+                Ok(cwd) => match handler::create_session(mgr, tools, &req.tool, cwd, req.rows, req.cols) {
+                    Ok(s) => SpawnReply::Ok { session_id: s.id, name: s.name.clone() },
+                    Err(e) => SpawnReply::Err { message: format!("{e:#}") },
+                },
+            };
+            HostReply::Spawn(inner)
+        }
     };
     write_frame(&mut pipe, &serde_json::to_vec(&reply)?).await?;
     Ok(())
@@ -239,57 +259,88 @@ mod tests {
             let json = serde_json::to_vec(&reply).unwrap();
             assert_eq!(serde_json::from_slice::<SpawnReply>(&json).unwrap(), reply);
         }
+        for req in [HostRequest::Spawn(req.clone()), HostRequest::ShowWindow] {
+            let json = serde_json::to_vec(&req).unwrap();
+            assert_eq!(serde_json::from_slice::<HostRequest>(&json).unwrap(), req);
+        }
+        for reply in [HostReply::Spawn(SpawnReply::Err { message: "bad request".into() }), HostReply::Ok] {
+            let json = serde_json::to_vec(&reply).unwrap();
+            assert_eq!(serde_json::from_slice::<HostReply>(&json).unwrap(), reply);
+        }
     }
 
     #[cfg(windows)]
     #[tokio::test]
     async fn pipe_server_spawns_sessions_and_reports_errors() {
+        use crate::config::{Tool, ToolRegistry};
+        use rd_core::noise::Identity;
         use std::collections::HashMap;
         use tokio::net::windows::named_pipe::ClientOptions;
 
-        let mgr = Arc::new(SessionManager::new());
+        // 真 HostState：Identity 落在临时目录，工具表只有一个 cmd
+        let dir = std::env::temp_dir().join(format!("rd-ipc-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = Arc::new(Identity::load_or_create(&dir.join("host.key")).unwrap());
         let tools = Arc::new(ToolRegistry::from_tools([(
             "cmd".into(),
-            crate::config::Tool { program: std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()), args: vec![], env: HashMap::new() },
+            Tool { program: std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()), args: vec![], env: HashMap::new() },
         )]));
-        let name = pipe_name(&std::env::temp_dir().join(format!("rd-ipc-test-{}", std::process::id())));
-        tokio::spawn(serve_loop(name.clone(), mgr.clone(), tools.clone()));
+        let state = crate::HostState::new(id, tools, vec![]);
+
+        let name = pipe_name(&dir);
+        tokio::spawn(serve_loop(name.clone(), state.clone()));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await; // 等 serve_loop 建好第一个实例
 
-        async fn ask(name: &str, tool: &str, cwd: Option<String>) -> anyhow::Result<SpawnReply> {
+        async fn ask(name: &str, req: &HostRequest) -> anyhow::Result<HostReply> {
             use anyhow::Context;
             let mut c = ClientOptions::new().open(name).with_context(|| format!("connect {name}"))?;
-            let req = SpawnRequest { tool: tool.into(), cwd, rows: 24, cols: 80 };
-            write_frame(&mut c, &serde_json::to_vec(&req)?).await?;
+            write_frame(&mut c, &serde_json::to_vec(req)?).await?;
             let b = read_frame(&mut c).await?;
             Ok(serde_json::from_slice(&b)?)
         }
 
         // 成功创建：会话进了管理器且在运行
         let tmp = std::env::temp_dir();
-        match ask(&name, "cmd", Some(tmp.to_string_lossy().into_owned())).await.unwrap() {
-            SpawnReply::Ok { session_id, name: n } => {
+        match ask(&name, &HostRequest::Spawn(SpawnRequest { tool: "cmd".into(), cwd: Some(tmp.to_string_lossy().into_owned()), rows: 24, cols: 80 })).await.unwrap() {
+            HostReply::Spawn(SpawnReply::Ok { session_id, name: n }) => {
                 assert_eq!(n, "cmd");
-                let s = mgr.get(session_id).expect("session registered");
+                let s = state.mgr.get(session_id).expect("session registered");
                 assert!(s.is_running());
                 s.kill().unwrap();
-                mgr.remove(session_id);
+                state.mgr.remove(session_id);
             }
-            SpawnReply::Err { message } => panic!("expected ok, got: {message}"),
+            other => panic!("expected ok, got: {other:?}"),
         }
 
         // 未知工具 / 坏 cwd：报错而不是崩溃
-        match ask(&name, "nope", None).await.unwrap() {
-            SpawnReply::Err { message } => assert_eq!(message, "unknown tool"),
-            SpawnReply::Ok { .. } => panic!("expected err"),
+        match ask(&name, &HostRequest::Spawn(SpawnRequest { tool: "nope".into(), cwd: None, rows: 24, cols: 80 })).await.unwrap() {
+            HostReply::Spawn(SpawnReply::Err { message }) => assert_eq!(message, "unknown tool"),
+            other => panic!("expected err, got: {other:?}"),
         }
-        match ask(&name, "cmd", Some("Z:\\definitely-missing-xyz".into())).await.unwrap() {
-            SpawnReply::Err { message } => assert!(message.contains("cwd"), "{message}"),
-            SpawnReply::Ok { .. } => panic!("expected err"),
+        match ask(&name, &HostRequest::Spawn(SpawnRequest { tool: "cmd".into(), cwd: Some("Z:\\definitely-missing-xyz".into()), rows: 24, cols: 80 })).await.unwrap() {
+            HostReply::Spawn(SpawnReply::Err { message }) => assert!(message.contains("cwd"), "{message}"),
+            other => panic!("expected err, got: {other:?}"),
+        }
+
+        // 单实例唤醒：计数器增长，应答 Ok
+        let before = state.status().show_requests;
+        assert_eq!(ask(&name, &HostRequest::ShowWindow).await.unwrap(), HostReply::Ok);
+        assert_eq!(state.status().show_requests, before + 1, "ShowWindow 必须置位计数器");
+
+        // 旧版客户端发裸 SpawnRequest：解析失败走 Err，不崩
+        let mut c = ClientOptions::new().open(&name).unwrap();
+        write_frame(&mut c, &serde_json::to_vec(&SpawnRequest { tool: "cmd".into(), cwd: None, rows: 24, cols: 80 }).unwrap()).await.unwrap();
+        let b = read_frame(&mut c).await.unwrap();
+        match serde_json::from_slice::<HostReply>(&b).unwrap() {
+            HostReply::Spawn(SpawnReply::Err { message }) => assert!(message.contains("bad request"), "{message}"),
+            other => panic!("expected bad-request err, got: {other:?}"),
         }
 
         // 宿主机不在：客户端 open 报 OS 错（管道不存在），经 context 包装
-        let e = ask(r"\\.\pipe\rustdev-no-such-host-xyz", "cmd", None).await.unwrap_err();
+        let e = ask(r"\\.\pipe\rustdev-no-such-host-xyz", &HostRequest::ShowWindow).await.unwrap_err();
         assert!(e.to_string().contains("connect"), "{e:#}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

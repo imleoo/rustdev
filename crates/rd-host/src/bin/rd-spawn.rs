@@ -6,7 +6,7 @@
 //!
 //! 与宿主机的通信走本地命名管道（`rd-host/src/ipc.rs`），仅限本机当前用户。
 
-use rd_host::ipc::{default_host_dir, pipe_name, SpawnReply, SpawnRequest};
+use rd_host::ipc::{default_host_dir, pipe_name, HostReply, HostRequest, SpawnReply, SpawnRequest};
 
 const USAGE: &str = "usage: rd-spawn TOOL [--cwd DIR] [--rows N] [--cols N] [--pipe NAME]";
 
@@ -75,18 +75,19 @@ fn real_main() -> anyhow::Result<()> {
             Some(p) => Some(p.clone()),
             None => std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()),
         };
-        let req = SpawnRequest { tool, cwd, rows, cols };
+        let req = HostRequest::Spawn(SpawnRequest { tool, cwd, rows, cols });
         rd_host::ipc::write_frame(&mut client, &serde_json::to_vec(&req)?).await?;
         let bytes = rd_host::ipc::read_frame(&mut client).await?;
-        Ok(serde_json::from_slice::<SpawnReply>(&bytes)?)
+        Ok(serde_json::from_slice::<HostReply>(&bytes)?)
     })?;
 
     match reply {
-        SpawnReply::Ok { session_id, name } => {
+        HostReply::Spawn(SpawnReply::Ok { session_id, name }) => {
             println!("✓ 会话 #{session_id}（{name}）已在宿主机里启动，终端关闭不影响它。");
             println!("  在手机 App 的会话列表下拉刷新即可看到并接管。");
             Ok(())
         }
-        SpawnReply::Err { message } => anyhow::bail!("创建失败：{message}"),
+        HostReply::Spawn(SpawnReply::Err { message }) => anyhow::bail!("创建失败：{message}"),
+        HostReply::Ok => anyhow::bail!("宿主机返回了意外的应答"),
     }
 }
