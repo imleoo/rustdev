@@ -138,9 +138,23 @@ mod tests {
         assert!(st.success(), "git {args:?}");
     }
 
+    /// Windows 上被杀/刚退出的 git 进程释放文件句柄有延迟，目录删除会偶发“被另一个进程占用”
+    /// （共享冲突）。短暂重试是标准做法，不是掩盖失败：其他错误立即返回。
+    /// 目录不存在也算成功（测试开头清理上一轮残留时本来就可能没有）。
+    fn rmdir_retry(p: &Path) {
+        for attempt in 0..10 {
+            match std::fs::remove_dir_all(p) {
+                Ok(()) => return,
+                Err(e) if e.raw_os_error() == Some(2) => return,
+                Err(e) if attempt < 9 && e.raw_os_error() == Some(32) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) => panic!("remove_dir_all {}: {e}", p.display()),
+            }
+        }
+    }
+
     fn repo(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rd-git-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        rmdir_retry(&d);
         std::fs::create_dir_all(&d).unwrap();
         sh(&d, &["init", "-q", "-b", "main"]);
         std::fs::write(d.join("a.txt"), "one\n").unwrap();
@@ -160,7 +174,7 @@ mod tests {
 
         std::fs::write(d.join("new.txt"), "x").unwrap();
         assert!(info(&d).await.dirty, "未跟踪文件也算有改动");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 
     #[tokio::test]
@@ -177,20 +191,20 @@ mod tests {
         assert!(one.contains("+two"));
         let (none, _) = diff(&d, Some("untracked.txt")).await.unwrap();
         assert!(none.is_empty(), "未跟踪文件没有 diff");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 
     #[tokio::test]
     async fn repo_without_commits_still_works() {
         let d = std::env::temp_dir().join(format!("rd-git-{}-empty", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        rmdir_retry(&d);
         std::fs::create_dir_all(&d).unwrap();
         sh(&d, &["init", "-q", "-b", "main"]);
         std::fs::write(d.join("f.txt"), "x").unwrap();
         let i = info(&d).await;
         assert!(i.last_commit.is_none() && i.dirty);
         assert!(diff(&d, None).await.is_ok(), "没有 HEAD 时退回到工作区 diff");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 
     #[tokio::test]
@@ -199,7 +213,7 @@ mod tests {
         std::fs::write(d.join("a.txt"), "x\n".repeat(50_000)).unwrap();
         let o = run(&d, &["diff", "HEAD"], 1000).await.unwrap();
         assert!(o.truncated && o.text.len() <= 1000 && o.success);
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 
     /// 在仓库里埋下两个陷阱：外部 diff 驱动（经 `.gitattributes` 对 *.txt 生效）和 fsmonitor 钩子
@@ -249,6 +263,6 @@ mod tests {
         let _ = diff(&d, Some("a.txt")).await;
         assert!(!marker_diff.exists(), "外部 diff 驱动被执行了");
         assert!(!marker_fsm.exists(), "fsmonitor 钩子被执行了");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 }
