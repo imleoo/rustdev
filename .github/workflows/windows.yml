@@ -4,7 +4,6 @@ name: windows
 # 工具链版本由仓库根的 rust-toolchain.toml 固定（1.95），rustup 会按它自动安装。
 on:
   push:
-    branches: [main, windows-host]
   pull_request:
 
 jobs:
