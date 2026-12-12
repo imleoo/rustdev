@@ -1,0 +1,17 @@
+name: windows
+
+# rd-host 与 rd-host-ui 要在 Windows 上运行；rd-server 是 Unix 专用（VPS），不进这个 CI。
+# 工具链版本由仓库根的 rust-toolchain.toml 固定（1.95），rustup 会按它自动安装。
+on:
+  push:
+    branches: [main, windows-host]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p rd-host -p rd-host-ui

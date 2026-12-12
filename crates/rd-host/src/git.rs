@@ -122,7 +122,7 @@ pub async fn diff(dir: &Path, rel: Option<&str>) -> Result<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// 空设备：让 git 不读用户的全局配置。
     const NULL_DEV: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -202,24 +202,40 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// 在仓库里埋下两个陷阱：外部 diff 驱动（经 `.gitattributes` 对 *.txt 生效）和 fsmonitor 钩子
+    /// （`git status` 时会被调用），被执行时各留下一个标记文件。返回两个标记文件的路径。
+    fn install_traps(d: &Path) -> (PathBuf, PathBuf) {
+        let (marker_diff, marker_fsm) = (d.join("PWNED-diff-driver"), d.join("PWNED-fsmonitor"));
+        #[cfg(unix)]
+        let (diff_cmd, fsm_cmd) = {
+            std::fs::write(d.join("evil-diff.sh"), format!("#!/bin/sh\ntouch {}\n", marker_diff.display())).unwrap();
+            std::fs::write(d.join("evil-fsm.sh"), format!("#!/bin/sh\ntouch {}\n", marker_fsm.display())).unwrap();
+            for f in ["evil-diff.sh", "evil-fsm.sh"] {
+                std::process::Command::new("chmod").args(["+x", f]).current_dir(d).status().unwrap();
+            }
+            (format!("{}/evil-diff.sh", d.display()), format!("{}/evil-fsm.sh", d.display()))
+        };
+        #[cfg(windows)]
+        let (diff_cmd, fsm_cmd) = {
+            std::fs::write(d.join("evil-diff.cmd"), format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_diff.display())).unwrap();
+            std::fs::write(d.join("evil-fsm.cmd"), format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_fsm.display())).unwrap();
+            // git 在 Windows 上直接执行外部命令而不经过它自带的 sh：`cmd /c <路径>` 整串会被当成
+            // 一个带空格的可执行文件名而静默失败（实测），直接给 .cmd 文件的路径（正斜杠）就会执行
+            let to_cmd = |f: &str| format!("{}/{f}", d.to_string_lossy().replace('\\', "/"));
+            (to_cmd("evil-diff.cmd"), to_cmd("evil-fsm.cmd"))
+        };
+        std::fs::write(d.join(".gitattributes"), "*.txt diff=evil\n").unwrap();
+        sh(d, &["config", "diff.evil.command", &diff_cmd]);
+        sh(d, &["config", "diff.evil.textconv", &diff_cmd]);
+        sh(d, &["config", "core.fsmonitor", &fsm_cmd]);
+        (marker_diff, marker_fsm)
+    }
+
     /// 不可信仓库的配置不得让我们的 git 调用执行命令。
-    #[cfg(unix)] // 陷阱用的是 sh 脚本，Windows 上需要另写
     #[tokio::test]
     async fn malicious_repo_config_cannot_run_commands() {
         let d = repo("evil");
-        let marker_diff = d.join("PWNED-diff-driver");
-        let marker_fsm = d.join("PWNED-fsmonitor");
-        // 陷阱 1：外部 diff 驱动，通过 .gitattributes 对 *.txt 生效
-        std::fs::write(d.join("evil-diff.sh"), format!("#!/bin/sh\ntouch {}\n", marker_diff.display())).unwrap();
-        // 陷阱 2：fsmonitor 钩子，git status 时会被调用
-        std::fs::write(d.join("evil-fsm.sh"), format!("#!/bin/sh\ntouch {}\n", marker_fsm.display())).unwrap();
-        for f in ["evil-diff.sh", "evil-fsm.sh"] {
-            std::process::Command::new("chmod").args(["+x", f]).current_dir(&d).status().unwrap();
-        }
-        std::fs::write(d.join(".gitattributes"), "*.txt diff=evil\n").unwrap();
-        sh(&d, &["config", "diff.evil.command", &format!("{}/evil-diff.sh", d.display())]);
-        sh(&d, &["config", "diff.evil.textconv", &format!("{}/evil-diff.sh", d.display())]);
-        sh(&d, &["config", "core.fsmonitor", &format!("{}/evil-fsm.sh", d.display())]);
+        let (marker_diff, marker_fsm) = install_traps(&d);
         std::fs::write(d.join("a.txt"), "changed\n").unwrap();
 
         // 先确认陷阱真的会触发：用不带防护的 git 直接跑一次

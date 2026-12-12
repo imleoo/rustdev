@@ -6,7 +6,7 @@ use crate::{
 use eframe::egui::{self, Color32, RichText};
 use rd_core::account::format_device_code;
 use rd_host::status::{now_unix, AccountState, EventKind, HostStatus, LinkState};
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
@@ -29,6 +29,14 @@ pub struct App {
     message: Option<(String, bool)>,
     confirm: Option<Confirm>,
     allow_close: bool,
+    /// 「新建会话」对话框
+    new_session_open: bool,
+    ns_tool: String,
+    /// 手输的会话目录；空 = 主目录
+    ns_cwd: String,
+    /// 界面创建会话的结果（engine 在运行时线程里完成后送回）
+    ns_tx: mpsc::Sender<anyhow::Result<u64>>,
+    ns_result: mpsc::Receiver<anyhow::Result<u64>>,
 }
 
 impl App {
@@ -39,7 +47,8 @@ impl App {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(format!("{e:#}"))),
         };
-        let mut app = Self { dir, draft: saved.clone(), saved, root_input: String::new(), running: None, cjk, message: None, confirm: None, allow_close: false };
+        let (ns_tx, ns_result) = mpsc::channel();
+        let mut app = Self { dir, draft: saved.clone(), saved, root_input: String::new(), running: None, cjk, message: None, confirm: None, allow_close: false, new_session_open: false, ns_tool: "shell".into(), ns_cwd: String::new(), ns_tx, ns_result };
         match load_error {
             Some(e) => app.message = Some((e, true)),
             None if app.saved.auto_start => app.start(&cc.egui_ctx),
@@ -314,6 +323,106 @@ impl App {
         }
     }
 
+    /// 全部会话（含手机创建的）：名称、状态、挂接数，可结束；「新建会话」入口。
+    /// 界面只负责创建与结束，查看与控制在手机端（协议里任何客户端都能列出并挂接全部会话）。
+    fn sessions_panel(&mut self, ui: &mut egui::Ui) {
+        let sessions = self.running.as_ref().map(|r| r.sessions());
+        let Some(sessions) = sessions else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(if self.cjk { format!("会话（{}）", sessions.len()) } else { format!("Sessions ({})", sessions.len()) }).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button(self.t("＋ 新建会话", "＋ New session")).clicked() {
+                    self.new_session_open = true;
+                }
+            });
+        });
+        if sessions.is_empty() {
+            ui.label(RichText::new(self.t("没有会话。手机 App 或「新建会话」都可以创建。", "No sessions. Create one from the phone app or here.")).color(Color32::GRAY));
+        }
+        for s in &sessions {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("#{}", s.id)).monospace().small().color(Color32::GRAY));
+                ui.label(&s.name);
+                if s.running {
+                    ui.label(RichText::new("●").color(Color32::from_rgb(60, 190, 100)));
+                    ui.label(RichText::new(if self.cjk { format!("挂接 {}", s.attached) } else { format!("attached {}", s.attached) }).small().color(Color32::GRAY));
+                    if ui.small_button(self.t("结束", "Kill")).clicked() {
+                        if let Some(r) = self.running.as_ref() {
+                            r.kill_session(s.id);
+                        }
+                        self.message = Some((if self.cjk { format!("已请求结束会话 #{}（{}）", s.id, s.name) } else { format!("Kill requested for session #{} ({})", s.id, s.name) }, false));
+                    }
+                } else {
+                    ui.label(RichText::new(match s.exit_code {
+                        Some(c) => format!("{} {c}", self.t("已退出，退出码", "exited, code")),
+                        None => self.t("已退出", "exited").to_string(),
+                    }).small().color(Color32::GRAY));
+                }
+            });
+        }
+    }
+
+    /// 「新建会话」对话框：选工具、选目录；创建后手机端下拉刷新即可看到并挂接。
+    fn new_session_dialog(&mut self, ctx: &egui::Context) {
+        if !self.new_session_open {
+            return;
+        }
+        let tools = self.running.as_ref().map(|r| r.state.tools.names());
+        let Some(tools) = tools else {
+            self.new_session_open = false;
+            return;
+        };
+        if !tools.iter().any(|t| t == &self.ns_tool) {
+            if let Some(first) = tools.first() {
+                self.ns_tool = first.clone();
+            }
+        }
+        let hint = self.t("留空 = 用户主目录", "empty = home folder");
+        let mut submitted = None;
+        egui::Window::new(self.t("新建会话", "New session")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            egui::Grid::new("new-session").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                ui.label(self.t("工具", "Tool"));
+                egui::ComboBox::new("ns-tool", "").selected_text(&self.ns_tool).show_ui(ui, |ui| {
+                    for t in &tools {
+                        ui.selectable_value(&mut self.ns_tool, t.clone(), t);
+                    }
+                });
+                ui.end_row();
+                ui.label(self.t("目录", "Folder"));
+                ui.vertical(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.ns_cwd).desired_width(320.0).hint_text(hint));
+                    for root in self.saved.effective_roots() {
+                        let p = root.display().to_string();
+                        if ui.small_button(&p).clicked() {
+                            self.ns_cwd = p;
+                        }
+                    }
+                });
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                if ui.button(self.t("取消", "Cancel")).clicked() {
+                    self.new_session_open = false;
+                }
+                if ui.add_enabled(!tools.is_empty(), egui::Button::new(RichText::new(self.t("创建", "Create")).color(Color32::from_rgb(60, 190, 100)))).clicked() {
+                    submitted = Some(self.ns_cwd.trim().to_string());
+                }
+            });
+        });
+        if let Some(cwd) = submitted {
+            self.new_session_open = false;
+            let cwd = (!cwd.is_empty()).then(|| PathBuf::from(cwd));
+            let tx = self.ns_tx.clone();
+            let ctx2 = ctx.clone();
+            if let Some(r) = self.running.as_ref() {
+                r.create_session(self.ns_tool.clone(), cwd, move |res| {
+                    let _ = tx.send(res);
+                    ctx2.request_repaint();
+                });
+            }
+        }
+    }
+
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(c) = self.confirm else { return };
         let (title, body) = match c {
@@ -374,6 +483,13 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_secs(1));
 
         let status = self.running.as_ref().map(|r| r.status());
+        // 界面创建会话的结果（运行时线程送回）
+        while let Ok(res) = self.ns_result.try_recv() {
+            match res {
+                Ok(id) => self.message = Some((if self.cjk { format!("会话 #{id} 已创建，在手机 App 的会话列表下拉刷新即可看到并接管。") } else { format!("Session #{id} created. Pull to refresh the session list in the phone app to take it over.") }, false)),
+                Err(e) => self.message = Some((format!("{e:#}"), true)),
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 self.header(ui, status.as_ref());
@@ -389,6 +505,8 @@ impl eframe::App for App {
                     ui.add_space(8.0);
                     self.devices_panel(ui, st);
                     ui.add_space(8.0);
+                    self.sessions_panel(ui);
+                    ui.add_space(8.0);
                     self.events_panel(ui, st);
                 } else {
                     ui.label(RichText::new(self.t("宿主机没有运行。点右上角“启动”，手机才能连接本机。", "The host is not running. Press Start so phones can connect.")).color(Color32::GRAY));
@@ -399,5 +517,6 @@ impl eframe::App for App {
             });
         });
         self.confirm_dialog(&ctx);
+        self.new_session_dialog(&ctx);
     }
 }

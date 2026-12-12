@@ -7,7 +7,7 @@ use crate::settings::{self, Settings};
 use anyhow::{Context, Result};
 use rd_core::noise::Identity;
 use rd_host::{config::ToolRegistry, run_forever, status::HostStatus, HostState};
-use std::{path::Path, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
 use tokio::runtime::Runtime;
 
 pub struct Running {
@@ -42,6 +42,28 @@ impl Running {
     /// 还在运行的会话数。
     pub fn running_sessions(&self) -> usize {
         self.state.mgr.list().iter().filter(|s| s.running).count()
+    }
+
+    /// 全部会话（含手机创建的、已退出的），供界面显示。
+    pub fn sessions(&self) -> Vec<rd_host::session::SessionInfo> {
+        self.state.mgr.list()
+    }
+
+    /// 结束一个会话。kill 的返回值在 Windows 上不可信（session.rs:316-324），忽略之。
+    pub fn kill_session(&self, id: u64) {
+        if let Some(s) = self.state.mgr.get(id) {
+            let _ = s.kill();
+        }
+    }
+
+    /// 创建会话：ConPTY 创建与读线程都在运行时里做，不占 UI 线程；结果经 `on_done` 送回 UI。
+    /// 行列取手机端常规值，客户端挂接时会按需 resize。
+    pub fn create_session(&self, tool: String, cwd: Option<PathBuf>, on_done: impl FnOnce(anyhow::Result<u64>) + Send + 'static) {
+        let (mgr, tools) = (self.state.mgr.clone(), self.state.tools.clone());
+        self.rt.spawn(async move {
+            let r = rd_host::handler::create_session(&mgr, &tools, &tool, cwd, 24, 100).map(|s| s.id);
+            on_done(r);
+        });
     }
 
     /// 结束所有会话并关闭运行时。
