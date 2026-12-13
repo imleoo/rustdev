@@ -1,7 +1,12 @@
 pub mod config;
+pub mod external;
 pub mod files;
 pub mod git;
 pub mod handler;
+#[cfg(unix)]
+pub mod local;
+#[cfg(unix)]
+pub mod local_client;
 pub mod projects;
 pub mod session;
 pub mod status;
@@ -10,6 +15,44 @@ pub mod status;
 pub fn home_dir() -> Option<std::path::PathBuf> {
     let var = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
     var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None })
+}
+
+/// 没指定 `--key` 时的默认密钥位置：与工作目录无关，所以换个目录或由服务启动都还是同一个身份。
+/// Windows 为 `%APPDATA%\RustDev\host.key`；其他系统为 `$XDG_CONFIG_HOME/rustdev/host.key`（没设置时 `~/.config/rustdev/host.key`）。
+pub fn default_key_path() -> std::path::PathBuf {
+    let abs = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+    let home = home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+    let dir = if cfg!(windows) {
+        abs("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")).join("RustDev")
+    } else {
+        abs("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("rustdev")
+    };
+    dir.join("host.key")
+}
+
+/// 解析没写 `--key` 时用的密钥路径。老版本默认是当前目录的 `./host.key`：
+/// 默认位置还没有密钥、而当前目录有时，把它复制过去，已加入账号的宿主机身份不变，不用重新加入。
+pub fn resolve_default_key() -> std::path::PathBuf {
+    let path = default_key_path();
+    let legacy = std::path::Path::new("host.key");
+    if !path.exists() && legacy.is_file() {
+        let moved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::copy(legacy, &path));
+        match moved {
+            Ok(_) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+                eprintln!("note: 已把 {} 复制到 {}，之后默认使用该位置的密钥（与工作目录无关）", legacy.display(), path.display());
+            }
+            Err(e) => {
+                eprintln!("warning: 无法把 ./host.key 复制到 {}（{e}），本次继续使用 ./host.key", path.display());
+                return legacy.to_path_buf();
+            }
+        }
+    }
+    path
 }
 
 use config::ToolRegistry;
@@ -31,6 +74,8 @@ pub struct HostState {
     pub id: Arc<Identity>,
     pub mgr: Arc<SessionManager>,
     pub tools: Arc<ToolRegistry>,
+    /// 发现并接管本机运行中的 CLI（docs/Session-Takeover.md §4）。
+    pub external: Arc<external::External>,
     /// 项目根目录。只有这些目录下的 git 仓库对客户端可见。
     pub roots: Arc<Vec<std::path::PathBuf>>,
     /// 加入账号时显示在手机上的名称。
@@ -55,6 +100,7 @@ impl HostState {
             id,
             mgr: Arc::new(SessionManager::new()),
             tools,
+            external: Arc::new(external::External::real()),
             roots: Arc::new(roots),
             device_name: "host".into(),
             enroll_code: std::sync::Mutex::new(None),
@@ -69,6 +115,13 @@ impl HostState {
     pub fn with_device_name(self: Arc<Self>, device_name: &str) -> Arc<Self> {
         let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("with_device_name must be called before the state is shared"));
         s.device_name = device_name.to_string();
+        Arc::new(s)
+    }
+
+    /// 换掉发现与接管的实现（测试里用假的进程表）。只能在构造阶段调用。
+    pub fn with_external(self: Arc<Self>, external: external::External) -> Arc<Self> {
+        let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("with_external must be called before the state is shared"));
+        s.external = Arc::new(external);
         Arc::new(s)
     }
 
@@ -280,7 +333,7 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
             s.devices.push(ActiveDevice { conn: cid, fingerprint: fp.clone(), since_unix: status::now_unix() });
             s.push_event(EventKind::DeviceConnected { fingerprint: fp.clone() });
         });
-        if let Err(e) = handler::serve_terminal(MsgConn::new(sc), state.mgr.clone(), state.tools.clone(), state.roots.clone()).await {
+        if let Err(e) = handler::serve_terminal(MsgConn::new(sc), state.mgr.clone(), state.tools.clone(), state.roots.clone(), state.external.clone()).await {
             tracing::info!("conn {cid}: device {who} ended: {e:#}");
         }
         tracing::info!("conn {cid}: device {who} disconnected");

@@ -8,7 +8,8 @@ use anyhow::{anyhow, bail, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// 协议版本。2→3：移除旧的配对方式（`Pair`、`Paired`），其后的变体序号整体前移。
-pub const PROTO_VERSION: u16 = 3;
+/// 3→4：新增 `ListExternal`、`Takeover`、`External`（追加在枚举末尾，已有变体序号不变），见 docs/Session-Takeover.md。
+pub const PROTO_VERSION: u16 = 4;
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
 pub const MAX_MSG: usize = 4 * 1024 * 1024;
 
@@ -39,6 +40,12 @@ pub enum ClientMsg {
     /// 覆盖写入一个已存在的 Markdown 文件。`base_rev` 是读取时拿到的 [`HostMsg::File::rev`]，
     /// 宿主机上的文件在此之后被改过就拒绝（错误信息以 `conflict` 开头），避免盖掉别处的改动。
     WriteFile { project: String, path: String, data: Vec<u8>, base_rev: String },
+    /// 列出宿主机上正在运行、可以接管的 CLI 进程（协议版本 4 起）。
+    ListExternal,
+    /// 接管一个本机进程：结束它，再在宿主机的 PTY 里用该工具的 resume 命令继续同一个对话，并自动挂接。
+    /// `pid` 与 `started` 必须取自 [`HostMsg::External`]；进程已不是当时那个（pid 被复用）则拒绝。
+    /// 进程不处于空闲状态时需要 `force`。
+    Takeover { pid: u32, started: i64, force: bool, rows: u16, cols: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +83,33 @@ pub struct SessionInfo {
     pub attached: u32,
 }
 
+/// 本机进程里工具自己报告的状态。只有明确报告 `Idle` 才算空闲，其余一律按「可能正在工作」处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExternalStatus {
+    Idle,
+    Busy,
+    Unknown,
+}
+
+/// 一个可以接管的本机进程。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalInfo {
+    pub pid: u32,
+    /// 进程启动时间（Unix 秒）。与 `pid` 一起标识进程，防止 pid 被复用后误操作别的进程。
+    pub started: i64,
+    /// 工具注册表里的名字，如 `claude`。
+    pub tool: String,
+    /// 进程的工作目录；接管后在同一目录里恢复。
+    pub cwd: String,
+    /// 工具里的会话 ID；拿不到时为 `None`，此时不能接管。
+    pub session_id: Option<String>,
+    /// 会话 ID 是否由工具自己明确给出。`false` 表示是推测的，接管前应让用户确认。
+    pub confirmed: bool,
+    pub status: ExternalStatus,
+    /// 进程所在的终端，如 `ttys002`。
+    pub tty: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostMsg {
     Hello { version: u16 },
@@ -97,6 +131,8 @@ pub enum HostMsg {
     GitDiff { project: String, path: Option<String>, text: String, truncated: bool },
     /// 写入成功，`rev` 是新内容的 SHA-256。
     Written { project: String, path: String, size: u64, rev: String },
+    /// `ListExternal` 的应答（协议版本 4 起）。
+    External(Vec<ExternalInfo>),
 }
 
 /// 在 [`SecureConn`] 上收发 L3 消息，负责长度前缀与跨分片重组。

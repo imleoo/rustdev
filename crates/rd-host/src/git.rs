@@ -69,6 +69,15 @@ pub async fn info(dir: &Path) -> Info {
             info.branch = Some(b.to_string());
         }
     }
+    if info.branch.is_none() {
+        // 还没有任何提交的仓库里 `rev-parse --abbrev-ref HEAD` 会失败，分支名要从符号引用里读
+        if let Ok(o) = run(dir, &["symbolic-ref", "--short", "-q", "HEAD"], 256).await {
+            let b = o.text.trim();
+            if o.success && !b.is_empty() {
+                info.branch = Some(b.to_string());
+            }
+        }
+    }
     if let Ok(o) = status {
         info.dirty = o.success && !o.text.trim().is_empty();
     }
@@ -119,6 +128,84 @@ pub async fn diff(dir: &Path, rel: Option<&str>) -> Result<(String, bool)> {
     Ok((o.text, o.truncated))
 }
 
+/// 工作区里一个有改动的文件（`git status --porcelain` 的一条）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// 相对仓库根目录的路径，`/` 分隔。
+    pub path: String,
+    /// 重命名或复制时的原路径。
+    pub orig: Option<String>,
+    /// 暂存区状态（porcelain 的 X 列），无改动为 `' '`；未跟踪文件两列都是 `'?'`。
+    pub index: char,
+    /// 工作区状态（porcelain 的 Y 列）。
+    pub worktree: char,
+}
+
+impl Change {
+    pub fn untracked(&self) -> bool {
+        self.index == '?'
+    }
+    pub fn conflicted(&self) -> bool {
+        matches!((self.index, self.worktree), ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D'))
+    }
+    /// 暂存区里有改动（VS Code 的“暂存的更改”）。
+    pub fn staged(&self) -> bool {
+        !self.untracked() && !self.conflicted() && self.index != ' '
+    }
+    /// 工作区里有改动（VS Code 的“更改”，含未跟踪与冲突）。
+    pub fn unstaged(&self) -> bool {
+        self.untracked() || self.conflicted() || self.worktree != ' '
+    }
+}
+
+/// 解析 `git status --porcelain=v1 -z`。
+pub fn parse_changes(raw: &str) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut it = raw.split('\0');
+    while let Some(e) = it.next() {
+        let mut ch = e.chars();
+        let (Some(x), Some(y), Some(' ')) = (ch.next(), ch.next(), ch.next()) else { continue };
+        let path: String = ch.collect();
+        if path.is_empty() {
+            continue;
+        }
+        // 重命名与复制后面多跟一个原路径
+        let orig = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') { it.next().filter(|o| !o.is_empty()).map(str::to_string) } else { None };
+        out.push(Change { path, orig, index: x, worktree: y });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// 所有有改动的文件（含已暂存、未暂存、未跟踪，未跟踪目录展开到文件）。输出超过上限时只返回前面一部分。
+pub async fn changes(dir: &Path) -> Result<Vec<Change>> {
+    let o = run(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], MAX_OUTPUT).await?;
+    if !o.success {
+        return Err(anyhow!("git status failed"));
+    }
+    let mut text = o.text.as_str();
+    if o.truncated {
+        // 最后一条可能被截断，丢掉
+        text = text.rsplit_once('\0').map_or("", |(head, _)| head);
+    }
+    Ok(parse_changes(text))
+}
+
+/// 单个文件的 diff：`staged` 为真看暂存区相对 HEAD，否则看工作区相对暂存区。
+/// `rel` 来自 [`changes`]（仓库自己报告的路径），放在 `--` 之后，不会被当成选项。
+pub async fn diff_file(dir: &Path, rel: &str, staged: bool) -> Result<(String, bool)> {
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+    if staged {
+        args.push("--cached");
+    }
+    args.extend(["--", rel]);
+    let o = run(dir, &args, MAX_OUTPUT).await?;
+    if !o.success {
+        return Err(anyhow!("git diff failed"));
+    }
+    Ok((o.text, o.truncated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +234,40 @@ mod tests {
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-q", "-m", "初始提交"]);
         d
+    }
+
+
+    #[test]
+    fn parse_changes_reads_status_codes_renames_and_untracked() {
+        let raw = " M src/a.rs\0A  new.rs\0R  to.rs\0from.rs\0?? dir/u.txt\0UU conflict.rs\0";
+        let c = parse_changes(raw);
+        let get = |p: &str| c.iter().find(|x| x.path == p).unwrap();
+        assert_eq!(c.len(), 5);
+        assert!(get("src/a.rs").unstaged() && !get("src/a.rs").staged());
+        assert!(get("new.rs").staged() && !get("new.rs").unstaged());
+        assert_eq!(get("to.rs").orig.as_deref(), Some("from.rs"));
+        assert!(get("dir/u.txt").untracked() && get("dir/u.txt").unstaged());
+        assert!(get("conflict.rs").conflicted() && !get("conflict.rs").staged());
+        assert!(parse_changes("").is_empty() && parse_changes("garbage\0").is_empty());
+    }
+
+    #[tokio::test]
+    async fn changes_and_diff_file_separate_staged_from_unstaged() {
+        let d = repo("changes");
+        std::fs::write(d.join("a.txt"), "one\ntwo\n").unwrap();
+        sh(&d, &["add", "a.txt"]);
+        std::fs::write(d.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/new file.txt"), "u").unwrap();
+        let c = changes(&d).await.unwrap();
+        let a = c.iter().find(|x| x.path == "a.txt").unwrap();
+        assert!(a.staged() && a.unstaged(), "暂存后又改了：两组里都有 {a:?}");
+        assert!(c.iter().any(|x| x.path == "sub/new file.txt" && x.untracked()), "未跟踪目录展开到文件，含空格的路径不被破坏");
+        let (staged, _) = diff_file(&d, "a.txt", true).await.unwrap();
+        let (work, _) = diff_file(&d, "a.txt", false).await.unwrap();
+        assert!(staged.contains("+two") && !staged.contains("+three"), "{staged}");
+        assert!(work.contains("+three") && !work.contains("+two"), "{work}");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[tokio::test]
@@ -189,6 +310,7 @@ mod tests {
         std::fs::write(d.join("f.txt"), "x").unwrap();
         let i = info(&d).await;
         assert!(i.last_commit.is_none() && i.dirty);
+        assert_eq!(i.branch.as_deref(), Some("main"), "没有提交的仓库也要有分支名");
         assert!(diff(&d, None).await.is_ok(), "没有 HEAD 时退回到工作区 diff");
         std::fs::remove_dir_all(d).unwrap();
     }

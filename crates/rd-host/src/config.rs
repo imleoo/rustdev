@@ -105,9 +105,9 @@ fn tool(program: impl Into<String>, args: Vec<String>) -> Tool {
     Tool { program: program.into(), args, env: HashMap::new() }
 }
 
-/// 把 claude、codex 等“有就登记”的命令加进来。
+/// 把 claude、codex、agy、codebuddy 等“有就登记”的命令加进来。
 fn add_found(tools: &mut BTreeMap<String, Tool>, which: &dyn Fn(&str) -> Option<PathBuf>, windows: bool) {
-    for name in ["claude", "codex"] {
+    for name in ["claude", "codex", "agy", "codebuddy"] {
         if let Some(path) = which(name) {
             // Unix 上沿用命令名，由 PTY 按 PATH 解析；Windows 上用找到的完整路径，才能判断要不要包 cmd.exe
             let t = if windows {

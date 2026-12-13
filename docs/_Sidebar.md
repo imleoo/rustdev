@@ -13,6 +13,7 @@
 **设计与规划**
 - [设计与协议](Design)
 - [路线图](Roadmap)
+- [会话接管](Session-Takeover)
 - [Windows 宿主机](Windows-Host)
 - [Windows 开发指南](Windows-Dev)
 

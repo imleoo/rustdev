@@ -153,7 +153,7 @@ flowchart LR
 
 ### 4.7 L3 终端协议
 
-编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须等于当前的 `PROTO_VERSION`（现为 **3**），否则回 `Error`（`expected Hello with version 3`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。版本 3 相对 2：移除旧配对方式的 `Pair`、`Paired`，其后的变体序号整体前移，所以版本号随之升高。
+编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须等于当前的 `PROTO_VERSION`（现为 **4**），否则回 `Error`（`expected Hello with version 4`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。版本 3 相对 2：移除旧配对方式的 `Pair`、`Paired`，其后的变体序号整体前移，所以版本号随之升高。版本 4 相对 3：在枚举末尾追加 `ListExternal`、`Takeover` 与 `External`，用于发现并接管宿主机上正在运行的 CLI，见 [会话接管](Session-Takeover) §4。
 
 | 客户端 → 宿主机 | 含义 |
 |---|---|
@@ -162,12 +162,14 @@ flowchart LR
 | `Attach{session, rows, cols}` / `Detach` | 挂接（得到整屏快照）与摘除；摘除不影响会话运行 |
 | `Input(bytes)` / `Resize{rows, cols}` | 输入与改尺寸，作用于当前挂接的会话 |
 | `Kill{session}` | 终止会话 |
+| `ListExternal` / `Takeover{pid, started, force, rows, cols}` | 列出并接管宿主机上正在运行的 CLI 进程（版本 4 起），见 [会话接管](Session-Takeover) §4 |
 
 | 宿主机 → 客户端 | 含义 |
 |---|---|
 | `Attached{session, rows, cols}` + `Snapshot(bytes)` | 挂接成功，随后是整屏还原序列，客户端直接写入终端 |
 | `Output(bytes)` | 实时输出 |
 | `Exited{session, code}` | 会话结束 |
+| `External(Vec<ExternalInfo>)` | `ListExternal` 的应答 |
 | `Sessions` / `Tools` / `Detached` / `Error(String)` | 其余应答 |
 
 ### 4.8 项目、文件与 git

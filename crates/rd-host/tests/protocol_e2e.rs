@@ -474,3 +474,111 @@ async fn markdown_can_be_read_edited_and_saved_over_the_wire_with_conflict_and_h
     assert!(!proj.join("docs/new.md").exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ───────── 接管本机进程（docs/Session-Takeover.md §4）─────────
+
+/// 在真实伪终端里启动一个“假 claude”：进程名是 `claude`，实际只是 sleep。
+/// 不动用户真实的 claude：发现只认 pid 文件目录里登记过的进程。
+fn spawn_fake_claude() -> (Box<dyn portable_pty::Child + Send + Sync>, Box<dyn portable_pty::MasterPty + Send>, u32) {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
+    let mut cmd = CommandBuilder::new("/bin/bash");
+    cmd.args(["-c", "exec -a claude sleep 120"]);
+    let child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let pid = child.process_id().unwrap();
+    (child, pair.master, pid)
+}
+
+#[tokio::test]
+async fn takeover_a_real_process_over_the_full_stack() {
+    use rd_core::proto::ExternalStatus;
+    use rd_host::external::{External, RealSystem};
+
+    let dir = std::env::temp_dir().join(format!("rdtk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    let wall_before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let (mut child, _master, pid) = spawn_fake_claude();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let wall_after = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+
+    // claude 自己会写的 pid 文件；启动时间用墙上时钟，和 `ps` 的解析结果互相独立
+    let sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    std::fs::write(
+        dir.join(format!("{pid}.json")),
+        serde_json::json!({
+            "pid": pid, "sessionId": sid, "cwd": work.to_string_lossy(), "kind": "interactive", "status": "idle",
+            "startedAt": (wall_before + wall_after) / 2 * 1000
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // “claude” 的 resume 由 sh 假装：打印收到的参数，然后像交互程序一样等着
+    let reg = ToolRegistry::from_tools([("claude".to_string(), tool("sh", &["-c", "echo RESUMED \"$@\"; exec cat", "sh"], &[]))]);
+    let client = Identity::generate().unwrap();
+    let host = Arc::new(Identity::generate().unwrap());
+    let state = HostState::new(host, Arc::new(reg), vec![]).with_external(External::new(Arc::new(RealSystem), Some(dir.clone()), Duration::from_secs(5)));
+    let url = start_stack("takeover", Limits::default(), state.clone(), &[&client]).await;
+    let stack = Stack { url, host_pub: state.id.public.clone() };
+    let mut m = connect(&stack, &client).await.unwrap();
+
+    // 发现
+    m.send(&ClientMsg::ListExternal).await.unwrap();
+    let info = match timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+        HostMsg::External(v) => {
+            let mine: Vec<_> = v.into_iter().filter(|i| i.pid == pid).collect();
+            assert_eq!(mine.len(), 1, "{mine:?}");
+            mine.into_iter().next().unwrap()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(info.tool, "claude");
+    assert_eq!(info.session_id.as_deref(), Some(sid));
+    assert_eq!(info.status, ExternalStatus::Idle);
+    assert!(info.confirmed && info.cwd == work.to_string_lossy());
+    assert!(!info.tty.is_empty() && info.tty != "??");
+    assert!((wall_before - 2..=wall_after + 2).contains(&info.started), "ps 的启动时间应落在墙上时钟范围内：{} 不在 {wall_before}..{wall_after}", info.started);
+
+    // 带着错误的启动时间（模拟 pid 被复用）：拒绝，且原进程不受影响
+    m.send(&ClientMsg::Takeover { pid, started: info.started - 3600, force: false, rows: 24, cols: 80 }).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Error(e) if e.starts_with("not found")));
+    assert!(child.try_wait().unwrap().is_none(), "被拒绝的接管不能动原进程");
+
+    // 接管
+    m.send(&ClientMsg::Takeover { pid, started: info.started, force: false, rows: 24, cols: 80 }).await.unwrap();
+    expect_attached(&mut m).await;
+    let mut screen = Screen::new(24, 80);
+    let want = format!("RESUMED --resume {sid}");
+    assert!(read_until(&mut m, &mut screen, 10, |s| s.text().contains(&want)).await.unwrap(), "{}", screen.text());
+
+    // 原进程真的结束了，host 的会话列表里多了一个
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        assert!(tokio::time::Instant::now() < end, "原进程应已被结束");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 已被接管的进程不再出现；重复接管被拒绝
+    m.send(&ClientMsg::ListExternal).await.unwrap();
+    loop {
+        // 其余是会话输出，跳过
+        if let HostMsg::External(v) = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+            assert!(v.iter().all(|i| i.pid != pid), "{v:?}");
+            break;
+        }
+    }
+    m.send(&ClientMsg::Takeover { pid, started: info.started, force: false, rows: 24, cols: 80 }).await.unwrap();
+    loop {
+        if let HostMsg::Error(e) = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+            assert!(e.starts_with("not found"), "{e}");
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&dir);
+}

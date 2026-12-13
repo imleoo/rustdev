@@ -73,6 +73,8 @@ struct State {
 pub struct Session {
     pub id: u64,
     pub name: String,
+    /// 这个会话的 PTY 在进程表里显示的终端名（如 `ttys012`、`pts/3`）。会话里的进程不能被当成“别的终端里的工具”去接管。
+    pub tty: Option<String>,
     state: Arc<Mutex<State>>,
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
@@ -106,6 +108,7 @@ impl Session {
         // 必须丢弃 slave 端，否则子进程退出后 master 读不到 EOF
         drop(pair.slave);
 
+        let tty = pair.master.tty_name().and_then(|p| p.to_str().map(|s| s.strip_prefix("/dev/").unwrap_or(s).to_string()));
         let mut reader = pair.master.try_clone_reader().context("clone pty reader")?;
         let writer = pair.master.take_writer().context("take pty writer")?;
         let killer = child.clone_killer();
@@ -148,6 +151,7 @@ impl Session {
         Ok(Arc::new(Session {
             id,
             name: name.to_string(),
+            tty,
             state,
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
@@ -257,6 +261,11 @@ impl SessionManager {
         let mut v: Vec<_> = self.sessions.lock().unwrap().values().map(|s| s.info()).collect();
         v.sort_by_key(|i| i.id);
         v
+    }
+
+    /// 所有会话占用的终端名；发现“别的终端里的工具”时要排除这些。
+    pub fn ttys(&self) -> Vec<String> {
+        self.sessions.lock().unwrap().values().filter_map(|s| s.tty.clone()).collect()
     }
 
     pub fn remove(&self, id: u64) -> bool {

@@ -1,6 +1,6 @@
 //! 一条已被放行（同一账号）的端到端连接上的终端协议处理。
 
-use crate::{config::ToolRegistry, files, git, projects};
+use crate::{config::ToolRegistry, external::External, files, git, projects};
 use crate::session::{Session, SessionEvent, SessionManager, SpawnSpec};
 use anyhow::{bail, Result};
 use rd_core::proto::{ClientMsg, HostMsg, MsgConn, SessionInfo, PROTO_VERSION};
@@ -9,21 +9,21 @@ use std::{path::PathBuf, sync::Arc};
 /// 同时运行的会话数上限，避免被远端耗尽宿主机资源。
 pub const MAX_RUNNING_SESSIONS: usize = 16;
 
-struct Current {
-    session: Arc<Session>,
-    sub_id: u64,
-    events: tokio::sync::mpsc::Receiver<SessionEvent>,
-    size: (u16, u16),
+pub(crate) struct Current {
+    pub(crate) session: Arc<Session>,
+    pub(crate) sub_id: u64,
+    pub(crate) events: tokio::sync::mpsc::Receiver<SessionEvent>,
+    pub(crate) size: (u16, u16),
 }
 
-async fn next_event(cur: &mut Option<Current>) -> Option<SessionEvent> {
+pub(crate) async fn next_event(cur: &mut Option<Current>) -> Option<SessionEvent> {
     match cur {
         Some(c) => c.events.recv().await,
         None => std::future::pending().await,
     }
 }
 
-fn to_wire(i: crate::session::SessionInfo) -> SessionInfo {
+pub(crate) fn to_wire(i: crate::session::SessionInfo) -> SessionInfo {
     SessionInfo {
         id: i.id,
         name: i.name,
@@ -49,11 +49,17 @@ async fn hello(conn: &mut MsgConn) -> Result<()> {
     }
 }
 
-pub async fn serve_terminal(mut conn: MsgConn, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>, roots: Arc<Vec<PathBuf>>) -> Result<()> {
+pub async fn serve_terminal(
+    mut conn: MsgConn,
+    mgr: Arc<SessionManager>,
+    tools: Arc<ToolRegistry>,
+    roots: Arc<Vec<PathBuf>>,
+    ext: Arc<External>,
+) -> Result<()> {
     hello(&mut conn).await?;
 
     let mut cur: Option<Current> = None;
-    let result = loop_messages(&mut conn, &mgr, &tools, &roots, &mut cur).await;
+    let result = loop_messages(&mut conn, &mgr, &tools, &roots, &ext, &mut cur).await;
     if let Some(c) = cur.take() {
         c.session.detach(c.sub_id); // 断开只摘除订阅，会话继续运行
     }
@@ -65,12 +71,13 @@ async fn loop_messages(
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
     roots: &Arc<Vec<PathBuf>>,
+    ext: &Arc<External>,
     cur: &mut Option<Current>,
 ) -> Result<()> {
     loop {
         tokio::select! {
             msg = conn.recv::<ClientMsg>() => {
-                handle(conn, mgr, tools, roots, cur, msg?).await?;
+                handle(conn, mgr, tools, roots, ext, cur, msg?).await?;
             }
             ev = next_event(cur) => {
                 match ev {
@@ -126,6 +133,7 @@ async fn handle(
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
     roots: &Arc<Vec<PathBuf>>,
+    ext: &Arc<External>,
     cur: &mut Option<Current>,
     msg: ClientMsg,
 ) -> Result<()> {
@@ -236,6 +244,11 @@ async fn handle(
             }
             None => conn.send(&err("no such session")).await?,
         },
+        ClientMsg::ListExternal => conn.send(&HostMsg::External(ext.list_excluding(tools, &mgr.ttys()).await)).await?,
+        ClientMsg::Takeover { pid, started, force, rows, cols } => match ext.take_over(mgr, tools, pid, started, force, rows, cols).await {
+            Ok(s) => attach_to(conn, cur, s, rows, cols).await?,
+            Err(e) => conn.send(&HostMsg::Error(e)).await?,
+        },
     }
     Ok(())
 }
@@ -285,22 +298,58 @@ async fn start_session(
     rows: u16,
     cols: u16,
 ) -> Result<()> {
-    let Some(t) = tools.get(tool) else {
-        return conn.send(&HostMsg::Error("unknown tool".into())).await;
-    };
-    if mgr.list().iter().filter(|i| i.running).count() >= MAX_RUNNING_SESSIONS {
-        return conn.send(&HostMsg::Error("too many running sessions".into())).await;
+    match create_session(mgr, tools, tool, cwd, rows, cols) {
+        Ok(s) => attach_to(conn, cur, s, rows, cols).await,
+        Err(e) => conn.send(&HostMsg::Error(e)).await,
     }
+}
+
+/// 创建会话前的检查：工具已登记，且运行中的会话没到上限。接管要在结束原进程之前先过这一关。
+pub fn can_create(mgr: &SessionManager, tools: &ToolRegistry, tool: &str) -> std::result::Result<(), String> {
+    if tools.get(tool).is_none() {
+        return Err("unknown tool".into());
+    }
+    if mgr.list().iter().filter(|i| i.running).count() >= MAX_RUNNING_SESSIONS {
+        return Err("too many running sessions".into());
+    }
+    Ok(())
+}
+
+/// 按工具注册表启动会话：只认登记过的工具，并限制同时运行的数量。
+/// 远端通道与本机通道共用这一处，保证两边的白名单与上限一致。错误信息可直接回给客户端。
+pub fn create_session(
+    mgr: &SessionManager,
+    tools: &ToolRegistry,
+    tool: &str,
+    cwd: Option<PathBuf>,
+    rows: u16,
+    cols: u16,
+) -> std::result::Result<Arc<Session>, String> {
+    create_session_with_args(mgr, tools, tool, &[], cwd, rows, cols)
+}
+
+/// 同 [`create_session`]，另在登记的参数之后追加 `extra_args`（接管时用来传 resume 参数）。
+/// `extra_args` 只能由宿主机代码生成，不能来自客户端。
+pub fn create_session_with_args(
+    mgr: &SessionManager,
+    tools: &ToolRegistry,
+    tool: &str,
+    extra_args: &[String],
+    cwd: Option<PathBuf>,
+    rows: u16,
+    cols: u16,
+) -> std::result::Result<Arc<Session>, String> {
+    can_create(mgr, tools, tool)?;
+    let t = tools.get(tool).ok_or_else(|| "unknown tool".to_string())?;
+    let mut args = t.args.clone();
+    args.extend_from_slice(extra_args);
     let spec = SpawnSpec {
         program: t.program.clone(),
-        args: t.args.clone(),
+        args,
         cwd: cwd.or_else(crate::home_dir),
         env: t.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         rows,
         cols,
     };
-    match mgr.create(tool, spec) {
-        Ok(s) => attach_to(conn, cur, s, rows, cols).await,
-        Err(e) => conn.send(&HostMsg::Error(format!("{e:#}"))).await,
-    }
+    mgr.create(tool, spec).map_err(|e| format!("{e:#}"))
 }

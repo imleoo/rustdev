@@ -178,10 +178,20 @@ pub fn is_writable_name(path: &Path) -> bool {
 /// 中途失败不会留下写了一半的文件；保留原文件的权限。
 /// 从校验 rev 到 rename 之间不加锁，这段窗口内别处的写入会被覆盖，窗口是毫秒级。
 pub fn write_text(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
-    use std::io::Write;
     if !is_writable_name(path) {
         bail!("only .md / .markdown files can be written");
     }
+    write_checked(path, data, base_rev)
+}
+
+/// 本机界面保存任意文本文件：检查与 [`write_text`] 完全相同（已存在、UTF-8、不超限、rev 一致、原子替换），
+/// 只是不限制扩展名。**不能**接到手机协议的处理函数上：手机只允许写 Markdown。调用方要先用 [`safe_join`] 校验路径。
+pub fn write_local(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+    write_checked(path, data, base_rev)
+}
+
+fn write_checked(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+    use std::io::Write;
     if data.len() > MAX_READ {
         bail!("content is larger than {} bytes", MAX_READ);
     }
@@ -251,6 +261,20 @@ mod tests {
         std::fs::write(proj.join("server.pem"), "-----BEGIN-----\n").unwrap();
         std::fs::write(t.0.join("outside.txt"), "outside secret\n").unwrap();
         (t, proj)
+    }
+
+    #[test]
+    fn phone_entry_still_only_writes_markdown_while_the_local_entry_writes_any_text_file() {
+        let (_t, p) = project();
+        let rs = p.join("src/main.rs");
+        let rev = read_file(&rs, MAX_READ).unwrap().rev;
+        assert!(write_text(&rs, b"fn x() {}\n", &rev).unwrap_err().to_string().contains("only .md"), "手机入口仍然拒绝 .rs");
+        assert_eq!(std::fs::read_to_string(&rs).unwrap(), "fn main() {}\n", "被拒绝时文件没有被动过");
+        let (_, new_rev) = write_local(&rs, b"fn x() {}\n", &rev).unwrap();
+        assert_eq!(std::fs::read_to_string(&rs).unwrap(), "fn x() {}\n");
+        assert_eq!(new_rev, rev_of(b"fn x() {}\n"));
+        assert!(write_local(&rs, b"y", &rev).unwrap_err().to_string().contains("conflict"), "旧 rev 仍然报冲突");
+        assert!(write_local(&rs, b"a\0b", &new_rev).is_err(), "拒绝二进制内容");
     }
 
     #[test]

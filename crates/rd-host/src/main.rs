@@ -4,7 +4,10 @@ use rd_host::{config::ToolRegistry, run_forever, HostState};
 use std::{path::PathBuf, sync::Arc};
 
 const USAGE: &str = "usage: rd-host --server URL [--key FILE] [--pin HEX] [--tools FILE] [--root DIR]... [--no-root] [--device-name NAME]
-       rd-host login --server URL [--key FILE] [--pin HEX] [--name NAME]";
+       rd-host login --server URL [--key FILE] [--pin HEX] [--name NAME]
+       rd-host run <tool> [--cwd DIR]    本机经 host 启动会话并挂接（手机可同时挂接；分离键 Ctrl-] 然后 d）
+       rd-host attach <id>               挂接已有会话
+       rd-host ls                        列出会话\n       rd-host external                  列出本机其他终端里正在运行的 claude / codex / codebuddy / agy";
 
 /// 已经移除的参数：给出明确的提示，而不是笼统的“未知参数”。
 const REMOVED: &[&str] = &["--pair", "--allow", "--allow-any", "--devices"];
@@ -22,7 +25,7 @@ struct Config {
 
 impl Config {
     fn parse() -> Result<Self> {
-        let mut c = Config { server: String::new(), key: "host.key".into(), pin: None, tools: None, roots: vec![], no_root: false, device_name: default_host_name() };
+        let mut c = Config { server: String::new(), key: PathBuf::new(), pin: None, tools: None, roots: vec![], no_root: false, device_name: default_host_name() };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             let mut val = || args.next().with_context(|| format!("{a} needs a value"));
@@ -43,6 +46,9 @@ impl Config {
         if c.server.is_empty() {
             bail!("--server is required\n{USAGE}");
         }
+        if c.key.as_os_str().is_empty() {
+            c.key = rd_host::resolve_default_key();
+        }
         if c.no_root && !c.roots.is_empty() {
             bail!("--no-root 与 --root 不能同时使用");
         }
@@ -61,7 +67,7 @@ fn default_host_name() -> String {
 }
 
 async fn login_cmd(args: &[String]) -> Result<()> {
-    let (mut server, mut key, mut pin, mut name) = (String::new(), PathBuf::from("host.key"), None, default_host_name());
+    let (mut server, mut key, mut pin, mut name) = (String::new(), PathBuf::new(), None, default_host_name());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().with_context(|| format!("{a} needs a value"));
@@ -76,6 +82,9 @@ async fn login_cmd(args: &[String]) -> Result<()> {
     if server.is_empty() {
         bail!("--server is required");
     }
+    if key.as_os_str().is_empty() {
+        key = rd_host::resolve_default_key();
+    }
     let id = Identity::load_or_create(&key)?;
     let mut link = Link::connect(&server, &id, pin.as_deref()).await?;
     let account = rd_host::enroll(&mut link, &name, |code, ttl| {
@@ -87,11 +96,70 @@ async fn login_cmd(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `run` / `attach` / `ls`：连本机常驻 host 的 socket，不需要账号与服务器。
+#[cfg(unix)]
+async fn local_cmd(argv: &[String]) -> Result<()> {
+    use rd_host::local_client;
+    match argv[0].as_str() {
+        "ls" => local_client::ls(None).await,
+        "attach" => {
+            let id: u64 = argv.get(1).context("usage: rd-host attach <id>")?.parse().context("会话 id 必须是数字")?;
+            std::process::exit(local_client::attach(None, id).await?);
+        }
+        _ => {
+            let tool = argv.get(1).filter(|t| !t.starts_with('-')).context("usage: rd-host run <tool> [--cwd DIR]")?;
+            let cwd = match argv.get(2).map(String::as_str) {
+                None => None,
+                Some("--cwd") => Some(PathBuf::from(argv.get(3).context("--cwd needs a value")?)),
+                Some(other) => bail!("unknown argument {other}\n{USAGE}"),
+            };
+            std::process::exit(local_client::run(None, tool, cwd).await?);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn local_cmd(_argv: &[String]) -> Result<()> {
+    bail!("本机通道目前只支持 macOS 与 Linux")
+}
+
+/// 列出别的终端里正在运行的 AI CLI 以及能不能接管，用来核对发现结果。
+async fn external_cmd() -> Result<()> {
+    use rd_core::proto::ExternalStatus;
+    let tools = ToolRegistry::builtin();
+    let list = rd_host::external::External::real().list(&tools).await;
+    if list.is_empty() {
+        println!("没有发现正在运行的 {}（只列出当前用户、有终端、且已登记的工具）", tools.names().join(" / "));
+        return Ok(());
+    }
+    println!("{:<7} {:<8} {:<10} {:<8} {:<7} {:<38} 目录", "PID", "终端", "工具", "状态", "会话", "会话 ID");
+    for i in list {
+        let status = match i.status {
+            ExternalStatus::Idle => "空闲",
+            ExternalStatus::Busy => "忙",
+            ExternalStatus::Unknown => "未知",
+        };
+        let how = match (i.session_id.is_some(), i.confirmed) {
+            (true, true) => "确认",
+            (true, false) => "推测",
+            (false, _) => "无法接管",
+        };
+        println!("{:<7} {:<8} {:<10} {:<8} {:<7} {:<38} {}", i.pid, i.tty, i.tool, status, how, i.session_id.as_deref().unwrap_or("-"), i.cwd);
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("login") {
         return login_cmd(&argv[1..]).await;
+    }
+    if matches!(argv.first().map(String::as_str), Some("run" | "attach" | "ls")) {
+        return local_cmd(&argv).await;
+    }
+    if argv.first().map(String::as_str) == Some("external") {
+        return external_cmd().await;
     }
     if argv.first().map(String::as_str) == Some("devices") {
         bail!("rd-host devices 已移除：设备由账号管理（在手机 App 的“账号与设备”里移除），见文档 Host-Setup");
@@ -116,6 +184,7 @@ async fn main() -> Result<()> {
     }
     let state = HostState::new(id.clone(), tools, roots.clone()).with_device_name(&cfg.device_name);
 
+    println!("host key: {}（身份指纹 {}）", cfg.key.display(), rd_core::account::fingerprint(&hex::decode(id.public_hex())?));
     println!("host public key: {}", id.public_hex());
     println!("tools: {}", state.tools.names().join(", "));
     if roots.is_empty() {
@@ -124,6 +193,9 @@ async fn main() -> Result<()> {
         println!("project roots: {}", roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", "));
     }
     println!("accounts: only devices of this host's account are admitted; if this host has not joined an account yet it will print a device code to enter in the app");
+
+    #[cfg(unix)]
+    rd_host::local::spawn_default(state.mgr.clone(), state.tools.clone());
 
     run_forever(cfg.server.clone(), cfg.pin.clone(), state).await;
     Ok(())
