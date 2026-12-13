@@ -799,22 +799,53 @@ fn apply_indent_keys(ui: &egui::Ui, id: egui::Id, text: &mut String) -> bool {
         return false;
     }
     let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-    let (lo, hi) = state
-        .cursor
-        .char_range()
-        .map(|r| {
-            let [a, b] = r.sorted_cursors();
-            (usize::from(a.index), usize::from(b.index))
-        })
-        .unwrap_or_else(|| {
-            let n = text.chars().count();
-            (n, n)
-        });
+    let (lo, hi) = char_range_at(ui.ctx(), id).unwrap_or_else(|| {
+        let n = text.chars().count();
+        (n, n)
+    });
     let unit = rd_workbench::editing::indent_unit(text);
     let res = if enter { rd_workbench::editing::enter_key(text, &unit, lo, hi) } else { rd_workbench::editing::tab_key(text, &unit, lo, hi, shift_tab) };
     *text = res.text;
     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(res.start), egui::text::CCursor::new(res.end))));
     state.store(ui.ctx(), id);
+    true
+}
+
+/// 取 `id` 对应编辑框的光标区间（字符下标，已排序）；没有焦点记录时返回 `None`。
+fn char_range_at(ctx: &egui::Context, id: egui::Id) -> Option<(usize, usize)> {
+    let state = egui::TextEdit::load_state(ctx, id)?;
+    state.cursor.char_range().map(|r| {
+        let [a, b] = r.sorted_cursors();
+        (usize::from(a.index), usize::from(b.index))
+    })
+}
+
+fn set_char_range(ctx: &egui::Context, id: egui::Id, lo: usize, hi: usize) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(lo), egui::text::CCursor::new(hi))));
+    state.store(ctx, id);
+}
+
+/// 编辑框 `id` 有焦点时消费 ⌘Z / ⇧⌘Z / ⌘Y（Windows 的 Ctrl 同理）：执行撤销/重做并恢复当时的光标。
+/// 必须在该 `TextEdit` 显示之前调用，抢在 egui 内建撤销之前消费按键；输入法组合期间不拦截。
+fn apply_undo_keys(ui: &egui::Ui, id: egui::Id, edit: &mut rd_workbench::workbench::EditState) -> bool {
+    if !ui.memory(|m| m.has_focus(id)) || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))) {
+        return false;
+    }
+    let (redo, undo) = ui.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::SHIFT | egui::Modifiers::COMMAND, egui::Key::Z) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
+            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+        )
+    });
+    if !(undo || redo) {
+        return false;
+    }
+    let cursor = char_range_at(ui.ctx(), id);
+    let at = if undo { edit.undo(cursor) } else { edit.redo(cursor) };
+    if let Some((_, Some((lo, hi)))) = at {
+        set_char_range(ui.ctx(), id, lo, hi);
+    }
     true
 }
 
@@ -845,12 +876,14 @@ fn code_editor_with_gutter(
         ui.fonts_mut(|f| f.layout_job(job))
     };
 
+    let before_text = edit.text.clone();
+    let mut before_cursor = None;
     let mut sa = egui::ScrollArea::both().auto_shrink(false).id_salt(id_salt);
     if let Some(ln) = goto_line {
         sa = sa.vertical_scroll_offset((ln.saturating_sub(3) as f32) * row_h);
     }
 
-    let changed = sa
+    let (undo_edit, key_edit, text_changed) = sa
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -858,9 +891,11 @@ fn code_editor_with_gutter(
                 let (gutter_stub, _) = ui.allocate_exact_size(egui::vec2(gutter_w, row_h), egui::Sense::hover());
                 ui.add_space(6.0);
 
-                // Tab / Shift+Tab / 回车按 VS Code 的方式缩进。必须在 TextEdit 之前消费按键；
+                // Tab / Shift+Tab / 回车按 VS Code 的方式缩进，⌘Z / ⇧⌘Z / ⌘Y 撤销重做。必须在 TextEdit 之前消费按键；
                 // 输入法组合期间不拦截，免得 Enter 确认候选词时又多出一个换行。
                 let te_id = ui.scope_id().with(id_salt);
+                before_cursor = char_range_at(ui.ctx(), te_id);
+                let undo_edit = apply_undo_keys(ui, te_id, edit);
                 let key_edit = apply_indent_keys(ui, te_id, &mut edit.text);
 
                 let output = egui::TextEdit::multiline(&mut edit.text)
@@ -916,16 +951,23 @@ fn code_editor_with_gutter(
                     is_logical_start = placed.ends_with_newline;
                 }
 
-                output.response.changed() || key_edit
+                (undo_edit, key_edit, output.response.changed())
             })
             .inner
         })
         .inner;
 
-    if changed {
+    // 记录撤销：撤销/重做本身不进栈（undo/redo 已各自交换栈）；普通改动按单字符插入或删除合并连续打字
+    if undo_edit {
+    } else if text_changed || key_edit {
+        let delta = before_text.chars().count() as isize - edit.text.chars().count() as isize;
+        edit.record(before_text, before_cursor, delta.abs() == 1 && !key_edit);
+    }
+
+    if undo_edit || text_changed || key_edit {
         edit.live.on_change(edit.text.split('\n').map(str::to_string).collect());
     }
-    changed
+    undo_edit || text_changed || key_edit
 }
 
 /// 解析 unified diff 的改动块头 `@@ -old,n +new,m @@`，提取新文件起始行号。

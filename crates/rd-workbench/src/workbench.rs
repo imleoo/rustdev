@@ -79,11 +79,65 @@ pub struct EditState {
     pub changed_on_disk: bool,
     /// 编辑缓冲的实时语法高亮。缓冲变了，界面调用 `live.on_change(行)`
     pub live: LiveHighlight,
+    /// 撤销栈：每项是改动前的（文本，光标区间，字符下标）。切走再回来仍能撤销。
+    undo: Vec<(String, Option<(usize, usize)>)>,
+    /// 重做栈：撤销后被改掉的内容，按时间序
+    redo: Vec<(String, Option<(usize, usize)>)>,
+    /// 上次记录时间：连续敲键在窗口期内合并成一条撤销
+    last_record: Option<Instant>,
 }
+
+/// 连续打字合并成一条撤销记录的时间窗
+const TYPE_GROUP: Duration = Duration::from_millis(500);
+/// 撤销栈上限
+const MAX_UNDO: usize = 200;
 
 impl EditState {
     pub fn dirty(&self) -> bool {
         self.text != self.orig
+    }
+
+    /// 界面检测到文本发生变化后调用：`before` 是改动前的文本，`cursor` 是改动前的光标区间（字符下标）。
+    /// `coalesce` 为真且距上次记录很近时合并进上一条（连续打字只占一条撤销）；粘贴、缩进等大改动单独成条并清空重做栈。
+    pub fn record(&mut self, before: String, cursor: Option<(usize, usize)>, coalesce: bool) {
+        if coalesce && self.last_record.is_some_and(|t| t.elapsed() < TYPE_GROUP) {
+            self.last_record = Some(Instant::now());
+            return;
+        }
+        self.last_record = Some(Instant::now());
+        // 与栈顶相同的快照不重复压栈（例如重做后又立刻记录同一状态），避免多出一次空撤销
+        if self.undo.last().is_some_and(|(t, _)| *t == before) {
+            return;
+        }
+        self.undo.push((before, cursor));
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// 回到上一条记录之前的文本；返回（新文本，需恢复的光标）。撤销后内容可重做。
+    pub fn undo(&mut self, cursor: Option<(usize, usize)>) -> Option<(String, Option<(usize, usize)>)> {
+        let (text, at) = self.undo.pop()?;
+        self.redo.push((std::mem::replace(&mut self.text, text), cursor));
+        self.last_record = None;
+        Some((self.text.clone(), at))
+    }
+
+    /// 取消最近一次撤销。
+    pub fn redo(&mut self, cursor: Option<(usize, usize)>) -> Option<(String, Option<(usize, usize)>)> {
+        let (text, at) = self.redo.pop()?;
+        self.undo.push((std::mem::replace(&mut self.text, text), cursor));
+        self.last_record = None;
+        Some((self.text.clone(), at))
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 }
 
@@ -932,7 +986,7 @@ impl Workbench {
             h
         });
         let live = LiveHighlight::new(&tab.rel, raw, seed);
-        tab.edit = Some(EditState { orig: text.clone(), text, base_rev: tab.rev.clone(), crlf, changed_on_disk: false, live });
+        tab.edit = Some(EditState { orig: text.clone(), text, base_rev: tab.rev.clone(), crlf, changed_on_disk: false, live, undo: Vec::new(), redo: Vec::new(), last_record: None });
         Ok(())
     }
 
@@ -1204,6 +1258,67 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         panic!("等待超时");
+    }
+
+    #[test]
+    fn undo_redo_walks_back_and_forth_and_survives_record() {
+        let mut e = EditState {
+            text: "one\n".into(),
+            orig: "one\n".into(),
+            base_rev: String::new(),
+            crlf: false,
+            changed_on_disk: false,
+            live: crate::live::LiveHighlight::new("t.rs", vec!["one".into()], None),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_record: None,
+        };
+        // 连续两次单字符打字在窗口期内合并成一条撤销
+        e.text = "oneX\n".into();
+        e.record("one\n".into(), Some((3, 3)), true);
+        e.text = "oneXY\n".into();
+        e.record("oneX\n".into(), Some((4, 4)), true);
+        assert_eq!(e.undo.len(), 1, "连续打字只占一条");
+
+        // 粘贴类大改动单独成条，并清空重做
+        e.undo(Some((5, 5)));
+        assert_eq!(e.text, "one\n");
+        assert!(e.dirty() == false, "撤销回原文后不再是脏的");
+        assert_eq!(e.redo.len(), 1);
+        e.redo(Some((3, 3)));
+        assert_eq!(e.text, "oneXY\n");
+        // 粘贴：文本先被改，界面随后用改动前的文本记录
+        e.text = "oneXY\npasted\n".into();
+        e.record("oneXY\n".into(), Some((5, 5)), false);
+        assert!(e.can_undo() && !e.can_redo(), "新改动清空重做栈");
+
+        // 连续撤销能逐条回到更早的状态
+        e.undo(None);
+        assert_eq!(e.text, "oneXY\n");
+        e.undo(None);
+        assert_eq!(e.text, "one\n", "合并的打字一次退回打字前");
+        assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn undo_stack_is_capped() {
+        let mut e = EditState {
+            text: String::new(),
+            orig: String::new(),
+            base_rev: String::new(),
+            crlf: false,
+            changed_on_disk: false,
+            live: crate::live::LiveHighlight::new("t.rs", vec![], None),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_record: None,
+        };
+        for i in 0..250 {
+            let before = e.text.clone();
+            e.text = "x".repeat(i + 1);
+            e.record(before, None, false);
+        }
+        assert_eq!(e.undo.len(), 200, "撤销栈有上限");
     }
 
     #[test]
