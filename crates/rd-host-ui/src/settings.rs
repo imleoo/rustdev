@@ -29,6 +29,8 @@ pub struct Settings {
     pub roots: Vec<String>,
     /// 打开界面时自动启动宿主机
     pub auto_start: bool,
+    /// Windows 登录时自动运行本程序（写 HKCU 的 Run 键）
+    pub auto_launch: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             use_home_root: true,
             roots: vec![],
             auto_start: true,
+            auto_launch: false,
         }
     }
 }
@@ -163,9 +166,12 @@ mod tests {
     fn missing_file_gives_defaults_and_save_load_roundtrips() {
         let d = tmp("rt");
         assert_eq!(Settings::load(&d).unwrap(), Settings::default());
-        let s = Settings { server: "ws://127.0.0.1:1/ws".into(), pin: "ab".repeat(32), device_name: "我的 Mac".into(), use_home_root: false, roots: vec!["/tmp".into()], auto_start: false };
+        let s = Settings { server: "ws://127.0.0.1:1/ws".into(), pin: "ab".repeat(32), device_name: "我的 Mac".into(), use_home_root: false, roots: vec!["/tmp".into()], auto_start: false, auto_launch: true };
         s.save(&d).unwrap();
-        assert_eq!(Settings::load(&d).unwrap(), s);
+        assert_eq!(Settings::load(&d).unwrap(), s, "auto_launch 往返");
+        // 旧配置文件没有 auto_launch 字段：回落默认值
+        std::fs::write(settings_path(&d), format!("server = \"ws://x\"\npin = \"{}\"\n", "ab".repeat(32))).unwrap();
+        assert!(!Settings::load(&d).unwrap().auto_launch, "缺字段回落 default");
         assert!(!settings_path(&d).with_extension("toml.tmp").exists(), "不留临时文件");
         let _ = std::fs::remove_dir_all(&d);
     }
