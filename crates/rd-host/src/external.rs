@@ -555,7 +555,8 @@ mod unix {
     }
 }
 
-#[cfg(test)]
+// 外部会话发现只支持 Unix（其他平台是 NoSystem），这些测试靠 `sh` 与 PTY，也只在 Unix 上运行
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::config::Tool;

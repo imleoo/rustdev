@@ -68,11 +68,14 @@ pub struct HostStatus {
     pub devices: Vec<ActiveDevice>,
     /// 最近的事件，新的在后
     pub events: VecDeque<Event>,
+    /// 本地「显示窗口」请求的累计次数（单实例唤醒：第二次启动 rd-host-ui 时经命名管道发来）。
+    /// 不进手机协议，只给界面轮询比对。
+    pub show_requests: u64,
 }
 
 impl Default for HostStatus {
     fn default() -> Self {
-        Self { link: LinkState::Connecting, account: AccountState::Unknown, code: None, devices: vec![], events: VecDeque::new() }
+        Self { link: LinkState::Connecting, account: AccountState::Unknown, code: None, devices: vec![], events: VecDeque::new(), show_requests: 0 }
     }
 }
 

@@ -3,15 +3,25 @@
 // Windows 发布版不弹黑色的控制台窗口（调试版保留，方便看日志）
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod autostart;
 mod app;
 mod fonts;
 mod panes;
 mod terminal;
+#[cfg(windows)]
+mod tray;
+mod wake;
 mod widgets;
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // 单实例：宿主机已在后台跑（管道可连）时，请它显示窗口后本进程退出
+    #[cfg(windows)]
+    if wake::wake_running_host() {
+        return Ok(());
+    }
     // 从 Finder 启动时 PATH 很短，先补全，宿主机才找得到 claude、codex（Windows 的桌面程序继承的就是用户 PATH，不需要）
     #[cfg(unix)]
     rd_workbench::env_path::extend_from_login_shell();

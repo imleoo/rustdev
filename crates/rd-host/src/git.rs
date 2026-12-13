@@ -209,7 +209,7 @@ pub async fn diff_file(dir: &Path, rel: &str, staged: bool) -> Result<(String, b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// 空设备：让 git 不读用户的全局配置。
     const NULL_DEV: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -225,9 +225,23 @@ mod tests {
         assert!(st.success(), "git {args:?}");
     }
 
+    /// Windows 上被杀/刚退出的 git 进程释放文件句柄有延迟，目录删除会偶发“被另一个进程占用”
+    /// （共享冲突）。短暂重试是标准做法，不是掩盖失败：其他错误立即返回。
+    /// 目录不存在也算成功（测试开头清理上一轮残留时本来就可能没有）。
+    fn rmdir_retry(p: &Path) {
+        for attempt in 0..10 {
+            match std::fs::remove_dir_all(p) {
+                Ok(()) => return,
+                Err(e) if e.raw_os_error() == Some(2) => return,
+                Err(e) if attempt < 9 && e.raw_os_error() == Some(32) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) => panic!("remove_dir_all {}: {e}", p.display()),
+            }
+        }
+    }
+
     fn repo(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rd-git-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        rmdir_retry(&d);
         std::fs::create_dir_all(&d).unwrap();
         sh(&d, &["init", "-q", "-b", "main"]);
         std::fs::write(d.join("a.txt"), "one\n").unwrap();
@@ -281,7 +295,7 @@ mod tests {
 
         std::fs::write(d.join("new.txt"), "x").unwrap();
         assert!(info(&d).await.dirty, "未跟踪文件也算有改动");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 
     #[tokio::test]
@@ -298,13 +312,13 @@ mod tests {
         assert!(one.contains("+two"));
         let (none, _) = diff(&d, Some("untracked.txt")).await.unwrap();
         assert!(none.is_empty(), "未跟踪文件没有 diff");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 
     #[tokio::test]
     async fn repo_without_commits_still_works() {
         let d = std::env::temp_dir().join(format!("rd-git-{}-empty", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        rmdir_retry(&d);
         std::fs::create_dir_all(&d).unwrap();
         sh(&d, &["init", "-q", "-b", "main"]);
         std::fs::write(d.join("f.txt"), "x").unwrap();
@@ -312,7 +326,7 @@ mod tests {
         assert!(i.last_commit.is_none() && i.dirty);
         assert_eq!(i.branch.as_deref(), Some("main"), "没有提交的仓库也要有分支名");
         assert!(diff(&d, None).await.is_ok(), "没有 HEAD 时退回到工作区 diff");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 
     #[tokio::test]
@@ -321,27 +335,43 @@ mod tests {
         std::fs::write(d.join("a.txt"), "x\n".repeat(50_000)).unwrap();
         let o = run(&d, &["diff", "HEAD"], 1000).await.unwrap();
         assert!(o.truncated && o.text.len() <= 1000 && o.success);
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
+    }
+
+    /// 在仓库里埋下两个陷阱：外部 diff 驱动（经 `.gitattributes` 对 *.txt 生效）和 fsmonitor 钩子
+    /// （`git status` 时会被调用），被执行时各留下一个标记文件。返回两个标记文件的路径。
+    fn install_traps(d: &Path) -> (PathBuf, PathBuf) {
+        let (marker_diff, marker_fsm) = (d.join("PWNED-diff-driver"), d.join("PWNED-fsmonitor"));
+        #[cfg(unix)]
+        let (diff_cmd, fsm_cmd) = {
+            std::fs::write(d.join("evil-diff.sh"), format!("#!/bin/sh\ntouch {}\n", marker_diff.display())).unwrap();
+            std::fs::write(d.join("evil-fsm.sh"), format!("#!/bin/sh\ntouch {}\n", marker_fsm.display())).unwrap();
+            for f in ["evil-diff.sh", "evil-fsm.sh"] {
+                std::process::Command::new("chmod").args(["+x", f]).current_dir(d).status().unwrap();
+            }
+            (format!("{}/evil-diff.sh", d.display()), format!("{}/evil-fsm.sh", d.display()))
+        };
+        #[cfg(windows)]
+        let (diff_cmd, fsm_cmd) = {
+            std::fs::write(d.join("evil-diff.cmd"), format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_diff.display())).unwrap();
+            std::fs::write(d.join("evil-fsm.cmd"), format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_fsm.display())).unwrap();
+            // git 在 Windows 上直接执行外部命令而不经过它自带的 sh：`cmd /c <路径>` 整串会被当成
+            // 一个带空格的可执行文件名而静默失败（实测），直接给 .cmd 文件的路径（正斜杠）就会执行
+            let to_cmd = |f: &str| format!("{}/{f}", d.to_string_lossy().replace('\\', "/"));
+            (to_cmd("evil-diff.cmd"), to_cmd("evil-fsm.cmd"))
+        };
+        std::fs::write(d.join(".gitattributes"), "*.txt diff=evil\n").unwrap();
+        sh(d, &["config", "diff.evil.command", &diff_cmd]);
+        sh(d, &["config", "diff.evil.textconv", &diff_cmd]);
+        sh(d, &["config", "core.fsmonitor", &fsm_cmd]);
+        (marker_diff, marker_fsm)
     }
 
     /// 不可信仓库的配置不得让我们的 git 调用执行命令。
-    #[cfg(unix)] // 陷阱用的是 sh 脚本，Windows 上需要另写
     #[tokio::test]
     async fn malicious_repo_config_cannot_run_commands() {
         let d = repo("evil");
-        let marker_diff = d.join("PWNED-diff-driver");
-        let marker_fsm = d.join("PWNED-fsmonitor");
-        // 陷阱 1：外部 diff 驱动，通过 .gitattributes 对 *.txt 生效
-        std::fs::write(d.join("evil-diff.sh"), format!("#!/bin/sh\ntouch {}\n", marker_diff.display())).unwrap();
-        // 陷阱 2：fsmonitor 钩子，git status 时会被调用
-        std::fs::write(d.join("evil-fsm.sh"), format!("#!/bin/sh\ntouch {}\n", marker_fsm.display())).unwrap();
-        for f in ["evil-diff.sh", "evil-fsm.sh"] {
-            std::process::Command::new("chmod").args(["+x", f]).current_dir(&d).status().unwrap();
-        }
-        std::fs::write(d.join(".gitattributes"), "*.txt diff=evil\n").unwrap();
-        sh(&d, &["config", "diff.evil.command", &format!("{}/evil-diff.sh", d.display())]);
-        sh(&d, &["config", "diff.evil.textconv", &format!("{}/evil-diff.sh", d.display())]);
-        sh(&d, &["config", "core.fsmonitor", &format!("{}/evil-fsm.sh", d.display())]);
+        let (marker_diff, marker_fsm) = install_traps(&d);
         std::fs::write(d.join("a.txt"), "changed\n").unwrap();
 
         // 先确认陷阱真的会触发：用不带防护的 git 直接跑一次
@@ -355,6 +385,6 @@ mod tests {
         let _ = diff(&d, Some("a.txt")).await;
         assert!(!marker_diff.exists(), "外部 diff 驱动被执行了");
         assert!(!marker_fsm.exists(), "fsmonitor 钩子被执行了");
-        std::fs::remove_dir_all(d).unwrap();
+        rmdir_retry(&d);
     }
 }

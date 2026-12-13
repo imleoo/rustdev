@@ -23,6 +23,10 @@ vt100 = "0.18.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+# rd-spawn 的命名管道把 DACL 收紧到当前用户要用到
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
+
 # rd-server 用到 Unix 专用的文件权限接口，Windows 上编译不了；依赖它的集成测试也只在 Unix 上跑
 [target.'cfg(unix)'.dev-dependencies]
 rd-server = { path = "../rd-server" }

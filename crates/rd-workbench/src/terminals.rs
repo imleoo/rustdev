@@ -216,11 +216,14 @@ impl Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use rd_core::noise::Identity;
+    #[cfg(unix)]
     use rd_host::{
         config::{Tool, ToolRegistry},
         external::{External, ProcInfo, System},
     };
+    #[cfg(unix)]
     use std::{collections::HashMap, sync::Mutex};
 
     const SID: &str = "11111111-2222-3333-4444-555555555555";
@@ -240,7 +243,9 @@ mod tests {
     }
 
     /// 假进程表：一个在别的终端里的 claude；收到 SIGTERM 就消失。
+    #[cfg(unix)]
     struct Sys(Mutex<Vec<ProcInfo>>);
+    #[cfg(unix)]
     impl System for Sys {
         fn processes(&self) -> Vec<ProcInfo> {
             self.0.lock().unwrap().clone()
@@ -254,6 +259,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
         for _ in 0..400 {
             if let Some(v) = f() {

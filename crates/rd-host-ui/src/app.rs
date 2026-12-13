@@ -43,6 +43,15 @@ pub struct App {
     ui_state: panes::UiState,
     /// 正在确认要不要接管的外部进程
     takeover: Option<ExternalInfo>,
+    /// 系统托盘图标（仅 Windows）：关窗后宿主机在后台继续运行，托盘是唯一入口
+    #[cfg(windows)]
+    tray: Option<crate::tray::Tray>,
+    /// 已经处理过的“再次启动请求显示窗口”的次数（单实例唤醒，仅 Windows）
+    #[cfg(windows)]
+    seen_show_requests: u64,
+    /// 上一次设置的托盘提示文字（相同就不再调用系统接口）
+    #[cfg(windows)]
+    tooltip_cache: String,
     /// 窄窗口里侧栏单独占满窗口、没有图标栏，要在侧栏顶上放文字切换
     explorer_tabs_inline: bool,
     /// 最近一帧左、右栏的宽度（测试用）
@@ -85,14 +94,43 @@ impl App {
             show_host,
             ui_state: panes::UiState::default(),
             takeover: None,
+            #[cfg(windows)]
+            tray: None,
+            #[cfg(windows)]
+            seen_show_requests: 0,
+            #[cfg(windows)]
+            tooltip_cache: String::new(),
             explorer_tabs_inline: false,
             #[cfg(test)]
             panel_widths: (0.0, 0.0),
         };
+        // 自启键值自愈：程序挪位置 / 重编译后，Run 键自动跟上当前 exe（键已正确就不动）
+        #[cfg(windows)]
+        if app.saved.auto_launch {
+            if let Ok(exe) = std::env::current_exe() {
+                if !crate::autostart::is_enabled(&exe) {
+                    let _ = crate::autostart::set(true);
+                }
+            }
+        }
         match load_error {
             Some(e) => app.message = Some((e, true)),
             None if app.saved.auto_start => app.start(ctx),
             None => {}
+        }
+        // 托盘（主线程创建：Windows 上托盘窗口的消息由本线程的事件循环分发）。
+        // 失败只告警——托盘不是引擎的一部分，顶多没有后台入口。
+        #[cfg(windows)]
+        {
+            match crate::tray::build("RustDev 宿主机") {
+                Ok(t) => app.tray = Some(t),
+                Err(e) => eprintln!("warning: tray icon unavailable: {e:#}"),
+            }
+            // 事件到来时立刻请求重绘；layout 每帧 drain 全局事件通道
+            let ctx2 = ctx.clone();
+            tray_icon::TrayIconEvent::set_event_handler(Some(move |_e| ctx2.request_repaint()));
+            let ctx3 = ctx.clone();
+            tray_icon::menu::MenuEvent::set_event_handler(Some(move |_e| ctx3.request_repaint()));
         }
         app
     }
@@ -323,6 +361,11 @@ impl App {
                 }
             });
             ui.checkbox(&mut self.draft.auto_start, l_auto);
+            #[cfg(windows)]
+            {
+                let l_launch = self.t("开机时自动运行宿主机", "Launch the host at Windows sign-in");
+                ui.checkbox(&mut self.draft.auto_launch, l_launch);
+            }
             ui.collapsing(self.t("高级", "Advanced"), |ui| {
                 ui.label(l_server);
                 ui.add(egui::TextEdit::singleline(&mut self.draft.server).desired_width(f32::INFINITY));
@@ -365,6 +408,18 @@ impl App {
             self.message = Some((format!("{e:#}"), true));
             return;
         }
+        // 开机自启键：保存后同步写入 / 删除；失败只提示，不阻断配置保存
+        #[cfg(windows)]
+        {
+            let was = self.saved.auto_launch;
+            if d.auto_launch {
+                if let Err(e) = crate::autostart::set(true) {
+                    self.message = Some((format!("开机自启设置失败：{e:#}"), true));
+                }
+            } else if was {
+                let _ = crate::autostart::set(false);
+            }
+        }
         let was_running = self.running.is_some();
         self.wb.set_roots(d.effective_roots());
         self.stop();
@@ -375,6 +430,27 @@ impl App {
         }
         if self.message.as_ref().is_none_or(|m| !m.1) {
             self.message = Some((self.t("已保存", "Saved").to_string(), false));
+        }
+    }
+
+    /// 从托盘或单实例唤醒请求还原窗口。
+    #[cfg(windows)]
+    fn show_window(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// 托盘菜单「退出宿主机」：有人用时（或有未保存的修改）先亮窗，复用现有确认框。
+    #[cfg(windows)]
+    fn quit_from_tray(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            self.show_window(ctx);
+            self.confirm = Some(Confirm::Quit);
+        } else {
+            self.stop();
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -640,13 +716,22 @@ impl eframe::App for App {
 impl App {
     fn layout(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        // 关窗口会停掉宿主机；有人在用时先确认
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            if self.busy() {
+            #[cfg(windows)]
+            {
+                // 关窗 = 隐藏到后台：引擎（会话、连接、管道）继续跑，托盘图标是唯一入口
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm = Some(Confirm::Quit);
-            } else {
-                self.stop();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            #[cfg(not(windows))]
+            {
+                // 关窗口会停掉宿主机；有人在用时先确认
+                if self.busy() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.confirm = Some(Confirm::Quit);
+                } else {
+                    self.stop();
+                }
             }
         }
         // 倒计时、会话数没有事件通知，每秒刷新一次
@@ -656,6 +741,46 @@ impl App {
         self.terms.sync(self.running.as_ref().map(|r| &*r.state));
 
         let status = self.running.as_ref().map(|r| r.status());
+        // 托盘与单实例唤醒（仅 Windows）
+        #[cfg(windows)]
+        {
+            // 第二次启动的进程经管道请求显示窗口
+            if let Some(st) = &status {
+                if st.show_requests != self.seen_show_requests {
+                    self.seen_show_requests = st.show_requests;
+                    self.show_window(&ctx);
+                }
+            }
+            // 托盘单击 / 双击 = 打开界面
+            while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                if crate::tray::is_open_click(&ev) {
+                    self.show_window(&ctx);
+                }
+            }
+            // 托盘菜单
+            while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+                let action = self.tray.as_ref().and_then(|t| t.action_for(&ev));
+                match action {
+                    Some(crate::tray::TrayAction::Show) => self.show_window(&ctx),
+                    Some(crate::tray::TrayAction::Quit) => self.quit_from_tray(&ctx),
+                    None => {}
+                }
+            }
+            // tooltip 随状态更新；与缓存相同就不动（set_tooltip 是一次 Shell_NotifyIcon 调用）
+            let tip = match status.as_ref().map(|s| &s.link) {
+                None => "RustDev 宿主机：未运行",
+                Some(LinkState::Connecting) => "RustDev 宿主机：正在连接…",
+                Some(LinkState::Connected) => "RustDev 宿主机：已连接，后台运行中",
+                Some(LinkState::Offline { .. }) => "RustDev 宿主机：离线，后台运行中",
+            };
+            if self.tooltip_cache != tip {
+                if let Some(t) = &self.tray {
+                    if t.set_tooltip(tip).is_ok() {
+                        self.tooltip_cache = tip.to_string();
+                    }
+                }
+            }
+        }
         let width = ctx.content_rect().width();
         let mode = layout::mode(width, GUI_BREAKPOINTS);
         let shown = layout::visible(mode, self.focus);
@@ -714,7 +839,18 @@ impl App {
     }
 }
 
-#[cfg(test)]
+impl Drop for App {
+    fn drop(&mut self) {
+        // 进程退出前显式移除托盘图标，防止残影
+        #[cfg(windows)]
+        if let Some(t) = self.tray.as_mut() {
+            t.hide();
+        }
+    }
+}
+
+// 这些测试构造完整的 App：Windows 上那会创建系统托盘图标，CI 里没有可靠的桌面会话，所以只在 Unix 上跑
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -747,6 +883,7 @@ mod tests {
         (ctx, app)
     }
 
+    // 会启动真实宿主机、开 shell 会话并扫描本机进程
     #[test]
     fn side_panels_do_not_creep_wider_as_the_window_grows() {
         let (ctx, mut app) = app_with_a_project("grow");

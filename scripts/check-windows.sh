@@ -2,7 +2,7 @@
 # 在没有 Windows 的机器上检查宿主机能不能为 Windows 编译：x86_64-pc-windows-msvc，只做 cargo check，不产生可运行的程序。
 #
 # 为什么要拷一份到临时目录：`rd-core` 的 TLS 用 `ring`，它的 C 代码需要 Windows 的 C 头文件，macOS 上没有，
-# 完整检查会卡在 `assert.h not found`。所以这里把副本里的 `tls` 特性去掉，只检查 `rd-host` 与 `rd-host-ui` 自己的代码
+# 完整检查会卡在 `assert.h not found`。所以这里把副本里的 `tls` 特性去掉，只检查 `rd-host`、`rd-workbench`、`rd-host-ui`、`rd-host-tui` 自己的代码
 # （wss 相关的代码因此不在检查范围内）。仓库本身不改动。
 # 在 Windows 本机用 MSVC 构建时没有这个限制，直接 `cargo build --release -p rd-host -p rd-host-ui` 即可。
 set -euo pipefail
@@ -14,11 +14,11 @@ W="$(mktemp -d "${TMPDIR:-/tmp}/rd-wincheck.XXXXXX")"
 trap 'rm -rf "${W:?}"' EXIT
 mkdir -p "$W/crates"
 cp "$ROOT/rust-toolchain.toml" "$ROOT/Cargo.lock" "$W/"
-cp -R "$ROOT/crates/rd-core" "$ROOT/crates/rd-host" "$ROOT/crates/rd-host-ui" "$W/crates/"
+cp -R "$ROOT/crates/rd-core" "$ROOT/crates/rd-host" "$ROOT/crates/rd-workbench" "$ROOT/crates/rd-host-ui" "$ROOT/crates/rd-host-tui" "$W/crates/"
 cat > "$W/Cargo.toml" <<'TOML'
 [workspace]
 resolver = "2"
-members = ["crates/rd-core", "crates/rd-host", "crates/rd-host-ui"]
+members = ["crates/rd-core", "crates/rd-host", "crates/rd-workbench", "crates/rd-host-ui", "crates/rd-host-tui"]
 [workspace.package]
 edition = "2021"
 version = "0.0.1"
@@ -26,7 +26,7 @@ TOML
 python3 - "$W" <<'PY'
 import sys
 w = sys.argv[1]
-for crate in ("rd-host", "rd-host-ui"):
+for crate in ("rd-host", "rd-workbench", "rd-host-ui"):
     p = f"{w}/crates/{crate}/Cargo.toml"
     s = open(p).read()
     s = s.replace('features = ["tls"] }', ' }')
@@ -38,7 +38,7 @@ rd-server = { path = "../rd-server" }
 PY
 cd "$W"
 echo "== ${TARGET}：库与可执行文件"
-cargo check -p rd-host -p rd-host-ui --lib --bins --target "$TARGET"
+cargo check -p rd-host -p rd-workbench -p rd-host-ui -p rd-host-tui --lib --bins --target "$TARGET"
 echo "== ${TARGET}：单元测试（cfg(test)）能否编译"
-cargo check -p rd-host -p rd-host-ui --lib --bins --profile test --target "$TARGET"
+cargo check -p rd-host -p rd-workbench -p rd-host-ui -p rd-host-tui --lib --bins --profile test --target "$TARGET"
 echo "Windows 目标检查通过"

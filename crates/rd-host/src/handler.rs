@@ -144,16 +144,10 @@ async fn handle(
         ClientMsg::ListSessions => {
             conn.send(&HostMsg::Sessions(mgr.list().into_iter().map(to_wire).collect())).await?
         }
-        ClientMsg::NewSession { tool, cwd, rows, cols } => {
-            let cwd = match cwd {
-                None => None,
-                Some(p) => match std::fs::canonicalize(&p) {
-                    Ok(path) if path.is_dir() => Some(path),
-                    _ => return conn.send(&err("cwd is not an existing directory")).await,
-                },
-            };
-            start_session(conn, mgr, tools, cur, &tool, cwd, rows, cols).await?
-        }
+        ClientMsg::NewSession { tool, cwd, rows, cols } => match validate_cwd(cwd.as_deref()) {
+            Ok(cwd) => start_session(conn, mgr, tools, cur, &tool, cwd, rows, cols).await?,
+            Err(e) => return conn.send(&HostMsg::Error(format!("{e:#}"))).await,
+        },
         ClientMsg::NewSessionInProject { tool, project, rows, cols } => match projects::resolve(roots, &project) {
             Ok(dir) => start_session(conn, mgr, tools, cur, &tool, Some(dir), rows, cols).await?,
             Err(e) => conn.send(&HostMsg::Error(format!("{e:#}"))).await?,
@@ -287,6 +281,17 @@ async fn git_diff(roots: &Arc<Vec<PathBuf>>, project: &str, path: Option<&str>) 
     }
 }
 
+/// cwd 校验：规范化并确认是目录；`None` 原样通过。
+pub fn validate_cwd(cwd: Option<&str>) -> Result<Option<PathBuf>> {
+    match cwd {
+        None => Ok(None),
+        Some(p) => match std::fs::canonicalize(p) {
+            Ok(path) if path.is_dir() => Ok(Some(path)),
+            _ => bail!("cwd is not an existing directory"),
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn start_session(
     conn: &mut MsgConn,
@@ -306,17 +311,24 @@ async fn start_session(
 
 /// 创建会话前的检查：工具已登记，且运行中的会话没到上限。接管要在结束原进程之前先过这一关。
 pub fn can_create(mgr: &SessionManager, tools: &ToolRegistry, tool: &str) -> std::result::Result<(), String> {
+    can_create_capped(mgr, tools, tool, MAX_RUNNING_SESSIONS)
+}
+
+/// 同 [`can_create`]，上限作为参数（测试里用小上限，不必真的开十几个会话）。
+fn can_create_capped(mgr: &SessionManager, tools: &ToolRegistry, tool: &str, max_running: usize) -> std::result::Result<(), String> {
     if tools.get(tool).is_none() {
         return Err("unknown tool".into());
     }
-    if mgr.list().iter().filter(|i| i.running).count() >= MAX_RUNNING_SESSIONS {
+    if mgr.list().iter().filter(|i| i.running).count() >= max_running {
         return Err("too many running sessions".into());
     }
     Ok(())
 }
 
 /// 按工具注册表启动会话：只认登记过的工具，并限制同时运行的数量。
-/// 远端通道与本机通道共用这一处，保证两边的白名单与上限一致。错误信息可直接回给客户端。
+/// 手机协议 handler、本机通道、桌面与控制台界面、Windows 的 rd-spawn 管道都走这一处，
+/// 保证各通道的白名单与上限一致。只负责校验与创建，attach / 回包由调用方自理；会话名 = 工具名。
+/// 错误信息可直接回给客户端。
 pub fn create_session(
     mgr: &SessionManager,
     tools: &ToolRegistry,
@@ -339,7 +351,35 @@ pub fn create_session_with_args(
     rows: u16,
     cols: u16,
 ) -> std::result::Result<Arc<Session>, String> {
-    can_create(mgr, tools, tool)?;
+    spawn_session(mgr, tools, tool, extra_args, cwd, rows, cols, MAX_RUNNING_SESSIONS)
+}
+
+/// 同 [`create_session`]，上限作为参数，给 Windows 的上限测试用。
+#[cfg(all(windows, test))]
+fn create_session_capped(
+    mgr: &SessionManager,
+    tools: &ToolRegistry,
+    tool: &str,
+    cwd: Option<PathBuf>,
+    rows: u16,
+    cols: u16,
+    max_running: usize,
+) -> std::result::Result<Arc<Session>, String> {
+    spawn_session(mgr, tools, tool, &[], cwd, rows, cols, max_running)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_session(
+    mgr: &SessionManager,
+    tools: &ToolRegistry,
+    tool: &str,
+    extra_args: &[String],
+    cwd: Option<PathBuf>,
+    rows: u16,
+    cols: u16,
+    max_running: usize,
+) -> std::result::Result<Arc<Session>, String> {
+    can_create_capped(mgr, tools, tool, max_running)?;
     let t = tools.get(tool).ok_or_else(|| "unknown tool".to_string())?;
     let mut args = t.args.clone();
     args.extend_from_slice(extra_args);
@@ -352,4 +392,49 @@ pub fn create_session_with_args(
         cols,
     };
     mgr.create(tool, spec).map_err(|e| format!("{e:#}"))
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+    use crate::config::Tool;
+    use std::collections::HashMap;
+
+    fn reg(program: &str) -> Arc<ToolRegistry> {
+        Arc::new(ToolRegistry::from_tools([("t".into(), Tool { program: program.into(), args: vec![], env: HashMap::new() })]))
+    }
+
+    #[test]
+    fn unknown_tool_is_rejected_without_spawning() {
+        let mgr = Arc::new(SessionManager::new());
+        let err = match create_session(&mgr, &reg("cmd.exe"), "nope", None, 24, 80) {
+            Err(e) => e,
+            Ok(_) => panic!("expected unknown-tool error"),
+        };
+        assert_eq!(format!("{err:#}"), "unknown tool");
+        assert!(mgr.list().is_empty());
+    }
+
+    #[test]
+    fn running_session_limit_is_enforced() {
+        let mgr = Arc::new(SessionManager::new());
+        let tools = reg("cmd.exe");
+        let first = create_session_capped(&mgr, &tools, "t", None, 24, 80, 1).unwrap();
+        let err = match create_session_capped(&mgr, &tools, "t", None, 24, 80, 1) {
+            Err(e) => e,
+            Ok(_) => panic!("expected too-many-sessions error"),
+        };
+        assert_eq!(format!("{err:#}"), "too many running sessions");
+        first.kill().unwrap();
+        mgr.remove(first.id);
+    }
+
+    #[test]
+    fn validate_cwd_rejects_missing_paths_and_accepts_dirs() {
+        assert_eq!(validate_cwd(None).unwrap(), None);
+        let dir = std::env::temp_dir();
+        assert_eq!(validate_cwd(Some(dir.to_string_lossy().as_ref())).unwrap(), Some(dir.canonicalize().unwrap()));
+        assert!(validate_cwd(Some("Z:\\definitely-missing-dir-xyz")).is_err());
+        assert!(validate_cwd(Some("not-a-path-镁")).is_err());
+    }
 }

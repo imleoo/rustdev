@@ -131,8 +131,6 @@ pub async fn list(roots: Arc<Vec<PathBuf>>) -> Vec<ProjectInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
 
     fn tmp(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("rd-proj-{}-{tag}", std::process::id()));
@@ -143,6 +141,18 @@ mod tests {
 
     fn repo(p: &Path) {
         std::fs::create_dir_all(p.join(".git")).unwrap();
+    }
+
+    /// 指向 `target` 的目录链接：Unix 上是符号链接；Windows 上用目录连接点（`mklink /J`），
+    /// 它和符号链接一样能把项目外的目录接进来，而且创建它不需要管理员权限。
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let ok = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).status().unwrap().success();
+            assert!(ok, "mklink /J {} -> {}", link.display(), target.display());
+        }
     }
 
     #[test]
@@ -162,9 +172,8 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
-    fn root_itself_can_be_a_project_and_symlinked_dirs_are_not_followed() {
+    fn root_itself_can_be_a_project_and_linked_dirs_are_not_followed() {
         let root = tmp("self");
         repo(&root);
         assert_eq!(scan(std::slice::from_ref(&root))[0].id, "0:.");
@@ -172,14 +181,13 @@ mod tests {
         let other = tmp("elsewhere");
         repo(&other.join("secret-repo"));
         let root2 = tmp("links");
-        symlink(&other, root2.join("link")).unwrap();
-        assert!(scan(std::slice::from_ref(&root2)).is_empty(), "不跟随符号链接目录");
+        link_dir(&other, &root2.join("link"));
+        assert!(scan(std::slice::from_ref(&root2)).is_empty(), "不跟随链接目录");
         for d in [root, other, root2] {
             std::fs::remove_dir_all(d).unwrap();
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn resolve_accepts_known_projects_and_rejects_everything_else() {
         let root = tmp("resolve");
@@ -187,11 +195,16 @@ mod tests {
         std::fs::create_dir_all(root.join("not-a-repo")).unwrap();
         let outside = tmp("outside");
         repo(&outside.join("evil"));
-        symlink(outside.join("evil"), root.join("evil-link")).unwrap();
+        link_dir(&outside.join("evil"), &root.join("evil-link"));
         let roots = vec![root.clone()];
 
         assert!(resolve(&roots, "0:app").unwrap().ends_with("app"));
-        for bad in ["0:not-a-repo", "0:../outside", "0:/etc", "1:app", "x:app", "app", "0:evil-link", "0:app/../not-a-repo", "-1:app", "0:nope"] {
+        let mut bad_ids = vec!["0:not-a-repo", "0:../outside", "0:/etc", "1:app", "x:app", "app", "0:evil-link", "0:app/../not-a-repo", "-1:app", "0:nope"];
+        if cfg!(windows) {
+            // 反斜杠是 Windows 的分隔符，`..` 与盘符、UNC 前缀同样要被拒绝
+            bad_ids.extend(["0:..\\outside", "0:C:\\Windows", "0:\\\\server\\share"]);
+        }
+        for bad in bad_ids {
             assert!(resolve(&roots, bad).is_err(), "应拒绝：{bad:?}");
         }
         for d in [root, outside] {

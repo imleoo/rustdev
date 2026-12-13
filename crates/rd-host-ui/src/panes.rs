@@ -652,7 +652,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("a-really-quite-long-project-directory-name-for-testing");
         std::fs::create_dir_all(repo.join("some/deeply/nested/directory/with/long/names")).unwrap();
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap().success());
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" }).status().unwrap().success());
         git(&["init", "-q", "-b", "feature/a-very-long-branch-name-that-keeps-going-and-going"]);
         std::fs::write(repo.join("some/deeply/nested/directory/with/long/names/an-extremely-long-file-name-for-layout-testing.rs"), "x").unwrap();
         std::fs::write(repo.join("短.md"), "x").unwrap();
