@@ -31,9 +31,18 @@ pub struct UiState {
     /// 编辑器自动换行开关
     pub wrap_lines: bool,
     /// Diff 当前选中的改动块序号
-    diff_hunk: usize,
+    pub diff_hunk: usize,
+    /// 从 diff「打开源码」时记录来源（文件、是否暂存、改动块序号），由 App 压入后退栈
+    pub nav_push: Option<NavPush>,
     /// 本帧中栏文档预览区域的原生 WebView 请求
     pub preview_req: Option<preview::PreviewRequest>,
+}
+
+/// 一次跳转的来源，供「后退」恢复
+pub struct NavPush {
+    pub rel: String,
+    pub staged: bool,
+    pub hunk: usize,
 }
 
 impl UiState {
@@ -157,7 +166,7 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
             Side::Git => wb.refresh_git(),
         }
     }
-    project_picker(wb, st, ui);
+    project_picker(wb, ui);
     ui.add_space(4.0);
     if wb.selected().is_none() {
         let msg = if wb.is_scanning() { wb.t("正在查找项目…", "Looking for projects…") } else { wb.t("没有找到项目。项目是项目目录下含 .git 的文件夹，可在“宿主机 → 设置”里添加目录。", "No projects found. A project is a folder with .git under a project folder; add folders in Host → Settings.") };
@@ -170,7 +179,7 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
     }
 }
 
-fn project_picker(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
+fn project_picker(wb: &mut Workbench, ui: &mut egui::Ui) {
     let label = wb.selected().and_then(|i| wb.projects().get(i)).map_or(wb.t("（无项目）", "(no project)").to_string(), |p| p.name.clone());
     let mut pick = None;
     // 下拉框占满一行；名字太长就截断（不能让它撑宽面板）
@@ -593,6 +602,8 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         }
         if jump_src {
             let ln = hunks.get(st.diff_hunk.min(hunks.len().saturating_sub(1))).map(|h| h.1).unwrap_or(1);
+            let staged = matches!(wb.active_tab().map(|t| t.kind), Some(TabKind::Diff { staged: true }));
+            st.nav_push = Some(NavPush { rel: rel.clone(), staged, hunk: st.diff_hunk });
             open_source_at = Some((rel.clone(), ln));
         }
         if changed {

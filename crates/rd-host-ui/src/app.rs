@@ -34,6 +34,14 @@ pub(crate) enum DesktopFocus {
     RightAi,
 }
 
+/// 审查导航的后退栈条目：跳到别处看时记录从哪来的
+enum NavOrigin {
+    /// 从某个终端会话（右栏 AI 或底部 Shell）跳到了源码
+    Terminal { session_id: u64, slot: TermSlot },
+    /// 从 diff 标签跳到了源码
+    Diff { rel: String, staged: bool, hunk: usize },
+}
+
 impl DesktopFocus {
     pub(crate) fn is_terminal(self) -> bool {
         matches!(self, Self::BottomShell | Self::RightAi)
@@ -133,6 +141,8 @@ pub struct App {
     rename_session: Option<(u64, String)>,
     /// 快速打开 / 命令面板是否打开及当前输入
     quick_open: bool,
+    /// 审查导航后退栈：从终端或 diff 跳到别处时记录来源，⌘[（Windows/Linux Alt+←）返回
+    nav_stack: Vec<NavOrigin>,
     /// 终端路径点击失败的提示与出现时间
     link_notice: Option<(String, Instant)>,
     quick_query: String,
@@ -200,6 +210,7 @@ impl App {
             show_externals: false,
             rename_session: None,
             quick_open: false,
+            nav_stack: Vec::new(),
             link_notice: None,
             quick_query: String::new(),
             project_search_open: false,
@@ -344,8 +355,9 @@ impl App {
         let shortcut_hint = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
         let search_label = if self.cjk { format!("🔍 搜索文件或运行命令  {shortcut_hint}") } else { format!("🔍 Search files or run command  {shortcut_hint}") };
         let is_running = self.running.is_some();
+        let can_go_back = !self.nav_stack.is_empty();
         let (show_host, pref_r, pref_b, pref_l) = (self.show_host, self.pref_right_open, self.pref_bottom_open, self.pref_left_open);
-        let (mut open_quick, mut toggle_host, mut do_start, mut do_retry, mut toggle_r, mut toggle_b, mut toggle_l) = (false, false, false, false, false, false, false);
+        let (mut open_quick, mut toggle_host, mut do_start, mut do_retry, mut toggle_r, mut toggle_b, mut toggle_l, mut go_back_req) = (false, false, false, false, false, false, false, false);
 
         egui::containers::Sides::new().shrink_left().height(30.0).show(
             ui,
@@ -362,6 +374,12 @@ impl App {
                 }
                 if ui.add(egui::Button::new(RichText::new(search_label).small().color(Color32::GRAY))).clicked() {
                     open_quick = true;
+                }
+                if can_go_back {
+                    let back_hint = if cfg!(target_os = "macos") { self.t("后退（⌘[）", "Back (⌘[)") } else { self.t("后退（Alt+←）", "Back (Alt+←)") };
+                    if ui.small_button("↩").on_hover_text(back_hint).clicked() {
+                        go_back_req = true;
+                    }
                 }
             },
             |ui| {
@@ -396,6 +414,9 @@ impl App {
         if open_quick {
             self.quick_open = true;
             self.quick_query.clear();
+        }
+        if go_back_req {
+            self.go_back();
         }
         if toggle_host {
             self.show_host = !self.show_host;
@@ -851,7 +872,18 @@ impl App {
             return;
         }
 
-        // 8. ⌘W / Ctrl+W：关闭当前标签（脏文件走保护）
+        // 8. ⌘[（Windows/Linux Alt+←）：后退到跳转来源（终端会话或 diff 位置）
+        let go_back = if cfg!(target_os = "macos") {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::OpenBracket))
+        } else {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft))
+        };
+        if go_back && !self.nav_stack.is_empty() {
+            self.go_back();
+            return;
+        }
+
+        // 9. ⌘W / Ctrl+W：关闭当前标签（脏文件走保护）
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)) {
             let idx = self.wb.active();
             let dirty = self.wb.active_tab().and_then(|t| t.edit.as_ref()).is_some_and(|e| e.dirty());
@@ -1016,7 +1048,7 @@ impl App {
                     self.set_focus(DesktopFocus::RightAi);
                 }
                 if let Some(hit) = out.open_path {
-                    self.open_terminal_path(sid, hit);
+                    self.open_terminal_path(sid, TermSlot::Ai, hit);
                 }
             }
             None => {
@@ -1172,7 +1204,7 @@ impl App {
                     self.set_focus(DesktopFocus::BottomShell);
                 }
                 if let Some(hit) = out.open_path {
-                    self.open_terminal_path(sid, hit);
+                    self.open_terminal_path(sid, TermSlot::Shell, hit);
                 }
             }
             (Some(h), None) => {
@@ -1193,11 +1225,12 @@ impl App {
 
     /// 从终端点击路径跳转源码（按当前项目安全校验，越界路径不自动打开）。
     /// ⌘/Ctrl+点击终端里的路径：唯一命中直接开到对应行；只能按文件名猜时交给快速打开选；
-    /// 项目外或不存在的路径不打开，用浮条说明原因。
-    fn open_terminal_path(&mut self, session_id: u64, hit: terminal::PathHit) {
+    /// 项目外或不存在的路径不打开，用浮条说明原因。跳转前把来源会话压入后退栈。
+    fn open_terminal_path(&mut self, session_id: u64, slot: TermSlot, hit: terminal::PathHit) {
         let cwd = self.terms.meta(session_id).and_then(|m| m.cwd.clone());
         match self.wb.resolve_terminal_path(cwd.as_deref(), &hit.path) {
             PathResolution::Open(rel) => {
+                self.nav_stack.push(NavOrigin::Terminal { session_id, slot });
                 match hit.line {
                     Some(ln) => self.wb.open_file_at(&rel, ln, false),
                     None => self.wb.open_file(&rel),
@@ -1218,6 +1251,24 @@ impl App {
             PathResolution::Outside => {
                 let msg = format!("{}：{}", self.t("路径在项目目录之外，未打开", "Path is outside the project, not opened"), hit.path);
                 self.link_notice = Some((msg, Instant::now()));
+            }
+        }
+    }
+
+    /// 返回上一个跳转来源：终端会话回到原槽位并聚焦，diff 重新打开原标签并恢复改动块位置。
+    fn go_back(&mut self) {
+        let Some(origin) = self.nav_stack.pop() else { return };
+        match origin {
+            NavOrigin::Terminal { session_id, slot } => {
+                if let Some(host) = self.running.as_ref().map(|r| r.state.clone()) {
+                    let s = self.terms.attach_in(slot, session_id, &host);
+                    self.set_focus(if s == TermSlot::Shell { DesktopFocus::BottomShell } else { DesktopFocus::RightAi });
+                }
+            }
+            NavOrigin::Diff { rel, staged, hunk } => {
+                self.wb.open_diff(&rel, staged);
+                self.ui_state.diff_hunk = hunk;
+                self.set_focus(DesktopFocus::Editor);
             }
         }
     }
@@ -1705,6 +1756,11 @@ impl App {
         self.rename_dialog(&ctx);
         self.takeover_dialog(&ctx);
         self.confirm_dialog(&ctx);
+
+        // diff「打开源码」产生的跳转：来源进后退栈
+        if let Some(p) = self.ui_state.nav_push.take() {
+            self.nav_stack.push(NavOrigin::Diff { rel: p.rel, staged: p.staged, hunk: p.hunk });
+        }
 
         // 同步原生子 WebView 预览（有浮层或弹窗时自动隐藏，避免遮挡 egui 浮层）
         let occluded = self.show_host
