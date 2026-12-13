@@ -9,27 +9,229 @@ use rd_workbench::term::TermCore;
 const BG: Color32 = Color32::from_rgb(24, 24, 27);
 const FG: Color32 = Color32::from_rgb(212, 212, 216);
 
+#[derive(Clone, Default)]
+struct TermUiState {
+    preedit: String,
+    find_open: bool,
+    find_query: String,
+    find_hits: Vec<(i32, u16, u16)>,
+    find_idx: usize,
+    pending_paste: Option<String>,
+}
+
+/// 终端内可点击的路径：路径文本、可选行号，以及它占用的列范围（含两端，用于画下划线）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathHit {
+    pub path: String,
+    pub line: Option<usize>,
+    pub start_col: u16,
+    pub end_col: u16,
+}
+
+/// 终端渲染的交互输出。
+#[derive(Default)]
+pub struct TermOutput {
+    pub clicked: bool,
+    /// 用户按住 ⌘/Ctrl 点击终端内路径（如 `src/app.rs:215`）
+    pub open_path: Option<PathHit>,
+}
+
+/// 宽字符占两列，第二列在列对齐的行文本里用它占位。
+const WIDE_CONT: char = '\0';
+
+/// 把一行屏幕内容按列对齐展开：下标就是列号，空格补空，宽字符的后半列填 `WIDE_CONT`。
+fn row_cells(term: &TermCore, row: u16) -> Vec<char> {
+    let screen = term.screen();
+    (0..term.size().1)
+        .map(|c| match screen.cell(row, c) {
+            Some(cell) if cell.is_wide_continuation() => WIDE_CONT,
+            Some(cell) => cell.contents().chars().next().unwrap_or(' '),
+            None => ' ',
+        })
+        .collect()
+}
+
+/// 在列对齐的一行里取 `col` 处的路径 token，支持 `path:行`、`path:行:列`、`file://` 与 Windows 分隔符。
+/// CJK、全角标点与制表符画线字符当作分隔符，所以中文句子里紧贴路径的文字不会被吞进去。
+pub fn path_at_cells(cells: &[char], col: usize) -> Option<PathHit> {
+    let is_delim = |ch: char| ch.is_whitespace() || ch == WIDE_CONT || ch >= '\u{2E80}' || ('\u{2500}'..='\u{257F}').contains(&ch) || matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '|' | '`' | '*');
+    if col >= cells.len() || is_delim(cells[col]) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && !is_delim(cells[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col;
+    while end + 1 < cells.len() && !is_delim(cells[end + 1]) {
+        end += 1;
+    }
+    // 句末标点不属于路径
+    while end > start && matches!(cells[end], '.' | ':' | '!' | '?') {
+        end -= 1;
+    }
+    if col > end {
+        return None;
+    }
+    let token: String = cells[start..=end].iter().collect();
+    let (path, line) = rd_workbench::workbench::split_loc(&token);
+    let bare = path.strip_prefix("file://").unwrap_or(path);
+    if bare.is_empty() || bare.contains("://") {
+        return None;
+    }
+    // 至少要像个文件：带目录分隔符，或者 `名字.扩展名`（扩展名含字母，排除 1.2、e.g. 这类）
+    // 单字母扩展名（.c / .h）只在带行号时认，避免把 `e.g.` 当文件
+    let looks_like_file = bare.contains('/')
+        || bare.contains('\\')
+        || bare.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic()) && (ext.len() >= 2 || line.is_some())
+        });
+    looks_like_file.then(|| PathHit { path: path.to_string(), line, start_col: start as u16, end_col: end as u16 })
+}
+
 /// 绘制并处理输入。`font` 必须是等宽字体。
-pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId) {
+/// `active_focus` 表示工作台当前键盘焦点落在本终端面板上。
+pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus: bool) -> TermOutput {
     term.pump();
+    let state_id = ui.scope_id().with(("term_ui", term.session_id()));
+    let mut st = ui.data(|d| d.get_temp::<TermUiState>(state_id)).unwrap_or_default();
+
+    // 终端内查找条（macOS ⌘F / Windows&Linux Ctrl+Shift+F）
+    if active_focus {
+        let open_find = if cfg!(target_os = "macos") {
+            ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        } else {
+            ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE }, egui::Key::F))
+        };
+        if open_find {
+            st.find_open = true;
+            st.find_hits = term.search_history(&st.find_query);
+        }
+    }
+
+    if st.find_open {
+        let mut close_find = false;
+        let mut jump_delta: i32 = 0;
+        let mut query_changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let resp = ui.add(egui::TextEdit::singleline(&mut st.find_query).desired_width(180.0).hint_text("查找终端历史…"));
+            if resp.changed() {
+                query_changed = true;
+            }
+            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                jump_delta = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close_find = true;
+            }
+            let total = st.find_hits.len();
+            let shown_idx = if total == 0 { 0 } else { (st.find_idx % total) + 1 };
+            ui.label(egui::RichText::new(format!("{shown_idx}/{total}")).small().color(Color32::GRAY));
+            if ui.small_button("↑").clicked() {
+                jump_delta = -1;
+            }
+            if ui.small_button("↓").clicked() {
+                jump_delta = 1;
+            }
+            if ui.small_button("✕").clicked() {
+                close_find = true;
+            }
+        });
+        if query_changed {
+            st.find_hits = term.search_history(&st.find_query);
+            st.find_idx = st.find_hits.len().saturating_sub(1);
+            if let Some(&(lr, _, _)) = st.find_hits.get(st.find_idx) {
+                term.scroll_to_logical(lr);
+            }
+        }
+        if jump_delta != 0 && !st.find_hits.is_empty() {
+            let n = st.find_hits.len() as i32;
+            st.find_idx = ((st.find_idx as i32 + jump_delta).rem_euclid(n)) as usize;
+            if let Some(&(lr, _, _)) = st.find_hits.get(st.find_idx) {
+                term.scroll_to_logical(lr);
+            }
+        }
+        if close_find {
+            st.find_open = false;
+            st.find_hits.clear();
+        }
+    }
+
+    // 多行粘贴确认弹窗（当目标程序未启用括号粘贴时防止误执行多条命令）
+    if let Some(paste_text) = st.pending_paste.clone() {
+        let lines: Vec<&str> = paste_text.lines().collect();
+        let preview: String = lines.iter().take(6).copied().collect::<Vec<_>>().join("\n");
+        let mut decision = None;
+        egui::Window::new("确认多行粘贴")
+            .id(state_id.with("paste_confirm"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .max_width(420.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(format!("即将向未启用括号粘贴的终端发送 {} 行内容：", lines.len()));
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new(&preview).monospace().small());
+                    if lines.len() > 6 {
+                        ui.label(egui::RichText::new(format!("… 共 {} 行", lines.len())).small().color(Color32::GRAY));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        decision = Some(false);
+                    }
+                    if ui.button(egui::RichText::new("粘贴并发送").color(Color32::from_rgb(230, 180, 40))).clicked() {
+                        decision = Some(true);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                term.paste(&paste_text);
+                st.pending_paste = None;
+            }
+            Some(false) => st.pending_paste = None,
+            None => {}
+        }
+    }
+
     let cell = ui.painter().layout_no_wrap("M".into(), font.clone(), FG).size();
     let (cw, ch) = (cell.x.max(1.0), cell.y.max(1.0));
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
     let id = resp.id;
-    if resp.clicked() || resp.drag_started() {
+    let clicked = resp.clicked() || resp.drag_started();
+    if clicked {
+        resp.request_focus();
+    } else if active_focus && !st.find_open && st.pending_paste.is_none() && !resp.has_focus() && ui.ctx().memory(|m| m.focused().is_none()) {
         resp.request_focus();
     }
-    let focused = resp.has_focus();
+    let focused = active_focus && !st.find_open && st.pending_paste.is_none() && (resp.has_focus() || clicked);
     if focused {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
         });
     }
     // 按控件大小调整 PTY：窗口形态变了（拖窄、切换面板）终端跟着变
-    term.fit((rect.height() / ch).floor() as u16, (rect.width() / cw).floor() as u16);
+    if rect.width() >= cw * 2.0 && rect.height() >= ch * 2.0 {
+        term.fit((rect.height() / ch).floor() as u16, (rect.width() / cw).floor() as u16);
+    }
     if focused {
-        handle_input(term, ui);
+        let (cr, cc) = term.screen().cursor_position();
+        let cursor_rect = Rect::from_min_size(Pos2::new(rect.min.x + cc as f32 * cw, rect.min.y + cr as f32 * ch), Vec2::new(cw, ch));
+        let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+        ui.output_mut(|o| {
+            o.ime = Some(egui::output::IMEOutput {
+                purpose: egui::IMEPurpose::Normal,
+                rect: to_global * rect,
+                cursor_rect: to_global * cursor_rect,
+                should_interrupt_composition: false,
+            });
+        });
+        handle_input(term, ui, &mut st);
+    } else {
+        st.preedit.clear();
     }
     if resp.hovered() {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -45,7 +247,48 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId) {
         }
     }
     handle_selection(term, &resp, rect, cw, ch);
-    paint(term, ui, rect, font, (cw, ch), focused);
+    // 按住 ⌘/Ctrl 悬停在路径上：下划线 + 手形光标；点击则交给界面打开
+    let link_mod = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+    let path_under = |term: &TermCore, p: Pos2| -> Option<(u16, PathHit)> {
+        let (r, c) = cell_at(term, rect, p, cw, ch);
+        path_at_cells(&row_cells(term, r), c as usize).map(|h| (r, h))
+    };
+    let mut open_path = None;
+    let mut hover_link = None;
+    if link_mod {
+        if resp.clicked() {
+            open_path = resp.interact_pointer_pos().and_then(|p| path_under(term, p)).map(|(_, h)| h);
+        }
+        if resp.hovered() {
+            hover_link = ui.input(|i| i.pointer.hover_pos()).and_then(|p| path_under(term, p));
+        }
+    }
+    let active_hit = st.find_hits.get(st.find_idx).copied();
+    paint(term, ui, rect, font, (cw, ch), focused, &st.preedit, &st.find_hits, active_hit);
+    if let Some((r, h)) = hover_link {
+        let y = rect.min.y + (r as f32 + 1.0) * ch - 1.0;
+        let x0 = rect.min.x + h.start_col as f32 * cw;
+        let x1 = rect.min.x + (h.end_col as f32 + 1.0) * cw;
+        ui.painter_at(rect).line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], egui::Stroke::new(1.0, Color32::from_rgb(120, 180, 255)));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    // 历史滚动时右上角提供可点击的“回到最新”按钮
+    if term.scrollback() > 0 {
+        let label = if term.unseen_output() {
+            format!("↓ 有新输出 (↑{})", term.scrollback())
+        } else {
+            format!("↓ 回到最新 (↑{})", term.scrollback())
+        };
+        let btn_rect = Rect::from_min_size(Pos2::new((rect.right() - 150.0).max(rect.left() + 4.0), rect.top() + 4.0), Vec2::new(146.0, 22.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
+        if child.small_button(label).clicked() {
+            term.scroll_to_bottom();
+        }
+    }
+
+    ui.data_mut(|d| d.insert_temp(state_id, st));
+    TermOutput { clicked, open_path }
 }
 
 fn cell_at(term: &TermCore, rect: Rect, pos: Pos2, cw: f32, ch: f32) -> (u16, u16) {
@@ -56,37 +299,77 @@ fn cell_at(term: &TermCore, rect: Rect, pos: Pos2, cw: f32, ch: f32) -> (u16, u1
 }
 
 fn handle_selection(term: &mut TermCore, resp: &egui::Response, rect: Rect, cw: f32, ch: f32) {
-    if term.scrollback() != 0 {
+    if resp.triple_clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let (r, _) = cell_at(term, rect, p, cw, ch);
+            term.select_line(r);
+        }
+        return;
+    }
+    if resp.double_clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let (r, c) = cell_at(term, rect, p, cw, ch);
+            term.select_word(r, c);
+        }
         return;
     }
     if resp.drag_started() {
         if let Some(p) = resp.interact_pointer_pos() {
-            let c = cell_at(term, rect, p, cw, ch);
-            term.sel = Some((c, c));
+            let (r, c) = cell_at(term, rect, p, cw, ch);
+            let lr = term.view_to_logical(r);
+            term.sel = Some(((lr, c), (lr, c)));
         }
     } else if resp.dragged() {
         if let (Some(p), Some((a, _))) = (resp.interact_pointer_pos(), term.sel) {
-            term.sel = Some((a, cell_at(term, rect, p, cw, ch)));
+            if p.y < rect.min.y {
+                term.scroll(1);
+            } else if p.y > rect.max.y {
+                term.scroll(-1);
+            }
+            let (r, c) = cell_at(term, rect, p, cw, ch);
+            let lr = term.view_to_logical(r);
+            term.sel = Some((a, (lr, c)));
         }
     } else if resp.clicked() {
         term.sel = None;
     }
 }
 
-fn handle_input(term: &mut TermCore, ui: &mut egui::Ui) {
+fn handle_input(term: &mut TermCore, ui: &mut egui::Ui, st: &mut TermUiState) {
     let events = ui.input(|i| i.events.clone());
     let mac = cfg!(target_os = "macos");
     for ev in events {
         match ev {
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                st.preedit = text;
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                st.preedit.clear();
+                if !text.is_empty() {
+                    term.send(text.as_bytes());
+                }
+            }
             egui::Event::Text(t) => term.send(t.as_bytes()),
-            egui::Event::Paste(t) => term.paste(&t),
-            egui::Event::Copy => match term.selected_text() {
-                Some(t) => ui.ctx().copy_text(t),
-                None if !mac => term.send(&[0x03]), // Windows/Linux 的 Ctrl+C 没有选区时就是中断
-                None => {}
-            },
+            egui::Event::Paste(t) => {
+                let multiline = t.contains('\n') || t.contains('\r');
+                if multiline && !term.bracketed_paste() {
+                    st.pending_paste = Some(t);
+                } else {
+                    term.paste(&t);
+                }
+            }
+            egui::Event::Copy => {
+                if term.sel.is_some() {
+                    // 即使选中的是纯空白，也绝不误发 Ctrl+C 中断信号
+                    if let Some(t) = term.selected_text() {
+                        ui.ctx().copy_text(t);
+                    }
+                } else if !mac {
+                    term.send(&[0x03]); // Windows/Linux 无选区时 Ctrl+C 才是中断
+                }
+            }
             egui::Event::Cut if !mac => term.send(&[0x18]),
-            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+            egui::Event::Key { key, pressed: true, modifiers, .. } if st.preedit.is_empty() => {
                 if let Some(b) = key_bytes(key, modifiers, term.application_cursor()) {
                     term.send(&b);
                 }
@@ -96,14 +379,42 @@ fn handle_input(term: &mut TermCore, ui: &mut egui::Ui) {
     }
 }
 
-fn paint(term: &TermCore, ui: &egui::Ui, rect: Rect, font: &FontId, (cw, ch): (f32, f32), focused: bool) {
+fn paint(
+    term: &TermCore,
+    ui: &egui::Ui,
+    rect: Rect,
+    font: &FontId,
+    (cw, ch): (f32, f32),
+    focused: bool,
+    preedit: &str,
+    find_hits: &[(i32, u16, u16)],
+    active_hit: Option<(i32, u16, u16)>,
+) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, BG);
     let screen = term.screen();
     let (rows, cols) = term.size();
     let cursor = (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
     let sel = term.sel.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
-    let in_sel = |r: u16, c: u16| sel.is_some_and(|(s, e)| (r, c) >= s && (r, c) <= e);
+    let in_sel = |r: u16, c: u16| {
+        let lr = term.view_to_logical(r);
+        sel.is_some_and(|(s, e)| (lr, c) >= s && (lr, c) <= e)
+    };
+    let hit_bg = |r: u16, c: u16| -> Option<Color32> {
+        if find_hits.is_empty() {
+            return None;
+        }
+        let lr = term.view_to_logical(r);
+        if let Some((hr, hc, hl)) = active_hit {
+            if lr == hr && c >= hc && c < hc.saturating_add(hl) {
+                return Some(Color32::from_rgb(190, 120, 30));
+            }
+        }
+        if find_hits.iter().any(|&(hr, hc, hl)| lr == hr && c >= hc && c < hc.saturating_add(hl)) {
+            return Some(Color32::from_rgb(110, 90, 35));
+        }
+        None
+    };
     let sel_bg = Color32::from_rgb(38, 79, 120);
     for r in 0..rows {
         let y = rect.min.y + r as f32 * ch;
@@ -145,6 +456,9 @@ fn paint(term: &TermCore, ui: &egui::Ui, rect: Rect, font: &FontId, (cw, ch): (f
                     fg = BG;
                 }
             }
+            if let Some(hbg) = hit_bg(r, c) {
+                bg = hbg;
+            }
             if in_sel(r, c) {
                 bg = sel_bg;
             }
@@ -176,9 +490,19 @@ fn paint(term: &TermCore, ui: &egui::Ui, rect: Rect, font: &FontId, (cw, ch): (f
         flush(&mut run, run_x, run_style);
     }
 
-    if screen.scrollback() > 0 {
-        painter.text(rect.right_top() + Vec2::new(-6.0, 4.0), egui::Align2::RIGHT_TOP, format!("↑ {}", screen.scrollback()), FontId::proportional(11.0), Color32::from_gray(150));
+    if focused && !preedit.is_empty() {
+        let (cr, cc) = screen.cursor_position();
+        let pos = Pos2::new(rect.min.x + cc as f32 * cw, rect.min.y + cr as f32 * ch);
+        let galley = painter.layout_no_wrap(preedit.to_string(), font.clone(), Color32::WHITE);
+        let box_rect = Rect::from_min_size(pos, Vec2::new(galley.size().x.max(cw), ch));
+        painter.rect_filled(box_rect, 0.0, Color32::from_rgb(50, 60, 80));
+        painter.galley(pos, galley, Color32::WHITE);
+        painter.line_segment(
+            [Pos2::new(box_rect.min.x, box_rect.max.y - 1.0), Pos2::new(box_rect.max.x, box_rect.max.y - 1.0)],
+            egui::Stroke::new(1.0, Color32::from_rgb(160, 200, 255)),
+        );
     }
+
     if let Some(code) = term.exited {
         let msg = match code {
             Some(c) => format!("会话已结束（退出码 {c}）"),
@@ -296,6 +620,47 @@ mod tests {
         assert_eq!(key_bytes(Key::D, Modifiers::CTRL, false), Some(vec![4]));
         assert_eq!(key_bytes(Key::Tab, Modifiers::SHIFT, false), Some(b"\x1b[Z".to_vec()));
         assert_eq!(key_bytes(Key::A, none, false), None, "可打印字符由 Text 事件负责，避免重复输入");
+    }
+
+    /// 按终端列对齐展开：宽字符占两列，后半列用 WIDE_CONT 占位。
+    fn cells(s: &str) -> Vec<char> {
+        s.chars().flat_map(|c| if c >= '\u{2E80}' { vec![c, WIDE_CONT] } else { vec![c] }).collect()
+    }
+
+    fn hit(line: &str, col: usize) -> Option<(String, Option<usize>, u16, u16)> {
+        path_at_cells(&cells(line), col).map(|h| (h.path, h.line, h.start_col, h.end_col))
+    }
+
+    #[test]
+    fn compiler_style_locations_are_clickable() {
+        let l = "  --> crates/rd-host-ui/src/app.rs:215:5";
+        assert_eq!(hit(l, 10), Some(("crates/rd-host-ui/src/app.rs".into(), Some(215), 6, 39)), "取行号、丢列号，范围含 :行:列");
+        assert_eq!(hit(l, 39), Some(("crates/rd-host-ui/src/app.rs".into(), Some(215), 6, 39)), "点在列号上也算");
+        assert_eq!(hit(l, 3), None, "箭头不是路径");
+        assert_eq!(hit("Edit ./README.md.", 8).map(|h| h.0), Some("./README.md".into()), "句末的点不属于路径，开头的 ./ 保留");
+        assert_eq!(hit("error: see `src/lib.rs:9`, then", 14).map(|h| (h.0, h.1)), Some(("src/lib.rs".into(), Some(9))), "反引号、逗号是边界");
+        assert_eq!(hit(r"C:\work\app\main.rs:12", 5).map(|h| (h.0, h.1)), Some((r"C:\work\app\main.rs".into(), Some(12))), "Windows 盘符路径");
+    }
+
+    #[test]
+    fn wide_characters_do_not_shift_the_clicked_column() {
+        // “错误在 ” 占 6 列，路径从第 7 列开始；点路径中间必须命中，点在中文上不命中
+        let l = "错误在 src/app.rs:7";
+        assert_eq!(hit(l, 10).map(|h| (h.0, h.1, h.2)), Some(("src/app.rs".into(), Some(7), 7)));
+        assert_eq!(hit(l, 2), None, "点中文不命中");
+        // 路径后紧跟中文：中文是边界，不会被吞进路径
+        let l = "见src/a.rs:3处";
+        assert_eq!(hit(l, 4).map(|h| (h.0, h.1)), Some(("src/a.rs".into(), Some(3))));
+    }
+
+    #[test]
+    fn non_file_text_is_not_a_link() {
+        assert_eq!(hit("see https://example.com/a/b.html now", 12), None, "网址交给浏览器，不当文件");
+        assert_eq!(hit("version 1.2 released", 9), None, "版本号不是文件");
+        assert_eq!(hit("e.g. this", 1), None);
+        assert_eq!(hit("main.c:12: error", 2).map(|h| (h.0, h.1)), Some(("main.c".into(), Some(12))), "单字母扩展名带行号才算");
+        assert_eq!(hit("plain words here", 2), None);
+        assert_eq!(hit("a.rs", 99), None, "越界列号不 panic");
     }
 
     #[test]

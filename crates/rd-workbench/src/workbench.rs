@@ -114,6 +114,10 @@ pub struct Tab {
     pub kind: TabKind,
     /// 相对项目根目录
     pub rel: String,
+    /// 是否临时预览标签（单击打开复用，双击或首次编辑固定）
+    pub preview: bool,
+    /// 请求跳转到的 1-based 行号（由界面消费后清空）
+    pub goto_line: Option<usize>,
     pub lines: Vec<String>,
     /// 读取失败、二进制、被截断等提示
     pub note: Option<String>,
@@ -212,6 +216,192 @@ struct GitState {
     inflight: Option<(PathBuf, Receiver<(Result<Vec<Change>, String>, git::Info)>)>,
 }
 
+/// 切换项目时保存每个项目的标签页与展开目录，切回时自动恢复。
+#[derive(Clone, Default)]
+struct ProjectSnapshot {
+    tabs: Vec<(String, TabKind, bool)>,
+    active: usize,
+    expanded: HashSet<String>,
+}
+
+/// 项目内容全局搜索命中。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub rel: String,
+    pub line: usize,
+    pub text: String,
+}
+
+/// 解析快速打开输入里的 `path:line`（例如 `src/app.rs:215`）。
+pub fn parse_quick_query(raw: &str) -> (&str, Option<usize>) {
+    let s = raw.trim();
+    if let Some((head, tail)) = s.rsplit_once(':') {
+        if !head.is_empty() {
+            if let Ok(line) = tail.parse::<usize>() {
+                if line > 0 {
+                    return (head, Some(line));
+                }
+            }
+        }
+    }
+    (s, None)
+}
+
+/// 拆出编译器与测试输出里常见的 `path:行` 与 `path:行:列`，返回路径和行号（列号丢弃）。
+pub fn split_loc(token: &str) -> (&str, Option<usize>) {
+    let mut rest = token;
+    let mut nums: Vec<Option<usize>> = Vec::new();
+    while nums.len() < 2 {
+        match rest.rsplit_once(':') {
+            Some((head, tail)) if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
+                nums.push(tail.parse().ok());
+                rest = head;
+            }
+            _ => break,
+        }
+    }
+    // 最后压入的是最左边的数字，即行号
+    (rest, nums.last().copied().flatten().filter(|&n| n > 0))
+}
+
+/// 终端里点到的路径对应到哪个项目文件。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PathResolution {
+    /// 唯一确定，值为项目内相对路径
+    Open(String),
+    /// 只能按文件名后缀猜，交给用户选
+    Candidates(Vec<String>),
+    /// 项目内没有这个文件
+    NotFound,
+    /// 绝对路径落在项目外，不自动打开
+    Outside,
+}
+
+/// 词法归一：去掉 `.`、折叠 `..`，退出基准目录时返回 `None`。
+fn join_norm(base: &str, rel: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base.split('/').filter(|c| !c.is_empty()).collect();
+    for c in rel.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            c => parts.push(c),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// 把终端输出里的路径文本解析成项目内文件。
+/// 顺序：绝对路径按项目前缀折回相对路径 → 会话启动目录 → 项目根 → 按文件名后缀在索引里找。
+/// 所有结果都要再过 `safe_join`，敏感文件与越界路径不会被打开。
+pub fn resolve_terminal_path(project_dir: &std::path::Path, session_cwd: Option<&std::path::Path>, index: &[String], raw: &str) -> PathResolution {
+    use std::path::Path;
+    let mut s = raw.trim().replace('\\', "/");
+    if let Some(r) = s.strip_prefix("file://") {
+        s = r.to_string();
+    }
+    while let Some(r) = s.strip_prefix("./") {
+        s = r.to_string();
+    }
+    if s.is_empty() {
+        return PathResolution::NotFound;
+    }
+    let root = project_dir.canonicalize().unwrap_or_else(|_| project_dir.to_path_buf());
+    let to_rel = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let usable = |rel: &str| !rel.is_empty() && files::safe_join(project_dir, rel).is_ok_and(|p| p.is_file());
+
+    let is_abs = s.starts_with('/') || (s.len() >= 3 && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/');
+    if is_abs {
+        let full = Path::new(&s);
+        // 先按字面前缀，再按规范化路径（macOS 的 /var 与 /private/var）
+        let rel = full.strip_prefix(project_dir).ok().map(to_rel).or_else(|| full.canonicalize().ok().and_then(|c| c.strip_prefix(&root).ok().map(to_rel)));
+        return match rel {
+            Some(r) if usable(&r) => PathResolution::Open(r),
+            Some(_) => PathResolution::NotFound,
+            None => PathResolution::Outside,
+        };
+    }
+
+    // 会话启动目录相对项目根的位置；不在项目内时忽略
+    let cwd_rel = session_cwd.and_then(|c| c.strip_prefix(project_dir).ok().map(to_rel).or_else(|| c.canonicalize().ok().and_then(|cc| cc.strip_prefix(&root).ok().map(to_rel))));
+    let mut bases: Vec<String> = Vec::new();
+    if let Some(c) = cwd_rel {
+        bases.push(c);
+    }
+    if !bases.iter().any(|b| b.is_empty()) {
+        bases.push(String::new());
+    }
+    for base in &bases {
+        if let Some(rel) = join_norm(base, &s) {
+            if usable(&rel) {
+                return PathResolution::Open(rel);
+            }
+        }
+    }
+
+    // 兜底：按文件名后缀在索引里找（git diff 的 a/ b/ 前缀、从子目录运行命令时都会走到这里）
+    let comps: Vec<&str> = s.split('/').filter(|c| !c.is_empty() && *c != "." && *c != "..").collect();
+    if comps.is_empty() {
+        return PathResolution::NotFound;
+    }
+    // 先试完整后缀；git diff 的 a/ b/ 前缀只多试一次去掉首段，不逐级放宽以免误配同名文件
+    let mut tails = vec![comps.join("/")];
+    if comps.len() > 1 && matches!(comps[0], "a" | "b") {
+        tails.push(comps[1..].join("/"));
+    }
+    let mut hits: Vec<String> = Vec::new();
+    for tail in &tails {
+        let suffix = format!("/{tail}");
+        hits = index.iter().filter(|e| *e == tail || e.ends_with(&suffix)).cloned().collect();
+        if !hits.is_empty() {
+            break;
+        }
+    }
+    hits.sort();
+    hits.dedup();
+    match hits.len() {
+        0 => PathResolution::NotFound,
+        1 if usable(&hits[0]) => PathResolution::Open(hits.remove(0)),
+        1 => PathResolution::NotFound,
+        _ => {
+            hits.truncate(30);
+            PathResolution::Candidates(hits)
+        }
+    }
+}
+
+/// 在项目目录里递归收集可见文件（跳过常见构建/依赖大目录），用于快速打开与项目搜索。
+fn scan_project_files(root: &std::path::Path, limit: usize) -> Vec<String> {
+    const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".dart_tool", ".gradle", "build", "dist", ".idea", "__pycache__", ".venv", "venv"];
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            if ft.is_dir() {
+                if !SKIP_DIRS.contains(&name.as_str()) {
+                    stack.push((e.path(), rel));
+                }
+            } else if ft.is_file() {
+                out.push(rel);
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
 pub struct Workbench {
     notify: Notify,
     roots: Vec<PathBuf>,
@@ -230,6 +420,11 @@ pub struct Workbench {
     pub commits_made: u64,
     plan: PlanState,
     plan_rx: Option<Receiver<Result<PushPlan, String>>>,
+    /// 按项目路径保存的标签与目录状态（切项目再回来自动恢复）
+    project_states: HashMap<PathBuf, ProjectSnapshot>,
+    /// 当前项目异步扫描出的可见文件列表（用于快速打开与项目搜索）
+    file_index: Vec<String>,
+    index_rx: Option<(PathBuf, Receiver<Vec<String>>)>,
     /// 提示文字的语言
     pub cjk: bool,
 }
@@ -287,6 +482,9 @@ impl Workbench {
             commits_made: 0,
             plan: PlanState::Idle,
             plan_rx: None,
+            project_states: HashMap::new(),
+            file_index: vec![],
+            index_rx: None,
             cjk,
         };
         w.set_roots(roots);
@@ -344,6 +542,15 @@ impl Workbench {
     }
 
     pub fn select(&mut self, idx: Option<usize>) {
+        // 保存旧项目的标签和展开目录状态
+        if let Some(old_dir) = self.project_dir() {
+            let snap = ProjectSnapshot {
+                tabs: self.tabs.iter().map(|t| (t.rel.clone(), t.kind, t.preview)).collect(),
+                active: self.active,
+                expanded: self.expanded.clone(),
+            };
+            self.project_states.insert(old_dir, snap);
+        }
         self.selected = idx.filter(|i| *i < self.projects.len());
         self.expanded.clear();
         self.listings.clear();
@@ -352,6 +559,104 @@ impl Workbench {
         self.git = GitState::default();
         self.plan = PlanState::Idle;
         self.last_op = None;
+        self.file_index.clear();
+        self.index_rx = None;
+
+        // 恢复目标项目之前保存的标签和目录，并启动异步文件索引
+        if let Some(new_dir) = self.project_dir() {
+            if let Some(snap) = self.project_states.get(&new_dir).cloned() {
+                self.expanded = snap.expanded;
+                for (rel, kind, preview) in snap.tabs {
+                    if files::safe_join(&new_dir, &rel).is_ok_and(|p| p.exists()) {
+                        self.open_with(&rel, kind, preview, None);
+                    }
+                }
+                if !self.tabs.is_empty() {
+                    self.active = snap.active.min(self.tabs.len() - 1);
+                }
+            }
+            self.start_file_index(new_dir);
+        }
+    }
+
+    fn start_file_index(&mut self, dir: PathBuf) {
+        let (tx, rx) = channel();
+        let notify = self.notify.clone();
+        let d = dir.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(scan_project_files(&d, 20_000));
+            notify();
+        });
+        self.index_rx = Some((dir, rx));
+    }
+
+    pub fn file_index(&self) -> &[String] {
+        &self.file_index
+    }
+
+    /// 解析终端里点到的路径；`session_cwd` 是该会话的启动目录。
+    pub fn resolve_terminal_path(&self, session_cwd: Option<&std::path::Path>, raw: &str) -> PathResolution {
+        match self.project_dir() {
+            Some(dir) => resolve_terminal_path(&dir, session_cwd, &self.file_index, raw),
+            None => PathResolution::NotFound,
+        }
+    }
+
+    /// 快速打开匹配：支持 `path:line`，按文件名精确 > 前缀 > 路径包含排序。
+    pub fn search_files(&self, raw_query: &str, limit: usize) -> (Vec<String>, Option<usize>) {
+        let (q_raw, line) = parse_quick_query(raw_query);
+        let q = q_raw.to_lowercase();
+        let mut scored: Vec<(u8, usize, &String)> = Vec::new();
+        for rel in &self.file_index {
+            let low = rel.to_lowercase();
+            let base = low.rsplit('/').next().unwrap_or(&low);
+            let rank = if q.is_empty() {
+                2
+            } else if base == q {
+                0
+            } else if base.starts_with(&q) {
+                1
+            } else if low.contains(&q) {
+                2
+            } else {
+                continue;
+            };
+            scored.push((rank, rel.len(), rel));
+        }
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+        let out = scored.into_iter().take(limit).map(|x| x.2.clone()).collect();
+        (out, line)
+    }
+
+    /// 在当前项目已索引文本文件中搜索内容（大小写不敏感）。
+    pub fn search_in_project(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return vec![];
+        }
+        let Some(dir) = self.project_dir() else { return vec![] };
+        let mut hits = Vec::new();
+        for rel in &self.file_index {
+            let Ok(path) = files::safe_join(&dir, rel) else { continue };
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if meta.len() > 256 * 1024 {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            if bytes.contains(&0) {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+            for (idx, line) in text.lines().enumerate() {
+                if line.to_lowercase().contains(&q) {
+                    hits.push(SearchHit { rel: rel.clone(), line: idx + 1, text: line.trim().chars().take(120).collect() });
+                    if hits.len() >= limit {
+                        return hits;
+                    }
+                }
+            }
+        }
+        hits
     }
 
     // ───────────── 刷新 ─────────────
@@ -369,6 +674,14 @@ impl Workbench {
                 } else {
                     self.selected = idx;
                 }
+            }
+        }
+        if let Some((dir, rx)) = &self.index_rx {
+            if let Ok(list) = rx.try_recv() {
+                if self.project_dir().as_ref() == Some(dir) {
+                    self.file_index = list;
+                }
+                self.index_rx = None;
             }
         }
         self.poll_ops();
@@ -512,22 +825,54 @@ impl Workbench {
 
     // ───────────── 标签页 ─────────────
 
-    fn open(&mut self, rel: &str, kind: TabKind) {
+    fn open_with(&mut self, rel: &str, kind: TabKind, preview: bool, goto_line: Option<usize>) {
         if let Some(i) = self.tabs.iter().position(|t| t.rel == rel && t.kind == kind) {
             self.active = i;
+            if !preview {
+                self.tabs[i].preview = false;
+            }
+            if goto_line.is_some() {
+                self.tabs[i].goto_line = goto_line;
+            }
             return;
         }
-        self.tabs.push(Tab { kind, rel: rel.to_string(), lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None });
+        // 单击临时打开时，复用已有的干净临时标签（绝不替换脏标签）
+        if preview {
+            if let Some(i) = self.tabs.iter().position(|t| t.preview && t.edit.as_ref().is_none_or(|e| !e.dirty())) {
+                self.tabs[i] = Tab { kind, rel: rel.to_string(), preview: true, goto_line, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None };
+                self.active = i;
+                self.load_tab(i);
+                return;
+            }
+        }
+        self.tabs.push(Tab { kind, rel: rel.to_string(), preview, goto_line, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None });
         self.active = self.tabs.len() - 1;
         self.load_tab(self.active);
     }
 
     pub fn open_file(&mut self, rel: &str) {
-        self.open(rel, TabKind::File);
+        self.open_with(rel, TabKind::File, false, None);
+    }
+
+    /// 单击文件树打开临时预览标签（复用已有干净临时标签，不替换脏标签）。
+    pub fn open_file_preview(&mut self, rel: &str) {
+        self.open_with(rel, TabKind::File, true, None);
+    }
+
+    /// 打开文件并跳转到指定 1-based 行号。
+    pub fn open_file_at(&mut self, rel: &str, line: usize, preview: bool) {
+        self.open_with(rel, TabKind::File, preview, Some(line.max(1)));
+    }
+
+    /// 固定指定标签页（双击或首次编辑时调用）。
+    pub fn pin_tab(&mut self, i: usize) {
+        if let Some(t) = self.tabs.get_mut(i) {
+            t.preview = false;
+        }
     }
 
     pub fn open_diff(&mut self, rel: &str, staged: bool) {
-        self.open(rel, TabKind::Diff { staged });
+        self.open_with(rel, TabKind::Diff { staged }, false, None);
     }
 
     /// 打开一条改动：未跟踪文件没有 diff，直接看内容。
@@ -859,6 +1204,46 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         panic!("等待超时");
+    }
+
+    #[test]
+    fn split_loc_takes_line_and_drops_column() {
+        assert_eq!(split_loc("src/app.rs"), ("src/app.rs", None));
+        assert_eq!(split_loc("src/app.rs:215"), ("src/app.rs", Some(215)));
+        assert_eq!(split_loc("src/app.rs:215:5"), ("src/app.rs", Some(215)), "编译器输出带列号，行号取左边那个");
+        assert_eq!(split_loc("C:/proj/a.rs:7"), ("C:/proj/a.rs", Some(7)), "盘符冒号不当作行号");
+        assert_eq!(split_loc("a.rs:0"), ("a.rs", None), "行号从 1 开始");
+        assert_eq!(split_loc(":12"), (":12", None));
+    }
+
+    #[test]
+    fn terminal_paths_resolve_inside_the_project_only() {
+        let root = tmp("termpath");
+        let proj = root.join("proj");
+        std::fs::create_dir_all(proj.join("crates/a/src")).unwrap();
+        std::fs::create_dir_all(proj.join("crates/b/src")).unwrap();
+        std::fs::write(proj.join("crates/a/src/lib.rs"), "a\n").unwrap();
+        std::fs::write(proj.join("crates/b/src/lib.rs"), "b\n").unwrap();
+        std::fs::write(proj.join("README.md"), "r\n").unwrap();
+        std::fs::write(proj.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::write(root.join("outside.rs"), "x\n").unwrap();
+        let index: Vec<String> = ["README.md", "crates/a/src/lib.rs", "crates/b/src/lib.rs"].map(String::from).to_vec();
+        let r = |cwd: Option<&std::path::Path>, raw: &str| resolve_terminal_path(&proj, cwd, &index, raw);
+
+        assert_eq!(r(None, "./README.md"), PathResolution::Open("README.md".into()), "项目根相对路径");
+        assert_eq!(r(None, "crates\\a\\src\\lib.rs"), PathResolution::Open("crates/a/src/lib.rs".into()), "Windows 分隔符");
+        let abs = proj.join("crates/b/src/lib.rs");
+        assert_eq!(r(None, &abs.to_string_lossy()), PathResolution::Open("crates/b/src/lib.rs".into()), "项目内绝对路径折回相对路径");
+        assert_eq!(r(None, &format!("file://{}", abs.display())), PathResolution::Open("crates/b/src/lib.rs".into()));
+        let cwd = proj.join("crates/a");
+        assert_eq!(r(Some(&cwd), "src/lib.rs"), PathResolution::Open("crates/a/src/lib.rs".into()), "优先按会话启动目录解析，同名文件不会选错");
+        assert_eq!(r(Some(&cwd), "../b/src/lib.rs"), PathResolution::Open("crates/b/src/lib.rs".into()));
+        assert_eq!(r(None, "a/crates/a/src/lib.rs"), PathResolution::Open("crates/a/src/lib.rs".into()), "git diff 的 a/ 前缀走后缀匹配");
+        assert_eq!(r(None, "src/lib.rs"), PathResolution::Candidates(vec!["crates/a/src/lib.rs".into(), "crates/b/src/lib.rs".into()]), "无法确认时列出候选");
+        assert_eq!(r(None, "nope.rs"), PathResolution::NotFound);
+        assert_eq!(r(None, &root.join("outside.rs").to_string_lossy()), PathResolution::Outside, "项目外绝对路径不自动打开");
+        assert_eq!(r(None, "../outside.rs"), PathResolution::NotFound, "相对路径逃出项目不会打开");
+        assert_eq!(r(None, ".env"), PathResolution::NotFound, "敏感文件沿用既有限制");
     }
 
     #[test]

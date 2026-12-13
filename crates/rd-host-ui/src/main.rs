@@ -8,6 +8,7 @@ mod autostart;
 mod app;
 mod fonts;
 mod panes;
+mod preview;
 mod terminal;
 #[cfg(windows)]
 mod tray;

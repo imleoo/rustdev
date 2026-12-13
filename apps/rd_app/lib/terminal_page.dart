@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
 import 'remote_terminal.dart';
@@ -13,8 +14,36 @@ class TerminalPage extends StatefulWidget {
 }
 
 class _TerminalPageState extends State<TerminalPage> {
+  static const _prefFontSize = 'terminal_font_size';
+  static const double _defaultFontSize = 12.0;
+  static const double _minFontSize = 8.0;
+  static const double _maxFontSize = 20.0;
+
   final _controller = TerminalController();
   final _focus = FocusNode();
+  double _fontSize = _defaultFontSize;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFontSize();
+  }
+
+  Future<void> _loadFontSize() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getDouble(_prefFontSize);
+    if (saved != null && mounted) {
+      setState(() => _fontSize = saved.clamp(_minFontSize, _maxFontSize));
+    }
+  }
+
+  Future<void> _stepFontSize(double delta) async {
+    final next = (_fontSize + delta).clamp(_minFontSize, _maxFontSize);
+    if (next == _fontSize) return;
+    setState(() => _fontSize = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefFontSize, next);
+  }
 
   @override
   void dispose() {
@@ -40,6 +69,16 @@ class _TerminalPageState extends State<TerminalPage> {
         appBar: AppBar(
           title: Text(widget.title),
           actions: [
+            IconButton(
+              icon: const Icon(Icons.text_decrease),
+              tooltip: '缩小字号（增加列数）',
+              onPressed: _fontSize <= _minFontSize ? null : () => _stepFontSize(-1.0),
+            ),
+            IconButton(
+              icon: const Icon(Icons.text_increase),
+              tooltip: '放大字号',
+              onPressed: _fontSize >= _maxFontSize ? null : () => _stepFontSize(1.0),
+            ),
             // 软键盘会占掉大半屏幕：需要通读输出时收起，要输入时再唤出
             IconButton(
               icon: const Icon(Icons.keyboard),
@@ -71,7 +110,7 @@ class _TerminalPageState extends State<TerminalPage> {
                   focusNode: _focus,
                   autofocus: true,
                   deleteDetection: true,
-                  textStyle: const TerminalStyle(fontSize: 14),
+                  textStyle: TerminalStyle(fontSize: _fontSize),
                 ),
               ),
               ValueListenableBuilder<int?>(

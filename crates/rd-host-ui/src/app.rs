@@ -1,24 +1,105 @@
-use crate::{fonts, panes, terminal, widgets};
+use crate::{fonts, panes, preview, terminal, widgets};
 use eframe::egui::{self, Color32, RichText};
 use rd_core::account::format_device_code;
 use rd_core::proto::{ExternalInfo, ExternalStatus};
 use rd_host::status::{now_unix, AccountState, EventKind, HostStatus, LinkState};
 use rd_workbench::{
     engine::Running,
-    layout::{self, Mode, Pane, GUI_BREAKPOINTS},
     settings::{self, Settings},
-    terminals::{assess, Assess, Caveat, Terminals},
-    workbench::{Side, Workbench},
+    terminals::{assess, Assess, Caveat, TermSlot, Terminals},
+    workbench::{PathResolution, Side, Workbench},
     Notify,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Confirm {
     Stop,
     Quit,
     Leave,
     Restart,
+    KillSession { id: u64, name: String, other_attached: usize },
+}
+
+/// 桌面端键盘焦点区域（独立于 Linux 控制台的 `rd_workbench::layout::Pane`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DesktopFocus {
+    Explorer,
+    Editor,
+    BottomShell,
+    RightAi,
+}
+
+impl DesktopFocus {
+    pub(crate) fn is_terminal(self) -> bool {
+        matches!(self, Self::BottomShell | Self::RightAi)
+    }
+}
+
+/// 本帧生效的桌面布局（临时缩放折叠不修改用户的 `pref_*` 偏好）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct EffectiveLayout {
+    pub(crate) show_left: bool,
+    pub(crate) show_right: bool,
+    pub(crate) show_bottom: bool,
+    pub(crate) bottom_full_center: bool,
+    pub(crate) compact: bool,
+}
+
+const ACTIVITY_BAR_W: f32 = 44.0;
+const LEFT_MIN_W: f32 = 160.0;
+const LEFT_DEFAULT_W: f32 = 200.0;
+const RIGHT_MIN_W: f32 = 300.0;
+const RIGHT_DEFAULT_W: f32 = 360.0;
+const CENTER_MIN_W: f32 = 480.0;
+const BOTTOM_DEFAULT_H: f32 = 220.0;
+
+pub(crate) fn compute_desktop_layout(width: f32, height: f32, pref_left: bool, pref_right: bool, pref_bottom: bool, bottom_max: bool, focus: DesktopFocus) -> EffectiveLayout {
+    let min_three = ACTIVITY_BAR_W + LEFT_MIN_W + CENTER_MIN_W + RIGHT_MIN_W; // 984
+    let min_two_right = CENTER_MIN_W + RIGHT_MIN_W; // 780
+    let min_two_left = ACTIVITY_BAR_W + LEFT_MIN_W + CENTER_MIN_W; // 684
+
+    let (show_left, show_right, compact) = if width >= min_three {
+        (pref_left, pref_right, false)
+    } else if width >= min_two_right {
+        // 空间不够三栏时先收左栏；如果用户当前正聚焦左栏，保留左栏而临时收右栏
+        if pref_left && pref_right {
+            if focus == DesktopFocus::Explorer {
+                (true, false, false)
+            } else {
+                (false, true, false)
+            }
+        } else {
+            (pref_left, pref_right, false)
+        }
+    } else if width >= min_two_left {
+        if focus == DesktopFocus::Explorer && pref_left {
+            (true, false, true)
+        } else {
+            (false, false, true)
+        }
+    } else {
+        (false, false, true)
+    };
+
+    let short_height = height < 520.0;
+    let (show_bottom, bottom_full_center) = if !pref_bottom {
+        (false, false)
+    } else if short_height {
+        if focus == DesktopFocus::BottomShell {
+            (true, true)
+        } else {
+            (false, false)
+        }
+    } else {
+        (true, bottom_max)
+    };
+
+    EffectiveLayout { show_left, show_right, show_bottom, bottom_full_center, compact }
 }
 
 pub struct App {
@@ -37,10 +118,29 @@ pub struct App {
     wb: Workbench,
     terms: Terminals,
     side: Side,
-    /// 窄窗口一次只显示一栏，宽窗口里表示键盘焦点所在的栏
-    focus: Pane,
+    /// 当前键盘焦点所在的桌面区域
+    focus: DesktopFocus,
+    /// 上一次所在的焦点区域（用于底部 Shell / 右侧 AI 快捷键往返）
+    prev_focus: DesktopFocus,
+    /// 用户布局偏好（窗口临时缩窄/变矮时不修改）
+    pref_left_open: bool,
+    pref_right_open: bool,
+    pref_bottom_open: bool,
+    bottom_maximized: bool,
     show_host: bool,
+    show_externals: bool,
+    /// 正在重命名的会话 `(id, draft_name)`
+    rename_session: Option<(u64, String)>,
+    /// 快速打开 / 命令面板是否打开及当前输入
+    quick_open: bool,
+    /// 终端路径点击失败的提示与出现时间
+    link_notice: Option<(String, Instant)>,
+    quick_query: String,
+    /// 项目全局内容搜索浮层（⇧⌘F / Ctrl+Shift+F）
+    project_search_open: bool,
+    project_search_query: String,
     ui_state: panes::UiState,
+    web_preview: preview::WebPreview,
     /// 正在确认要不要接管的外部进程
     takeover: Option<ExternalInfo>,
     /// 系统托盘图标（仅 Windows）：关窗后宿主机在后台继续运行，托盘是唯一入口
@@ -90,9 +190,22 @@ impl App {
             wb,
             terms: Terminals::new(notify),
             side: Side::Files,
-            focus: Pane::Terminal,
+            focus: DesktopFocus::Editor,
+            prev_focus: DesktopFocus::Editor,
+            pref_left_open: true,
+            pref_right_open: true,
+            pref_bottom_open: true,
+            bottom_maximized: false,
             show_host,
+            show_externals: false,
+            rename_session: None,
+            quick_open: false,
+            link_notice: None,
+            quick_query: String::new(),
+            project_search_open: false,
+            project_search_query: String::new(),
             ui_state: panes::UiState::default(),
+            web_preview: preview::WebPreview::default(),
             takeover: None,
             #[cfg(windows)]
             tray: None,
@@ -203,43 +316,110 @@ impl App {
         }
     }
 
+    fn link_summary(&self, status: Option<&HostStatus>) -> (Color32, String) {
+        match status.map(|s| &s.link) {
+            None => (Color32::GRAY, self.t("未运行", "Stopped").to_string()),
+            Some(LinkState::Connecting) => (Color32::from_rgb(230, 180, 40), self.t("正在连接…", "Connecting…").to_string()),
+            Some(LinkState::Connected) => (Color32::from_rgb(60, 190, 100), self.t("已连接", "Connected").to_string()),
+            Some(LinkState::Offline { retry_secs, .. }) => (Color32::from_rgb(220, 80, 70), if self.cjk { format!("离线 ({retry_secs}s)") } else { format!("Offline ({retry_secs}s)") }),
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui, status: Option<&HostStatus>) {
-        ui.horizontal_wrapped(|ui| {
-            let (color, text) = match status.map(|s| &s.link) {
-                None => (Color32::GRAY, self.t("未运行", "Stopped").to_string()),
-                Some(LinkState::Connecting) => (Color32::from_rgb(230, 180, 40), self.t("正在连接…", "Connecting…").to_string()),
-                Some(LinkState::Connected) => (Color32::from_rgb(60, 190, 100), self.t("已连接", "Connected").to_string()),
-                Some(LinkState::Offline { retry_secs, .. }) => (Color32::from_rgb(220, 80, 70), if self.cjk { format!("离线，{retry_secs} 秒后重试") } else { format!("Offline, retry in {retry_secs}s") }),
-            };
-            ui.label(RichText::new("●").color(color).size(16.0));
-            ui.label(RichText::new(text).strong());
-            // 还没加入账号时，设备码一直放在顶栏，不必去开设置
-            if let Some(code) = status.and_then(|s| s.code.as_ref()) {
-                ui.label(RichText::new(self.t("设备码", "Code")).small().color(Color32::GRAY));
-                ui.label(RichText::new(format_device_code(&code.code)).monospace().strong().size(16.0));
-                if ui.small_button(self.t("复制", "Copy")).clicked() {
-                    ui.ctx().copy_text(code.code.clone());
-                }
-            } else if let Some(AccountState::Joined { contact }) = status.map(|s| &s.account) {
-                ui.label(RichText::new(contact).small().color(Color32::GRAY));
-            }
-            if self.running.is_some() {
-                if ui.button(self.t("停止", "Stop")).clicked() {
-                    if self.busy() {
-                        self.confirm = Some(Confirm::Stop);
-                    } else {
-                        self.stop();
+        let (color, link_text) = self.link_summary(status);
+        let project_name = self.wb.project_dir().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| self.t("未选择项目", "No project").to_string());
+        let (l_code, l_copy, l_dev, l_start, l_retry, l_ai, l_term, l_side, t_right, t_bottom, t_left) = (
+            self.t("设备码", "Code"),
+            self.t("复制", "Copy"),
+            self.t("设备", "Device"),
+            self.t("启动", "Start"),
+            self.t("重试", "Retry"),
+            self.t("AI", "AI"),
+            self.t("终端", "Term"),
+            self.t("侧栏", "Side"),
+            self.t("显示/隐藏右侧 AI 栏", "Toggle right AI panel"),
+            self.t("显示/隐藏底部 Shell 终端", "Toggle bottom Shell panel"),
+            self.t("显示/隐藏左侧栏", "Toggle left sidebar"),
+        );
+        let shortcut_hint = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
+        let search_label = if self.cjk { format!("🔍 搜索文件或运行命令  {shortcut_hint}") } else { format!("🔍 Search files or run command  {shortcut_hint}") };
+        let is_running = self.running.is_some();
+        let (show_host, pref_r, pref_b, pref_l) = (self.show_host, self.pref_right_open, self.pref_bottom_open, self.pref_left_open);
+        let (mut open_quick, mut toggle_host, mut do_start, mut do_retry, mut toggle_r, mut toggle_b, mut toggle_l) = (false, false, false, false, false, false, false);
+
+        egui::containers::Sides::new().shrink_left().height(30.0).show(
+            ui,
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(egui::Label::new(RichText::new(project_name).strong()).truncate());
+                if let Some(code) = status.and_then(|s| s.code.as_ref()) {
+                    ui.separator();
+                    ui.label(RichText::new(l_code).small().color(Color32::GRAY));
+                    ui.label(RichText::new(format_device_code(&code.code)).monospace().strong());
+                    if ui.small_button(l_copy).clicked() {
+                        ui.ctx().copy_text(code.code.clone());
                     }
                 }
-            } else if ui.button(self.t("启动", "Start")).clicked() {
-                let ctx = ui.ctx().clone();
-                self.start(&ctx);
+                if ui.add(egui::Button::new(RichText::new(search_label).small().color(Color32::GRAY))).clicked() {
+                    open_quick = true;
+                }
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let offline_err = match status.map(|s| &s.link) {
+                    Some(LinkState::Offline { error, .. }) => Some(error.as_str()),
+                    _ => None,
+                };
+                if ui.selectable_label(show_host, format!("● {l_dev}")).on_hover_text(offline_err.unwrap_or(&link_text)).clicked() {
+                    toggle_host = true;
+                }
+                if !is_running {
+                    if ui.small_button(l_start).clicked() {
+                        do_start = true;
+                    }
+                } else if offline_err.is_some() && ui.small_button(l_retry).clicked() {
+                    do_retry = true;
+                }
+                ui.label(RichText::new("●").color(color).size(10.0)).on_hover_text(&link_text);
+                ui.separator();
+                if ui.selectable_label(pref_r, l_ai).on_hover_text(t_right).clicked() {
+                    toggle_r = true;
+                }
+                if ui.selectable_label(pref_b, l_term).on_hover_text(t_bottom).clicked() {
+                    toggle_b = true;
+                }
+                if ui.selectable_label(pref_l, l_side).on_hover_text(t_left).clicked() {
+                    toggle_l = true;
+                }
+            },
+        );
+        if open_quick {
+            self.quick_open = true;
+            self.quick_query.clear();
+        }
+        if toggle_host {
+            self.show_host = !self.show_host;
+        }
+        if do_start {
+            let ctx = ui.ctx().clone();
+            self.start(&ctx);
+        }
+        if do_retry {
+            let ctx = ui.ctx().clone();
+            self.stop();
+            self.start(&ctx);
+        }
+        if toggle_r {
+            self.pref_right_open = !self.pref_right_open;
+        }
+        if toggle_b {
+            self.pref_bottom_open = !self.pref_bottom_open;
+            if !self.pref_bottom_open {
+                self.bottom_maximized = false;
             }
-            let host_label = self.t("宿主机", "Host");
-            ui.toggle_value(&mut self.show_host, host_label);
-        });
-        if let Some(LinkState::Offline { error, .. }) = status.map(|s| &s.link) {
-            ui.label(RichText::new(error).small().color(Color32::GRAY));
+        }
+        if toggle_l {
+            self.pref_left_open = !self.pref_left_open;
         }
     }
 
@@ -455,15 +635,33 @@ impl App {
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
-        let Some(c) = self.confirm else { return };
-        let (title, body) = match c {
-            Confirm::Stop => (self.t("停止宿主机？", "Stop the host?"), self.t("有设备连着或会话在运行，停止会结束它们。", "Devices are connected or sessions are running; stopping ends them.")),
-            Confirm::Restart => (self.t("保存并重启？", "Save and restart?"), self.t("重启会结束正在运行的会话，已连接的设备需要重新连接。", "Restarting ends running sessions; connected devices must reconnect.")),
+        let Some(c) = self.confirm.clone() else { return };
+        let (title, body): (&str, String) = match &c {
+            Confirm::Stop => (self.t("停止宿主机？", "Stop the host?"), self.t("有设备连着或会话在运行，停止会结束它们。", "Devices are connected or sessions are running; stopping ends them.").into()),
+            Confirm::Restart => (self.t("保存并重启？", "Save and restart?"), self.t("重启会结束正在运行的会话，已连接的设备需要重新连接。", "Restarting ends running sessions; connected devices must reconnect.").into()),
             Confirm::Quit => (
                 self.t("退出并停止宿主机？", "Quit and stop the host?"),
-                if self.wb.has_unsaved() { self.t("关闭窗口会停止宿主机、结束所有会话，并丢掉未保存的修改。", "Closing the window stops the host, ends all sessions and loses unsaved edits.") } else { self.t("关闭窗口会停止宿主机，并结束所有会话。", "Closing the window stops the host and ends all sessions.") },
+                if self.wb.has_unsaved() {
+                    self.t("关闭窗口会停止宿主机、结束所有会话，并丢掉未保存的修改。", "Closing the window stops the host, ends all sessions and loses unsaved edits.").into()
+                } else {
+                    self.t("关闭窗口会停止宿主机，并结束所有会话。", "Closing the window stops the host and ends all sessions.").into()
+                },
             ),
-            Confirm::Leave => (self.t("退出账号？", "Leave the account?"), self.t("手机将不能再通过账号连接本机，直到用新的设备码重新加入。", "Phones can no longer reach this host through the account until it joins again with a new code.")),
+            Confirm::Leave => (self.t("退出账号？", "Leave the account?"), self.t("手机将不能再通过账号连接本机，直到用新的设备码重新加入。", "Phones can no longer reach this host through the account until it joins again with a new code.").into()),
+            Confirm::KillSession { name, other_attached, .. } => (
+                self.t("结束进程？", "End process?"),
+                if *other_attached > 0 {
+                    if self.cjk {
+                        format!("确定结束会话「{name}」？当前还有 {other_attached} 个其他挂接正在使用该进程，结束后会立即断开。")
+                    } else {
+                        format!("End session \"{name}\"? {other_attached} other attachment(s) are currently using it and will be disconnected.")
+                    }
+                } else if self.cjk {
+                    format!("确定结束会话「{name}」？后台进程将被终止。如果只是暂时隐藏，可以选择“分离”。")
+                } else {
+                    format!("End session \"{name}\"? The background process will be terminated. Use Detach to keep it running.")
+                },
+            ),
         };
         let mut decision = None;
         egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -493,92 +691,683 @@ impl App {
                             r.state.leave_account();
                         }
                     }
+                    Confirm::KillSession { id, .. } => {
+                        if let Some(host) = self.running.as_ref().map(|r| r.state.clone()) {
+                            self.terms.close(id, &host);
+                        }
+                    }
                 }
             }
             Some(false) => self.confirm = None,
             None => {}
         }
     }
+
+    fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, mut draft)) = self.rename_session.clone() else { return };
+        let mut done = None;
+        egui::Window::new(self.t("重命名会话", "Rename session")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(240.0).hint_text(self.t("留空恢复默认名称", "Leave empty for default")));
+            resp.request_focus();
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            ui.horizontal(|ui| {
+                if ui.button(self.t("取消", "Cancel")).clicked() {
+                    done = Some(false);
+                }
+                if ui.button(self.t("确定", "OK")).clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            Some(true) => {
+                self.terms.rename(id, draft);
+                self.rename_session = None;
+            }
+            Some(false) => self.rename_session = None,
+            None => self.rename_session = Some((id, draft)),
+        }
+    }
 }
 
 impl App {
-    fn pane_name(&self, p: Pane) -> &'static str {
-        match p {
-            Pane::Explorer => self.t("文件", "Files"),
-            Pane::Viewer => self.t("查看", "View"),
-            Pane::Terminal => self.t("终端", "Terminal"),
+    fn set_focus(&mut self, next: DesktopFocus) {
+        if self.focus != next {
+            self.prev_focus = self.focus;
+            self.focus = next;
         }
     }
 
-    fn draw_pane(&mut self, pane: Pane, ui: &mut egui::Ui) {
-        match pane {
-            Pane::Explorer => panes::explorer(&mut self.wb, &mut self.side, &mut self.ui_state, ui, self.explorer_tabs_inline),
-            Pane::Viewer => panes::viewer(&mut self.wb, &mut self.ui_state, ui),
-            Pane::Terminal => self.terminal_pane(ui),
+    fn toggle_bottom_shell(&mut self) {
+        if self.focus == DesktopFocus::BottomShell && self.pref_bottom_open {
+            let back = if self.prev_focus != DesktopFocus::BottomShell { self.prev_focus } else { DesktopFocus::Editor };
+            self.set_focus(back);
+        } else {
+            self.pref_bottom_open = true;
+            self.set_focus(DesktopFocus::BottomShell);
         }
     }
 
-    /// 右栏：选工具、新建会话、会话列表，下面是终端。
-    fn terminal_pane(&mut self, ui: &mut egui::Ui) {
+    fn toggle_right_ai(&mut self) {
+        if self.focus == DesktopFocus::RightAi && self.pref_right_open {
+            let back = if self.prev_focus != DesktopFocus::RightAi { self.prev_focus } else { DesktopFocus::Editor };
+            self.set_focus(back);
+        } else {
+            self.pref_right_open = true;
+            self.set_focus(DesktopFocus::RightAi);
+        }
+    }
+
+    fn focus_name(&self, f: DesktopFocus) -> &'static str {
+        match f {
+            DesktopFocus::Explorer => self.t("文件", "Files"),
+            DesktopFocus::Editor => self.t("代码", "Editor"),
+            DesktopFocus::BottomShell => self.t("终端", "Shell"),
+            DesktopFocus::RightAi => self.t("AI", "AI"),
+        }
+    }
+
+    /// 桌面端统一键盘分派：浮层/弹窗 → 焦点保护 → 工作台快捷键。
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let has_modal = self.confirm.is_some() || self.takeover.is_some() || self.rename_session.is_some() || self.quick_open || self.project_search_open;
+        if has_modal {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.quick_open = false;
+                self.project_search_open = false;
+                self.rename_session = None;
+                self.takeover = None;
+                self.confirm = None;
+            }
+            return;
+        }
+
+        let mac = cfg!(target_os = "macos");
+        let in_term = self.focus.is_terminal();
+
+        // 1. 底部 Shell 往返：macOS Control+` / Windows&Linux Ctrl+`（终端聚焦时也生效）
+        let ctrl_backtick = egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE };
+        if ctx.input_mut(|i| i.consume_key(ctrl_backtick, egui::Key::Backtick)) {
+            self.toggle_bottom_shell();
+            return;
+        }
+
+        // 2. 右侧 AI 往返：macOS ⌘⌥I / Windows&Linux Ctrl+Alt+I（终端聚焦时也生效）
+        let ai_mod = egui::Modifiers { command: true, alt: true, ..egui::Modifiers::NONE };
+        if ctx.input_mut(|i| i.consume_key(ai_mod, egui::Key::I)) {
+            self.toggle_right_ai();
+            return;
+        }
+
+        // Windows/Linux 终端聚焦时，把 Ctrl+P/B/W/S 留给 CLI（不劫持）
+        let allow_cmd_in_term = mac;
+        if in_term && !allow_cmd_in_term {
+            return;
+        }
+
+        // 3. ⌘B / Ctrl+B：显示或隐藏左侧栏
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+            self.pref_left_open = !self.pref_left_open;
+            return;
+        }
+
+        // 4. ⇧⌘P / Ctrl+Shift+P：命令面板
+        let cmd_shift = egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE };
+        if ctx.input_mut(|i| i.consume_key(cmd_shift, egui::Key::P)) {
+            self.quick_open = true;
+            self.quick_query = "> ".into();
+            return;
+        }
+
+        // 5. ⌘P / Ctrl+P：快速打开
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
+            self.quick_open = true;
+            self.quick_query.clear();
+            return;
+        }
+
+        // 5b. ⇧⌘F / Ctrl+Shift+F：项目全局内容搜索（仅非终端聚焦，Windows 终端聚焦留给终端查找）
+        if !in_term && ctx.input_mut(|i| i.consume_key(cmd_shift, egui::Key::F)) {
+            self.project_search_open = true;
+            return;
+        }
+
+        // 以下快捷键仅在非终端聚焦时对编辑区生效
+        if in_term {
+            return;
+        }
+
+        // 6. 编辑区 F1：命令面板
+        if self.focus == DesktopFocus::Editor && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.quick_open = true;
+            self.quick_query = "> ".into();
+            return;
+        }
+
+        // 7. ⌘S / Ctrl+S：保存当前编辑文件
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            let _ = self.wb.save_edit(false);
+            return;
+        }
+
+        // 8. ⌘W / Ctrl+W：关闭当前标签（脏文件走保护）
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)) {
+            let idx = self.wb.active();
+            let dirty = self.wb.active_tab().and_then(|t| t.edit.as_ref()).is_some_and(|e| e.dirty());
+            if !dirty && !self.wb.tabs().is_empty() {
+                self.wb.close_tab(idx);
+            }
+        }
+    }
+
+    fn current_project_name(&self) -> Option<String> {
+        self.wb.project_dir().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+    }
+
+    /// 右侧 AI 栏：单行标题 + 单行横向滚动会话条 + 完整交互终端（会话增加不挤占正文高度）。
+    fn ai_pane(&mut self, ui: &mut egui::Ui) {
+        let is_focused = self.focus == DesktopFocus::RightAi;
         let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
-            ui.label(RichText::new(self.t("宿主机没有运行。点顶栏的“启动”后，这里可以开 AI 会话，手机也能一起用。", "The host is not running. Press Start, then you can open AI sessions here and use them from the phone too.")).color(Color32::GRAY));
+            ui.label(RichText::new(self.t("宿主机未运行。点顶栏“启动”后即可创建 AI 会话。", "Host is stopped. Press Start to open AI sessions.")).color(Color32::GRAY));
             return;
         };
         self.terms.ensure_tool(&host);
-        let names = Terminals::tool_names(&host);
-        let ai_found = names.iter().any(|n| rd_workbench::AI_TOOLS.contains(&n.as_str()));
-        let (l_new, l_tool) = (self.t("新会话", "New session"), self.t("工具", "Tool"));
-        let cwd = self.wb.project_dir();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(l_tool).small().color(Color32::GRAY));
-            egui::ComboBox::from_id_salt("tool").selected_text(self.terms.tool.clone()).show_ui(ui, |ui| {
-                for n in &names {
-                    ui.selectable_value(&mut self.terms.tool, n.clone(), n);
-                }
-            });
-            if ui.button(format!("＋ {l_new}")).clicked() {
-                self.terms.create(&host, cwd.clone());
+        let ai_names = Terminals::ai_tool_names(&host);
+        let all_names = Terminals::tool_names(&host);
+        let choices = if ai_names.is_empty() { &all_names } else { &ai_names };
+        if !choices.contains(&self.terms.tool) {
+            if let Some(first) = choices.first() {
+                self.terms.tool = first.clone();
             }
+        }
+        let cwd = self.wb.project_dir();
+        let proj = self.current_project_name();
+        let ext_count = self.terms.externals().len();
+
+        // 顶行（固定单行高度）：标题 + 工具选择 + 新建 + 外部接管入口
+        let ai_title = self.t("AI 会话", "AI SESSIONS");
+        let new_tip = self.t("在当前项目新建 AI 会话", "New AI session in current project");
+        let ext_lbl = if self.cjk { format!("接管 ({ext_count})") } else { format!("Take over ({ext_count})") };
+        let active_proj = self.terms.active_id_in(TermSlot::Ai).and_then(|id| self.terms.meta(id).and_then(|m| m.project.clone()));
+        let taking_any = self.terms.taking.is_some();
+        let show_ext = self.show_externals;
+        let mut selected_tool = self.terms.tool.clone();
+        let (mut focus_ai, mut toggle_ext, mut create_ai) = (false, false, false);
+        egui::containers::Sides::new().shrink_left().height(28.0).show(
+            ui,
+            |ui| {
+                let title_color = if is_focused { widgets::ACCENT } else { Color32::GRAY };
+                if ui.add(egui::Label::new(RichText::new(ai_title).small().strong().color(title_color)).sense(egui::Sense::click())).clicked() {
+                    focus_ai = true;
+                }
+                if let Some(p) = &active_proj {
+                    ui.label(RichText::new(p).small().color(Color32::GRAY));
+                }
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ext_count > 0 || taking_any {
+                    if ui.selectable_label(show_ext, RichText::new(&ext_lbl).small()).clicked() {
+                        toggle_ext = true;
+                    }
+                }
+                if ui.small_button("＋").on_hover_text(new_tip).clicked() {
+                    create_ai = true;
+                }
+                egui::ComboBox::from_id_salt("ai_tool").width(96.0).selected_text(selected_tool.clone()).show_ui(ui, |ui| {
+                    for n in choices {
+                        ui.selectable_value(&mut selected_tool, n.clone(), n);
+                    }
+                });
+            },
+        );
+        self.terms.tool = selected_tool;
+        if focus_ai {
+            self.set_focus(DesktopFocus::RightAi);
+        }
+        if toggle_ext {
+            self.show_externals = !self.show_externals;
+        }
+        if create_ai {
+            self.terms.create_in(TermSlot::Ai, &host, cwd.clone(), proj.clone());
+            self.set_focus(DesktopFocus::RightAi);
+        }
+
+        // 第二行（固定单行横滚）：AI 会话列表 + 当前会话操作（重命名/适配本机/分离/结束）
+        let sessions = self.terms.sessions_for(&host, TermSlot::Ai);
+        let active = self.terms.active_id_in(TermSlot::Ai);
+        let (mut pick, mut detach_active, mut kill_req, mut rename_req, mut force_fit) = (None, false, None, None, false);
+        ui.horizontal(|ui| {
+            ui.set_height(26.0);
+            egui::ScrollArea::horizontal().id_salt("ai_tabs_scroll").max_height(26.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for s in &sessions {
+                        let dot = if s.running { "●" } else { "○" };
+                        let name = self.terms.display_name(s);
+                        let proj_tag = self.terms.meta(s.id).and_then(|m| m.project.as_deref()).map(|p| format!(" [{p}]")).unwrap_or_default();
+                        let local = usize::from(self.terms.slot_of_active(s.id).is_some());
+                        let other = s.attached.saturating_sub(local);
+                        let ext_badge = if other > 0 { format!(" +{other}") } else { String::new() };
+                        let label = format!("{dot} {name}{proj_tag}{ext_badge}");
+                        let resp = ui.selectable_label(active == Some(s.id), RichText::new(label).small());
+                        if resp.clicked() {
+                            pick = Some(s.id);
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button(self.t("重命名…", "Rename…")).clicked() {
+                                rename_req = Some((s.id, self.terms.meta(s.id).and_then(|m| m.custom_name.clone()).unwrap_or_default()));
+                                ui.close();
+                            }
+                            if active == Some(s.id) {
+                                if ui.button(self.t("适配本机尺寸", "Fit to local size")).clicked() {
+                                    force_fit = true;
+                                    ui.close();
+                                }
+                                if ui.button(self.t("分离（保留后台进程）", "Detach (keep running)")).clicked() {
+                                    detach_active = true;
+                                    ui.close();
+                                }
+                            }
+                            if ui.button(RichText::new(self.t("结束进程…", "End process…")).color(Color32::from_rgb(230, 100, 90))).clicked() {
+                                kill_req = Some((s.id, name.clone(), other));
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+            });
         });
-        if let Some(d) = &cwd {
-            ui.label(RichText::new(d.display().to_string()).small().color(Color32::GRAY));
+
+        if let Some(id) = pick {
+            let slot = self.terms.attach_in(TermSlot::Ai, id, &host);
+            self.set_focus(if slot == TermSlot::Shell { DesktopFocus::BottomShell } else { DesktopFocus::RightAi });
         }
-        if !ai_found {
-            ui.label(RichText::new(self.t("没有在 PATH 里找到 claude、codex、agy、codebuddy；可以在 tools.toml 里登记，或先装好后重启宿主机。", "claude, codex, agy and codebuddy were not found on PATH; install one and restart the host, or register it in tools.toml.")).small().color(Color32::from_rgb(226, 192, 141)));
+        if detach_active {
+            self.terms.detach_in(TermSlot::Ai);
         }
+        if force_fit {
+            if let Some(t) = self.terms.active_in(TermSlot::Ai) {
+                t.force_fit();
+            }
+        }
+        if let Some((id, cur)) = rename_req {
+            self.rename_session = Some((id, cur));
+        }
+        if let Some((id, name, other_attached)) = kill_req {
+            self.confirm = Some(Confirm::KillSession { id, name, other_attached });
+        }
+
         if let Some(e) = &self.terms.error {
             ui.label(RichText::new(e).small().color(Color32::from_rgb(230, 100, 90)));
         }
-        // 会话列表：名称、是否在运行、挂接数（含手机）
-        let active = self.terms.active_id();
-        let (mut pick, mut close) = (None, None);
-        ui.horizontal_wrapped(|ui| {
-            for s in Terminals::sessions(&host) {
+        if self.show_externals || self.terms.taking.is_some() {
+            self.external_section(ui);
+        }
+        ui.separator();
+
+        let font = egui::FontId::monospace(13.0);
+        match self.terms.active_in(TermSlot::Ai) {
+            Some(t) => {
+                let sid = t.session_id();
+                let out = terminal::show(t, ui, &font, is_focused);
+                if out.clicked {
+                    self.set_focus(DesktopFocus::RightAi);
+                }
+                if let Some(hit) = out.open_path {
+                    self.open_terminal_path(sid, hit);
+                }
+            }
+            None => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(RichText::new(self.t("右侧专供 AI 会话（Claude / Codex / Agy 等）", "Right panel is dedicated to AI sessions")).color(Color32::GRAY));
+                    ui.add_space(8.0);
+                    if ui.button(format!("＋ {}", self.t("在当前项目新建 AI 会话", "New AI session in current project"))).clicked() {
+                        self.terms.create_in(TermSlot::Ai, &host, cwd, proj);
+                        self.set_focus(DesktopFocus::RightAi);
+                    }
+                });
+            }
+        }
+    }
+
+    /// 中栏底部独立 Shell 终端：单行标签栏（32 点）+ 交互终端，最大化只占中栏，不影响左右栏。
+    fn bottom_shell_pane(&mut self, ui: &mut egui::Ui) {
+        let is_focused = self.focus == DesktopFocus::BottomShell;
+        let host = self.running.as_ref().map(|r| r.state.clone());
+        let cwd = self.wb.project_dir();
+        let proj = self.current_project_name();
+
+        let sessions = host.as_ref().map(|h| self.terms.sessions_for(h, TermSlot::Shell)).unwrap_or_default();
+        let active = self.terms.active_id_in(TermSlot::Shell);
+        let (l_term, l_rename, l_fit, l_detach, l_kill, t_hide, t_max, t_new) = (
+            self.t("终端", "TERMINAL"),
+            self.t("重命名…", "Rename…"),
+            self.t("适配本机尺寸", "Fit to local size"),
+            self.t("分离（保留后台进程）", "Detach (keep running)"),
+            self.t("结束进程…", "End process…"),
+            self.t("收起底部终端（不结束进程）", "Hide panel (keep processes)"),
+            self.t("在中栏内最大化 / 还原", "Maximize / restore in center"),
+            self.t("在当前项目新建终端", "New shell in current project"),
+        );
+        let tab_items: Vec<(u64, String, String, String, usize)> = sessions
+            .iter()
+            .map(|s| {
                 let dot = if s.running { "●" } else { "○" };
-                let phones = if s.attached > 1 || (s.attached == 1 && active != Some(s.id)) { format!(" 📱{}", s.attached - usize::from(active == Some(s.id))) } else { String::new() };
-                if ui.selectable_label(active == Some(s.id), format!("{dot} {}#{}{phones}", s.name, s.id)).clicked() {
-                    pick = Some(s.id);
+                let name = self.terms.display_name(s);
+                let proj_tag = self.terms.meta(s.id).and_then(|m| m.project.as_deref()).map(|p| format!(" [{p}]")).unwrap_or_default();
+                let custom = self.terms.meta(s.id).and_then(|m| m.custom_name.clone()).unwrap_or_default();
+                let local = usize::from(self.terms.slot_of_active(s.id).is_some());
+                let other = s.attached.saturating_sub(local);
+                (s.id, format!("{dot} {name}{proj_tag}"), name, custom, other)
+            })
+            .collect();
+        let bottom_max = self.bottom_maximized;
+        let has_host = host.is_some();
+        let (mut pick, mut create_new, mut detach_active, mut kill_req, mut rename_req, mut force_fit, mut focus_shell, mut hide_bottom, mut toggle_max) = (None, false, false, None, None, false, false, false, false);
+
+        egui::containers::Sides::new().shrink_left().height(30.0).show(
+            ui,
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let title_color = if is_focused { widgets::ACCENT } else { Color32::GRAY };
+                if ui.add(egui::Label::new(RichText::new(l_term).small().strong().color(title_color)).sense(egui::Sense::click())).clicked() {
+                    focus_shell = true;
                 }
-                if ui.small_button("✕").clicked() {
-                    close = Some(s.id);
+                egui::ScrollArea::horizontal().id_salt("shell_tabs_scroll").max_height(26.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (id, label, name, custom, other) in &tab_items {
+                            let resp = ui.selectable_label(active == Some(*id), RichText::new(label).small());
+                            if resp.clicked() {
+                                pick = Some(*id);
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button(l_rename).clicked() {
+                                    rename_req = Some((*id, custom.clone()));
+                                    ui.close();
+                                }
+                                if active == Some(*id) {
+                                    if ui.button(l_fit).clicked() {
+                                        force_fit = true;
+                                        ui.close();
+                                    }
+                                    if ui.button(l_detach).clicked() {
+                                        detach_active = true;
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button(RichText::new(l_kill).color(Color32::from_rgb(230, 100, 90))).clicked() {
+                                    kill_req = Some((*id, name.clone(), *other));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+                });
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.small_button("−").on_hover_text(t_hide).clicked() {
+                    hide_bottom = true;
                 }
+                let max_icon = if bottom_max { "❐" } else { "□" };
+                if ui.small_button(max_icon).on_hover_text(t_max).clicked() {
+                    toggle_max = true;
+                }
+                if has_host && ui.small_button("＋").on_hover_text(t_new).clicked() {
+                    create_new = true;
+                }
+            },
+        );
+        ui.separator();
+
+        if focus_shell {
+            self.set_focus(DesktopFocus::BottomShell);
+        }
+        if hide_bottom {
+            self.pref_bottom_open = false;
+            self.bottom_maximized = false;
+            if self.focus == DesktopFocus::BottomShell {
+                self.set_focus(DesktopFocus::Editor);
+            }
+        }
+        if toggle_max {
+            self.bottom_maximized = !self.bottom_maximized;
+        }
+
+        if let Some(h) = &host {
+            if create_new {
+                self.terms.create_in(TermSlot::Shell, h, cwd.clone(), proj.clone());
+                self.set_focus(DesktopFocus::BottomShell);
+            }
+            if let Some(id) = pick {
+                let slot = self.terms.attach_in(TermSlot::Shell, id, h);
+                self.set_focus(if slot == TermSlot::Ai { DesktopFocus::RightAi } else { DesktopFocus::BottomShell });
+            }
+        }
+        if detach_active {
+            self.terms.detach_in(TermSlot::Shell);
+        }
+        if force_fit {
+            if let Some(t) = self.terms.active_in(TermSlot::Shell) {
+                t.force_fit();
+            }
+        }
+        if let Some((id, cur)) = rename_req {
+            self.rename_session = Some((id, cur));
+        }
+        if let Some((id, name, other_attached)) = kill_req {
+            self.confirm = Some(Confirm::KillSession { id, name, other_attached });
+        }
+
+        let font = egui::FontId::monospace(13.0);
+        match (host, self.terms.active_in(TermSlot::Shell)) {
+            (_, Some(t)) => {
+                let sid = t.session_id();
+                let out = terminal::show(t, ui, &font, is_focused);
+                if out.clicked {
+                    self.set_focus(DesktopFocus::BottomShell);
+                }
+                if let Some(hit) = out.open_path {
+                    self.open_terminal_path(sid, hit);
+                }
+            }
+            (Some(h), None) => {
+                ui.centered_and_justified(|ui| {
+                    if ui.button(format!("＋ {}", self.t("在当前项目新建终端", "New terminal in current project"))).clicked() {
+                        self.terms.create_in(TermSlot::Shell, &h, cwd, proj);
+                        self.set_focus(DesktopFocus::BottomShell);
+                    }
+                });
+            }
+            (None, None) => {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new(self.t("宿主机未运行，启动后可在此打开 Shell 终端", "Host is stopped; start it to open a Shell terminal")).color(Color32::GRAY));
+                });
+            }
+        }
+    }
+
+    /// 从终端点击路径跳转源码（按当前项目安全校验，越界路径不自动打开）。
+    /// ⌘/Ctrl+点击终端里的路径：唯一命中直接开到对应行；只能按文件名猜时交给快速打开选；
+    /// 项目外或不存在的路径不打开，用浮条说明原因。
+    fn open_terminal_path(&mut self, session_id: u64, hit: terminal::PathHit) {
+        let cwd = self.terms.meta(session_id).and_then(|m| m.cwd.clone());
+        match self.wb.resolve_terminal_path(cwd.as_deref(), &hit.path) {
+            PathResolution::Open(rel) => {
+                match hit.line {
+                    Some(ln) => self.wb.open_file_at(&rel, ln, false),
+                    None => self.wb.open_file(&rel),
+                }
+                self.set_focus(DesktopFocus::Editor);
+            }
+            PathResolution::Candidates(_) => {
+                self.quick_open = true;
+                self.quick_query = match hit.line {
+                    Some(ln) => format!("{}:{ln}", hit.path),
+                    None => hit.path,
+                };
+            }
+            PathResolution::NotFound => {
+                let msg = format!("{}：{}", self.t("当前项目里没有这个文件", "Not found in this project"), hit.path);
+                self.link_notice = Some((msg, Instant::now()));
+            }
+            PathResolution::Outside => {
+                let msg = format!("{}：{}", self.t("路径在项目目录之外，未打开", "Path is outside the project, not opened"), hit.path);
+                self.link_notice = Some((msg, Instant::now()));
+            }
+        }
+    }
+
+    /// 终端路径点击失败时的短暂提示，3 秒后消失。
+    fn link_notice_overlay(&mut self, ctx: &egui::Context) {
+        let Some((msg, at)) = self.link_notice.as_ref() else { return };
+        if at.elapsed() >= Duration::from_secs(3) {
+            self.link_notice = None;
+            return;
+        }
+        egui::Area::new(egui::Id::NULL.with("link_notice")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0]).interactable(false).order(egui::Order::Tooltip).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(msg.as_str());
+            });
+        });
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// 项目全局内容搜索浮层（⇧⌘F / Ctrl+Shift+F）。
+    fn project_search_window(&mut self, ctx: &egui::Context) {
+        if !self.project_search_open {
+            return;
+        }
+        let mut close = false;
+        let title = self.t("项目内容搜索", "Search in Project");
+        let hint = self.t("输入关键字搜索当前项目源码…", "Search text across project files…");
+        let no_hit = self.t("没有匹配结果", "No matches found");
+        egui::Window::new(title).collapsible(false).resizable(true).anchor(egui::Align2::CENTER_TOP, [0.0, 56.0]).default_width(540.0).max_width(640.0).show(ctx, |ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut self.project_search_query).desired_width(f32::INFINITY).hint_text(hint));
+            resp.request_focus();
+            ui.separator();
+            let hits = self.wb.search_in_project(&self.project_search_query, 150);
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for h in &hits {
+                    let label = format!("{}:{}   {}", h.rel, h.line, h.text);
+                    if ui.selectable_label(false, RichText::new(label).monospace().small()).clicked() {
+                        self.wb.open_file_at(&h.rel, h.line, false);
+                        self.set_focus(DesktopFocus::Editor);
+                        close = true;
+                    }
+                }
+                if hits.is_empty() && !self.project_search_query.trim().is_empty() {
+                    ui.label(RichText::new(no_hit).small().color(Color32::GRAY));
+                }
+            });
+        });
+        if close {
+            self.project_search_open = false;
+        }
+    }
+
+    /// 快速打开 / 命令面板浮层（输入 `>` 切换命令模式）。
+    fn quick_open_window(&mut self, ctx: &egui::Context) {
+        if !self.quick_open {
+            return;
+        }
+        let mut close = false;
+        let is_cmd = self.quick_query.trim_start().starts_with('>');
+        let q = self.quick_query.trim_start().trim_start_matches('>').trim().to_lowercase();
+        let title = if is_cmd { self.t("命令面板", "Command Palette") } else { self.t("快速打开", "Quick Open") };
+        let hint = self.t("输入文件名或 > 运行命令…", "Type file name or > command…");
+        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 56.0]).default_width(480.0).max_width(480.0).show(ctx, |ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut self.quick_query).desired_width(f32::INFINITY).hint_text(hint));
+            resp.request_focus();
+            ui.separator();
+            if is_cmd {
+                let cmds: [(&str, &str, u8); 6] = [
+                    ("显示/隐藏左侧栏", "Toggle Left Sidebar", 1),
+                    ("显示/隐藏底部 Shell 终端", "Toggle Bottom Shell", 2),
+                    ("显示/隐藏右侧 AI 栏", "Toggle Right AI Panel", 3),
+                    ("在当前项目新建终端", "New Shell in Current Project", 4),
+                    ("在当前项目新建 AI 会话", "New AI Session in Current Project", 5),
+                    ("打开宿主机与设备设置", "Open Host & Device Settings", 6),
+                ];
+                for (zh, en, id) in cmds {
+                    let label = self.t(zh, en);
+                    if q.is_empty() || label.to_lowercase().contains(&q) || en.to_lowercase().contains(&q) {
+                        if ui.selectable_label(false, label).clicked() {
+                            match id {
+                                1 => self.pref_left_open = !self.pref_left_open,
+                                2 => self.toggle_bottom_shell(),
+                                3 => self.toggle_right_ai(),
+                                4 => {
+                                    if let Some(h) = self.running.as_ref().map(|r| r.state.clone()) {
+                                        let (cwd, proj) = (self.wb.project_dir(), self.current_project_name());
+                                        self.pref_bottom_open = true;
+                                        self.terms.create_in(TermSlot::Shell, &h, cwd, proj);
+                                        self.set_focus(DesktopFocus::BottomShell);
+                                    }
+                                }
+                                5 => {
+                                    if let Some(h) = self.running.as_ref().map(|r| r.state.clone()) {
+                                        let (cwd, proj) = (self.wb.project_dir(), self.current_project_name());
+                                        self.pref_right_open = true;
+                                        self.terms.create_in(TermSlot::Ai, &h, cwd, proj);
+                                        self.set_focus(DesktopFocus::RightAi);
+                                    }
+                                }
+                                6 => self.show_host = true,
+                                _ => {}
+                            }
+                            close = true;
+                        }
+                    }
+                }
+            } else {
+                // 实时模糊搜索全项目文件（支持 `path:line` 跳转）
+                let (matches, goto_line) = self.wb.search_files(&self.quick_query, 30);
+                let enter_pressed = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter_pressed {
+                    if let Some(first) = matches.first() {
+                        if let Some(ln) = goto_line {
+                            self.wb.open_file_at(first, ln, false);
+                        } else {
+                            self.wb.open_file(first);
+                        }
+                        self.set_focus(DesktopFocus::Editor);
+                        close = true;
+                    }
+                }
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for rel in &matches {
+                        let base = rel.rsplit('/').next().unwrap_or(rel);
+                        let label = if let Some(ln) = goto_line {
+                            format!("{base}:{ln}   ({rel})")
+                        } else if base != rel {
+                            format!("{base}   ({rel})")
+                        } else {
+                            rel.clone()
+                        };
+                        if ui.selectable_label(false, label).clicked() {
+                            if let Some(ln) = goto_line {
+                                self.wb.open_file_at(rel, ln, false);
+                            } else {
+                                self.wb.open_file(rel);
+                            }
+                            self.set_focus(DesktopFocus::Editor);
+                            close = true;
+                        }
+                    }
+                    if matches.is_empty() {
+                        ui.label(RichText::new(self.t("暂无匹配文件（输入 > 切换命令面板，或末尾加 :行号 跳转）", "No matching files (type > for commands, or :line to jump)")).small().color(Color32::GRAY));
+                    }
+                });
             }
         });
-        if let Some(id) = pick {
-            self.terms.attach(id, &host);
+        if close {
+            self.quick_open = false;
         }
-        if let Some(id) = close {
-            self.terms.close(id, &host);
-        }
-        self.external_section(ui);
-        ui.separator();
-        let font = egui::FontId::monospace(13.0);
-        match self.terms.active() {
-            Some(t) => terminal::show(t, ui, &font),
-            None => {
-                ui.label(RichText::new(self.t("选一个会话，或点“新会话”。手机端的会话列表里能看到这里开的会话，两端可以同时操作。", "Pick a session or press New session. Sessions started here also show up on the phone, and both can type.")).color(Color32::GRAY));
-            }
-        };
     }
 
     /// 别的终端里正在运行的 claude / codex / codebuddy / agy：列出来，能接管的可以接过来继续同一个对话。
@@ -691,6 +1480,14 @@ impl App {
                     if st.link == LinkState::Connected {
                         self.account_panel(ui, st);
                     }
+                    ui.add_space(6.0);
+                    if ui.button(self.t("停止宿主机", "Stop host")).clicked() {
+                        if self.busy() {
+                            self.confirm = Some(Confirm::Stop);
+                        } else {
+                            self.stop();
+                        }
+                    }
                     ui.add_space(8.0);
                     self.devices_panel(ui, st);
                     ui.add_space(8.0);
@@ -708,13 +1505,13 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.layout(ui);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.layout(ui, Some(frame));
     }
 }
 
 impl App {
-    fn layout(&mut self, ui: &mut egui::Ui) {
+    fn layout(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             #[cfg(windows)]
@@ -736,7 +1533,7 @@ impl App {
         }
         // 倒计时、会话数没有事件通知，每秒刷新一次
         // 编辑缓冲的高亮还在重算时刷新得快一点，颜色尽快出现
-        ctx.request_repaint_after(if self.wb.wants_fast_tick() { Duration::from_millis(150) } else { Duration::from_secs(1) });
+        ctx.request_repaint_after(if self.wb.wants_fast_tick() || self.web_preview.wants_fast_tick() { Duration::from_millis(150) } else { Duration::from_secs(1) });
         self.wb.tick();
         self.terms.sync(self.running.as_ref().map(|r| &*r.state));
 
@@ -781,61 +1578,144 @@ impl App {
                 }
             }
         }
-        let width = ctx.content_rect().width();
-        let mode = layout::mode(width, GUI_BREAKPOINTS);
-        let shown = layout::visible(mode, self.focus);
-        // 切换后保证焦点所在的栏可见（窗口拖宽拖窄时）
-        if !shown.contains(&self.focus) {
-            self.focus = shown[0];
-        }
+        self.handle_shortcuts(&ctx);
+        let rect = ctx.content_rect();
+        let (width, height) = (rect.width(), rect.height());
+        let eff = compute_desktop_layout(width, height, self.pref_left_open, self.pref_right_open, self.pref_bottom_open, self.bottom_maximized, self.focus);
 
         egui::Panel::top("top").show(ui, |ui| {
             self.header(ui, status.as_ref());
-            if mode != Mode::Wide {
+            if eff.compact {
                 ui.horizontal(|ui| {
-                    for p in Pane::ALL {
-                        let on = shown.contains(&p);
-                        if ui.selectable_label(on && (mode == Mode::Narrow || self.focus == p), self.pane_name(p)).clicked() {
-                            self.focus = p;
+                    for f in [DesktopFocus::Explorer, DesktopFocus::Editor, DesktopFocus::BottomShell, DesktopFocus::RightAi] {
+                        if ui.selectable_label(self.focus == f, self.focus_name(f)).clicked() {
+                            self.set_focus(f);
                         }
                     }
                 });
             }
         });
         let host_arc = self.running.as_ref().map(|r| r.state.clone());
-        self.terms.poll(host_arc.as_ref(), shown.contains(&Pane::Terminal));
-        let alone = shown.len() == 1;
-        self.explorer_tabs_inline = alone;
-        // 底部状态栏（VS Code 风格）：连着服务器是蓝色，其他状态是灰色
-        let connected = status.as_ref().is_some_and(|s| s.link == LinkState::Connected);
-        egui::Panel::bottom("status").exact_size(22.0).resizable(false).frame(egui::Frame::NONE.fill(if connected { widgets::ACCENT } else { Color32::from_rgb(95, 95, 100) }).inner_margin(egui::Margin::symmetric(8, 0))).show(ui, |ui| panes::status_bar(&self.wb, ui));
-        if !alone && shown.contains(&Pane::Explorer) {
-            // 最左边的图标栏：资源管理器、源代码管理
+        let right_visible = eff.show_right || (eff.compact && self.focus == DesktopFocus::RightAi);
+        self.terms.poll(host_arc.as_ref(), right_visible);
+        self.explorer_tabs_inline = eff.compact && !eff.show_left;
+
+        // 底部状态栏（高 22 点，固定中性背景色，不随连接状态变色）
+        let (link_dot, link_label) = self.link_summary(status.as_ref());
+        let other_attached = host_arc.as_ref().map_or(0, |h| self.terms.external_attachments(h));
+        let status_bg = Color32::from_rgb(36, 39, 46);
+        let mut status_act = None;
+        egui::Panel::bottom("status")
+            .exact_size(22.0)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(status_bg).inner_margin(egui::Margin::symmetric(8, 0)))
+            .show(ui, |ui| {
+                status_act = panes::status_bar(&self.wb, ui, link_dot, &link_label, other_attached);
+            });
+        match status_act {
+            Some(panes::StatusAction::OpenGit) => {
+                self.side = Side::Git;
+                self.pref_left_open = true;
+                self.set_focus(DesktopFocus::Explorer);
+            }
+            Some(panes::StatusAction::OpenHost) => {
+                self.show_host = true;
+            }
+            None => {}
+        }
+
+        // 左栏贯穿工作区全高：44 点活动栏 + 默认 200 点侧栏
+        if eff.show_left {
             let bar_fill = ui.visuals().widgets.noninteractive.bg_fill;
-            egui::Panel::left("activity").exact_size(46.0).resizable(false).frame(egui::Frame::NONE.fill(bar_fill)).show(ui, |ui| panes::activity_bar(&self.wb, &mut self.side, ui));
-            let r = egui::Panel::left("explorer").resizable(true).default_size((width * 0.22).clamp(200.0, 320.0)).size_range(160.0..=(width * 0.35).clamp(200.0, 560.0)).show(ui, |ui| self.draw_pane(Pane::Explorer, ui));
+            let mut open_settings = false;
+            egui::Panel::left("activity")
+                .exact_size(ACTIVITY_BAR_W)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(bar_fill))
+                .show(ui, |ui| {
+                    open_settings = panes::activity_bar(&self.wb, &mut self.side, ui);
+                });
+            if open_settings {
+                self.show_host = true;
+            }
+            let max_left = (width * 0.30).clamp(LEFT_DEFAULT_W, 360.0);
+            let r = egui::Panel::left("explorer")
+                .resizable(true)
+                .default_size(LEFT_DEFAULT_W)
+                .size_range(LEFT_MIN_W..=max_left)
+                .show(ui, |ui| {
+                    panes::explorer(&mut self.wb, &mut self.side, &mut self.ui_state, ui, false);
+                });
             #[cfg(test)]
             {
                 self.panel_widths.0 = r.response.rect.width();
             }
             let _ = r;
         }
-        if !alone && shown.contains(&Pane::Terminal) {
-            let default = if mode == Mode::Wide { (width * 0.38).clamp(380.0, 720.0) } else { width * 0.5 };
-            let r = egui::Panel::right("terminal").resizable(true).default_size(default).size_range(240.0..=(width * 0.55).max(300.0)).show(ui, |ui| self.draw_pane(Pane::Terminal, ui));
+
+        // 右侧 AI 栏贯穿工作区全高：默认 360 点
+        if eff.show_right {
+            let max_right = (width * 0.48).clamp(RIGHT_DEFAULT_W, 600.0);
+            let r = egui::Panel::right("terminal")
+                .resizable(true)
+                .default_size(RIGHT_DEFAULT_W)
+                .size_range(RIGHT_MIN_W..=max_right)
+                .show(ui, |ui| {
+                    self.ai_pane(ui);
+                });
             #[cfg(test)]
             {
                 self.panel_widths.1 = r.response.rect.width();
             }
             let _ = r;
         }
-        let center = if alone { shown[0] } else { Pane::Viewer };
-        egui::CentralPanel::default().show(ui, |ui| self.draw_pane(center, ui));
 
+        self.ui_state.preview_req = None;
+        // 中栏：窄窗口按焦点切单栏；常规窗口上方代码/diff + 下方独立 Shell 终端
+        egui::CentralPanel::default().show(ui, |ui| {
+            if eff.compact && !eff.show_left && !eff.show_right {
+                match self.focus {
+                    DesktopFocus::Explorer => panes::explorer(&mut self.wb, &mut self.side, &mut self.ui_state, ui, true),
+                    DesktopFocus::RightAi => self.ai_pane(ui),
+                    DesktopFocus::BottomShell => self.bottom_shell_pane(ui),
+                    DesktopFocus::Editor => panes::viewer(&mut self.wb, &mut self.ui_state, ui),
+                }
+            } else if eff.show_bottom && eff.bottom_full_center {
+                self.bottom_shell_pane(ui);
+            } else {
+                if eff.show_bottom {
+                    let max_bottom = (ui.available_height() * 0.7).max(140.0);
+                    egui::Panel::bottom("bottom_shell")
+                        .resizable(true)
+                        .default_size(BOTTOM_DEFAULT_H.min(max_bottom))
+                        .size_range(100.0..=max_bottom)
+                        .show(ui, |ui| {
+                            self.bottom_shell_pane(ui);
+                        });
+                }
+                panes::viewer(&mut self.wb, &mut self.ui_state, ui);
+            }
+        });
+
+        self.quick_open_window(&ctx);
+        self.link_notice_overlay(&ctx);
+        self.project_search_window(&ctx);
         self.host_window(&ctx, status.as_ref());
         panes::dialogs(&mut self.wb, &ctx, &mut self.ui_state);
+        self.rename_dialog(&ctx);
         self.takeover_dialog(&ctx);
         self.confirm_dialog(&ctx);
+
+        // 同步原生子 WebView 预览（有浮层或弹窗时自动隐藏，避免遮挡 egui 浮层）
+        let occluded = self.show_host
+            || self.quick_open
+            || self.project_search_open
+            || self.confirm.is_some()
+            || self.takeover.is_some()
+            || self.rename_session.is_some()
+            || self.ui_state.has_dialog()
+            || !matches!(self.wb.push_plan(), rd_workbench::workbench::PlanState::Idle);
+        self.web_preview.sync(frame, self.ui_state.preview_req.as_ref(), occluded);
     }
 }
 
@@ -856,7 +1736,7 @@ mod tests {
 
     fn frame(ctx: &egui::Context, app: &mut App, w: f32, h: f32) {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| app.layout(ui));
+        let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
         out.textures_delta.clear(); // 没有真正的渲染器，纹理增量不会被应用
     }
 
@@ -943,8 +1823,8 @@ mod tests {
             }
             for side in [Side::Files, Side::Git] {
                 app.side = side;
-                for (w, h) in [(320.0, 400.0), (500.0, 700.0), (800.0, 600.0), (1000.0, 800.0), (1200.0, 800.0), (2400.0, 1300.0)] {
-                    for focus in Pane::ALL {
+                for (w, h) in [(320.0, 400.0), (500.0, 700.0), (800.0, 600.0), (1000.0, 800.0), (1280.0, 800.0), (2400.0, 1300.0)] {
+                    for focus in [DesktopFocus::Explorer, DesktopFocus::Editor, DesktopFocus::BottomShell, DesktopFocus::RightAi] {
                         app.focus = focus;
                         for _ in 0..3 {
                             let _ = crate::widgets::probe::take();
@@ -957,11 +1837,43 @@ mod tests {
                 }
             }
         }
-        // 宽窗口：图标栏 + 侧栏 + 中间 + 右栏，左栏、右栏的宽度都在范围内
-        app.focus = Pane::Terminal;
+        // 宽窗口：图标栏 + 侧栏 + 中间（含底部 Shell）+ 右侧 AI 栏，左栏、右栏宽度都在合理范围内
+        app.focus = DesktopFocus::RightAi;
         for _ in 0..4 {
             frame(&ctx, &mut app, 1600.0, 900.0);
         }
-        assert!(app.panel_widths.0 >= 160.0 && app.panel_widths.0 <= 560.0, "{:?}", app.panel_widths);
+        assert!(app.panel_widths.0 >= LEFT_MIN_W && app.panel_widths.0 <= 380.0, "{:?}", app.panel_widths);
+        assert!(app.panel_widths.1 >= RIGHT_MIN_W && app.panel_widths.1 <= 620.0, "{:?}", app.panel_widths);
+    }
+
+    #[test]
+    fn desktop_layout_preserves_user_preferences_across_resize_and_toggles() {
+        // 1280x800 默认三栏 + 底部终端同时可见
+        let l = compute_desktop_layout(1280.0, 800.0, true, true, true, false, DesktopFocus::Editor);
+        assert_eq!(l, EffectiveLayout { show_left: true, show_right: true, show_bottom: true, bottom_full_center: false, compact: false });
+
+        // 缩窄到 860：先临时收左栏，保留中栏 + 右栏
+        let mid = compute_desktop_layout(860.0, 800.0, true, true, true, false, DesktopFocus::Editor);
+        assert!(!mid.show_left && mid.show_right && !mid.compact);
+
+        // 高度不足 520：焦点不在 Shell 时临时收起底部终端；焦点在 Shell 时临时占满中栏
+        let short_ed = compute_desktop_layout(1280.0, 480.0, true, true, true, false, DesktopFocus::Editor);
+        assert!(!short_ed.show_bottom);
+        let short_sh = compute_desktop_layout(1280.0, 480.0, true, true, true, false, DesktopFocus::BottomShell);
+        assert!(short_sh.show_bottom && short_sh.bottom_full_center);
+    }
+
+    #[test]
+    fn focus_round_trip_shortcuts_restore_previous_pane() {
+        let (_ctx, mut app) = app_with_a_project("focus");
+        app.focus = DesktopFocus::Editor;
+        app.toggle_bottom_shell();
+        assert_eq!(app.focus, DesktopFocus::BottomShell);
+        app.toggle_bottom_shell();
+        assert_eq!(app.focus, DesktopFocus::Editor);
+        app.toggle_right_ai();
+        assert_eq!(app.focus, DesktopFocus::RightAi);
+        app.toggle_right_ai();
+        assert_eq!(app.focus, DesktopFocus::Editor);
     }
 }

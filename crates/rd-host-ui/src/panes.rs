@@ -1,13 +1,17 @@
 //! 桌面界面的面板绘制：文件树、源代码管理、文件与 diff 查看。状态和行为在 `rd_workbench::workbench`。
 
-use crate::widgets::{self, Row, TabSpec};
+use crate::{
+    preview::{self, DocViewMode},
+    widgets::{self, Row, TabSpec},
+};
 use eframe::egui::{self, Color32, RichText};
 use rd_workbench::{
     highlight::{segments, Class},
     workbench::{status_of, PlanState, SaveResult, Side, TabKind, Tone, Workbench},
 };
+use std::collections::HashMap;
 
-/// 界面自己的状态：提交说明输入框、各种确认对话框。
+/// 界面自己的状态：提交说明输入框、各种确认对话框、文件内查找替换与文档预览模式。
 #[derive(Default)]
 pub struct UiState {
     pub commit_msg: String,
@@ -18,6 +22,24 @@ pub struct UiState {
     pub msg: Option<(String, bool)>,
     /// 源代码管理里“暂存的更改 / 更改”两组是否折叠
     collapsed: [bool; 2],
+    /// 文件内查找与替换
+    pub find_open: bool,
+    pub find_query: String,
+    pub replace_query: String,
+    /// Markdown / HTML 每个文件记住的视图模式（源码 / 预览 / 分栏）
+    doc_views: HashMap<String, DocViewMode>,
+    /// 编辑器自动换行开关
+    pub wrap_lines: bool,
+    /// Diff 当前选中的改动块序号
+    diff_hunk: usize,
+    /// 本帧中栏文档预览区域的原生 WebView 请求
+    pub preview_req: Option<preview::PreviewRequest>,
+}
+
+impl UiState {
+    pub fn has_dialog(&self) -> bool {
+        self.confirm.is_some() || self.conflict
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -81,8 +103,8 @@ fn highlight_job(text: &str, runs: &[Vec<rd_workbench::highlight::Run>], font: &
     job
 }
 
-/// 最左边的图标栏：资源管理器、源代码管理（带改动数角标）。
-pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) {
+/// 最左边的图标栏：资源管理器、源代码管理（带改动数角标），底部放设置入口。返回是否点击了设置。
+pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> bool {
     ui.spacing_mut().item_spacing.y = 0.0;
     if widgets::activity_button(ui, *side == Side::Files, 0, wb.t("资源管理器", "Explorer"), |p, c, col| widgets::paint_files_icon(p, c, col)).clicked() {
         *side = Side::Files;
@@ -90,6 +112,18 @@ pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) {
     if widgets::activity_button(ui, *side == Side::Git, wb.change_count(), wb.t("源代码管理", "Source Control"), |p, c, col| widgets::paint_branch_icon(p, c, 22.0, col)).clicked() {
         *side = Side::Git;
     }
+    let mut open_settings = false;
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+        ui.add_space(6.0);
+        if ui
+            .add_sized([36.0, 36.0], egui::Button::new(RichText::new("⚙").size(18.0)).frame(false))
+            .on_hover_text(wb.t("宿主机与设置", "Host & Settings"))
+            .clicked()
+        {
+            open_settings = true;
+        }
+    });
+    open_settings
 }
 
 /// 侧栏：资源管理器 / 源代码管理。`tabs_inline`：窄窗口里侧栏单独占满窗口，没有图标栏，就在顶上放文字切换。
@@ -160,7 +194,8 @@ fn project_picker(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
 fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
     let active = wb.active_tab().filter(|t| t.kind == TabKind::File).map(|t| t.rel.clone());
     let mut toggle = None;
-    let mut open = None;
+    let mut open_preview = None;
+    let mut open_pinned = None;
     egui::ScrollArea::vertical().auto_shrink(false).id_salt("tree").show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for r in wb.tree_rows() {
@@ -176,11 +211,14 @@ fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
                 row.color = Some(tone_color(Tone::Modified));
                 row.right = Some(("●", tone_color(Tone::Modified)));
             }
-            if widgets::row(ui, &row, &[]).response.clicked() {
+            let resp = widgets::row(ui, &row, &[]).response;
+            if resp.double_clicked() && !r.is_dir {
+                open_pinned = Some(r.rel.clone());
+            } else if resp.clicked() {
                 if r.is_dir {
                     toggle = Some(r.rel.clone());
                 } else {
-                    open = Some(r.rel.clone());
+                    open_preview = Some(r.rel.clone());
                 }
             }
         }
@@ -188,8 +226,10 @@ fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
     if let Some(r) = toggle {
         wb.toggle_dir(&r);
     }
-    if let Some(r) = open {
+    if let Some(r) = open_pinned {
         wb.open_file(&r);
+    } else if let Some(r) = open_preview {
+        wb.open_file_preview(&r);
     }
 }
 
@@ -332,10 +372,19 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     }
 }
 
-/// 底部状态栏：分支、改动数、正在跑的 Git 操作；右边是当前文件的语言、编码、换行、行数与编辑状态。
-pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui) {
-    let white = Color32::WHITE;
-    let small = |t: String| RichText::new(t).small().color(white);
+/// 状态栏点击动作。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusAction {
+    OpenGit,
+    OpenHost,
+}
+
+/// 底部状态栏：左侧分支、改动数、正在跑的 Git 操作；右侧连接状态、其他挂接数、当前文件行列/编码/语言。
+/// 背景色固定，连接变化只以文字和圆点表达，不改变整条背景色。
+pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui, link_dot: Color32, link_label: &str, other_attached: usize) -> Option<StatusAction> {
+    let fg = Color32::from_rgb(220, 224, 232);
+    let muted = Color32::from_rgb(160, 166, 178);
+    let small = |t: String, c: Color32| RichText::new(t).small().color(c);
     let (changes, busy) = (wb.change_count(), wb.busy_op().map(str::to_string));
     let mut right: Vec<String> = vec![];
     if let Some(t) = wb.active_tab() {
@@ -355,35 +404,57 @@ pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui) {
             right.push("Diff".into());
         }
     }
+    let (mut left_act, mut right_act) = (None, None);
     egui::containers::Sides::new().shrink_left().height(22.0).show(
         ui,
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if let Some(b) = wb.branch() {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                widgets::paint_branch_icon(&ui.painter_at(r), r.center(), 14.0, white);
-                ui.add(egui::Label::new(small(b.to_string())).truncate());
+                widgets::paint_branch_icon(&ui.painter_at(r), r.center(), 14.0, fg);
+                if ui.add(egui::Label::new(small(b.to_string(), fg)).truncate().sense(egui::Sense::click())).clicked() {
+                    left_act = Some(StatusAction::OpenGit);
+                }
             }
             if changes > 0 {
-                ui.label(small(if wb.cjk { format!("{changes} 个改动") } else { format!("{changes} changes") }));
+                let text = if wb.cjk { format!("{changes} 项改动") } else { format!("{changes} changes") };
+                if ui.add(egui::Label::new(small(text, fg)).sense(egui::Sense::click())).clicked() {
+                    left_act = Some(StatusAction::OpenGit);
+                }
             }
             if let Some(b) = &busy {
-                ui.add(egui::Spinner::new().size(11.0).color(white));
-                ui.label(small(b.clone()));
+                ui.add(egui::Spinner::new().size(11.0).color(fg));
+                ui.label(small(b.clone(), muted));
             }
         },
         |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            // 从右往左放：数组里是从左到右的顺序，所以反过来加
+            // 从右往左放：最右侧是文件信息，左侧是其他挂接数和连接状态
             for t in right.iter().rev() {
-                ui.label(small(t.clone()));
+                ui.label(small(t.clone(), muted));
+            }
+            if other_attached > 0 {
+                let text = if wb.cjk { format!("其他挂接 {other_attached}") } else { format!("{other_attached} other attached") };
+                if ui.add(egui::Label::new(small(text, fg)).sense(egui::Sense::click())).clicked() {
+                    right_act = Some(StatusAction::OpenHost);
+                }
+            }
+            let conn = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new("●").small().color(link_dot));
+                ui.add(egui::Label::new(small(link_label.to_string(), fg)).sense(egui::Sense::click()))
+            });
+            if conn.inner.clicked() {
+                right_act = Some(StatusAction::OpenHost);
             }
         },
     );
+    left_act.or(right_act)
 }
 
 /// 中间：打开的文件与 diff 标签页；文件可以编辑并保存。
 pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
+    st.preview_req = None;
     if wb.tabs().is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new(wb.t("在资源管理器里选一个文件，或在“源代码管理”里点改动的文件查看差异", "Pick a file in the Explorer, or click a changed file in Source Control to see its diff")).color(Color32::GRAY));
@@ -391,11 +462,15 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         return;
     }
     // 标签页：激活的有顶部强调线，未保存的显示圆点，关闭按钮悬停时出现
-    let titles: Vec<String> = wb.tabs().iter().map(|t| t.title()).collect();
+    let titles: Vec<String> = wb.tabs().iter().map(|t| if t.preview { format!("· {}", t.title()) } else { t.title() }).collect();
     let specs: Vec<TabSpec> = wb.tabs().iter().enumerate().map(|(i, t)| TabSpec { title: &titles[i], tooltip: &t.rel, active: wb.active() == i, dirty: t.edit.as_ref().is_some_and(|e| e.dirty()) }).collect();
     let out = widgets::tabs(ui, &specs);
     if let Some(i) = out.activate {
-        wb.set_active(i);
+        if wb.active() == i {
+            wb.pin_tab(i);
+        } else {
+            wb.set_active(i);
+        }
     }
     if let Some(i) = out.close {
         if wb.tabs()[i].edit.as_ref().is_some_and(|e| e.dirty()) {
@@ -404,31 +479,127 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             wb.close_tab(i);
         }
     }
-    // 面包屑，右边是编辑 / 保存 / 退出编辑
+
+    // 可编辑文件打开即进入直接编辑模式（无需先点“编辑”按钮）
+    if wb.active_tab().is_some_and(|t| t.kind == TabKind::File && t.editable() && t.edit.is_none()) {
+        let _ = wb.begin_edit();
+    }
+
+    // ⌘F / Ctrl+F 打开文件内查找替换条
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        st.find_open = !st.find_open;
+    }
+
+    // 面包屑与工具栏：文档视图切换（Markdown/HTML）、Diff 改动块跳转、查找、换行、在 VS Code 中打开、保存
     let save_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+    let mut open_source_at: Option<(String, usize)> = None;
+    let mut open_vscode_req: Option<(String, usize)> = None;
+    let mut doc_kind_cur = None;
+    let mut view_mode = DocViewMode::Source;
+
     if let Some(t) = wb.active_tab() {
-        let (editable, editing, dirty, changed) = (t.editable(), t.edit.is_some(), t.edit.as_ref().is_some_and(|e| e.dirty()), t.edit.as_ref().is_some_and(|e| e.changed_on_disk));
-        let (mut begin, mut save, mut exit) = (false, save_key && editing, false);
+        let (editing, dirty, changed) = (t.edit.is_some(), t.edit.as_ref().is_some_and(|e| e.dirty()), t.edit.as_ref().is_some_and(|e| e.changed_on_disk));
+        let is_diff = matches!(t.kind, TabKind::Diff { .. });
+        let rel = t.rel.clone();
+        let line_hint = t.goto_line.unwrap_or(1);
+        doc_kind_cur = (t.kind == TabKind::File).then(|| preview::doc_kind(&rel)).flatten();
+        let is_binary_media = doc_kind_cur.is_some_and(|k| k.is_media() && !t.editable());
+        let has_view_toggle = doc_kind_cur.is_some_and(|k| !is_binary_media && (k.is_media() || t.note.is_none()));
+        if let Some(dk) = doc_kind_cur {
+            if is_binary_media {
+                view_mode = DocViewMode::Preview;
+            } else {
+                let default_mode = if dk.is_media() { DocViewMode::Preview } else { DocViewMode::Source };
+                view_mode = *st.doc_views.get(&rel).unwrap_or(&default_mode);
+            }
+        }
+        let hunks: Vec<(usize, usize)> = if is_diff {
+            t.lines.iter().enumerate().filter_map(|(idx, l)| parse_hunk_new_line(l).map(|ln| (idx, ln))).collect()
+        } else {
+            vec![]
+        };
+
+        let (mut save, mut toggle_find, mut toggle_wrap, mut next_view, mut hunk_delta, mut jump_src) = (save_key && editing, false, false, None, 0i32, false);
+        let (l_save, l_find, l_wrap, l_vsc, l_src, l_prev, l_split, l_open_src) = (
+            wb.t("保存", "Save"),
+            wb.t("查找", "Find"),
+            wb.t("换行", "Wrap"),
+            "VS Code",
+            wb.t("源码", "Source"),
+            wb.t("预览", "Preview"),
+            wb.t("分栏", "Split"),
+            wb.t("打开源码", "Open Source"),
+        );
+        let wrap_on = st.wrap_lines;
+        let find_on = st.find_open;
+        let hunk_count = hunks.len();
+
         egui::containers::Sides::new().shrink_left().show(
             ui,
-            |ui| widgets::breadcrumb(ui, &t.rel),
+            |ui| widgets::breadcrumb(ui, &rel),
             |ui| {
-                if editable && !editing {
-                    begin = ui.small_button(wb.t("编辑", "Edit")).clicked();
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if editing {
+                    save |= ui.add_enabled(dirty, egui::Button::new(l_save).small()).on_hover_text("Ctrl/Cmd+S").clicked();
+                }
+                if ui.small_button(l_vsc).on_hover_text(wb.t("在 VS Code 中打开当前文件", "Open in VS Code")).clicked() {
+                    open_vscode_req = Some((rel.clone(), line_hint));
                 }
                 if editing {
-                    exit = ui.small_button(wb.t("退出编辑", "Done")).clicked();
-                    save |= ui.add_enabled(dirty, egui::Button::new(wb.t("保存", "Save")).small()).on_hover_text("Ctrl/Cmd+S").clicked();
+                    if ui.selectable_label(wrap_on, RichText::new(l_wrap).small()).clicked() {
+                        toggle_wrap = true;
+                    }
+                    if ui.selectable_label(find_on, RichText::new(l_find).small()).clicked() {
+                        toggle_find = true;
+                    }
+                }
+                if has_view_toggle {
+                    if ui.selectable_label(view_mode == DocViewMode::Split, RichText::new(l_split).small()).clicked() {
+                        next_view = Some(DocViewMode::Split);
+                    }
+                    if ui.selectable_label(view_mode == DocViewMode::Preview, RichText::new(l_prev).small()).clicked() {
+                        next_view = Some(DocViewMode::Preview);
+                    }
+                    if ui.selectable_label(view_mode == DocViewMode::Source, RichText::new(l_src).small()).clicked() {
+                        next_view = Some(DocViewMode::Source);
+                    }
+                }
+                if is_diff {
+                    if ui.small_button(l_open_src).clicked() {
+                        jump_src = true;
+                    }
+                    if hunk_count > 0 {
+                        if ui.small_button("↓").on_hover_text(wb.t("下一处改动块", "Next hunk")).clicked() {
+                            hunk_delta = 1;
+                        }
+                        if ui.small_button("↑").on_hover_text(wb.t("上一处改动块", "Prev hunk")).clicked() {
+                            hunk_delta = -1;
+                        }
+                    }
                 }
             },
         );
+
+        if toggle_find {
+            st.find_open = !st.find_open;
+        }
+        if toggle_wrap {
+            st.wrap_lines = !st.wrap_lines;
+        }
+        if let Some(m) = next_view {
+            st.doc_views.insert(rel.clone(), m);
+            view_mode = m;
+        }
+        if hunk_delta != 0 && !hunks.is_empty() {
+            let n = hunks.len() as i32;
+            st.diff_hunk = ((st.diff_hunk as i32 + hunk_delta).rem_euclid(n)) as usize;
+        }
+        if jump_src {
+            let ln = hunks.get(st.diff_hunk.min(hunks.len().saturating_sub(1))).map(|h| h.1).unwrap_or(1);
+            open_source_at = Some((rel.clone(), ln));
+        }
         if changed {
             ui.add(egui::Label::new(RichText::new(wb.t("⚠ 文件在磁盘上已被改动（可能是 AI 正在写），保存时会提示冲突", "⚠ The file changed on disk (maybe the AI is writing it); saving will report a conflict")).small().color(tone_color(Tone::Modified))).wrap());
-        }
-        if begin {
-            if let Err(e) = wb.begin_edit() {
-                st.msg = Some((e, true));
-            }
         }
         if save {
             match wb.save_edit(false) {
@@ -437,29 +608,131 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 SaveResult::Error(e) => st.msg = Some((e, true)),
             }
         }
-        if exit && !wb.end_edit_if_clean() {
-            st.confirm = Some(Confirm::ExitEdit);
+    }
+
+    if let Some((rel, ln)) = open_source_at {
+        wb.open_file_at(&rel, ln, false);
+    }
+    if let Some((rel, ln)) = open_vscode_req {
+        if let Some(dir) = wb.project_dir() {
+            match open_in_vscode(&dir, &rel, ln) {
+                Ok(()) => st.msg = Some((wb.t("已唤起 VS Code", "Opened in VS Code").into(), false)),
+                Err(e) => {
+                    if let Ok(abs) = rd_host::files::safe_join(&dir, &rel) {
+                        ui.ctx().copy_text(format!("{}:{ln}", abs.display()));
+                    }
+                    st.msg = Some((format!("{e}（已复制路径到剪贴板）"), true));
+                }
+            }
         }
     }
+
     if let Some((m, err)) = &st.msg {
         ui.add(egui::Label::new(RichText::new(m).small().color(if *err { tone_color(Tone::Conflict) } else { tone_color(Tone::Added) })).wrap());
     }
+
+    // 文件内查找替换条
+    if st.find_open && wb.active_tab().is_some_and(|t| t.edit.is_some()) {
+        let mut do_replace_one = false;
+        let mut do_replace_all = false;
+        let mut close_find = false;
+        let count = wb
+            .active_tab()
+            .and_then(|t| t.edit.as_ref())
+            .map(|e| if st.find_query.is_empty() { 0 } else { e.text.matches(&st.find_query).count() })
+            .unwrap_or(0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add(egui::TextEdit::singleline(&mut st.find_query).desired_width(150.0).hint_text(wb.t("查找…", "Find…")));
+            ui.label(RichText::new(format!("{count}")).small().color(Color32::GRAY));
+            ui.add(egui::TextEdit::singleline(&mut st.replace_query).desired_width(130.0).hint_text(wb.t("替换为…", "Replace…")));
+            if ui.add_enabled(count > 0, egui::Button::new(wb.t("替换", "Replace")).small()).clicked() {
+                do_replace_one = true;
+            }
+            if ui.add_enabled(count > 0, egui::Button::new(wb.t("全部替换", "All")).small()).clicked() {
+                do_replace_all = true;
+            }
+            if ui.small_button("✕").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close_find = true;
+            }
+        });
+        if (do_replace_one || do_replace_all) && !st.find_query.is_empty() {
+            let active = wb.active();
+            if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
+                if do_replace_all {
+                    edit.text = edit.text.replace(&st.find_query, &st.replace_query);
+                } else {
+                    edit.text = edit.text.replacen(&st.find_query, &st.replace_query, 1);
+                }
+                edit.live.on_change(edit.text.split('\n').map(str::to_string).collect());
+                wb.pin_tab(active);
+            }
+        }
+        if close_find {
+            st.find_open = false;
+        }
+    }
+
     let active = wb.active();
-    // 编辑中：多行文本框（等宽），按语法实时着色（缓冲一变就在后台重算，没变的行沿用旧颜色）
+    let project_dir = wb.project_dir();
+    let cjk = wb.cjk;
+    let wrap_lines = st.wrap_lines;
+
+    // 文档预览 / 分栏模式（Markdown & HTML）：中栏宽度 < 640 时分栏自动退化为预览单视图
+    if let Some(dk) = doc_kind_cur {
+        let effective_mode = if view_mode == DocViewMode::Split && ui.available_width() < 640.0 {
+            DocViewMode::Preview
+        } else {
+            view_mode
+        };
+        if effective_mode == DocViewMode::Preview {
+            let (rel, buf) = wb
+                .active_tab()
+                .map(|t| (t.rel.clone(), t.edit.as_ref().map(|e| e.text.clone()).unwrap_or_else(|| t.lines.join("\n"))))
+                .unwrap_or_default();
+            st.preview_req = Some(preview::reserve_pane(ui, dk, &buf, project_dir, &rel, cjk));
+            return;
+        }
+        if effective_mode == DocViewMode::Split {
+            let (dark, base) = (ui.visuals().dark_mode, ui.visuals().text_color());
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let rel = wb.active_tab().map(|t| t.rel.clone()).unwrap_or_default();
+            let half = (ui.available_width() * 0.5 - 6.0).max(200.0);
+            let mut pinned = false;
+            let mut req = None;
+            ui.columns(2, |cols| {
+                cols[0].set_min_width(half);
+                if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
+                    if code_editor_with_gutter(&mut cols[0], edit, ("edit_split", active), &font, dark, base, wrap_lines, None) {
+                        pinned = true;
+                    }
+                }
+                let buf = wb.active_tab().and_then(|t| t.edit.as_ref()).map(|e| e.text.clone()).unwrap_or_default();
+                req = Some(preview::reserve_pane(&mut cols[1], dk, &buf, project_dir.clone(), &rel, cjk));
+            });
+            st.preview_req = req;
+            if pinned {
+                wb.pin_tab(active);
+            }
+            return;
+        }
+    }
+
+    // 编辑中：带左侧 VS Code 风格行号槽的多行代码编辑器，按语法实时着色
     let (dark, base) = (ui.visuals().dark_mode, ui.visuals().text_color());
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
-        let runs = edit.live.runs();
-        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| ui.fonts_mut(|f| f.layout_job(highlight_job(text.as_str(), &runs, &font, dark, base)));
-        let changed = egui::ScrollArea::both()
-            .auto_shrink(false)
-            .id_salt(("edit", active))
-            .show(ui, |ui| ui.add(egui::TextEdit::multiline(&mut edit.text).font(egui::TextStyle::Monospace).code_editor().lock_focus(true).layouter(&mut layouter).desired_width(f32::INFINITY).desired_rows(30)).changed())
-            .inner;
-        if changed {
-            edit.live.on_change(edit.text.split('\n').map(str::to_string).collect());
+    let mut pinned = false;
+    if let Some(tab) = wb.active_tab_mut() {
+        let goto = tab.goto_line.take();
+        if let Some(edit) = tab.edit.as_mut() {
+            if code_editor_with_gutter(ui, edit, ("edit", active), &font, dark, base, wrap_lines, goto) {
+                pinned = true;
+            }
+            if pinned {
+                wb.pin_tab(active);
+            }
+            return;
         }
-        return;
     }
     let Some(tab) = wb.active_tab() else { return };
     if let Some(n) = &tab.note {
@@ -513,6 +786,169 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
         }
     });
+}
+
+/// 编辑框 `id` 有焦点时，按 VS Code 的方式处理 Tab / Shift+Tab / 回车并改写 `text` 与光标，返回是否改了。
+/// 必须在该 `TextEdit` 显示之前调用才能抢先消费按键；输入法组合期间不拦截，免得 Enter 确认候选词时多出一个换行。
+fn apply_indent_keys(ui: &egui::Ui, id: egui::Id, text: &mut String) -> bool {
+    if !ui.memory(|m| m.has_focus(id)) || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))) {
+        return false;
+    }
+    let (shift_tab, tab, enter) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab), i.consume_key(egui::Modifiers::NONE, egui::Key::Tab), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
+    if !(shift_tab || tab || enter) {
+        return false;
+    }
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let (lo, hi) = state
+        .cursor
+        .char_range()
+        .map(|r| {
+            let [a, b] = r.sorted_cursors();
+            (usize::from(a.index), usize::from(b.index))
+        })
+        .unwrap_or_else(|| {
+            let n = text.chars().count();
+            (n, n)
+        });
+    let unit = rd_workbench::editing::indent_unit(text);
+    let res = if enter { rd_workbench::editing::enter_key(text, &unit, lo, hi) } else { rd_workbench::editing::tab_key(text, &unit, lo, hi, shift_tab) };
+    *text = res.text;
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(res.start), egui::text::CCursor::new(res.end))));
+    state.store(ui.ctx(), id);
+    true
+}
+
+/// 带左侧 VS Code 风格行号槽（Gutter）的代码编辑器。
+/// 使用 `TextEditOutput.galley.rows` 的真实行 y 坐标绘制行号，自动换行时也严丝合缝，并高亮当前光标行号。
+fn code_editor_with_gutter(
+    ui: &mut egui::Ui,
+    edit: &mut rd_workbench::workbench::EditState,
+    id_salt: (&str, usize),
+    font: &egui::FontId,
+    dark: bool,
+    base: Color32,
+    wrap_lines: bool,
+    goto_line: Option<usize>,
+) -> bool {
+    let runs = edit.live.runs();
+    let row_h = ui.fonts_mut(|f| f.row_height(font));
+    let digit_w = ui.fonts_mut(|f| f.glyph_width(font, '8')).max(7.0);
+    let total_lines = edit.text.bytes().filter(|&b| b == b'\n').count() + 1;
+    let digits = total_lines.to_string().len().max(3);
+    let gutter_w = (digits as f32) * digit_w + 20.0;
+
+    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+        let mut job = highlight_job(text.as_str(), &runs, font, dark, base);
+        if wrap_lines {
+            job.wrap.max_width = wrap;
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+
+    let mut sa = egui::ScrollArea::both().auto_shrink(false).id_salt(id_salt);
+    if let Some(ln) = goto_line {
+        sa = sa.vertical_scroll_offset((ln.saturating_sub(3) as f32) * row_h);
+    }
+
+    let changed = sa
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // 先按最小高度占位行号槽，待 TextEdit 排版完后用真实行坐标把行号画进去
+                let (gutter_stub, _) = ui.allocate_exact_size(egui::vec2(gutter_w, row_h), egui::Sense::hover());
+                ui.add_space(6.0);
+
+                // Tab / Shift+Tab / 回车按 VS Code 的方式缩进。必须在 TextEdit 之前消费按键；
+                // 输入法组合期间不拦截，免得 Enter 确认候选词时又多出一个换行。
+                let te_id = ui.scope_id().with(id_salt);
+                let key_edit = apply_indent_keys(ui, te_id, &mut edit.text);
+
+                let output = egui::TextEdit::multiline(&mut edit.text)
+                    .id(te_id)
+                    .font(egui::TextStyle::Monospace)
+                    .code_editor()
+                    .frame(egui::Frame::NONE)
+                    .lock_focus(true)
+                    .layouter(&mut layouter)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(30)
+                    .show(ui);
+
+                // 计算当前光标所在的 1-based 逻辑行号（用于高亮当前行号）
+                let active_line = output.cursor_range.map(|cr| {
+                    let char_idx: usize = cr.primary.index.into();
+                    edit.text.chars().take(char_idx).filter(|&c| c == '\n').count() + 1
+                });
+
+                let full_h = output.response.rect.height().max(ui.clip_rect().height());
+                let gutter_rect = egui::Rect::from_min_size(gutter_stub.min, egui::vec2(gutter_w, full_h));
+                let painter = ui.painter();
+                let gutter_bg = if dark { Color32::from_rgb(24, 26, 31) } else { Color32::from_rgb(246, 248, 250) };
+                let sep_color = if dark { Color32::from_rgb(46, 50, 58) } else { Color32::from_rgb(218, 222, 228) };
+                let num_color = if dark { Color32::from_rgb(115, 124, 138) } else { Color32::from_rgb(135, 144, 156) };
+                let active_color = if dark { Color32::from_rgb(232, 236, 244) } else { Color32::from_rgb(31, 35, 40) };
+
+                painter.rect_filled(gutter_rect, 0.0, gutter_bg);
+                painter.line_segment(
+                    [egui::pos2(gutter_rect.right() - 0.5, gutter_rect.top()), egui::pos2(gutter_rect.right() - 0.5, gutter_rect.bottom())],
+                    egui::Stroke::new(1.0, sep_color),
+                );
+
+                // 按 galley 真实排版行绘制逻辑行号（视口外裁剪，自动换行续行不重复编号）
+                let clip = ui.clip_rect();
+                let mut line_no: usize = 1;
+                let mut is_logical_start = true;
+                for placed in &output.galley.rows {
+                    if is_logical_start {
+                        let y = output.galley_pos.y + placed.pos.y;
+                        if y + placed.row.size.y >= clip.top() - row_h && y <= clip.bottom() + row_h {
+                            let col = if active_line == Some(line_no) { active_color } else { num_color };
+                            painter.text(
+                                egui::pos2(gutter_rect.right() - 8.0, y),
+                                egui::Align2::RIGHT_TOP,
+                                line_no.to_string(),
+                                font.clone(),
+                                col,
+                            );
+                        }
+                        line_no += 1;
+                    }
+                    is_logical_start = placed.ends_with_newline;
+                }
+
+                output.response.changed() || key_edit
+            })
+            .inner
+        })
+        .inner;
+
+    if changed {
+        edit.live.on_change(edit.text.split('\n').map(str::to_string).collect());
+    }
+    changed
+}
+
+/// 解析 unified diff 的改动块头 `@@ -old,n +new,m @@`，提取新文件起始行号。
+fn parse_hunk_new_line(line: &str) -> Option<usize> {
+    if !line.starts_with("@@") {
+        return None;
+    }
+    let plus = line.split_whitespace().find(|p| p.starts_with('+'))?;
+    let num = plus.trim_start_matches('+').split(',').next()?;
+    num.parse::<usize>().ok().filter(|&n| n > 0)
+}
+
+/// 用外部 VS Code 打开当前项目和文件（携带行号）。
+fn open_in_vscode(project_dir: &std::path::Path, rel: &str, line: usize) -> Result<(), String> {
+    let abs = rd_host::files::safe_join(project_dir, rel).map_err(|e| format!("{e:#}"))?;
+    let target = format!("{}:{}", abs.display(), line.max(1));
+    std::process::Command::new("code")
+        .arg(project_dir)
+        .arg("-g")
+        .arg(&target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "未找到 `code` 命令".to_string())
 }
 
 /// 推送确认、编辑冲突、丢弃修改的对话框。
@@ -644,6 +1080,57 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
 mod tests {
     use super::*;
     use rd_workbench::highlight::highlight;
+
+    /// 无头跑一帧：单个多行编辑框，先走 `apply_indent_keys` 再显示 `TextEdit`，与真实编辑器的顺序一致。
+    fn editor_frame(ctx: &egui::Context, text: &mut String, events: Vec<egui::Event>) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), events, ..Default::default() };
+        let id = egui::Id::NULL.with("test_editor");
+        let mut out = ctx.run_ui(input, |ui| {
+            apply_indent_keys(ui, id, text);
+            egui::TextEdit::multiline(text).id(id).code_editor().lock_focus(true).desired_width(f32::INFINITY).show(ui);
+        });
+        out.textures_delta.clear();
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// 点一下编辑框右侧空白处，让光标落在第一行末尾并拿到焦点。
+    fn click_end_of_first_line(ctx: &egui::Context, text: &mut String) {
+        editor_frame(ctx, text, vec![]); // 先排一帧：egui 用上一帧的控件矩形判断点击落在谁身上
+        let pos = egui::pos2(300.0, 10.0);
+        let m = egui::Modifiers::NONE;
+        let ev = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: m }, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: m }];
+        editor_frame(ctx, text, ev);
+        editor_frame(ctx, text, vec![]);
+    }
+
+    #[test]
+    fn editor_keys_indent_like_vs_code_when_focused() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("fn a() {");
+        click_end_of_first_line(&ctx, &mut text);
+        editor_frame(&ctx, &mut text, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(text, "fn a() {\n    ", "回车沿用缩进并在花括号后多缩一级");
+        editor_frame(&ctx, &mut text, vec![egui::Event::Text("x".into())]);
+        assert_eq!(text, "fn a() {\n    x", "按键拦截后光标位置正确，接着输入落在缩进之后");
+        editor_frame(&ctx, &mut text, vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        assert_eq!(text, "fn a() {\nx", "Shift+Tab 反缩进");
+        editor_frame(&ctx, &mut text, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(text, "fn a() {\nx   ", "光标在 x 之后（第 1 列）：补 3 个空格到下一个缩进位，不插入制表符，也不缩进整行");
+    }
+
+    #[test]
+    fn editor_keys_are_left_alone_without_focus_and_ime_commit_passes_through() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("abc");
+        editor_frame(&ctx, &mut text, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(text, "abc", "没有焦点时不处理按键");
+        click_end_of_first_line(&ctx, &mut text);
+        editor_frame(&ctx, &mut text, vec![egui::Event::Ime(egui::ImeEvent::Commit("好".into()))]);
+        assert_eq!(text, "abc好", "输入法提交的文字原样进入，不经过缩进逻辑");
+    }
 
     /// 带 git 仓库、很长的项目名、很长的分支名和文件名的工作台，用来检验面板内容不会超出宽度。
     fn workbench_with_long_names(tag: &str) -> rd_workbench::workbench::Workbench {

@@ -9,6 +9,7 @@ use rd_host::{
     HostState,
 };
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         mpsc::{channel, Receiver},
@@ -16,6 +17,26 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+/// 桌面端双终端槽位：右侧 AI 栏与中栏底部 Shell 栏各自独立。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TermSlot {
+    Ai,
+    Shell,
+}
+
+/// 会话展示元数据：启动时所属项目与用户自定义名称。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionMeta {
+    pub project: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub custom_name: Option<String>,
+    pub is_shell: bool,
+}
+
+pub fn is_shell_tool(name: &str) -> bool {
+    matches!(name, "shell" | "sh" | "bash" | "zsh" | "fish" | "powershell" | "pwsh" | "cmd")
+}
 
 /// 多久重新找一次别的终端里的 AI 工具（要跑 `ps` 与 `lsof`，不能太勤）。
 const EXTERNAL_POLL: Duration = Duration::from_secs(5);
@@ -58,11 +79,15 @@ pub fn assess(info: &ExternalInfo) -> Assess {
 
 pub struct Terminals {
     notify: Notify,
-    /// 新建会话用的工具
+    /// 新建 AI 会话用的工具
     pub tool: String,
+    /// 新建底部 Shell 会话用的工具
+    pub shell_tool: String,
     /// 最近一次失败的原因（工具不存在、会话数到上限等）
     pub error: Option<String>,
     active: Option<TermCore>,
+    shell_active: Option<TermCore>,
+    meta: HashMap<u64, SessionMeta>,
     externals: Vec<ExternalInfo>,
     ext_rx: Option<Receiver<Vec<ExternalInfo>>>,
     ext_at: Option<Instant>,
@@ -73,7 +98,20 @@ pub struct Terminals {
 
 impl Terminals {
     pub fn new(notify: Notify) -> Self {
-        Self { notify, tool: String::new(), error: None, active: None, externals: vec![], ext_rx: None, ext_at: None, take_rx: None, taking: None }
+        Self {
+            notify,
+            tool: String::new(),
+            shell_tool: String::new(),
+            error: None,
+            active: None,
+            shell_active: None,
+            meta: HashMap::new(),
+            externals: vec![],
+            ext_rx: None,
+            ext_at: None,
+            take_rx: None,
+            taking: None,
+        }
     }
 
     /// 可选工具：AI 工具在前，shell 在最后。
@@ -81,11 +119,25 @@ impl Terminals {
         order_tools(host.tools.names())
     }
 
-    /// 没选过工具时默认第一个（有 AI 工具就是它）。
+    /// 仅 AI 工具列表（非 shell 工具）。
+    pub fn ai_tool_names(host: &HostState) -> Vec<String> {
+        Self::tool_names(host).into_iter().filter(|n| !is_shell_tool(n)).collect()
+    }
+
+    /// 仅 Shell 工具列表。
+    pub fn shell_tool_names(host: &HostState) -> Vec<String> {
+        Self::tool_names(host).into_iter().filter(|n| is_shell_tool(n)).collect()
+    }
+
+    /// 没选过工具时默认第一个（有 AI 工具就是它）；同时确保 shell_tool 有合理默认值。
     pub fn ensure_tool(&mut self, host: &HostState) {
         let names = Self::tool_names(host);
         if !names.contains(&self.tool) {
-            self.tool = names.into_iter().next().unwrap_or_default();
+            self.tool = names.first().cloned().unwrap_or_default();
+        }
+        let shells = Self::shell_tool_names(host);
+        if !shells.contains(&self.shell_tool) {
+            self.shell_tool = shells.first().cloned().or_else(|| names.last().cloned()).unwrap_or_default();
         }
     }
 
@@ -93,20 +145,115 @@ impl Terminals {
         host.mgr.list()
     }
 
-    /// 在 `cwd`（当前项目目录）里用当前工具新建会话并切过去。
+    /// 按槽位筛出会话：AI 槽显示非 shell 会话，Shell 槽显示 shell 会话。
+    pub fn sessions_for(&self, host: &HostState, slot: TermSlot) -> Vec<SessionInfo> {
+        host.mgr
+            .list()
+            .into_iter()
+            .filter(|s| {
+                let is_sh = self.meta.get(&s.id).map(|m| m.is_shell).unwrap_or_else(|| is_shell_tool(&s.name));
+                match slot {
+                    TermSlot::Ai => !is_sh,
+                    TermSlot::Shell => is_sh,
+                }
+            })
+            .collect()
+    }
+
+    pub fn meta(&self, id: u64) -> Option<&SessionMeta> {
+        self.meta.get(&id)
+    }
+
+    pub fn rename(&mut self, id: u64, name: String) {
+        let trimmed = name.trim().to_string();
+        let entry = self.meta.entry(id).or_default();
+        entry.custom_name = (!trimmed.is_empty()).then_some(trimmed);
+    }
+
+    /// 展示名：优先自定义名称，其次 `工具#id`。
+    pub fn display_name(&self, s: &SessionInfo) -> String {
+        if let Some(custom) = self.meta.get(&s.id).and_then(|m| m.custom_name.as_deref()) {
+            return custom.to_string();
+        }
+        format!("{}#{}", s.name, s.id)
+    }
+
+    /// 查询某会话当前挂接在哪个槽位（用于去重定位，避免双端争抢同一进程尺寸）。
+    pub fn slot_of_active(&self, id: u64) -> Option<TermSlot> {
+        if self.active.as_ref().is_some_and(|t| t.session_id() == id) {
+            Some(TermSlot::Ai)
+        } else if self.shell_active.as_ref().is_some_and(|t| t.session_id() == id) {
+            Some(TermSlot::Shell)
+        } else {
+            None
+        }
+    }
+
+    /// 在 `cwd`（当前项目目录）里用当前工具新建会话并切过去（兼容旧入口，落入 AI 槽）。
     pub fn create(&mut self, host: &Arc<HostState>, cwd: Option<PathBuf>) {
-        match handler::create_session(&host.mgr, &host.tools, &self.tool, cwd, 30, 100) {
-            Ok(s) => self.attach(s.id, host),
-            Err(e) => self.error = Some(e),
+        self.create_in(TermSlot::Ai, host, cwd, None);
+    }
+
+    /// 在指定槽位新建会话并记录所属项目。返回新建成功的会话 ID。
+    pub fn create_in(&mut self, slot: TermSlot, host: &Arc<HostState>, cwd: Option<PathBuf>, project: Option<String>) -> Option<u64> {
+        let tool = match slot {
+            TermSlot::Ai => self.tool.clone(),
+            TermSlot::Shell => {
+                if self.shell_tool.is_empty() {
+                    self.ensure_tool(host);
+                }
+                self.shell_tool.clone()
+            }
+        };
+        let proj_name = project.or_else(|| cwd.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()));
+        match handler::create_session(&host.mgr, &host.tools, &tool, cwd.clone(), 30, 100) {
+            Ok(s) => {
+                let id = s.id;
+                self.meta.insert(
+                    id,
+                    SessionMeta {
+                        project: proj_name,
+                        cwd,
+                        custom_name: None,
+                        is_shell: slot == TermSlot::Shell || is_shell_tool(&tool),
+                    },
+                );
+                self.attach_in(slot, id, host);
+                Some(id)
+            }
+            Err(e) => {
+                self.error = Some(e);
+                None
+            }
         }
     }
 
     pub fn attach(&mut self, id: u64, host: &HostState) {
+        self.attach_in(TermSlot::Ai, id, host);
+    }
+
+    /// 挂接到指定槽位；若该会话已在另一槽位打开，直接返回已有槽位，不重复挂接。
+    pub fn attach_in(&mut self, slot: TermSlot, id: u64, host: &HostState) -> TermSlot {
+        if let Some(existing) = self.slot_of_active(id) {
+            return existing;
+        }
         self.error = None;
-        let Some(s) = host.mgr.get(id) else { return };
+        let Some(s) = host.mgr.get(id) else { return slot };
         match TermCore::attach(s, self.notify.clone()) {
-            Ok(t) => self.active = Some(t),
+            Ok(t) => match slot {
+                TermSlot::Ai => self.active = Some(t),
+                TermSlot::Shell => self.shell_active = Some(t),
+            },
             Err(e) => self.error = Some(format!("{e:#}")),
+        }
+        slot
+    }
+
+    /// 仅从界面分离会话，不结束宿主机进程。
+    pub fn detach_in(&mut self, slot: TermSlot) {
+        match slot {
+            TermSlot::Ai => self.active = None,
+            TermSlot::Shell => self.shell_active = None,
         }
     }
 
@@ -115,6 +262,10 @@ impl Terminals {
         if self.active.as_ref().is_some_and(|t| t.session_id() == id) {
             self.active = None;
         }
+        if self.shell_active.as_ref().is_some_and(|t| t.session_id() == id) {
+            self.shell_active = None;
+        }
+        self.meta.remove(&id);
         if let Some(s) = host.mgr.get(id) {
             let _ = s.kill();
         }
@@ -194,13 +345,26 @@ impl Terminals {
 
     /// 宿主机停止、或当前会话被别处移除后，丢掉挂接。
     pub fn sync(&mut self, host: Option<&HostState>) {
-        let gone = match (&self.active, host) {
+        let gone_ai = match (&self.active, host) {
             (Some(_), None) => true,
             (Some(t), Some(h)) => h.mgr.get(t.session_id()).is_none(),
             _ => false,
         };
-        if gone {
+        if gone_ai {
             self.active = None;
+        }
+        let gone_shell = match (&self.shell_active, host) {
+            (Some(_), None) => true,
+            (Some(t), Some(h)) => h.mgr.get(t.session_id()).is_none(),
+            _ => false,
+        };
+        if gone_shell {
+            self.shell_active = None;
+        }
+        if let Some(h) = host {
+            self.meta.retain(|id, _| h.mgr.get(*id).is_some());
+        } else {
+            self.meta.clear();
         }
     }
 
@@ -210,6 +374,32 @@ impl Terminals {
 
     pub fn active_id(&self) -> Option<u64> {
         self.active.as_ref().map(|t| t.session_id())
+    }
+
+    pub fn active_in(&mut self, slot: TermSlot) -> Option<&mut TermCore> {
+        match slot {
+            TermSlot::Ai => self.active.as_mut(),
+            TermSlot::Shell => self.shell_active.as_mut(),
+        }
+    }
+
+    pub fn active_id_in(&self, slot: TermSlot) -> Option<u64> {
+        match slot {
+            TermSlot::Ai => self.active.as_ref().map(|t| t.session_id()),
+            TermSlot::Shell => self.shell_active.as_ref().map(|t| t.session_id()),
+        }
+    }
+
+    /// 计算除本桌面端自己挂接之外的其他挂接总数（例如手机或其他本地终端）。
+    pub fn external_attachments(&self, host: &HostState) -> usize {
+        host.mgr
+            .list()
+            .into_iter()
+            .map(|s| {
+                let local = usize::from(self.slot_of_active(s.id).is_some());
+                s.attached.saturating_sub(local)
+            })
+            .sum()
     }
 }
 

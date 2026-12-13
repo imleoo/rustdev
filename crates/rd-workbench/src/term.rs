@@ -17,8 +17,9 @@ fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()
 }
 
-/// 选区：(行, 列) 起点与终点（含），只在不滚动时有效。
-pub type Selection = Option<((u16, u16), (u16, u16))>;
+/// 选区：(逻辑行, 列) 起点与终点（含）。
+/// 逻辑行 `0` 表示实时屏幕顶行，负数表示历史回滚区里的行（向上滚动 `sb` 行时，视口第 `r` 行对应逻辑行 `r as i32 - sb as i32`）。
+pub type Selection = Option<((i32, u16), (i32, u16))>;
 
 pub struct TermCore {
     session: Arc<Session>,
@@ -29,6 +30,10 @@ pub struct TermCore {
     pub exited: Option<Option<i32>>,
     notify: Notify,
     pub sel: Selection,
+    /// 用户向上翻历史时有新输出到达（提示“回到最新”而不抢走阅读位置）
+    unseen_output: bool,
+    /// 上一次由本端界面传入 `fit()` 的可用行列数，用于区分“本端窗口真变了”和“每帧重绘”。
+    last_fit: Option<(u16, u16)>,
 }
 
 impl TermCore {
@@ -51,7 +56,7 @@ impl TermCore {
             }
             wake(); // 订阅被丢弃或会话结束，也让界面刷新一次
         })?;
-        Ok(Self { session, sub_id: att.sub_id, parser, rx, exited: att.exited, notify, sel: None })
+        Ok(Self { session, sub_id: att.sub_id, parser, rx, exited: att.exited, notify, sel: None, unseen_output: false, last_fit: None })
     }
 
     pub fn session_id(&self) -> u64 {
@@ -73,7 +78,13 @@ impl TermCore {
         let mut lost = false;
         loop {
             match self.rx.try_recv() {
-                Ok(SessionEvent::Output(b)) => self.parser.process(&b),
+                Ok(SessionEvent::Output(b)) => {
+                    let was_scrolled = self.parser.screen().scrollback() > 0;
+                    self.parser.process(&b);
+                    if was_scrolled && !b.is_empty() {
+                        self.unseen_output = true;
+                    }
+                }
                 Ok(SessionEvent::Exited(c)) => self.exited = Some(c),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -84,7 +95,9 @@ impl TermCore {
             }
         }
         if lost {
-            if let Ok(fresh) = Self::attach(self.session.clone(), self.notify.clone()) {
+            let prev_fit = self.last_fit;
+            if let Ok(mut fresh) = Self::attach(self.session.clone(), self.notify.clone()) {
+                fresh.last_fit = prev_fit;
                 *self = fresh;
             }
         }
@@ -95,19 +108,51 @@ impl TermCore {
     }
 
     /// 按界面可用的行列数调整 PTY；最后一个调整的一端为准（与手机端一致）。
+    /// 立即模式界面每帧都会调用本方法，只有本端可用尺寸真正变化时才 resize，
+    /// 避免手机端调整 PTY 后在下一帧又被桌面端抢回桌面宽度。
     pub fn fit(&mut self, rows: u16, cols: u16) {
-        let (rows, cols) = (rows.max(2), cols.max(2));
-        if self.exited.is_none() && (rows, cols) != self.size() && self.session.resize(rows, cols).is_ok() {
-            self.parser.set_size(nz(rows), nz(cols));
+        let size = (rows.max(2), cols.max(2));
+        if self.last_fit == Some(size) {
+            return;
+        }
+        self.last_fit = Some(size);
+        if self.exited.is_none() && size != self.size() && self.session.resize(size.0, size.1).is_ok() {
+            self.parser.set_size(nz(size.0), nz(size.1));
             self.sel = None;
         }
+    }
+
+    /// 主动将 PTY 尺寸适配回本机面板当前记录的尺寸（用于手机端改窄后手动恢复本机宽度）。
+    pub fn force_fit(&mut self) {
+        if let Some((rows, cols)) = self.last_fit.take() {
+            self.fit(rows, cols);
+        }
+    }
+
+    /// 上一次本机面板传进来的可用行列数。
+    pub fn last_fit(&self) -> Option<(u16, u16)> {
+        self.last_fit
     }
 
     /// 输入：先回到最新内容、清掉选区，再写给程序。
     pub fn send(&mut self, bytes: &[u8]) {
         self.parser.screen_mut().set_scrollback(0);
+        self.unseen_output = false;
         self.sel = None;
         let _ = self.session.write_input(bytes);
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        self.parser.screen().bracketed_paste()
+    }
+
+    pub fn unseen_output(&self) -> bool {
+        self.unseen_output
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.parser.screen_mut().set_scrollback(0);
+        self.unseen_output = false;
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -128,24 +173,157 @@ impl TermCore {
     }
 
     /// 向上（正）或向下（负）滚动若干行；全屏程序（备用屏幕）没有滚动历史。
+    /// 滚动时保留逻辑行选区，不清空选区。
     pub fn scroll(&mut self, lines: i64) {
         if lines == 0 || self.parser.screen().alternate_screen() {
             return;
         }
         let cur = self.parser.screen().scrollback() as i64;
-        self.parser.screen_mut().set_scrollback((cur + lines).max(0) as usize);
-        self.sel = None;
+        let next = (cur + lines).max(0) as usize;
+        self.parser.screen_mut().set_scrollback(next);
+        if self.parser.screen().scrollback() == 0 {
+            self.unseen_output = false;
+        }
     }
 
     pub fn scrollback(&self) -> usize {
         self.parser.screen().scrollback()
     }
 
-    pub fn selected_text(&self) -> Option<String> {
+    /// 视口行号转逻辑行号。
+    pub fn view_to_logical(&self, row: u16) -> i32 {
+        row as i32 - self.scrollback() as i32
+    }
+
+    /// 逻辑行号转当前视口行号；不在当前视口内时返回 `None`。
+    pub fn logical_to_view(&self, logical: i32) -> Option<u16> {
+        let r = logical + self.scrollback() as i32;
+        let rows = self.size().0 as i32;
+        (0..rows).contains(&r).then_some(r as u16)
+    }
+
+    /// 双击选中光标所在词（支持中文与英文标识符）。
+    pub fn select_word(&mut self, row: u16, col: u16) {
+        let cols = self.size().1;
+        let screen = self.parser.screen();
+        let is_word = |c: u16| -> bool {
+            screen
+                .cell(row, c)
+                .map(|cell| {
+                    let s = cell.contents();
+                    !s.is_empty() && !s.chars().all(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\''))
+                })
+                .unwrap_or(false)
+        };
+        if !is_word(col) {
+            let l = self.view_to_logical(row);
+            self.sel = Some(((l, col), (l, col)));
+            return;
+        }
+        let mut start = col;
+        while start > 0 && is_word(start - 1) {
+            start -= 1;
+        }
+        let mut end = col;
+        while end + 1 < cols && is_word(end + 1) {
+            end += 1;
+        }
+        let l = self.view_to_logical(row);
+        self.sel = Some(((l, start), (l, end)));
+    }
+
+    /// 三击选中整行。
+    pub fn select_line(&mut self, row: u16) {
+        let cols = self.size().1;
+        let l = self.view_to_logical(row);
+        self.sel = Some(((l, 0), (l, cols.saturating_sub(1))));
+    }
+
+    /// 提取选区文字（支持历史回滚区和跨屏选区）。
+    pub fn selected_text(&mut self) -> Option<String> {
         let ((r1, c1), (r2, c2)) = self.sel?;
         let ((sr, sc), (er, ec)) = if (r1, c1) <= (r2, c2) { ((r1, c1), (r2, c2)) } else { ((r2, c2), (r1, c1)) };
-        let text = self.parser.screen().contents_between(sr, sc, er, ec + 1);
-        (!text.trim().is_empty()).then_some(text)
+        let orig_sb = self.scrollback();
+        let (rows, cols) = self.size();
+        let mut out = String::new();
+        for lr in sr..=er {
+            // 计算能看到逻辑行 `lr` 的 scrollback 值
+            let needed_sb = if lr < 0 { (-lr) as usize } else { 0 };
+            self.parser.screen_mut().set_scrollback(needed_sb);
+            let actual_sb = self.parser.screen().scrollback();
+            let vr = lr + actual_sb as i32;
+            if vr < 0 || vr >= rows as i32 {
+                continue;
+            }
+            let vr = vr as u16;
+            let start_c = if lr == sr { sc } else { 0 };
+            let end_c = if lr == er { ec.min(cols.saturating_sub(1)) } else { cols.saturating_sub(1) };
+            let line = self.parser.screen().contents_between(vr, start_c, vr, end_c + 1);
+            if lr > sr {
+                // 如果上一行是软换行（行尾被折断），不额外补换行；否则补 '\n'
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            out.push_str(line.trim_end_matches(' '));
+        }
+        self.parser.screen_mut().set_scrollback(orig_sb);
+        (!out.trim().is_empty()).then_some(out)
+    }
+
+    /// 在当前可用历史与实时屏幕中搜索关键字（大小写不敏感），返回命中的 `(逻辑行, 起始列, 长度)`。
+    pub fn search_history(&mut self, query: &str) -> Vec<(i32, u16, u16)> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return vec![];
+        }
+        let orig_sb = self.scrollback();
+        let (rows, cols) = self.size();
+        // 探测当前可用的最大历史深度
+        self.parser.screen_mut().set_scrollback(SCROLLBACK);
+        let max_sb = self.parser.screen().scrollback();
+        let mut hits = vec![];
+        let min_lr = -(max_sb as i32);
+        let max_lr = rows as i32 - 1;
+        for lr in min_lr..=max_lr {
+            let needed_sb = if lr < 0 { (-lr) as usize } else { 0 };
+            self.parser.screen_mut().set_scrollback(needed_sb);
+            let actual_sb = self.parser.screen().scrollback();
+            let vr = lr + actual_sb as i32;
+            if vr < 0 || vr >= rows as i32 {
+                continue;
+            }
+            let line = self.parser.screen().contents_between(vr as u16, 0, vr as u16, cols);
+            let lower = line.to_lowercase();
+            let mut offset = 0;
+            while let Some(pos) = lower[offset..].find(&q) {
+                let byte_idx = offset + pos;
+                let col = line[..byte_idx].chars().count() as u16;
+                let len = q.chars().count() as u16;
+                hits.push((lr, col, len));
+                offset = byte_idx + q.len().max(1);
+                if hits.len() >= 500 {
+                    break;
+                }
+            }
+            if hits.len() >= 500 {
+                break;
+            }
+        }
+        self.parser.screen_mut().set_scrollback(orig_sb);
+        hits
+    }
+
+    /// 滚动使指定逻辑行进入当前视口。
+    pub fn scroll_to_logical(&mut self, lr: i32) {
+        if self.parser.screen().alternate_screen() {
+            return;
+        }
+        let sb = if lr < 0 { (-lr) as usize } else { 0 };
+        self.parser.screen_mut().set_scrollback(sb);
+        if self.scrollback() == 0 {
+            self.unseen_output = false;
+        }
     }
 
     pub fn kill(&self) {
@@ -156,5 +334,84 @@ impl TermCore {
 impl Drop for TermCore {
     fn drop(&mut self) {
         self.session.detach(self.sub_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rd_host::session::{SessionManager, SpawnSpec};
+
+    fn idle_spec() -> SpawnSpec {
+        #[cfg(windows)]
+        let (program, args) = ("cmd.exe".to_string(), vec!["/C".into(), "ping -n 6 127.0.0.1 >nul".into()]);
+        #[cfg(not(windows))]
+        let (program, args) = ("/bin/sh".to_string(), vec!["-c".into(), "sleep 5".into()]);
+        SpawnSpec { program, args, cwd: None, env: Vec::new(), rows: 24, cols: 80 }
+    }
+
+    #[tokio::test]
+    async fn fit_does_not_override_remote_resize_on_redraw() {
+        let mgr = SessionManager::new();
+        let session = mgr.create("t", idle_spec()).unwrap();
+        let notify: Notify = Arc::new(|| {});
+        let mut pane = TermCore::attach(session.clone(), notify).unwrap();
+
+        // 桌面端首次绘制：按桌面窗口尺寸调整 PTY
+        pane.fit(35, 110);
+        assert_eq!((session.info().rows, session.info().cols), (35, 110));
+        assert_eq!(pane.size(), (35, 110));
+
+        // 手机端发起 resize（窄屏 46 列）
+        session.resize(18, 46).unwrap();
+
+        // 桌面端下一帧 pump + fit（窗口本身没变，仍传 35x110）
+        pane.pump();
+        assert_eq!(pane.size(), (18, 46));
+        pane.fit(35, 110);
+        assert_eq!((session.info().rows, session.info().cols), (18, 46), "每帧重绘不应抢回手机端的尺寸");
+        assert_eq!(pane.size(), (18, 46));
+
+        // 桌面端窗口本身被拖动改变尺寸时，再按新尺寸接管
+        pane.fit(36, 112);
+        assert_eq!((session.info().rows, session.info().cols), (36, 112));
+        assert_eq!(pane.size(), (36, 112));
+
+        let _ = session.kill();
+    }
+
+    #[tokio::test]
+    async fn history_selection_and_search_work_across_scrollback() {
+        let mgr = SessionManager::new();
+        let session = mgr.create("hist", idle_spec()).unwrap();
+        let notify: Notify = Arc::new(|| {});
+        let mut pane = TermCore::attach(session.clone(), notify).unwrap();
+        pane.fit(5, 40);
+
+        // 灌入 20 行含中文的日志，让前几行滚进历史区
+        let mut buf = String::new();
+        for i in 1..=20 {
+            buf.push_str(&format!("line-{i:02} 中文日志报错\r\n"));
+        }
+        pane.parser.process(buf.as_bytes());
+
+        // 向上滚动 10 行，历史仍可选中并复制
+        pane.scroll(10);
+        assert!(pane.scrollback() > 0);
+        pane.select_line(0);
+        let picked = pane.selected_text().expect("历史区应能复制出选中行");
+        assert!(picked.contains("中文日志报错"), "got: {picked}");
+
+        // 继续滚动不应清空选区
+        pane.scroll(-2);
+        assert!(pane.sel.is_some());
+
+        // 在历史区搜索关键字
+        let hits = pane.search_history("line-02");
+        assert!(!hits.is_empty(), "应能在历史区搜到 line-02");
+        pane.scroll_to_logical(hits[0].0);
+        assert!(pane.scrollback() > 0);
+
+        let _ = session.kill();
     }
 }
