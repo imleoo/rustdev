@@ -1,0 +1,20 @@
+[package]
+name = "rd-workbench"
+edition.workspace = true
+version.workspace = true
+description = "宿主机界面共用的逻辑：配置、启动、项目与文件树、Git 改动、终端会话；桌面界面与控制台界面各自只负责绘制"
+
+[dependencies]
+anyhow = "1.0.105"
+hex = "0.4.3"
+rd-core = { version = "0.0.1", path = "../rd-core", features = ["tls"] }
+rd-host = { version = "0.0.1", path = "../rd-host" }
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["full"] }
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+toml = "1.2.3"
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+vt100 = "0.18.1"
+
+[dev-dependencies]
+serde_json = "1.0.154"

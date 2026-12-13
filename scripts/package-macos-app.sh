@@ -27,8 +27,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ( cd "$ROOT" && cargo build --release --locked -p rd-host-ui )
 
 # 单独的命令行程序也一并刷新，保证 SHA256SUMS 对得上
-( cd "$ROOT" && cargo build --release --locked -p rd-host -p rd-cli )
-cp "$ROOT/target/release/rd-host" "$ROOT/target/release/rd-cli" "$ROOT/target/release/rd-host-ui" "$OUT/"
+( cd "$ROOT" && cargo build --release --locked -p rd-host -p rd-cli -p rd-host-tui )
+cp "$ROOT/target/release/rd-host" "$ROOT/target/release/rd-cli" "$ROOT/target/release/rd-host-ui" "$ROOT/target/release/rd-host-tui" "$OUT/"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -58,5 +58,5 @@ codesign --verify --deep --strict "$APP"
 
 rm -f "$OUT/RustDev-Host-macos-arm64.zip"
 ( cd "$OUT" && ditto -c -k --keepParent "RustDev Host.app" RustDev-Host-macos-arm64.zip )
-( cd "$OUT" && shasum -a 256 rd-host rd-cli rd-host-ui RustDev-Host-macos-arm64.zip 2>/dev/null | tee SHA256SUMS )
+( cd "$OUT" && shasum -a 256 rd-host rd-cli rd-host-ui rd-host-tui RustDev-Host-macos-arm64.zip 2>/dev/null | tee SHA256SUMS )
 echo "已生成：$APP"

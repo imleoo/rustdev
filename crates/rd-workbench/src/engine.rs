@@ -31,6 +31,11 @@ impl Running {
                 on_change();
             }
         });
+        #[cfg(unix)]
+        {
+            let _guard = rt.enter();
+            rd_host::local::spawn_default(state.mgr.clone(), state.tools.clone());
+        }
         rt.spawn(run_forever(s.server.clone(), s.pin_bytes(), state.clone()));
         Ok(Self { rt, state })
     }

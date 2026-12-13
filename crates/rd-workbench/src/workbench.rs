@@ -1,0 +1,1096 @@
+//! 工作台：项目、文件树、打开的文件与 diff、Git 改动。只读，不含任何绘制代码。
+//!
+//! 文件读取沿用宿主机给手机用的那套检查（`files::safe_join`、敏感文件名过滤、读取上限）；
+//! Git 调用走 `rd_host::git`（关掉了外部 diff、fsmonitor 等会执行仓库里命令的入口）。
+
+use crate::{
+    git_write::{self, PushPlan},
+    highlight::{self, Run},
+    live::{self, LiveHighlight},
+    Notify,
+};
+use rd_core::proto::DirEntry;
+use rd_host::{
+    files,
+    git::{self, Change},
+    projects::{self, Project},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    path::PathBuf,
+    sync::mpsc::{channel, Receiver},
+    time::{Duration, Instant, SystemTime},
+};
+
+const GIT_POLL: Duration = Duration::from_secs(3);
+const FILE_POLL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Files,
+    Git,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TabKind {
+    File,
+    Diff { staged: bool },
+}
+
+/// 状态字母的颜色类别，由各界面映射成自己的颜色。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Conflict,
+}
+
+/// 保存文件时写的同目录临时文件（`rd_host::files` 先写它再改名）。它只存在几毫秒，
+/// 不能出现在文件树和改动列表里，否则恰好赶上刷新时用户会对一个马上消失的文件执行暂存。
+pub fn is_transient(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.starts_with(".rd-write-") && name.ends_with(".tmp")
+}
+
+/// 一行文件树。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    pub rel: String,
+    pub name: String,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub expanded: bool,
+    /// 文件的 Git 状态；目录里有改动时 `dirty` 为真
+    pub status: Option<(char, Tone)>,
+    pub dirty: bool,
+}
+
+/// 正在编辑的文件。`text` 是编辑缓冲（统一用 `\n` 换行），桌面界面直接绑定它；
+/// 控制台界面自己维护光标，保存前把内容写回 `text`。
+pub struct EditState {
+    pub text: String,
+    orig: String,
+    base_rev: String,
+    crlf: bool,
+    /// 打开之后文件在磁盘上又被别处改过（例如 AI 在写）；保存时会报冲突
+    pub changed_on_disk: bool,
+    /// 编辑缓冲的实时语法高亮。缓冲变了，界面调用 `live.on_change(行)`
+    pub live: LiveHighlight,
+}
+
+impl EditState {
+    pub fn dirty(&self) -> bool {
+        self.text != self.orig
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveResult {
+    Saved,
+    /// 文件在磁盘上已经不是打开时的内容：可以覆盖，或放弃修改重新载入
+    Conflict,
+    Error(String),
+}
+
+/// 一次 Git 写操作的结果，界面显示 `output`（git 与钩子的原始输出）。
+#[derive(Clone, Debug)]
+pub struct OpResult {
+    pub title: String,
+    pub ok: bool,
+    pub output: String,
+}
+
+pub enum PlanState {
+    Idle,
+    Loading,
+    Ready(PushPlan),
+    Failed(String),
+}
+
+pub struct Tab {
+    pub kind: TabKind,
+    /// 相对项目根目录
+    pub rel: String,
+    pub lines: Vec<String>,
+    /// 读取失败、二进制、被截断等提示
+    pub note: Option<String>,
+    /// 每行的高亮段，与 `lines` 逐行对应；还没算完或没有语法时为空（按纯文本显示）
+    pub hl: Vec<Vec<Run>>,
+    /// 完整内容的 SHA-256；二进制或被截断时为空，表示不可编辑
+    rev: String,
+    /// 可编辑文件的原文（含原来的换行），不可编辑时为 `None`
+    source: Option<String>,
+    pub edit: Option<EditState>,
+    mtime: Option<SystemTime>,
+    git_version: u64,
+    pending: Option<Receiver<Result<(String, bool), String>>>,
+    /// 内容每变一次加一，高亮结果只在代数一致时采用
+    generation: u64,
+    hl_dirty: bool,
+    hl_pending: Option<(u64, Receiver<Option<Vec<Vec<Run>>>>)>,
+}
+
+impl Tab {
+    /// 换内容。没变的行沿用旧的高亮（文件被连续改写时不会先闪成纯文本），新的高亮在后台重算。
+    fn set_lines(&mut self, new: Vec<String>) {
+        let old = std::mem::take(&mut self.lines);
+        let old_hl = std::mem::take(&mut self.hl);
+        if !new.is_empty() {
+            self.hl = live::remap(&old, &old_hl, &new);
+        }
+        if old != new {
+            self.generation += 1;
+            self.hl_dirty = true;
+        }
+        self.lines = new;
+    }
+
+    /// 收后台高亮结果；有新内容且没有在算时再开一个任务（同一时间最多一个）。
+    fn poll_highlight(&mut self, notify: &Notify) {
+        if let Some((generation, rx)) = &self.hl_pending {
+            match rx.try_recv() {
+                Ok(res) => {
+                    let generation = *generation;
+                    self.hl_pending = None;
+                    if generation == self.generation {
+                        if let Some(h) = res {
+                            self.hl = h;
+                        }
+                    } else {
+                        self.hl_dirty = true; // 算的时候内容又变了，再算一次
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.hl_pending = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.hl_dirty && self.hl_pending.is_none() {
+            self.hl_dirty = false;
+            if self.lines.is_empty() || !highlight::supported(&self.rel) {
+                return;
+            }
+            let (rel, lines, diff, generation) = (self.rel.clone(), self.lines.clone(), matches!(self.kind, TabKind::Diff { .. }), self.generation);
+            let (tx, rx) = channel();
+            let notify = notify.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(highlight::highlight(&rel, &lines, diff));
+                notify();
+            });
+            self.hl_pending = Some((generation, rx));
+        }
+    }
+
+    /// 原文的换行符：`LF` 或 `CRLF`；不是文本文件时 `None`。
+    pub fn eol(&self) -> Option<&'static str> {
+        self.source.as_ref().map(|s| if s.contains("\r\n") { "CRLF" } else { "LF" })
+    }
+
+    pub fn editable(&self) -> bool {
+        self.kind == TabKind::File && self.source.is_some() && !self.rev.is_empty()
+    }
+
+    pub fn title(&self) -> String {
+        let name = self.rel.rsplit('/').next().unwrap_or(&self.rel);
+        match self.kind {
+            TabKind::File if self.edit.as_ref().is_some_and(EditState::dirty) => format!("● {name}"),
+            TabKind::File => name.to_string(),
+            TabKind::Diff { staged } => format!("{name} ({})", if staged { "Staged" } else { "Diff" }),
+        }
+    }
+}
+
+#[derive(Default)]
+struct GitState {
+    changes: Vec<Change>,
+    branch: Option<String>,
+    error: Option<String>,
+    version: u64,
+    last_poll: Option<Instant>,
+    inflight: Option<(PathBuf, Receiver<(Result<Vec<Change>, String>, git::Info)>)>,
+}
+
+pub struct Workbench {
+    notify: Notify,
+    roots: Vec<PathBuf>,
+    projects: Vec<Project>,
+    scanning: Option<Receiver<Vec<Project>>>,
+    selected: Option<usize>,
+    expanded: HashSet<String>,
+    listings: HashMap<String, Vec<DirEntry>>,
+    git: GitState,
+    tabs: Vec<Tab>,
+    active: usize,
+    last_file_poll: Instant,
+    op: Option<(String, Receiver<OpResult>)>,
+    pub last_op: Option<OpResult>,
+    /// 提交成功的次数；界面据此清空提交说明输入框
+    pub commits_made: u64,
+    plan: PlanState,
+    plan_rx: Option<Receiver<Result<PushPlan, String>>>,
+    /// 提示文字的语言
+    pub cjk: bool,
+}
+
+/// 在后台线程里跑一个 async 任务（git 调用是 async 的，界面线程没有运行时）。
+fn background<T: Send + 'static>(notify: &Notify, fut: impl Future<Output = T> + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = channel();
+    let notify = notify.clone();
+    std::thread::spawn(move || {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let _ = tx.send(rt.block_on(fut));
+        }
+        notify();
+    });
+    rx
+}
+
+/// 一条改动在某个分组里显示的状态字母与类别。
+pub fn status_of(c: &Change, staged_view: bool) -> (char, Tone) {
+    let ch = if c.conflicted() {
+        '!'
+    } else if c.untracked() {
+        'U'
+    } else if staged_view {
+        c.index
+    } else {
+        c.worktree
+    };
+    let tone = match ch {
+        'A' | 'U' => Tone::Added,
+        'D' => Tone::Deleted,
+        'R' | 'C' => Tone::Renamed,
+        '!' => Tone::Conflict,
+        _ => Tone::Modified,
+    };
+    (ch, tone)
+}
+
+impl Workbench {
+    pub fn new(roots: Vec<PathBuf>, cjk: bool, notify: Notify) -> Self {
+        let mut w = Self {
+            notify,
+            roots: vec![],
+            projects: vec![],
+            scanning: None,
+            selected: None,
+            expanded: HashSet::new(),
+            listings: HashMap::new(),
+            git: GitState::default(),
+            tabs: vec![],
+            active: 0,
+            last_file_poll: Instant::now(),
+            op: None,
+            last_op: None,
+            commits_made: 0,
+            plan: PlanState::Idle,
+            plan_rx: None,
+            cjk,
+        };
+        w.set_roots(roots);
+        w
+    }
+
+    pub fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
+        if self.cjk {
+            zh
+        } else {
+            en
+        }
+    }
+
+    /// 项目根目录变了（设置里改了）就重新扫描；一样就什么也不做。
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+        if roots == self.roots && !self.projects.is_empty() {
+            return;
+        }
+        self.rescan_with(roots);
+    }
+
+    /// 重新扫描项目、清掉文件树缓存。
+    pub fn rescan(&mut self) {
+        self.listings.clear();
+        self.git.last_poll = None;
+        self.rescan_with(self.roots.clone());
+    }
+
+    fn rescan_with(&mut self, roots: Vec<PathBuf>) {
+        self.roots = roots.clone();
+        let (tx, rx) = channel();
+        let notify = self.notify.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(projects::scan(&roots));
+            notify();
+        });
+        self.scanning = Some(rx);
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.scanning.is_some()
+    }
+
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub fn project_dir(&self) -> Option<PathBuf> {
+        self.selected.and_then(|i| self.projects.get(i)).map(|p| p.dir.clone())
+    }
+
+    pub fn select(&mut self, idx: Option<usize>) {
+        self.selected = idx.filter(|i| *i < self.projects.len());
+        self.expanded.clear();
+        self.listings.clear();
+        self.tabs.clear();
+        self.active = 0;
+        self.git = GitState::default();
+        self.plan = PlanState::Idle;
+        self.last_op = None;
+    }
+
+    // ───────────── 刷新 ─────────────
+
+    /// 每帧（或每个事件循环）调用：收扫描结果、定时刷新 git 状态、检查已打开文件是否被改动（AI 正在改文件时要能看到）。
+    pub fn tick(&mut self) {
+        if let Some(rx) = &self.scanning {
+            if let Ok(list) = rx.try_recv() {
+                self.scanning = None;
+                let keep = self.project_dir();
+                self.projects = list;
+                let idx = keep.and_then(|d| self.projects.iter().position(|p| p.dir == d)).or(if self.projects.is_empty() { None } else { Some(0) });
+                if idx != self.selected || self.tabs.is_empty() && self.selected.is_none() {
+                    self.select(idx);
+                } else {
+                    self.selected = idx;
+                }
+            }
+        }
+        self.poll_ops();
+        self.poll_git();
+        if self.last_file_poll.elapsed() >= FILE_POLL {
+            self.last_file_poll = Instant::now();
+            self.reload_changed_tabs();
+        }
+        let cjk = self.cjk;
+        for tab in &mut self.tabs {
+            let Some(rx) = &tab.pending else { continue };
+            let Ok(r) = rx.try_recv() else { continue };
+            tab.pending = None;
+            match r {
+                Ok((text, truncated)) => {
+                    tab.set_lines(text.lines().map(|l| l.replace('\t', "    ")).collect());
+                    tab.note = if truncated {
+                        Some(if cjk { "diff 太长，只显示了前面一部分" } else { "Diff is large; showing the first part" }.into())
+                    } else if text.is_empty() {
+                        Some(if cjk { "没有差异" } else { "No differences" }.into())
+                    } else {
+                        None
+                    };
+                }
+                Err(e) => {
+                    tab.set_lines(vec![]);
+                    tab.note = Some(e);
+                }
+            }
+        }
+        for tab in &mut self.tabs {
+            tab.poll_highlight(&self.notify);
+            if let Some(e) = &mut tab.edit {
+                e.live.poll(&self.notify);
+            }
+        }
+    }
+
+    /// 编辑缓冲的高亮还在等重算：界面应缩短刷新间隔，让颜色尽快出现。
+    pub fn wants_fast_tick(&self) -> bool {
+        self.tabs.iter().any(|t| t.edit.as_ref().is_some_and(|e| e.live.waiting()))
+    }
+
+    fn poll_git(&mut self) {
+        let Some(dir) = self.project_dir() else { return };
+        if let Some((d, rx)) = &self.git.inflight {
+            if let Ok((res, info)) = rx.try_recv() {
+                let same = *d == dir;
+                self.git.inflight = None;
+                if same {
+                    self.git.branch = info.branch;
+                    match res {
+                        Ok(mut c) => {
+                            c.retain(|c| !is_transient(&c.path));
+                            self.git.error = None;
+                            if c != self.git.changes {
+                                self.git.changes = c;
+                                self.git.version += 1;
+                            }
+                        }
+                        Err(e) => self.git.error = Some(e),
+                    }
+                }
+            }
+            return;
+        }
+        if self.git.last_poll.is_none_or(|t| t.elapsed() >= GIT_POLL) {
+            self.git.last_poll = Some(Instant::now());
+            let d = dir.clone();
+            let rx = background(&self.notify, async move {
+                let info = git::info(&d).await;
+                (git::changes(&d).await.map_err(|e| format!("{e:#}")), info)
+            });
+            self.git.inflight = Some((dir, rx));
+        }
+    }
+
+    /// 立即重新读取 git 状态。
+    pub fn refresh_git(&mut self) {
+        self.git.last_poll = None;
+    }
+
+    fn mtime_of(&self, rel: &str) -> Option<SystemTime> {
+        let dir = self.project_dir()?;
+        std::fs::metadata(dir.join(rel)).and_then(|m| m.modified()).ok()
+    }
+
+    fn reload_changed_tabs(&mut self) {
+        for i in 0..self.tabs.len() {
+            let (rel, kind, mt, gv) = {
+                let t = &self.tabs[i];
+                (t.rel.clone(), t.kind, t.mtime, t.git_version)
+            };
+            let stale = self.mtime_of(&rel) != mt || (matches!(kind, TabKind::Diff { .. }) && gv != self.git.version);
+            if let Some(e) = &mut self.tabs[i].edit {
+                e.changed_on_disk |= stale; // 编辑中不覆盖缓冲，只提醒；保存时由 rev 检查拦住
+                continue;
+            }
+            if stale && self.tabs[i].pending.is_none() {
+                self.load_tab(i);
+            }
+        }
+    }
+
+    fn load_tab(&mut self, i: usize) {
+        let Some(dir) = self.project_dir() else { return };
+        let (rel, kind) = (self.tabs[i].rel.clone(), self.tabs[i].kind);
+        let mtime = self.mtime_of(&rel);
+        let version = self.git.version;
+        match kind {
+            TabKind::File => {
+                let cjk = self.cjk;
+                let (lines, note, rev, source) = match files::safe_join(&dir, &rel).and_then(|p| files::read_file(&p, files::MAX_READ)) {
+                    Ok(f) if f.binary => (vec![], Some(format!("{}（{} B）", if cjk { "二进制文件，不显示" } else { "Binary file, not shown" }, f.size)), String::new(), None),
+                    Ok(f) => {
+                        let text = String::from_utf8_lossy(&f.data);
+                        let note = f.truncated.then(|| if cjk { "文件超过 1 MB，只显示了前面一部分" } else { "File is over 1 MB; showing the first part" }.to_string());
+                        // 只有完整读入、且是合法 UTF-8 才允许编辑（有损转换后写回会改坏文件）
+                        let source = (!f.truncated && std::str::from_utf8(&f.data).is_ok()).then(|| text.to_string());
+                        (text.lines().map(|l| l.replace('\t', "    ")).collect(), note, if source.is_some() { f.rev } else { String::new() }, source)
+                    }
+                    Err(e) => (vec![], Some(format!("{e:#}")), String::new(), None),
+                };
+                let t = &mut self.tabs[i];
+                t.rev = rev;
+                t.source = source;
+                t.set_lines(lines);
+                t.note = note;
+                t.mtime = mtime;
+                t.git_version = version;
+            }
+            TabKind::Diff { staged } => {
+                let rx = background(&self.notify, async move { git::diff_file(&dir, &rel, staged).await.map_err(|e| format!("{e:#}")) });
+                let t = &mut self.tabs[i];
+                t.pending = Some(rx);
+                t.mtime = mtime;
+                t.git_version = version;
+            }
+        }
+    }
+
+    // ───────────── 标签页 ─────────────
+
+    fn open(&mut self, rel: &str, kind: TabKind) {
+        if let Some(i) = self.tabs.iter().position(|t| t.rel == rel && t.kind == kind) {
+            self.active = i;
+            return;
+        }
+        self.tabs.push(Tab { kind, rel: rel.to_string(), lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None });
+        self.active = self.tabs.len() - 1;
+        self.load_tab(self.active);
+    }
+
+    pub fn open_file(&mut self, rel: &str) {
+        self.open(rel, TabKind::File);
+    }
+
+    pub fn open_diff(&mut self, rel: &str, staged: bool) {
+        self.open(rel, TabKind::Diff { staged });
+    }
+
+    /// 打开一条改动：未跟踪文件没有 diff，直接看内容。
+    pub fn open_change(&mut self, c: &Change, staged_view: bool) {
+        if c.untracked() {
+            self.open_file(&c.path);
+        } else {
+            self.open_diff(&c.path, staged_view);
+        }
+    }
+
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn set_active(&mut self, i: usize) {
+        if i < self.tabs.len() {
+            self.active = i;
+        }
+    }
+
+    pub fn close_tab(&mut self, i: usize) {
+        if i < self.tabs.len() {
+            self.tabs.remove(i);
+            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        }
+    }
+
+    // ───────────── 编辑 ─────────────
+
+    /// 开始编辑当前标签页。只有完整读入的 UTF-8 文本文件能编辑。
+    pub fn begin_edit(&mut self) -> Result<(), String> {
+        let cjk = self.cjk;
+        let Some(tab) = self.tabs.get_mut(self.active) else { return Err("没有打开的文件".into()) };
+        if tab.edit.is_some() {
+            return Ok(());
+        }
+        if !tab.editable() {
+            return Err(if cjk { "这个文件不能编辑（二进制、过大或不是 UTF-8）" } else { "This file can't be edited (binary, too large or not UTF-8)" }.into());
+        }
+        let src = tab.source.clone().unwrap_or_default();
+        let crlf = src.contains("\r\n");
+        let text = src.replace("\r\n", "\n");
+        // 编辑缓冲保留原来的 tab 字符，而查看用的行已经把 tab 展开成空格，所以只有内容完全一致时才能直接沿用现成高亮
+        let raw: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let seed = (raw.len() == tab.lines.len() + 1 && raw.iter().zip(&tab.lines).all(|(a, b)| a == b) && raw.last().is_some_and(String::is_empty)).then(|| {
+            let mut h = tab.hl.clone();
+            h.resize(raw.len(), Vec::new());
+            h
+        });
+        let live = LiveHighlight::new(&tab.rel, raw, seed);
+        tab.edit = Some(EditState { orig: text.clone(), text, base_rev: tab.rev.clone(), crlf, changed_on_disk: false, live });
+        Ok(())
+    }
+
+    /// 放弃修改、退出编辑，并从磁盘重新读取。
+    pub fn discard_edit(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.edit = None;
+            tab.mtime = None; // 下一轮刷新会重新读取
+        }
+        self.last_file_poll = Instant::now() - FILE_POLL;
+    }
+
+    pub fn end_edit_if_clean(&mut self) -> bool {
+        match self.tabs.get_mut(self.active) {
+            Some(t) if t.edit.as_ref().is_some_and(EditState::dirty) => false,
+            Some(t) => {
+                t.edit = None;
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// 有没有未保存的修改（切换项目、退出前要先确认）。
+    pub fn has_unsaved(&self) -> bool {
+        self.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty))
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
+    }
+
+    /// 保存当前编辑。`force` 为真时忽略“文件已被改动”的冲突，按磁盘上现在的内容为基准覆盖。
+    pub fn save_edit(&mut self, force: bool) -> SaveResult {
+        let Some(dir) = self.project_dir() else { return SaveResult::Error("没有项目".into()) };
+        let Some(tab) = self.tabs.get_mut(self.active) else { return SaveResult::Error("没有打开的文件".into()) };
+        let Some(edit) = tab.edit.as_mut() else { return SaveResult::Error("没有在编辑".into()) };
+        let path = match files::safe_join(&dir, &tab.rel) {
+            Ok(p) => p,
+            Err(e) => return SaveResult::Error(format!("{e:#}")),
+        };
+        let out = if edit.crlf { edit.text.replace('\n', "\r\n") } else { edit.text.clone() };
+        let base = if force {
+            match files::read_file(&path, files::MAX_READ) {
+                Ok(f) if !f.binary && !f.truncated => f.rev,
+                Ok(_) => return SaveResult::Error("磁盘上的文件已变成二进制或过大，不能覆盖".into()),
+                Err(e) => return SaveResult::Error(format!("{e:#}")),
+            }
+        } else {
+            edit.base_rev.clone()
+        };
+        match files::write_local(&path, out.as_bytes(), &base) {
+            Ok((_, rev)) => {
+                edit.orig = edit.text.clone();
+                edit.base_rev = rev.clone();
+                edit.changed_on_disk = false;
+                let lines = edit.text.lines().map(|l| l.replace('\t', "    ")).collect();
+                tab.rev = rev;
+                tab.source = Some(out);
+                tab.set_lines(lines);
+                tab.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                self.git.last_poll = None; // 马上刷新 Git 改动列表
+                SaveResult::Saved
+            }
+            Err(e) => {
+                let m = format!("{e:#}");
+                if m.contains("conflict") {
+                    SaveResult::Conflict
+                } else {
+                    SaveResult::Error(m)
+                }
+            }
+        }
+    }
+
+    // ───────────── Git 写操作 ─────────────
+
+    pub fn busy_op(&self) -> Option<&str> {
+        self.op.as_ref().map(|(t, _)| t.as_str()).or(matches!(self.plan, PlanState::Loading).then_some("push"))
+    }
+
+    fn start_op<F>(&mut self, title: &str, f: impl FnOnce(PathBuf) -> F) -> bool
+    where
+        F: Future<Output = anyhow::Result<git_write::Out>> + Send + 'static,
+    {
+        if self.op.is_some() {
+            return false;
+        }
+        let Some(dir) = self.project_dir() else { return false };
+        let t = title.to_string();
+        let fut = f(dir);
+        let rx = background(&self.notify, async move {
+            match fut.await {
+                Ok(o) => OpResult { title: t, ok: o.ok, output: o.text },
+                Err(e) => OpResult { title: t, ok: false, output: format!("{e:#}") },
+            }
+        });
+        self.op = Some((title.to_string(), rx));
+        true
+    }
+
+    pub fn git_stage(&mut self, paths: Vec<String>) -> bool {
+        self.start_op("stage", |d| async move { git_write::stage(&d, &paths).await })
+    }
+
+    pub fn git_unstage(&mut self, paths: Vec<String>) -> bool {
+        self.start_op("unstage", |d| async move { git_write::unstage(&d, &paths).await })
+    }
+
+    pub fn git_stage_all(&mut self) -> bool {
+        self.start_op("stage", |d| async move { git_write::stage_all(&d).await })
+    }
+
+    pub fn git_unstage_all(&mut self) -> bool {
+        self.start_op("unstage", |d| async move { git_write::unstage_all(&d).await })
+    }
+
+    pub fn git_commit(&mut self, message: String) -> bool {
+        self.start_op("commit", |d| async move { git_write::commit(&d, &message).await })
+    }
+
+    /// 查出推送计划（推哪个分支、到哪、多少个提交）；结果出来后由界面显示并让用户确认。
+    pub fn request_push_plan(&mut self) {
+        let Some(dir) = self.project_dir() else { return };
+        if self.op.is_some() || matches!(self.plan, PlanState::Loading) {
+            return;
+        }
+        self.plan = PlanState::Loading;
+        self.plan_rx = Some(background(&self.notify, async move { git_write::push_plan(&dir).await.map_err(|e| format!("{e:#}")) }));
+    }
+
+    pub fn push_plan(&self) -> &PlanState {
+        &self.plan
+    }
+
+    pub fn dismiss_push_plan(&mut self) {
+        self.plan = PlanState::Idle;
+        self.plan_rx = None;
+    }
+
+    /// 用户确认后推送。只会推送当时显示给用户的那个计划。
+    pub fn confirm_push(&mut self) -> bool {
+        let PlanState::Ready(plan) = std::mem::replace(&mut self.plan, PlanState::Idle) else { return false };
+        self.start_op("push", |d| async move { git_write::push(&d, &plan).await })
+    }
+
+    pub fn clear_last_op(&mut self) {
+        self.last_op = None;
+    }
+
+    fn poll_ops(&mut self) {
+        if let Some((_, rx)) = &self.op {
+            if let Ok(r) = rx.try_recv() {
+                self.op = None;
+                if r.ok && r.title == "commit" {
+                    self.commits_made += 1;
+                }
+                self.last_op = Some(r);
+                self.git.last_poll = None;
+            }
+        }
+        if let Some(rx) = &self.plan_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.plan_rx = None;
+                self.plan = match r {
+                    Ok(p) => PlanState::Ready(p),
+                    Err(e) => PlanState::Failed(e),
+                };
+            }
+        }
+    }
+
+    // ───────────── 文件树 ─────────────
+
+    fn listing(&mut self, rel: &str) -> Vec<DirEntry> {
+        if !self.listings.contains_key(rel) {
+            let list = match self.project_dir() {
+                None => vec![],
+                Some(dir) => {
+                    let path = if rel.is_empty() { Ok(dir) } else { files::safe_join(&dir, rel) };
+                    path.and_then(|p| files::list_dir(&p)).unwrap_or_default()
+                }
+            };
+            self.listings.insert(rel.to_string(), list.into_iter().filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name)).collect());
+        }
+        self.listings[rel].clone()
+    }
+
+    pub fn toggle_dir(&mut self, rel: &str) {
+        if !self.expanded.remove(rel) {
+            self.expanded.insert(rel.to_string());
+        }
+    }
+
+    /// 展开状态下的整棵树，按显示顺序平铺。
+    pub fn tree_rows(&mut self) -> Vec<TreeRow> {
+        let mut out = Vec::new();
+        self.push_rows("", 0, &mut out);
+        out
+    }
+
+    fn push_rows(&mut self, rel: &str, depth: usize, out: &mut Vec<TreeRow>) {
+        for e in self.listing(rel) {
+            let child = if rel.is_empty() { e.name.clone() } else { format!("{rel}/{}", e.name) };
+            let expanded = e.is_dir && self.expanded.contains(&child);
+            let status = (!e.is_dir).then(|| self.git.changes.iter().find(|c| c.path == child).map(|c| status_of(c, false))).flatten();
+            let dirty = e.is_dir && {
+                let prefix = format!("{child}/");
+                self.git.changes.iter().any(|c| c.path.starts_with(&prefix))
+            };
+            out.push(TreeRow { rel: child.clone(), name: e.name, depth, is_dir: e.is_dir, expanded, status, dirty });
+            if expanded {
+                self.push_rows(&child, depth + 1, out);
+            }
+        }
+    }
+
+    // ───────────── Git ─────────────
+
+    pub fn branch(&self) -> Option<&str> {
+        self.git.branch.as_deref()
+    }
+
+    pub fn git_error(&self) -> Option<&str> {
+        self.git.error.as_deref()
+    }
+
+    pub fn change_count(&self) -> usize {
+        self.git.changes.len()
+    }
+
+    /// (暂存的更改, 更改)。
+    pub fn change_groups(&self) -> (Vec<Change>, Vec<Change>) {
+        let staged = self.git.changes.iter().filter(|c| c.staged()).cloned().collect();
+        let unstaged = self.git.changes.iter().filter(|c| c.unstaged()).cloned().collect();
+        (staged, unstaged)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rd-wb-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let st = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+
+    fn wait(w: &mut Workbench, cond: impl Fn(&Workbench) -> bool) {
+        for _ in 0..200 {
+            w.tick();
+            if cond(w) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("等待超时");
+    }
+
+    #[test]
+    fn project_tree_git_changes_and_diff_tabs_work_together() {
+        let root = tmp("flow");
+        let repo = root.join("proj");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("src/a.rs"), "one\n").unwrap();
+        std::fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+        git(&repo, &["add", "src"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        std::fs::write(repo.join("src/a.rs"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "n\n").unwrap();
+
+        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        assert_eq!(w.projects()[0].name, "proj");
+        wait(&mut w, |w| w.change_count() == 3); // a.rs、new.txt，以及 git 眼里同样是未跟踪的 .env
+        assert_eq!(w.branch(), Some("main"));
+
+        let rows = w.tree_rows();
+        assert!(rows.iter().any(|r| r.name == "src" && r.is_dir && r.dirty), "含改动的目录有标记");
+        assert!(!rows.iter().any(|r| r.name == ".git" || r.name == ".env"), "不显示 .git 与敏感文件");
+        assert_eq!(rows.iter().find(|r| r.name == "new.txt").unwrap().status, Some(('U', Tone::Added)));
+
+        w.toggle_dir("src");
+        let rows = w.tree_rows();
+        let a = rows.iter().find(|r| r.rel == "src/a.rs").unwrap();
+        assert_eq!((a.depth, a.status), (1, Some(('M', Tone::Modified))));
+
+        let (staged, unstaged) = w.change_groups();
+        assert!(staged.is_empty() && unstaged.len() == 3);
+        let c = unstaged.iter().find(|c| c.path == "src/a.rs").unwrap().clone();
+        w.open_change(&c, false);
+        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.lines.iter().any(|l| l == "+two")));
+        w.open_file("src/a.rs");
+        assert_eq!(w.tabs().len(), 2);
+        assert_eq!(w.active_tab().unwrap().lines, ["one", "two"]);
+
+        // 文件被改动后（例如 AI 在写）标签页会自动刷新
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(repo.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
+        w.last_file_poll = Instant::now() - FILE_POLL;
+        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.lines.len() == 3));
+
+        w.open_file(".env");
+        assert!(w.active_tab().unwrap().lines.is_empty() && w.active_tab().unwrap().note.is_some(), "敏感文件不能读");
+        w.close_tab(0);
+        assert_eq!(w.tabs().len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn highlight_arrives_in_the_background_and_unchanged_lines_keep_their_colors_on_reload() {
+        let root = tmp("hl");
+        let repo = root.join("p");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.rs"), "fn a() {}\nlet x = 1;\n").unwrap();
+        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        w.open_file("a.rs");
+        assert!(w.active_tab().unwrap().hl.iter().all(|r| r.is_empty()), "刚打开时还是纯文本，不阻塞界面");
+        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.hl.len() == 2 && t.hl.iter().all(|r| !r.is_empty())));
+
+        // 改写第二行：第一行没变，旧颜色立刻保留；第二行里改动之前的部分保留，新内容等新的高亮到达
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(repo.join("a.rs"), "fn a() {}\nlet y = 22;\n").unwrap();
+        w.last_file_poll = Instant::now() - FILE_POLL;
+        w.tick();
+        let t = w.active_tab().unwrap();
+        assert_eq!(t.lines[1], "let y = 22;");
+        assert!(!t.hl[0].is_empty(), "第一行沿用旧高亮");
+        assert!(t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Keyword) && !t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Number), "第二行里没变的 let 保持着色，新的 22 等重算：{:?}", t.hl[1]);
+        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.hl.len() == 2 && t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Number)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn wait_idle(w: &mut Workbench) {
+        wait(w, |w| w.busy_op().is_none());
+    }
+
+    #[test]
+    fn edit_save_conflict_force_and_line_endings() {
+        let root = tmp("edit");
+        let repo = root.join("p");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("win.txt"), "a\r\nb\r\n").unwrap();
+        std::fs::write(repo.join("bin.dat"), [0u8, 1, 2]).unwrap();
+        std::fs::write(repo.join("latin.txt"), [0x66u8, 0xe9, 0x0a]).unwrap(); // 不是 UTF-8
+        std::fs::write(repo.join(".env"), "K=1\n").unwrap();
+        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+
+        for f in ["bin.dat", "latin.txt", ".env"] {
+            w.open_file(f);
+            assert!(w.begin_edit().is_err(), "{f} 不能编辑");
+            assert!(w.active_tab().unwrap().edit.is_none());
+        }
+
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        assert!(!w.active_tab().unwrap().edit.as_ref().unwrap().dirty());
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "one\nTWO\nthree\n".into();
+        assert!(w.active_tab().unwrap().edit.as_ref().unwrap().dirty() && w.active_tab().unwrap().title().starts_with('●'), "未保存有标记");
+        assert!(!w.end_edit_if_clean(), "有未保存的修改时不能直接退出编辑");
+        assert_eq!(w.save_edit(false), SaveResult::Saved);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\nTWO\nthree\n");
+        assert_eq!(w.active_tab().unwrap().lines, ["one", "TWO", "three"], "查看内容同步更新");
+        assert!(w.end_edit_if_clean());
+
+        // CRLF 文件保存后仍是 CRLF
+        w.open_file("win.txt");
+        w.begin_edit().unwrap();
+        assert_eq!(w.active_tab().unwrap().edit.as_ref().unwrap().text, "a\nb\n");
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "a\nB\n".into();
+        assert_eq!(w.save_edit(false), SaveResult::Saved);
+        assert_eq!(std::fs::read(repo.join("win.txt")).unwrap(), b"a\r\nB\r\n");
+
+        // 编辑期间文件被别处改了（例如 AI）：保存报冲突，磁盘内容不被覆盖；强制覆盖后才写入
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine\n".into();
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(repo.join("a.txt"), "theirs\n").unwrap();
+        w.last_file_poll = Instant::now() - FILE_POLL;
+        w.tick();
+        assert!(w.active_tab().unwrap().edit.as_ref().unwrap().changed_on_disk, "提醒磁盘上已变化");
+        assert_eq!(w.active_tab().unwrap().edit.as_ref().unwrap().text, "mine\n", "自动刷新不会冲掉编辑缓冲");
+        assert_eq!(w.save_edit(false), SaveResult::Conflict);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "theirs\n");
+        assert_eq!(w.save_edit(true), SaveResult::Saved);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "mine\n");
+
+        // 放弃修改：回到磁盘上的内容
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "junk".into();
+        w.discard_edit();
+        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.edit.is_none() && t.lines == ["mine"]));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stage_commit_and_push_through_the_workbench_with_confirmation() {
+        let root = tmp("ops");
+        let remote = root.join("remote.git");
+        let repo = root.join("p");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "2\n").unwrap();
+        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        wait(&mut w, |w| w.change_count() == 2);
+
+        assert!(w.git_stage(vec!["a.txt".into()]));
+        assert!(!w.git_stage(vec!["b.txt".into()]), "同一时间只跑一个操作");
+        wait_idle(&mut w);
+        wait(&mut w, |w| w.change_groups().0.len() == 1);
+        assert!(w.git_commit("  ".into()), "空说明会启动但以错误结束");
+        wait_idle(&mut w);
+        assert!(!w.last_op.as_ref().unwrap().ok);
+        assert_eq!(w.commits_made, 0);
+        assert!(w.git_commit("first".into()));
+        wait_idle(&mut w);
+        assert!(w.last_op.as_ref().unwrap().ok, "{:?}", w.last_op);
+        assert_eq!(w.commits_made, 1);
+        wait(&mut w, |w| w.change_groups().0.is_empty() && w.change_count() == 1);
+
+        // 没有经过确认不能推送
+        assert!(!w.confirm_push());
+        w.request_push_plan();
+        wait(&mut w, |w| matches!(w.push_plan(), PlanState::Ready(_)));
+        let PlanState::Ready(plan) = w.push_plan() else { unreachable!() };
+        assert_eq!((plan.ahead, plan.remote.as_str(), plan.new_upstream), (1, "origin", true));
+        w.dismiss_push_plan();
+        assert!(!w.confirm_push(), "取消后不能推送");
+        assert!(std::process::Command::new("git").args(["rev-parse", "--verify", "-q", "main"]).current_dir(&remote).status().unwrap().code() != Some(0), "取消时远端什么都没收到");
+
+        w.request_push_plan();
+        wait(&mut w, |w| matches!(w.push_plan(), PlanState::Ready(_)));
+        assert!(w.confirm_push());
+        wait_idle(&mut w);
+        assert!(w.last_op.as_ref().unwrap().ok, "{:?}", w.last_op);
+        let top = std::process::Command::new("git").args(["log", "-1", "--format=%s", "main"]).current_dir(&remote).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&top.stdout).trim(), "first");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_save_temp_file_never_shows_up_in_the_tree_or_the_change_list() {
+        assert!(is_transient(".rd-write-0123abcd.tmp") && is_transient("src/.rd-write-ff.tmp"));
+        assert!(!is_transient("rd-write.tmp") && !is_transient(".rd-write-x.txt") && !is_transient("a.tmp"));
+        let root = tmp("transient");
+        let repo = root.join("p");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("real.txt"), "x").unwrap();
+        std::fs::write(repo.join(".rd-write-0123abcd.tmp"), "half written").unwrap();
+        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        wait(&mut w, |w| w.change_count() >= 1);
+        std::thread::sleep(Duration::from_millis(100));
+        w.tick();
+        let (_, unstaged) = w.change_groups();
+        assert_eq!(unstaged.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["real.txt"]);
+        assert!(!w.tree_rows().iter().any(|r| r.name.contains(".rd-write-")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn selecting_another_project_resets_tabs_and_changes() {
+        let root = tmp("select");
+        for n in ["a", "b"] {
+            let d = root.join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            git(&d, &["init", "-q", "-b", "main"]);
+            std::fs::write(d.join("f.txt"), "x").unwrap();
+        }
+        let mut w = Workbench::new(vec![root.clone()], true, Arc::new(|| {}));
+        wait(&mut w, |w| w.projects().len() == 2);
+        wait(&mut w, |w| w.change_count() == 1);
+        w.open_file("f.txt");
+        w.select(Some(1));
+        assert!(w.tabs().is_empty() && w.change_count() == 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

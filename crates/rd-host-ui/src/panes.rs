@@ -1,0 +1,772 @@
+//! 桌面界面的面板绘制：文件树、源代码管理、文件与 diff 查看。状态和行为在 `rd_workbench::workbench`。
+
+use crate::widgets::{self, Row, TabSpec};
+use eframe::egui::{self, Color32, RichText};
+use rd_workbench::{
+    highlight::{segments, Class},
+    workbench::{status_of, PlanState, SaveResult, Side, TabKind, Tone, Workbench},
+};
+
+/// 界面自己的状态：提交说明输入框、各种确认对话框。
+#[derive(Default)]
+pub struct UiState {
+    pub commit_msg: String,
+    commits_seen: u64,
+    confirm: Option<Confirm>,
+    conflict: bool,
+    /// 提示（内容，是否错误）
+    pub msg: Option<(String, bool)>,
+    /// 源代码管理里“暂存的更改 / 更改”两组是否折叠
+    collapsed: [bool; 2],
+}
+
+#[derive(Clone, Copy)]
+enum Confirm {
+    CloseTab(usize),
+    ExitEdit,
+}
+
+fn tone_color(t: Tone) -> Color32 {
+    match t {
+        Tone::Added => Color32::from_rgb(115, 201, 144),
+        Tone::Deleted => Color32::from_rgb(220, 90, 70),
+        Tone::Renamed => Color32::from_rgb(90, 160, 230),
+        Tone::Conflict => Color32::from_rgb(230, 100, 90),
+        Tone::Modified => Color32::from_rgb(226, 192, 141),
+    }
+}
+
+/// 语法高亮的颜色：深色与浅色主题各一套（接近 VS Code 的 Dark+ 与 Light+）。
+fn class_color(c: Class, dark: bool) -> Option<Color32> {
+    let rgb = |d: (u8, u8, u8), l: (u8, u8, u8)| {
+        let (r, g, b) = if dark { d } else { l };
+        Some(Color32::from_rgb(r, g, b))
+    };
+    match c {
+        Class::Plain | Class::Operator => None,
+        Class::Keyword => rgb((86, 156, 214), (0, 0, 255)),
+        Class::String => rgb((206, 145, 120), (163, 21, 21)),
+        Class::Comment => rgb((106, 153, 85), (0, 128, 0)),
+        Class::Number => rgb((181, 206, 168), (9, 134, 88)),
+        Class::Constant => rgb((79, 193, 255), (0, 112, 193)),
+        Class::Type => rgb((78, 201, 176), (38, 127, 153)),
+        Class::Function => rgb((220, 220, 170), (121, 94, 38)),
+        Class::Heading => rgb((86, 156, 214), (0, 0, 255)),
+    }
+}
+
+/// 超过这个大小的编辑缓冲不逐段着色（每帧重新排版太慢），按纯文本显示。
+const MAX_COLORED_EDIT_BYTES: usize = 300_000;
+
+/// 把编辑缓冲按每行的高亮段排成带颜色的文字。`text` 与 `runs` 按 `\n` 分行对应；对不上的偏移 `segments` 会忽略。
+fn highlight_job(text: &str, runs: &[Vec<rd_workbench::highlight::Run>], font: &egui::FontId, dark: bool, base: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let fmt = |color: Color32| egui::TextFormat { font_id: font.clone(), color, ..Default::default() };
+    if text.len() > MAX_COLORED_EDIT_BYTES {
+        job.append(text, 0.0, fmt(base));
+        return job;
+    }
+    let mut lines = text.split('\n').enumerate().peekable();
+    while let Some((i, line)) = lines.next() {
+        for (class, seg) in segments(line, runs.get(i).map_or(&[][..], |r| r.as_slice())) {
+            if !seg.is_empty() {
+                job.append(seg, 0.0, fmt(class_color(class, dark).unwrap_or(base)));
+            }
+        }
+        if lines.peek().is_some() {
+            job.append("\n", 0.0, fmt(base));
+        }
+    }
+    job
+}
+
+/// 最左边的图标栏：资源管理器、源代码管理（带改动数角标）。
+pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    if widgets::activity_button(ui, *side == Side::Files, 0, wb.t("资源管理器", "Explorer"), |p, c, col| widgets::paint_files_icon(p, c, col)).clicked() {
+        *side = Side::Files;
+    }
+    if widgets::activity_button(ui, *side == Side::Git, wb.change_count(), wb.t("源代码管理", "Source Control"), |p, c, col| widgets::paint_branch_icon(p, c, 22.0, col)).clicked() {
+        *side = Side::Git;
+    }
+}
+
+/// 侧栏：资源管理器 / 源代码管理。`tabs_inline`：窄窗口里侧栏单独占满窗口，没有图标栏，就在顶上放文字切换。
+pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut egui::Ui, tabs_inline: bool) {
+    if tabs_inline {
+        ui.horizontal(|ui| {
+            let git_label = if wb.change_count() == 0 { wb.t("源代码管理", "Source Control").to_string() } else { format!("{} {}", wb.t("源代码管理", "Source Control"), wb.change_count()) };
+            ui.selectable_value(side, Side::Files, wb.t("文件", "Files"));
+            ui.selectable_value(side, Side::Git, git_label);
+        });
+        ui.separator();
+    }
+    // 标题行：左边标题，右边刷新（用 Sides：右边先放，左边占剩下的宽度，只占一行高）
+    let title = match *side {
+        Side::Files => wb.t("资源管理器", "Explorer"),
+        Side::Git => wb.t("源代码管理", "Source Control"),
+    };
+    let mut refresh = false;
+    egui::containers::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(RichText::new(title.to_uppercase()).small().strong().color(Color32::GRAY)).truncate());
+        },
+        |ui| {
+            refresh = ui.small_button("⟳").on_hover_text(wb.t("刷新", "Refresh")).clicked();
+        },
+    );
+    if refresh {
+        match *side {
+            Side::Files => wb.rescan(),
+            Side::Git => wb.refresh_git(),
+        }
+    }
+    project_picker(wb, st, ui);
+    ui.add_space(4.0);
+    if wb.selected().is_none() {
+        let msg = if wb.is_scanning() { wb.t("正在查找项目…", "Looking for projects…") } else { wb.t("没有找到项目。项目是项目目录下含 .git 的文件夹，可在“宿主机 → 设置”里添加目录。", "No projects found. A project is a folder with .git under a project folder; add folders in Host → Settings.") };
+        ui.label(RichText::new(msg).color(Color32::GRAY));
+        return;
+    }
+    match *side {
+        Side::Files => tree(wb, ui),
+        Side::Git => git_panel(wb, st, ui),
+    }
+}
+
+fn project_picker(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
+    let label = wb.selected().and_then(|i| wb.projects().get(i)).map_or(wb.t("（无项目）", "(no project)").to_string(), |p| p.name.clone());
+    let mut pick = None;
+    // 下拉框占满一行；名字太长就截断（不能让它撑宽面板）
+    egui::ComboBox::from_id_salt("project").selected_text(label).width(ui.available_width()).truncate().show_ui(ui, |ui| {
+        for (i, p) in wb.projects().iter().enumerate() {
+            if ui.selectable_label(wb.selected() == Some(i), format!("{}  {}", p.name, if p.rel == "." { "" } else { p.rel.as_str() })).clicked() {
+                pick = Some(i);
+            }
+        }
+    });
+    if let Some(i) = pick.filter(|i| wb.selected() != Some(*i)) {
+        if wb.has_unsaved() {
+            st.msg = Some((wb.t("有未保存的修改，先保存或放弃再切换项目", "Unsaved changes: save or discard them before switching project").into(), true));
+        } else {
+            wb.select(Some(i));
+        }
+    }
+}
+
+/// 文件树：整行可点，文件夹有折叠箭头和缩进线，文件带 Git 状态字母，含改动的文件夹显示圆点。
+fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
+    let active = wb.active_tab().filter(|t| t.kind == TabKind::File).map(|t| t.rel.clone());
+    let mut toggle = None;
+    let mut open = None;
+    egui::ScrollArea::vertical().auto_shrink(false).id_salt("tree").show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for r in wb.tree_rows() {
+            let letter = r.status.map(|(c, _)| c.to_string());
+            let mut row = Row::new(&r.name);
+            row.depth = r.depth;
+            row.chevron = r.is_dir.then_some(r.expanded);
+            row.selected = !r.is_dir && active.as_deref() == Some(r.rel.as_str());
+            if let (Some((_, tone)), Some(l)) = (r.status, letter.as_deref()) {
+                row.color = Some(tone_color(tone));
+                row.right = Some((l, tone_color(tone)));
+            } else if r.dirty {
+                row.color = Some(tone_color(Tone::Modified));
+                row.right = Some(("●", tone_color(Tone::Modified)));
+            }
+            if widgets::row(ui, &row, &[]).response.clicked() {
+                if r.is_dir {
+                    toggle = Some(r.rel.clone());
+                } else {
+                    open = Some(r.rel.clone());
+                }
+            }
+        }
+    });
+    if let Some(r) = toggle {
+        wb.toggle_dir(&r);
+    }
+    if let Some(r) = open {
+        wb.open_file(&r);
+    }
+}
+
+/// 源代码管理：提交框与按钮在最上面（不随列表滚动），下面是可折叠的两组改动。
+fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
+    if wb.commits_made != st.commits_seen {
+        st.commits_seen = wb.commits_made;
+        st.commit_msg.clear(); // 上一次提交成功了：清空说明
+    }
+    let busy = wb.busy_op().map(str::to_string);
+    let (staged, unstaged) = wb.change_groups();
+    // 只有确实不是 Git 仓库（取不到分支、取改动也失败、没有任何改动）才不显示面板；
+    // 分支名取不到但改动列表是有的（例如状态还没刷新），照常显示，不能把改动藏起来
+    if wb.branch().is_none() && wb.git_error().is_some() && wb.change_count() == 0 {
+        ui.label(RichText::new(wb.t("不是 Git 仓库", "Not a Git repository")).color(Color32::GRAY));
+        return;
+    }
+    if let Some(e) = wb.git_error() {
+        ui.label(RichText::new(e).small().color(tone_color(Tone::Conflict)));
+    }
+    ui.add(egui::TextEdit::multiline(&mut st.commit_msg).desired_rows(3).desired_width(ui.available_width()).hint_text(wb.t("提交说明", "Commit message")));
+    ui.add_space(2.0);
+    let (mut commit, mut push) = (false, false);
+    ui.columns(2, |cols| {
+        let can_commit = busy.is_none() && !staged.is_empty() && !st.commit_msg.trim().is_empty();
+        let w = cols[0].available_width();
+        commit = cols[0].add_enabled(can_commit, egui::Button::new(format!("✓ {} ({})", wb.t("提交", "Commit"), staged.len())).min_size(egui::vec2(w, 26.0))).on_hover_text(wb.t("提交已暂存的更改；仓库里的 pre-commit 等钩子会照常执行", "Commits staged changes; repo hooks such as pre-commit run as usual")).clicked();
+        let w = cols[1].available_width();
+        push = cols[1].add_enabled(busy.is_none(), egui::Button::new(wb.t("推送…", "Push…")).min_size(egui::vec2(w, 26.0))).on_hover_text(wb.t("先显示要推送的内容，确认后才会推送", "Shows what will be pushed first; nothing is sent until you confirm")).clicked();
+    });
+    if commit {
+        wb.clear_last_op();
+        wb.git_commit(st.commit_msg.clone());
+    }
+    if push {
+        wb.clear_last_op();
+        wb.request_push_plan();
+    }
+    if let Some(b) = &busy {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new(b).small().color(Color32::GRAY));
+        });
+    }
+    ui.separator();
+    let active = wb.active_tab().map(|t| (t.rel.clone(), t.kind));
+    let (mut open, mut stage, mut unstage) = (None, None::<Vec<String>>, None::<Vec<String>>);
+    let mut clear_op = false;
+    egui::ScrollArea::vertical().auto_shrink(false).id_salt("scm").show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // 上一次操作的结果：git 与钩子的原始输出
+        if let Some(r) = wb.last_op.as_ref() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} {}", if r.ok { "✓" } else { "✗" }, r.title)).small().strong().color(if r.ok { tone_color(Tone::Added) } else { tone_color(Tone::Conflict) }));
+                clear_op = ui.small_button("✕").clicked();
+            });
+            if !r.output.is_empty() {
+                egui::ScrollArea::vertical().max_height(120.0).id_salt("op-output").show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&r.output).monospace().small().color(if r.ok { Color32::GRAY } else { tone_color(Tone::Conflict) })).wrap());
+                });
+            }
+        }
+        if let Some((m, err)) = &st.msg {
+            ui.add(egui::Label::new(RichText::new(m).small().color(if *err { tone_color(Tone::Conflict) } else { tone_color(Tone::Added) })).wrap());
+        }
+        if wb.change_count() == 0 && wb.git_error().is_none() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(wb.t("没有改动", "No changes")).color(Color32::GRAY));
+        }
+        for (idx, (title, list, is_staged)) in [(wb.t("暂存的更改", "Staged Changes"), staged.clone(), true), (wb.t("更改", "Changes"), unstaged.clone(), false)].into_iter().enumerate() {
+            if list.is_empty() {
+                continue;
+            }
+            let count = list.len().to_string();
+            let mut head = Row::new(title);
+            head.chevron = Some(!st.collapsed[idx]);
+            head.strong = true;
+            head.guides = false;
+            head.right = Some((&count, Color32::GRAY));
+            let (glyph, tip) = if is_staged { ("−", wb.t("全部取消暂存", "Unstage all")) } else { ("+", wb.t("全部暂存", "Stage all")) };
+            let out = widgets::row(ui, &head, &[(glyph, tip)]);
+            if out.action == Some(0) && busy.is_none() {
+                if is_staged {
+                    unstage = Some(vec![]);
+                } else {
+                    stage = Some(vec![]);
+                }
+            } else if out.response.clicked() {
+                st.collapsed[idx] = !st.collapsed[idx];
+            }
+            if st.collapsed[idx] {
+                continue;
+            }
+            for c in list {
+                let (ch, tone) = status_of(&c, is_staged);
+                let (name, dir) = c.path.rsplit_once('/').map_or((c.path.as_str(), ""), |(d, n)| (n, d));
+                let letter = ch.to_string();
+                let mut row = Row::new(name);
+                row.color = Some(tone_color(tone));
+                row.hint = Some(dir);
+                row.right = Some((&letter, tone_color(tone)));
+                row.guides = false;
+                row.selected = active.as_ref().is_some_and(|(rel, kind)| *rel == c.path && (*kind == TabKind::Diff { staged: is_staged } || (c.untracked() && *kind == TabKind::File)));
+                let (glyph, tip) = if is_staged { ("−", wb.t("取消暂存", "Unstage")) } else { ("+", wb.t("暂存", "Stage")) };
+                let out = widgets::row(ui, &row, &[(glyph, tip)]);
+                if out.action == Some(0) && busy.is_none() {
+                    let paths: Vec<String> = std::iter::once(c.path.clone()).chain(c.orig.clone()).collect();
+                    if is_staged {
+                        unstage = Some(paths);
+                    } else {
+                        stage = Some(paths);
+                    }
+                } else if out.response.clicked() {
+                    open = Some((c.clone(), is_staged));
+                }
+                out.response.on_hover_text(&c.path);
+            }
+        }
+    });
+    if clear_op {
+        wb.clear_last_op();
+    }
+    if let Some((c, s)) = open {
+        wb.open_change(&c, s);
+    }
+    match (stage, unstage) {
+        (Some(p), _) if p.is_empty() => {
+            wb.git_stage_all();
+        }
+        (Some(p), _) => {
+            wb.git_stage(p);
+        }
+        (_, Some(p)) if p.is_empty() => {
+            wb.git_unstage_all();
+        }
+        (_, Some(p)) => {
+            wb.git_unstage(p);
+        }
+        _ => {}
+    }
+}
+
+/// 底部状态栏：分支、改动数、正在跑的 Git 操作；右边是当前文件的语言、编码、换行、行数与编辑状态。
+pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui) {
+    let white = Color32::WHITE;
+    let small = |t: String| RichText::new(t).small().color(white);
+    let (changes, busy) = (wb.change_count(), wb.busy_op().map(str::to_string));
+    let mut right: Vec<String> = vec![];
+    if let Some(t) = wb.active_tab() {
+        if let Some(e) = &t.edit {
+            right.push(if e.dirty() { wb.t("● 未保存", "● Unsaved").into() } else { wb.t("编辑中", "Editing").into() });
+        }
+        if t.kind == TabKind::File {
+            right.push(if wb.cjk { format!("{} 行", t.lines.len()) } else { format!("{} lines", t.lines.len()) });
+            if let Some(eol) = t.eol() {
+                right.push(eol.into());
+                right.push("UTF-8".into());
+            }
+            if let Some(l) = rd_workbench::highlight::language_name(&t.rel) {
+                right.push(l.into());
+            }
+        } else {
+            right.push("Diff".into());
+        }
+    }
+    egui::containers::Sides::new().shrink_left().height(22.0).show(
+        ui,
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some(b) = wb.branch() {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                widgets::paint_branch_icon(&ui.painter_at(r), r.center(), 14.0, white);
+                ui.add(egui::Label::new(small(b.to_string())).truncate());
+            }
+            if changes > 0 {
+                ui.label(small(if wb.cjk { format!("{changes} 个改动") } else { format!("{changes} changes") }));
+            }
+            if let Some(b) = &busy {
+                ui.add(egui::Spinner::new().size(11.0).color(white));
+                ui.label(small(b.clone()));
+            }
+        },
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            // 从右往左放：数组里是从左到右的顺序，所以反过来加
+            for t in right.iter().rev() {
+                ui.label(small(t.clone()));
+            }
+        },
+    );
+}
+
+/// 中间：打开的文件与 diff 标签页；文件可以编辑并保存。
+pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
+    if wb.tabs().is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(RichText::new(wb.t("在资源管理器里选一个文件，或在“源代码管理”里点改动的文件查看差异", "Pick a file in the Explorer, or click a changed file in Source Control to see its diff")).color(Color32::GRAY));
+        });
+        return;
+    }
+    // 标签页：激活的有顶部强调线，未保存的显示圆点，关闭按钮悬停时出现
+    let titles: Vec<String> = wb.tabs().iter().map(|t| t.title()).collect();
+    let specs: Vec<TabSpec> = wb.tabs().iter().enumerate().map(|(i, t)| TabSpec { title: &titles[i], tooltip: &t.rel, active: wb.active() == i, dirty: t.edit.as_ref().is_some_and(|e| e.dirty()) }).collect();
+    let out = widgets::tabs(ui, &specs);
+    if let Some(i) = out.activate {
+        wb.set_active(i);
+    }
+    if let Some(i) = out.close {
+        if wb.tabs()[i].edit.as_ref().is_some_and(|e| e.dirty()) {
+            st.confirm = Some(Confirm::CloseTab(i));
+        } else {
+            wb.close_tab(i);
+        }
+    }
+    // 面包屑，右边是编辑 / 保存 / 退出编辑
+    let save_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+    if let Some(t) = wb.active_tab() {
+        let (editable, editing, dirty, changed) = (t.editable(), t.edit.is_some(), t.edit.as_ref().is_some_and(|e| e.dirty()), t.edit.as_ref().is_some_and(|e| e.changed_on_disk));
+        let (mut begin, mut save, mut exit) = (false, save_key && editing, false);
+        egui::containers::Sides::new().shrink_left().show(
+            ui,
+            |ui| widgets::breadcrumb(ui, &t.rel),
+            |ui| {
+                if editable && !editing {
+                    begin = ui.small_button(wb.t("编辑", "Edit")).clicked();
+                }
+                if editing {
+                    exit = ui.small_button(wb.t("退出编辑", "Done")).clicked();
+                    save |= ui.add_enabled(dirty, egui::Button::new(wb.t("保存", "Save")).small()).on_hover_text("Ctrl/Cmd+S").clicked();
+                }
+            },
+        );
+        if changed {
+            ui.add(egui::Label::new(RichText::new(wb.t("⚠ 文件在磁盘上已被改动（可能是 AI 正在写），保存时会提示冲突", "⚠ The file changed on disk (maybe the AI is writing it); saving will report a conflict")).small().color(tone_color(Tone::Modified))).wrap());
+        }
+        if begin {
+            if let Err(e) = wb.begin_edit() {
+                st.msg = Some((e, true));
+            }
+        }
+        if save {
+            match wb.save_edit(false) {
+                SaveResult::Saved => st.msg = Some((wb.t("已保存", "Saved").into(), false)),
+                SaveResult::Conflict => st.conflict = true,
+                SaveResult::Error(e) => st.msg = Some((e, true)),
+            }
+        }
+        if exit && !wb.end_edit_if_clean() {
+            st.confirm = Some(Confirm::ExitEdit);
+        }
+    }
+    if let Some((m, err)) = &st.msg {
+        ui.add(egui::Label::new(RichText::new(m).small().color(if *err { tone_color(Tone::Conflict) } else { tone_color(Tone::Added) })).wrap());
+    }
+    let active = wb.active();
+    // 编辑中：多行文本框（等宽），按语法实时着色（缓冲一变就在后台重算，没变的行沿用旧颜色）
+    let (dark, base) = (ui.visuals().dark_mode, ui.visuals().text_color());
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
+        let runs = edit.live.runs();
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| ui.fonts_mut(|f| f.layout_job(highlight_job(text.as_str(), &runs, &font, dark, base)));
+        let changed = egui::ScrollArea::both()
+            .auto_shrink(false)
+            .id_salt(("edit", active))
+            .show(ui, |ui| ui.add(egui::TextEdit::multiline(&mut edit.text).font(egui::TextStyle::Monospace).code_editor().lock_focus(true).layouter(&mut layouter).desired_width(f32::INFINITY).desired_rows(30)).changed())
+            .inner;
+        if changed {
+            edit.live.on_change(edit.text.split('\n').map(str::to_string).collect());
+        }
+        return;
+    }
+    let Some(tab) = wb.active_tab() else { return };
+    if let Some(n) = &tab.note {
+        ui.label(RichText::new(n).small().color(tone_color(Tone::Modified)));
+    }
+    let is_diff = matches!(tab.kind, TabKind::Diff { .. });
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+    let digits = tab.lines.len().to_string().len().max(3);
+    let (dark, base) = (ui.visuals().dark_mode, ui.visuals().text_color());
+    ui.spacing_mut().item_spacing.y = 0.0;
+    egui::ScrollArea::both().auto_shrink(false).id_salt(("view", active)).show_rows(ui, row_h, tab.lines.len(), |ui, range| {
+        for i in range {
+            let line = tab.lines[i].as_str();
+            let runs = tab.hl.get(i).map_or(&[][..], |r| r.as_slice());
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = f32::INFINITY;
+            let mut put = |text: &str, color: Color32, bg: Color32| {
+                job.append(text, 0.0, egui::TextFormat { font_id: font.clone(), color, background: bg, ..Default::default() });
+            };
+            if is_diff {
+                let meta = line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ");
+                if meta {
+                    put(line, Color32::GRAY, Color32::TRANSPARENT);
+                } else if line.starts_with("@@") {
+                    put(line, Color32::from_rgb(110, 170, 240), Color32::TRANSPARENT);
+                } else {
+                    let (mark_color, bg) = if line.starts_with('+') {
+                        (tone_color(Tone::Added), Color32::from_rgba_unmultiplied(60, 160, 90, 28))
+                    } else if line.starts_with('-') {
+                        (Color32::from_rgb(235, 110, 100), Color32::from_rgba_unmultiplied(220, 80, 70, 28))
+                    } else {
+                        (base, Color32::TRANSPARENT)
+                    };
+                    let (mark, body) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
+                    put(mark, mark_color, bg);
+                    // 高亮段的偏移是相对整行的，第一列已经单独画了
+                    for (class, text) in segments(line, runs).into_iter().filter_map(|(c, t)| {
+                        let start = t.as_ptr() as usize - line.as_ptr() as usize;
+                        (start >= mark.len()).then_some((c, t)).or_else(|| (start + t.len() > mark.len()).then(|| (c, &body[..(start + t.len() - mark.len())])))
+                    }) {
+                        put(text, class_color(class, dark).unwrap_or(base), bg);
+                    }
+                }
+            } else {
+                put(&format!("{:>w$}  ", i + 1, w = digits), Color32::GRAY, Color32::TRANSPARENT);
+                for (class, text) in segments(line, runs) {
+                    put(text, class_color(class, dark).unwrap_or(base), Color32::TRANSPARENT);
+                }
+            }
+            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+        }
+    });
+}
+
+/// 推送确认、编辑冲突、丢弃修改的对话框。
+pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
+    let anchor = egui::Align2::CENTER_CENTER;
+    // 推送：先显示会推送什么，用户确认后才真正推送
+    let mut push_decision = None;
+    match wb.push_plan() {
+        PlanState::Idle => {}
+        PlanState::Loading => {
+            egui::Window::new(wb.t("推送", "Push")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(wb.t("正在检查要推送的内容…", "Checking what will be pushed…"));
+                });
+            });
+        }
+        PlanState::Failed(e) => {
+            let e = e.clone();
+            egui::Window::new(wb.t("不能推送", "Can't push")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(RichText::new(e).color(tone_color(Tone::Conflict)));
+                if ui.button(wb.t("关闭", "Close")).clicked() {
+                    push_decision = Some(false);
+                }
+            });
+        }
+        PlanState::Ready(plan) => {
+            let plan = plan.clone();
+            egui::Window::new(wb.t("确认推送", "Confirm push")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(RichText::new(format!("{}  →  {}/{}", plan.branch, plan.remote, plan.remote_branch)).strong());
+                ui.label(RichText::new(&plan.url).small().color(Color32::GRAY));
+                if plan.ahead == 0 && !plan.new_upstream {
+                    ui.label(wb.t("没有要推送的提交", "Nothing to push"));
+                    if ui.button(wb.t("关闭", "Close")).clicked() {
+                        push_decision = Some(false);
+                    }
+                    return;
+                }
+                ui.label(if wb.cjk { format!("{} 个提交{}", plan.ahead, if plan.new_upstream { "；远端还没有这个分支，推送后会建立并关联" } else { "" }) } else { format!("{} commit(s){}", plan.ahead, if plan.new_upstream { "; the branch is new on the remote and will be set as upstream" } else { "" }) });
+                for c in &plan.commits {
+                    ui.label(RichText::new(c).monospace().small());
+                }
+                if plan.ahead > plan.commits.len() {
+                    ui.label(RichText::new(format!("… +{}", plan.ahead - plan.commits.len())).small().color(Color32::GRAY));
+                }
+                ui.label(RichText::new(wb.t("不会强制推送；认证用本机已有的 SSH 密钥或凭据助手。", "Never forced; authentication uses your existing SSH keys or credential helper.")).small().color(Color32::GRAY));
+                ui.horizontal(|ui| {
+                    if ui.button(wb.t("取消", "Cancel")).clicked() {
+                        push_decision = Some(false);
+                    }
+                    if ui.button(RichText::new(wb.t("推送", "Push")).strong()).clicked() {
+                        push_decision = Some(true);
+                    }
+                });
+            });
+        }
+    }
+    match push_decision {
+        Some(true) => {
+            wb.confirm_push();
+        }
+        Some(false) => wb.dismiss_push_plan(),
+        None => {}
+    }
+
+    // 保存时文件在磁盘上已被改动
+    if st.conflict {
+        let mut decision = None;
+        egui::Window::new(wb.t("文件已被改动", "File changed on disk")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(wb.t("打开之后这个文件在磁盘上又变了（可能是 AI 在写）。覆盖会丢掉磁盘上的新内容；重新载入会丢掉你的修改。", "The file changed on disk since you opened it (maybe the AI wrote it). Overwriting loses the new disk content; reloading loses your edits."));
+            ui.horizontal(|ui| {
+                if ui.button(wb.t("取消", "Cancel")).clicked() {
+                    decision = Some(0);
+                }
+                if ui.button(wb.t("放弃我的修改，重新载入", "Discard mine, reload")).clicked() {
+                    decision = Some(1);
+                }
+                if ui.button(RichText::new(wb.t("覆盖", "Overwrite")).color(tone_color(Tone::Conflict))).clicked() {
+                    decision = Some(2);
+                }
+            });
+        });
+        match decision {
+            Some(1) => {
+                wb.discard_edit();
+                st.conflict = false;
+            }
+            Some(2) => {
+                match wb.save_edit(true) {
+                    SaveResult::Saved => st.msg = Some((wb.t("已覆盖保存", "Saved (overwrote the disk version)").into(), false)),
+                    SaveResult::Conflict => st.msg = Some((wb.t("仍然冲突，请重试", "Still conflicting, try again").into(), true)),
+                    SaveResult::Error(e) => st.msg = Some((e, true)),
+                }
+                st.conflict = false;
+            }
+            Some(_) => st.conflict = false,
+            None => {}
+        }
+    }
+
+    // 丢弃未保存的修改
+    if let Some(c) = st.confirm {
+        let mut decision = None;
+        egui::Window::new(wb.t("放弃未保存的修改？", "Discard unsaved changes?")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button(wb.t("取消", "Cancel")).clicked() {
+                    decision = Some(false);
+                }
+                if ui.button(RichText::new(wb.t("放弃修改", "Discard")).color(tone_color(Tone::Conflict))).clicked() {
+                    decision = Some(true);
+                }
+            });
+        });
+        match decision {
+            Some(true) => {
+                match c {
+                    Confirm::CloseTab(i) => wb.close_tab(i),
+                    Confirm::ExitEdit => wb.discard_edit(),
+                }
+                st.confirm = None;
+            }
+            Some(false) => st.confirm = None,
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rd_workbench::highlight::highlight;
+
+    /// 带 git 仓库、很长的项目名、很长的分支名和文件名的工作台，用来检验面板内容不会超出宽度。
+    fn workbench_with_long_names(tag: &str) -> rd_workbench::workbench::Workbench {
+        use rd_workbench::workbench::Workbench;
+        let root = std::env::temp_dir().join(format!("rd-pane-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("a-really-quite-long-project-directory-name-for-testing");
+        std::fs::create_dir_all(repo.join("some/deeply/nested/directory/with/long/names")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap().success());
+        git(&["init", "-q", "-b", "feature/a-very-long-branch-name-that-keeps-going-and-going"]);
+        std::fs::write(repo.join("some/deeply/nested/directory/with/long/names/an-extremely-long-file-name-for-layout-testing.rs"), "x").unwrap();
+        std::fs::write(repo.join("短.md"), "x").unwrap();
+        let mut wb = Workbench::new(vec![root], true, std::sync::Arc::new(|| {}));
+        for _ in 0..400 {
+            wb.tick();
+            if wb.selected().is_some() && wb.change_count() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(wb.change_count() >= 2, "没有读到 git 改动");
+        wb
+    }
+
+    #[test]
+    fn explorer_content_never_exceeds_the_panel_width_so_egui_cannot_stretch_the_panel() {
+        let mut wb = workbench_with_long_names("width");
+        wb.toggle_dir("some");
+        let ctx = egui::Context::default();
+        let mut st = UiState::default();
+        st.commit_msg = "一条很长的提交说明 ".repeat(20);
+        st.msg = Some(("一条很长的提示信息，不能把面板撑宽 ".repeat(5), true));
+        let mut worst: Vec<(f32, bool, f32, f32)> = vec![];
+        for side0 in [Side::Files, Side::Git] {
+            for w in [120.0_f32, 160.0, 200.0, 240.0, 320.0, 480.0, 700.0] {
+                let mut side = side0;
+                for _ in 0..3 {
+                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+                    let mut avail_content = (0.0, 0.0);
+                    let mut o = ctx.run_ui(input, |ui| {
+                        egui::Panel::left("p").exact_size(w).show(ui, |ui| {
+                            let a = ui.max_rect().width();
+                            explorer(&mut wb, &mut side, &mut st, ui, false);
+                            avail_content = (a, ui.min_rect().width());
+                        });
+                    });
+                    o.textures_delta.clear();
+                    if avail_content.1 > avail_content.0 + 0.5 {
+                        worst.push((w, side0 == Side::Git, avail_content.0, avail_content.1));
+                    }
+                }
+            }
+        }
+        assert!(worst.is_empty(), "(面板宽, 是否Git视图, 可用宽度, 内容宽度) 内容超出了面板：{worst:?}");
+    }
+
+    #[test]
+    fn explorer_rows_sit_right_below_the_header_in_both_views_and_stack_without_gaps() {
+        let mut wb = workbench_with_long_names("rows");
+        wb.toggle_dir("some");
+        wb.toggle_dir("some/deeply");
+        let ctx = egui::Context::default();
+        for side0 in [Side::Files, Side::Git] {
+            let mut st = UiState::default();
+            let mut side = side0;
+            let mut panel_top = 0.0;
+            let _ = crate::widgets::probe::take();
+            for _ in 0..3 {
+                let _ = crate::widgets::probe::take();
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+                let mut o = ctx.run_ui(input, |ui| {
+                    egui::Panel::left("p").exact_size(300.0).show(ui, |ui| {
+                        panel_top = ui.min_rect().top();
+                        explorer(&mut wb, &mut side, &mut st, ui, false);
+                    });
+                });
+                o.textures_delta.clear();
+            }
+            let rows = crate::widgets::probe::take();
+            assert!(rows.len() >= 3, "{side0:?}：应该有文件树/改动行，实际 {} 行", rows.len());
+            // 标题行 + 项目下拉框 + 间距（Git 视图还有提交框和按钮）占不了多少高度：第一行必须出现在面板上半部分的靠上位置
+            let limit = if side0 == Side::Files { 120.0 } else { 260.0 };
+            assert!(rows[0].top() - panel_top < limit, "{side0:?}：第一行离面板顶部 {} 像素，被挤到下面去了（上限 {limit}）", rows[0].top() - panel_top);
+            // 行之间紧挨着，没有被撑开的大空隙（分组标题与文件行之间也是紧挨着的）
+            let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].top() - w[0].bottom()).collect();
+            assert!(gaps.iter().all(|g| g.abs() < 1.0), "{side0:?}：行之间有空隙 {gaps:?}");
+            assert!(rows.iter().all(|r| r.bottom() < 900.0), "{side0:?}：有行被挤到了屏幕外");
+        }
+    }
+
+    #[test]
+    fn edit_job_keeps_the_text_exactly_and_colors_by_syntax() {
+        let text = "fn main() {\n    let n = 42; // hi\n}\n";
+        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let runs = highlight("a.rs", &lines, false).unwrap();
+        let font = egui::FontId::monospace(13.0);
+        let base = Color32::WHITE;
+        let job = highlight_job(text, &runs, &font, true, base);
+        assert_eq!(job.text, text, "排版用的文字必须与缓冲逐字相同，否则光标和选区会错位");
+        let color_of = |needle: &str| {
+            let at = text.find(needle).unwrap();
+            job.sections.iter().find(|s| {
+                let (a, b): (usize, usize) = (s.byte_range.start.into(), s.byte_range.end.into());
+                a <= at && at < b
+            }).map(|s| s.format.color).unwrap()
+        };
+        assert_eq!(color_of("fn"), class_color(Class::Keyword, true).unwrap());
+        assert_eq!(color_of("42"), class_color(Class::Number, true).unwrap());
+        assert_eq!(color_of("// hi"), class_color(Class::Comment, true).unwrap());
+        assert_eq!(color_of("{\n"), base, "无高亮的部分用基础色");
+        // 浅色主题用另一套颜色
+        assert_ne!(class_color(Class::Keyword, true), class_color(Class::Keyword, false));
+    }
+
+    #[test]
+    fn edit_job_survives_stale_or_missing_runs_and_huge_buffers() {
+        let font = egui::FontId::monospace(13.0);
+        let stale = vec![vec![rd_workbench::highlight::Run { class: Class::Keyword, start: 0, end: 99 }]];
+        let job = highlight_job("中文\nabc", &stale, &font, true, Color32::WHITE);
+        assert_eq!(job.text, "中文\nabc", "偏移越界或不在字符边界也不 panic，文字不变");
+        assert_eq!(highlight_job("", &[], &font, true, Color32::WHITE).text, "");
+        let big = "x\n".repeat(MAX_COLORED_EDIT_BYTES);
+        let job = highlight_job(&big, &[], &font, true, Color32::WHITE);
+        assert_eq!(job.sections.len(), 1, "过大的缓冲不逐段着色");
+    }
+}

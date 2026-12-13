@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在 Ubuntu 24.04 arm64 容器里编译 rd-host 与 rd-cli，产物与 Ubuntu 24.04（含 RK3588）的 glibc 兼容。
+# 在 Ubuntu 24.04 arm64 容器里编译 rd-host、rd-cli 与 rd-host-tui，产物与 Ubuntu 24.04（含 RK3588）的 glibc 兼容。
 # 需要 Docker。产物放在 dist/aarch64-linux/。源码只读挂载，不污染仓库的 target 目录。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,8 +14,8 @@ apt-get update -qq && apt-get install -y -qq curl build-essential ca-certificate
 [ -x /root/.cargo/bin/rustup ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none >/dev/null
 . /root/.cargo/env
 rustup toolchain install "$(sed -n "s/^channel *= *\"\(.*\)\"/\1/p" rust-toolchain.toml)" --profile minimal
-cargo build --release --locked -p rd-host -p rd-cli
-cp /out/target/release/rd-host /out/target/release/rd-cli /out/
+cargo build --release --locked -p rd-host -p rd-cli -p rd-host-tui
+cp /out/target/release/rd-host /out/target/release/rd-cli /out/target/release/rd-host-tui /out/
 '
 rm -rf "$OUT/target"
-( cd "$OUT" && shasum -a 256 rd-host rd-cli | tee SHA256SUMS )
+( cd "$OUT" && shasum -a 256 rd-host rd-cli rd-host-tui | tee SHA256SUMS )

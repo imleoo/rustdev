@@ -1,0 +1,14 @@
+[package]
+name = "rd-host-tui"
+edition.workspace = true
+version.workspace = true
+description = "RustDev 宿主机的控制台界面（Linux / macOS 终端、SSH 里可用）：左侧项目文件与 Git 改动，中间查看文件，右侧 AI 工具终端"
+
+[dependencies]
+anyhow = "1.0.105"
+rd-core = { version = "0.0.1", path = "../rd-core" }
+rd-host = { version = "0.0.1", path = "../rd-host" }
+rd-workbench = { version = "0.0.1", path = "../rd-workbench" }
+unicode-width = "0.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
