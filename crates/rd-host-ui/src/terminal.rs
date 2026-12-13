@@ -322,9 +322,10 @@ fn handle_selection(term: &mut TermCore, resp: &egui::Response, rect: Rect, cw: 
     } else if resp.dragged() {
         if let (Some(p), Some((a, _))) = (resp.interact_pointer_pos(), term.sel) {
             if p.y < rect.min.y {
-                term.scroll(1);
+                // 拖到边缘外自动滚动：超出越远滚得越快，选区跟着延伸
+                term.scroll(edge_scroll_lines(rect.min.y - p.y, ch));
             } else if p.y > rect.max.y {
-                term.scroll(-1);
+                term.scroll(-edge_scroll_lines(p.y - rect.max.y, ch));
             }
             let (r, c) = cell_at(term, rect, p, cw, ch);
             let lr = term.view_to_logical(r);
@@ -333,6 +334,11 @@ fn handle_selection(term: &mut TermCore, resp: &egui::Response, rect: Rect, cw: 
     } else if resp.clicked() {
         term.sel = None;
     }
+}
+
+/// 拖选越出边缘时的每帧滚动行数：每超出一个行高多滚一行，至少 1 行。
+fn edge_scroll_lines(distance: f32, row_h: f32) -> i64 {
+    (1.0 + (distance / row_h).max(0.0)) as i64
 }
 
 fn handle_input(term: &mut TermCore, ui: &mut egui::Ui, st: &mut TermUiState) {
@@ -608,6 +614,13 @@ fn key_bytes(key: egui::Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec
 mod tests {
     use super::*;
     use egui::{Key, Modifiers};
+
+    #[test]
+    fn drag_beyond_the_edge_scrolls_faster_the_further_it_goes() {
+        assert_eq!(edge_scroll_lines(0.5, 20.0), 1, "刚出边缘：每帧一行");
+        assert_eq!(edge_scroll_lines(65.0, 20.0), 4, "超出 3 个多行高：每帧滚 4 行");
+        assert_eq!(edge_scroll_lines(0.0, 20.0), 1);
+    }
 
     #[test]
     fn function_keys_and_ctrl_combos_map_to_terminal_bytes() {

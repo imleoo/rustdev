@@ -246,7 +246,8 @@ impl TermCore {
         let orig_sb = self.scrollback();
         let (rows, cols) = self.size();
         let mut out = String::new();
-        for lr in sr..=er {
+        let mut prev_wrapped = false;
+        for (idx, lr) in (sr..=er).enumerate() {
             // 计算能看到逻辑行 `lr` 的 scrollback 值
             let needed_sb = if lr < 0 { (-lr) as usize } else { 0 };
             self.parser.screen_mut().set_scrollback(needed_sb);
@@ -259,13 +260,12 @@ impl TermCore {
             let start_c = if lr == sr { sc } else { 0 };
             let end_c = if lr == er { ec.min(cols.saturating_sub(1)) } else { cols.saturating_sub(1) };
             let line = self.parser.screen().contents_between(vr, start_c, vr, end_c + 1);
-            if lr > sr {
-                // 如果上一行是软换行（行尾被折断），不额外补换行；否则补 '\n'
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
+            if idx > 0 && !prev_wrapped {
+                out.push('\n');
             }
             out.push_str(line.trim_end_matches(' '));
+            // 本行软换行（自动折行到下一格）时，下一行是同一段文字，不补换行
+            prev_wrapped = self.parser.screen().row_wrapped(vr);
         }
         self.parser.screen_mut().set_scrollback(orig_sb);
         (!out.trim().is_empty()).then_some(out)
@@ -376,6 +376,30 @@ mod tests {
         pane.fit(36, 112);
         assert_eq!((session.info().rows, session.info().cols), (36, 112));
         assert_eq!(pane.size(), (36, 112));
+
+        let _ = session.kill();
+    }
+
+    #[tokio::test]
+    async fn copied_text_joins_soft_wrapped_rows_without_extra_newline() {
+        let mgr = SessionManager::new();
+        let session = mgr.create("wrap", idle_spec()).unwrap();
+        let notify: Notify = Arc::new(|| {});
+        let mut pane = TermCore::attach(session.clone(), notify).unwrap();
+        pane.fit(5, 10);
+
+        // 15 列文字在 10 列宽的终端里折成两格；格子 0 被软换行，格子 1 是它的延续
+        pane.parser.process(b"aaaaabbbbbccccc\r\nZZ\r\n");
+
+        // 选中三行格子：软换行的两行拼成一段，不夹换行符
+        pane.sel = Some(((0, 0), (2, 1)));
+        let picked = pane.selected_text().expect("应能复制");
+        assert_eq!(picked, "aaaaabbbbbccccc\nZZ", "got: {picked:?}");
+
+        // 只选软换行两行的后半段：一样不夹换行
+        pane.sel = Some(((0, 7), (1, 2)));
+        let picked = pane.selected_text().unwrap();
+        assert_eq!(picked, "bbbccc", "got: {picked:?}");
 
         let _ = session.kill();
     }
