@@ -28,6 +28,8 @@ pub struct UiState {
     pub replace_query: String,
     /// Markdown / HTML 每个文件记住的视图模式（源码 / 预览 / 分栏）
     doc_views: HashMap<String, DocViewMode>,
+    /// 分栏视图里源码占的比例（0 表示还没拖过，用默认 0.5）
+    pub split_ratio: f32,
     /// 编辑器自动换行开关
     pub wrap_lines: bool,
     /// Diff 当前选中的改动块序号
@@ -706,22 +708,39 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             let rel = wb.active_tab().map(|t| t.rel.clone()).unwrap_or_default();
             let restore = wb.active_tab_mut().and_then(|t| t.restore_view.take());
-            let half = (ui.available_width() * 0.5 - 6.0).max(200.0);
+            let avail = ui.available_rect_before_wrap();
+            let total_w = avail.width();
+            let ratio = if st.split_ratio > 0.01 { st.split_ratio } else { 0.5 };
+            let left_w = (ratio * total_w).clamp(160.0, (total_w - 160.0).max(160.0));
+            let (left_rect, right_rect) = avail.split_left_right_at_x(left_w);
             let mut pinned = false;
-            let mut req = None;
             let mut view = None;
-            ui.columns(2, |cols| {
-                cols[0].set_min_width(half);
-                if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
-                    let (changed, cursor, scroll) = code_editor_with_gutter(&mut cols[0], edit, egui::Id::new(("edit_split", rel.as_str())), &font, dark, base, wrap_lines, None, restore);
-                    if changed {
-                        pinned = true;
-                    }
-                    view = Some((cursor, scroll));
+            // 左：源码
+            if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
+                let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
+                let (changed, cursor, scroll) = code_editor_with_gutter(&mut left_ui, edit, egui::Id::new(("edit_split", rel.as_str())), &font, dark, base, wrap_lines, None, restore);
+                if changed {
+                    pinned = true;
                 }
-                let buf = wb.active_tab().and_then(|t| t.edit.as_ref()).map(|e| e.text.clone()).unwrap_or_default();
-                req = Some(preview::reserve_pane(&mut cols[1], dk, &buf, project_dir.clone(), &rel, cjk));
-            });
+                view = Some((cursor, scroll));
+            }
+            // 中：可拖动的分隔条；窗口变宽回来后按记住的比例恢复分栏
+            let sep_rect = egui::Rect::from_min_max(egui::pos2(right_rect.left() - 5.0, avail.top()), egui::pos2(right_rect.left() + 5.0, avail.bottom()));
+            let sep = ui.allocate_rect(sep_rect, egui::Sense::drag());
+            if sep.dragged() {
+                if let Some(p) = sep.interact_pointer_pos() {
+                    st.split_ratio = ((p.x - avail.left()) / total_w).clamp(0.15, 0.85);
+                }
+            }
+            if sep.hovered() || sep.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let sep_color = if dark { Color32::from_rgb(46, 50, 58) } else { Color32::from_rgb(218, 222, 228) };
+            ui.painter().line_segment([egui::pos2(right_rect.left(), avail.top()), egui::pos2(right_rect.left(), avail.bottom())], egui::Stroke::new(1.0, sep_color));
+            // 右：实时预览
+            let buf = wb.active_tab().and_then(|t| t.edit.as_ref()).map(|e| e.text.clone()).unwrap_or_default();
+            let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect));
+            let req = Some(preview::reserve_pane(&mut right_ui, dk, &buf, project_dir.clone(), &rel, cjk));
             if let Some((cursor, scroll)) = view {
                 wb.note_view(&rel, cursor, scroll);
             }
