@@ -25,6 +25,23 @@ enum Confirm {
     KillSession { id: u64, name: String, other_attached: usize },
 }
 
+/// 双击面板分隔线（靠中栏一侧的边缘 ±6 点）把面板宽度复位到默认值。
+/// 状态键与 egui 内部一致：`parent_ui.scope_id().with(id_salt)`。
+fn reset_panel_on_dblclick(ui: &egui::Ui, edge_x: f32, rect: &egui::Rect, id_salt: &str, default_w: f32) {
+    let hit = ui.input(|i| {
+        i.pointer.button_double_clicked(egui::PointerButton::Primary)
+            && i.pointer.latest_pos().is_some_and(|p| (p.x - edge_x).abs() <= 6.0 && p.y >= rect.top() && p.y <= rect.bottom())
+    });
+    if !hit {
+        return;
+    }
+    let panel_id = ui.scope_id().with(id_salt);
+    if let Some(st) = egui::PanelState::load(ui.ctx(), panel_id) {
+        let outer = egui::Rect::from_min_size(st.outer_rect.min, egui::vec2(default_w, st.outer_rect.height()));
+        ui.ctx().data_mut(|d| d.insert_persisted(panel_id, egui::PanelState { outer_rect: outer }));
+    }
+}
+
 /// 桌面端键盘焦点区域（独立于 Linux 控制台的 `rd_workbench::layout::Pane`）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DesktopFocus {
@@ -1697,6 +1714,7 @@ impl App {
                 .show(ui, |ui| {
                     panes::explorer(&mut self.wb, &mut self.side, &mut self.ui_state, ui, false);
                 });
+            reset_panel_on_dblclick(ui, r.response.rect.right(), &r.response.rect, "explorer", LEFT_DEFAULT_W);
             #[cfg(test)]
             {
                 self.panel_widths.0 = r.response.rect.width();
@@ -1714,6 +1732,7 @@ impl App {
                 .show(ui, |ui| {
                     self.ai_pane(ui);
                 });
+            reset_panel_on_dblclick(ui, r.response.rect.left(), &r.response.rect, "terminal", RIGHT_DEFAULT_W);
             #[cfg(test)]
             {
                 self.panel_widths.1 = r.response.rect.width();
