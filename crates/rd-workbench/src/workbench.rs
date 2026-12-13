@@ -172,6 +172,8 @@ pub struct Tab {
     pub preview: bool,
     /// 请求跳转到的 1-based 行号（由界面消费后清空）
     pub goto_line: Option<usize>,
+    /// 切换项目后要恢复的（光标区间，纵向滚动偏移）；界面消费一次后置空
+    pub restore_view: Option<(Option<(usize, usize)>, f32)>,
     pub lines: Vec<String>,
     /// 读取失败、二进制、被截断等提示
     pub note: Option<String>,
@@ -270,12 +272,15 @@ struct GitState {
     inflight: Option<(PathBuf, Receiver<(Result<Vec<Change>, String>, git::Info)>)>,
 }
 
-/// 切换项目时保存每个项目的标签页与展开目录，切回时自动恢复。
-#[derive(Clone, Default)]
+/// 切换项目时保存每个项目的标签页与展开目录，切回时自动恢复。脏文件的编辑缓冲（含撤销记录）也一并带走。
+#[derive(Default)]
 struct ProjectSnapshot {
-    tabs: Vec<(String, TabKind, bool)>,
+    /// (相对路径, 类型, 是否临时标签, 保存的编辑状态)
+    tabs: Vec<(String, TabKind, bool, Option<EditState>)>,
     active: usize,
     expanded: HashSet<String>,
+    /// 每个文件的（光标区间，纵向滚动偏移）
+    views: HashMap<String, (Option<(usize, usize)>, f32)>,
 }
 
 /// 项目内容全局搜索命中。
@@ -476,6 +481,8 @@ pub struct Workbench {
     plan_rx: Option<Receiver<Result<PushPlan, String>>>,
     /// 按项目路径保存的标签与目录状态（切项目再回来自动恢复）
     project_states: HashMap<PathBuf, ProjectSnapshot>,
+    /// 当前项目每个文件的（光标区间，滚动偏移）；由界面回报，切项目时进快照
+    views: HashMap<String, (Option<(usize, usize)>, f32)>,
     /// 当前项目异步扫描出的可见文件列表（用于快速打开与项目搜索）
     file_index: Vec<String>,
     index_rx: Option<(PathBuf, Receiver<Vec<String>>)>,
@@ -537,6 +544,7 @@ impl Workbench {
             plan: PlanState::Idle,
             plan_rx: None,
             project_states: HashMap::new(),
+            views: HashMap::new(),
             file_index: vec![],
             index_rx: None,
             cjk,
@@ -596,12 +604,13 @@ impl Workbench {
     }
 
     pub fn select(&mut self, idx: Option<usize>) {
-        // 保存旧项目的标签和展开目录状态
+        // 保存旧项目的标签（含脏文件的编辑缓冲与撤销记录）、展开目录和阅读位置
         if let Some(old_dir) = self.project_dir() {
             let snap = ProjectSnapshot {
-                tabs: self.tabs.iter().map(|t| (t.rel.clone(), t.kind, t.preview)).collect(),
+                tabs: self.tabs.iter_mut().map(|t| (t.rel.clone(), t.kind, t.preview, t.edit.take())).collect(),
                 active: self.active,
                 expanded: self.expanded.clone(),
+                views: std::mem::take(&mut self.views),
             };
             self.project_states.insert(old_dir, snap);
         }
@@ -610,6 +619,7 @@ impl Workbench {
         self.listings.clear();
         self.tabs.clear();
         self.active = 0;
+        self.views.clear();
         self.git = GitState::default();
         self.plan = PlanState::Idle;
         self.last_op = None;
@@ -618,11 +628,20 @@ impl Workbench {
 
         // 恢复目标项目之前保存的标签和目录，并启动异步文件索引
         if let Some(new_dir) = self.project_dir() {
-            if let Some(snap) = self.project_states.get(&new_dir).cloned() {
+            // remove 取所有权：EditState 不可克隆（LiveHighlight 里挂着后台任务）
+            if let Some(snap) = self.project_states.remove(&new_dir) {
                 self.expanded = snap.expanded;
-                for (rel, kind, preview) in snap.tabs {
+                for (rel, kind, preview, edit) in snap.tabs {
                     if files::safe_join(&new_dir, &rel).is_ok_and(|p| p.exists()) {
-                        self.open_with(&rel, kind, preview, None);
+                        // 固定打开：预览标签的复用逻辑会把刚恢复的标签挤掉；打开后再还原 preview 标记
+                        self.open_with(&rel, kind, false, None);
+                        if let Some(t) = self.tabs.last_mut() {
+                            t.preview = preview;
+                            t.restore_view = snap.views.get(&rel).cloned();
+                            if let Some(edit) = edit {
+                                t.edit = Some(edit);
+                            }
+                        }
                     }
                 }
                 if !self.tabs.is_empty() {
@@ -631,6 +650,11 @@ impl Workbench {
             }
             self.start_file_index(new_dir);
         }
+    }
+
+    /// 界面每帧回报当前编辑器的（光标区间，纵向滚动偏移）；切项目时随快照带走，切回来恢复。
+    pub fn note_view(&mut self, rel: &str, cursor: Option<(usize, usize)>, scroll_y: f32) {
+        self.views.insert(rel.to_string(), (cursor, scroll_y));
     }
 
     fn start_file_index(&mut self, dir: PathBuf) {
@@ -893,13 +917,13 @@ impl Workbench {
         // 单击临时打开时，复用已有的干净临时标签（绝不替换脏标签）
         if preview {
             if let Some(i) = self.tabs.iter().position(|t| t.preview && t.edit.as_ref().is_none_or(|e| !e.dirty())) {
-                self.tabs[i] = Tab { kind, rel: rel.to_string(), preview: true, goto_line, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None };
+                self.tabs[i] = Tab { kind, rel: rel.to_string(), preview: true, goto_line, restore_view: None, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None };
                 self.active = i;
                 self.load_tab(i);
                 return;
             }
         }
-        self.tabs.push(Tab { kind, rel: rel.to_string(), preview, goto_line, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None });
+        self.tabs.push(Tab { kind, rel: rel.to_string(), preview, goto_line, restore_view: None, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None });
         self.active = self.tabs.len() - 1;
         self.load_tab(self.active);
     }
@@ -1440,6 +1464,56 @@ mod tests {
 
     fn wait_idle(w: &mut Workbench) {
         wait(w, |w| w.busy_op().is_none());
+    }
+
+    #[test]
+    fn switching_projects_keeps_dirty_edits_undo_and_reading_position() {
+        let root = tmp("switch");
+        let p1 = root.join("p1");
+        let p2 = root.join("p2");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        git(&p1, &["init", "-q", "-b", "main"]);
+        git(&p2, &["init", "-q", "-b", "main"]);
+        std::fs::write(p1.join("a.txt"), "one\n").unwrap();
+        std::fs::write(p1.join("b.txt"), "bee\n").unwrap();
+        std::fs::write(p2.join("c.txt"), "sea\n").unwrap();
+        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.projects().len() == 2);
+        let i1 = w.projects().iter().position(|p| p.name == "p1").unwrap();
+        let i2 = w.projects().iter().position(|p| p.name == "p2").unwrap();
+
+        // 项目 A：两个标签，b.txt 有未保存修改与撤销记录，并回报了阅读位置
+        w.open_file("a.txt");
+        w.open_file("b.txt");
+        w.begin_edit().unwrap();
+        {
+            let e = w.active_tab_mut().unwrap().edit.as_mut().unwrap();
+            e.text = "BEE\n".into();
+            e.record("bee\n".into(), Some((1, 1)), false);
+        }
+        w.note_view("b.txt", Some((1, 3)), 42.0);
+
+        // A → B → A：标签顺序、活动标签、脏内容、撤销记录与阅读位置原样恢复
+        w.select(Some(i2));
+        assert_eq!(w.selected(), Some(i2));
+        w.open_file("c.txt");
+        w.select(Some(i1));
+        let rels: Vec<&str> = w.tabs().iter().map(|t| t.rel.as_str()).collect();
+        assert_eq!(rels, ["a.txt", "b.txt"], "标签顺序保持");
+        assert_eq!(w.active(), 1, "回到离开时的活动标签");
+        let t = w.active_tab().unwrap();
+        assert!(t.restore_view == Some((Some((1, 3)), 42.0)), "阅读位置带回来：{:?}", t.restore_view);
+        assert!(t.edit.as_ref().is_some_and(|e| e.dirty() && e.text == "BEE\n"), "脏文件的编辑缓冲保留");
+        let e = w.active_tab_mut().unwrap().edit.as_mut().unwrap();
+        e.undo(None);
+        assert_eq!(e.text, "bee\n", "撤销记录跟着走");
+
+        // 再切到 B：快照再次保存（撤销后变干净的内容也一样）
+        w.select(Some(i2));
+        w.select(Some(i1));
+        assert_eq!(w.active_tab().unwrap().edit.as_ref().unwrap().text, "bee\n", "干净后的内容同步保留");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

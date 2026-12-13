@@ -182,11 +182,8 @@ fn project_picker(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         }
     });
     if let Some(i) = pick.filter(|i| wb.selected() != Some(*i)) {
-        if wb.has_unsaved() {
-            st.msg = Some((wb.t("有未保存的修改，先保存或放弃再切换项目", "Unsaved changes: save or discard them before switching project").into(), true));
-        } else {
-            wb.select(Some(i));
-        }
+        // 有未保存的修改也可以切换：脏文件的编辑缓冲随项目快照保留，切回来原样恢复
+        wb.select(Some(i));
     }
 }
 
@@ -697,19 +694,26 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             let (dark, base) = (ui.visuals().dark_mode, ui.visuals().text_color());
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             let rel = wb.active_tab().map(|t| t.rel.clone()).unwrap_or_default();
+            let restore = wb.active_tab_mut().and_then(|t| t.restore_view.take());
             let half = (ui.available_width() * 0.5 - 6.0).max(200.0);
             let mut pinned = false;
             let mut req = None;
+            let mut view = None;
             ui.columns(2, |cols| {
                 cols[0].set_min_width(half);
                 if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
-                    if code_editor_with_gutter(&mut cols[0], edit, ("edit_split", active), &font, dark, base, wrap_lines, None) {
+                    let (changed, cursor, scroll) = code_editor_with_gutter(&mut cols[0], edit, egui::Id::new(("edit_split", rel.as_str())), &font, dark, base, wrap_lines, None, restore);
+                    if changed {
                         pinned = true;
                     }
+                    view = Some((cursor, scroll));
                 }
                 let buf = wb.active_tab().and_then(|t| t.edit.as_ref()).map(|e| e.text.clone()).unwrap_or_default();
                 req = Some(preview::reserve_pane(&mut cols[1], dk, &buf, project_dir.clone(), &rel, cjk));
             });
+            if let Some((cursor, scroll)) = view {
+                wb.note_view(&rel, cursor, scroll);
+            }
             st.preview_req = req;
             if pinned {
                 wb.pin_tab(active);
@@ -724,13 +728,17 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     let mut pinned = false;
     if let Some(tab) = wb.active_tab_mut() {
         let goto = tab.goto_line.take();
+        let rel = tab.rel.clone();
+        let restore = tab.restore_view.take();
         if let Some(edit) = tab.edit.as_mut() {
-            if code_editor_with_gutter(ui, edit, ("edit", active), &font, dark, base, wrap_lines, goto) {
+            let (changed, cursor, scroll) = code_editor_with_gutter(ui, edit, egui::Id::new(("edit", rel.as_str())), &font, dark, base, wrap_lines, goto, restore);
+            if changed {
                 pinned = true;
             }
             if pinned {
                 wb.pin_tab(active);
             }
+            wb.note_view(&rel, cursor, scroll);
             return;
         }
     }
@@ -851,16 +859,19 @@ fn apply_undo_keys(ui: &egui::Ui, id: egui::Id, edit: &mut rd_workbench::workben
 
 /// 带左侧 VS Code 风格行号槽（Gutter）的代码编辑器。
 /// 使用 `TextEditOutput.galley.rows` 的真实行 y 坐标绘制行号，自动换行时也严丝合缝，并高亮当前光标行号。
+/// `view_id` 按文件身份生成（光标与滚动跟随文件而不是标签序号）；`restore_view` 是切换项目后要恢复的阅读位置，用一次就丢弃。
+/// 返回（内容是否变化，当前光标区间，纵向滚动偏移）供调用方回报阅读位置。
 fn code_editor_with_gutter(
     ui: &mut egui::Ui,
     edit: &mut rd_workbench::workbench::EditState,
-    id_salt: (&str, usize),
+    view_id: egui::Id,
     font: &egui::FontId,
     dark: bool,
     base: Color32,
     wrap_lines: bool,
     goto_line: Option<usize>,
-) -> bool {
+    restore_view: Option<(Option<(usize, usize)>, f32)>,
+) -> (bool, Option<(usize, usize)>, f32) {
     let runs = edit.live.runs();
     let row_h = ui.fonts_mut(|f| f.row_height(font));
     let digit_w = ui.fonts_mut(|f| f.glyph_width(font, '8')).max(7.0);
@@ -878,13 +889,14 @@ fn code_editor_with_gutter(
 
     let before_text = edit.text.clone();
     let mut before_cursor = None;
-    let mut sa = egui::ScrollArea::both().auto_shrink(false).id_salt(id_salt);
+    let mut sa = egui::ScrollArea::both().auto_shrink(false).id_salt(view_id);
     if let Some(ln) = goto_line {
         sa = sa.vertical_scroll_offset((ln.saturating_sub(3) as f32) * row_h);
+    } else if let Some((_, y)) = restore_view {
+        sa = sa.vertical_scroll_offset(y);
     }
 
-    let (undo_edit, key_edit, text_changed) = sa
-        .show(ui, |ui| {
+    let sa_out = sa.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // 先按最小高度占位行号槽，待 TextEdit 排版完后用真实行坐标把行号画进去
@@ -893,7 +905,11 @@ fn code_editor_with_gutter(
 
                 // Tab / Shift+Tab / 回车按 VS Code 的方式缩进，⌘Z / ⇧⌘Z / ⌘Y 撤销重做。必须在 TextEdit 之前消费按键；
                 // 输入法组合期间不拦截，免得 Enter 确认候选词时又多出一个换行。
-                let te_id = ui.scope_id().with(id_salt);
+                let te_id = view_id;
+                // 切换项目后恢复阅读位置：先还原光标再显示编辑框
+                if let Some((Some((lo, hi)), _)) = restore_view {
+                    set_char_range(ui.ctx(), te_id, lo, hi);
+                }
                 before_cursor = char_range_at(ui.ctx(), te_id);
                 let undo_edit = apply_undo_keys(ui, te_id, edit);
                 let key_edit = apply_indent_keys(ui, te_id, &mut edit.text);
@@ -951,11 +967,13 @@ fn code_editor_with_gutter(
                     is_logical_start = placed.ends_with_newline;
                 }
 
-                (undo_edit, key_edit, output.response.changed())
+                let cursor = char_range_at(ui.ctx(), te_id);
+                (undo_edit, key_edit, output.response.changed(), cursor)
             })
             .inner
-        })
-        .inner;
+        });
+    let (undo_edit, key_edit, text_changed, cursor) = sa_out.inner;
+    let scroll = sa_out.state.clamped_offset().y;
 
     // 记录撤销：撤销/重做本身不进栈（undo/redo 已各自交换栈）；普通改动按单字符插入或删除合并连续打字
     if undo_edit {
@@ -967,7 +985,7 @@ fn code_editor_with_gutter(
     if undo_edit || text_changed || key_edit {
         edit.live.on_change(edit.text.split('\n').map(str::to_string).collect());
     }
-    undo_edit || text_changed || key_edit
+    (undo_edit || text_changed || key_edit, cursor, scroll)
 }
 
 /// 解析 unified diff 的改动块头 `@@ -old,n +new,m @@`，提取新文件起始行号。
