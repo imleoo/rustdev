@@ -816,7 +816,11 @@ mod tests {
         let keep: Vec<_> = (0..crate::handler::MAX_RUNNING_SESSIONS)
             .map(|_| mgr.create("sleeper", crate::session::SpawnSpec { program: sleeper.program.clone(), args: sleeper.args.clone(), cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap())
             .collect();
-        let (ext, fake, _d) = setup("full", true, 300);
+        // 这些会话是真实 PTY，macOS 可能分到 ttys001 这种名字；目标进程用独特的 tty，避免被当成自己的终端过滤掉
+        let dir = scratch("full");
+        pid_file(&dir, 100, |_| {});
+        let fake = Fake::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "rdx-test-only-tty".into(), argv0: "claude".into(), args: vec![] }], true);
+        let ext = External::new(fake.clone(), Some(dir.clone()), Duration::from_millis(300));
         let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
         assert!(e.contains("too many"), "{e}");
         assert!(fake.terminated().is_empty(), "建不出会话就不能先杀掉原进程");
