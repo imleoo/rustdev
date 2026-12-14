@@ -194,6 +194,7 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
                         ui.close();
                     }
                 })
+                .response
                 .on_hover_text(wb.t("在项目根新建文件或文件夹", "New file or folder in project root"));
             }
         },
