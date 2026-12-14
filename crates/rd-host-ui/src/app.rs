@@ -76,7 +76,7 @@ pub(crate) struct EffectiveLayout {
     pub(crate) compact: bool,
 }
 
-const ACTIVITY_BAR_W: f32 = 44.0;
+const ACTIVITY_BAR_W: f32 = 48.0;
 const LEFT_MIN_W: f32 = 160.0;
 const LEFT_DEFAULT_W: f32 = 200.0;
 const RIGHT_MIN_W: f32 = 300.0;
@@ -1063,7 +1063,7 @@ impl App {
         }
         ui.separator();
 
-        let font = egui::FontId::monospace(13.0);
+        let font = egui::FontId::monospace(14.0);
         match self.terms.active_in(TermSlot::Ai) {
             Some(t) => {
                 let sid = t.session_id();
@@ -1219,7 +1219,7 @@ impl App {
             self.confirm = Some(Confirm::KillSession { id, name, other_attached });
         }
 
-        let font = egui::FontId::monospace(13.0);
+        let font = egui::FontId::monospace(14.0);
         match (host, self.terms.active_in(TermSlot::Shell)) {
             (_, Some(t)) => {
                 let sid = t.session_id();

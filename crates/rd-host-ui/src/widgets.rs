@@ -5,9 +5,9 @@
 
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, TextFormat, Ui, Vec2};
 
-pub const ROW_H: f32 = 22.0;
+pub const ROW_H: f32 = 24.0;
 pub const INDENT: f32 = 14.0;
-pub const TAB_H: f32 = 30.0;
+pub const TAB_H: f32 = 32.0;
 /// VS Code 的强调色。
 pub const ACCENT: Color32 = Color32::from_rgb(0, 122, 204);
 

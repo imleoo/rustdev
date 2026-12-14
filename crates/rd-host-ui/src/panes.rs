@@ -137,17 +137,18 @@ fn highlight_job(text: &str, runs: &[Vec<rd_workbench::highlight::Run>], font: &
 /// 最左边的图标栏：资源管理器、源代码管理（带改动数角标），底部放设置入口。返回是否点击了设置。
 pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> bool {
     ui.spacing_mut().item_spacing.y = 0.0;
-    if widgets::activity_button(ui, *side == Side::Files, 0, wb.t("资源管理器", "Explorer"), |p, c, col| widgets::paint_files_icon(p, c, col)).clicked() {
+    // 图标用单色 emoji（egui 自带的 emoji 字体），比自绘矢量直观；颜色跟随主题
+    if widgets::activity_button(ui, *side == Side::Files, 0, wb.t("资源管理器", "Explorer"), |p, c, col| { p.text(c, egui::Align2::CENTER_CENTER, "📁", egui::FontId::proportional(19.0), col); }).clicked() {
         *side = Side::Files;
     }
-    if widgets::activity_button(ui, *side == Side::Git, wb.change_count(), wb.t("源代码管理", "Source Control"), |p, c, col| widgets::paint_branch_icon(p, c, 22.0, col)).clicked() {
+    if widgets::activity_button(ui, *side == Side::Git, wb.change_count(), wb.t("源代码管理", "Source Control"), |p, c, col| { p.text(c, egui::Align2::CENTER_CENTER, "🌿", egui::FontId::proportional(19.0), col); }).clicked() {
         *side = Side::Git;
     }
     let mut open_settings = false;
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
         ui.add_space(6.0);
         if ui
-            .add_sized([36.0, 36.0], egui::Button::new(RichText::new("⚙").size(18.0)).frame(false))
+            .add_sized([40.0, 40.0], egui::Button::new(RichText::new("⚙").size(20.0)).frame(false))
             .on_hover_text(wb.t("宿主机与设置", "Host & Settings"))
             .clicked()
         {
@@ -182,12 +183,18 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
         |ui| {
             refresh = ui.small_button("⟳").on_hover_text(wb.t("刷新", "Refresh")).clicked();
             if *side == Side::Files {
-                if ui.small_button("＋").on_hover_text(wb.t("在项目根新建文件", "New file in project root")).clicked() {
-                    new_entry = Some(TreeEditKind::NewFile);
-                }
-                if ui.small_button("🗀＋").on_hover_text(wb.t("在项目根新建文件夹", "New folder in project root")).clicked() {
-                    new_entry = Some(TreeEditKind::NewDir);
-                }
+                // VS Code 资源管理器同款：一个 ＋ 菜单，窄面板也放得下
+                ui.menu_button("＋", |ui| {
+                    if ui.button(wb.t("新建文件", "New File…")).clicked() {
+                        new_entry = Some(TreeEditKind::NewFile);
+                        ui.close();
+                    }
+                    if ui.button(wb.t("新建文件夹", "New Folder…")).clicked() {
+                        new_entry = Some(TreeEditKind::NewDir);
+                        ui.close();
+                    }
+                })
+                .on_hover_text(wb.t("在项目根新建文件或文件夹", "New file or folder in project root"));
             }
         },
     );
@@ -1464,7 +1471,7 @@ mod tests {
         let text = "fn main() {\n    let n = 42; // hi\n}\n";
         let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
         let runs = highlight("a.rs", &lines, false).unwrap();
-        let font = egui::FontId::monospace(13.0);
+        let font = egui::FontId::monospace(14.0);
         let base = Color32::WHITE;
         let job = highlight_job(text, &runs, &font, true, base);
         assert_eq!(job.text, text, "排版用的文字必须与缓冲逐字相同，否则光标和选区会错位");
@@ -1485,7 +1492,7 @@ mod tests {
 
     #[test]
     fn edit_job_survives_stale_or_missing_runs_and_huge_buffers() {
-        let font = egui::FontId::monospace(13.0);
+        let font = egui::FontId::monospace(14.0);
         let stale = vec![vec![rd_workbench::highlight::Run { class: Class::Keyword, start: 0, end: 99 }]];
         let job = highlight_job("中文\nabc", &stale, &font, true, Color32::WHITE);
         assert_eq!(job.text, "中文\nabc", "偏移越界或不在字符边界也不 panic，文字不变");

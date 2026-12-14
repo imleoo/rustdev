@@ -24,8 +24,9 @@ const CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
 ];
 
-/// 安装中文字体，返回是否成功。
+/// 安装中文字体，并把整体字号调大一档（默认字号偏小）；返回是否成功装上中文字体。
 pub fn install_cjk(ctx: &egui::Context) -> bool {
+    let mut ok = false;
     for path in CANDIDATES {
         let Ok(bytes) = std::fs::read(path) else { continue };
         let mut fonts = egui::FontDefinitions::default();
@@ -35,7 +36,19 @@ pub fn install_cjk(ctx: &egui::Context) -> bool {
             fonts.families.entry(family).or_default().push("cjk".into());
         }
         ctx.set_fonts(fonts);
-        return true;
+        ok = true;
+        break;
     }
-    false
+    // 字号整体调大一档：默认的 12.5px 正文在桌面端偏小（深浅两个主题都改）
+    let sizes = [
+        (egui::TextStyle::Heading, egui::FontId::proportional(20.0)),
+        (egui::TextStyle::Body, egui::FontId::proportional(15.0)),
+        (egui::TextStyle::Button, egui::FontId::proportional(14.5)),
+        (egui::TextStyle::Small, egui::FontId::proportional(12.5)),
+        (egui::TextStyle::Monospace, egui::FontId::monospace(14.0)),
+    ];
+    ctx.all_styles_mut(|style| {
+        style.text_styles = sizes.clone().into();
+    });
+    ok
 }
