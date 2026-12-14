@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'markdown_page.dart';
 import 'remote_terminal.dart';
@@ -25,8 +26,9 @@ String _size(int n) {
 
 /// 宿主机上配置的根目录下的 git 项目。
 class ProjectsPage extends StatefulWidget {
-  const ProjectsPage({super.key, required this.remote});
+  const ProjectsPage({super.key, required this.remote, this.pick = false});
   final RemoteTerminal remote;
+  final bool pick;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -44,17 +46,17 @@ class _ProjectsPageState extends State<ProjectsPage> {
     final r = widget.remote;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('项目'),
+        title: Text(widget.pick ? '选择会话项目' : '项目'),
         actions: [
           ValueListenableBuilder<bool>(
             valueListenable: r.projectsLoading,
-            builder: (_, loading, __) => IconButton(icon: const Icon(Icons.refresh), tooltip: '重新读取', onPressed: loading ? null : r.refreshProjects),
+            builder: (_, loading, _) => IconButton(icon: const Icon(Icons.refresh), tooltip: '重新读取', onPressed: loading ? null : r.refreshProjects),
           ),
         ],
       ),
       body: ListenableBuilder(
         listenable: Listenable.merge([r.projects, r.projectsLoading, r.projectsError]),
-        builder: (_, __) {
+        builder: (_, _) {
           final list = r.projects.value;
           final loading = r.projectsLoading.value;
           final error = r.projectsError.value;
@@ -94,20 +96,27 @@ class _ProjectsPageState extends State<ProjectsPage> {
             Expanded(
               child: ListView.separated(
                 itemCount: list.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
+                separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (_, i) {
                   final p = list[i];
                   return ListTile(
                     leading: Icon(Icons.folder_special, color: p.dirty ? Colors.orangeAccent : Colors.greenAccent),
                     title: Text(p.name),
                     subtitle: Text([
+                      if (widget.pick && p.relPath != p.name && p.relPath != '.') p.relPath,
                       if (p.branch != null) p.branch!,
                       if (p.dirty) '● 有改动',
                       if (p.lastCommit != null) p.lastCommit!,
                       if (p.lastCommitTime != null) _ago(p.lastCommitTime!.toInt()),
                     ].join('　')),
                     isThreeLine: false,
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProjectPage(remote: r, project: p))),
+                    onTap: () {
+                      if (widget.pick) {
+                        Navigator.pop(context, p);
+                      } else {
+                        Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProjectPage(remote: r, project: p)));
+                      }
+                    },
                   );
                 },
               ),
@@ -130,7 +139,7 @@ class ProjectPage extends StatelessWidget {
       builder: (ctx) => SafeArea(
         child: ValueListenableBuilder<List<String>>(
           valueListenable: remote.tools,
-          builder: (_, tools, __) => ListView(shrinkWrap: true, children: [
+          builder: (_, tools, _) => ListView(shrinkWrap: true, children: [
             ListTile(title: Text('在 ${project.name} 里启动', style: const TextStyle(fontWeight: FontWeight.bold))),
             for (final t in tools)
               ListTile(
@@ -139,7 +148,7 @@ class ProjectPage extends StatelessWidget {
                 onTap: () {
                   Navigator.of(ctx).pop();
                   remote.newSessionInProject(t, project.id);
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}')));
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}', project: project)));
                 },
               ),
           ]),
@@ -216,9 +225,7 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
                 Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => e.isDir
                       ? Scaffold(appBar: AppBar(title: Text(next)), body: DirView(remote: widget.remote, project: widget.project, path: next))
-                      : isMarkdownName(e.name)
-                          ? MarkdownPage(remote: widget.remote, project: widget.project, path: next)
-                          : FilePage(remote: widget.remote, project: widget.project, path: next),
+                      : projectFilePage(widget.remote, widget.project, next),
                 ));
               },
             );
@@ -229,18 +236,94 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
   }
 }
 
-class FilePage extends StatelessWidget {
-  const FilePage({super.key, required this.remote, required this.project, required this.path});
+/// 带行号的 Markdown 链接也按源码定位，避免预览排版改变行号。
+Widget projectFilePage(RemoteTerminal remote, String project, String path, {int? line, int? column}) {
+  if (line == null && isMarkdownName(path)) {
+    return MarkdownPage(remote: remote, project: project, path: path);
+  }
+  return FilePage(remote: remote, project: project, path: path, line: line, column: column);
+}
+
+class FilePage extends StatefulWidget {
+  const FilePage({super.key, required this.remote, required this.project, required this.path, this.line, this.column});
   final RemoteTerminal remote;
   final String project;
   final String path;
+  final int? line;
+  final int? column;
+
+  @override
+  State<FilePage> createState() => _FilePageState();
+}
+
+class _FilePageState extends State<FilePage> {
+  late final _file = widget.remote.readFile(widget.project, widget.path);
+  final _source = GlobalKey();
+  bool _positioned = false;
+
+  Widget _content(String text) {
+    const style = TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.35);
+    final line = widget.line;
+    if (line == null) return SelectableText(text, style: style);
+    var start = 0;
+    for (var i = 1; i < line; i++) {
+      start = text.indexOf('\n', start) + 1;
+      if (start == 0) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('显示的内容中没有第 $line 行', style: const TextStyle(color: Colors.orangeAccent)),
+          SelectableText(text, style: style),
+        ]);
+      }
+    }
+    final newline = text.indexOf('\n', start);
+    final end = newline < 0 ? text.length : newline;
+    final row = text.substring(start, end);
+    // 列号按 Unicode 码点计数；Flutter 的文本偏移使用 UTF-16。
+    final skip = (widget.column ?? 1) - 1;
+    final prefix = String.fromCharCodes(row.runes.take(skip));
+    final offset = start + prefix.length;
+    final mark = widget.column == null ? '' : String.fromCharCodes(row.runes.skip(skip).take(1));
+    if (!_positioned) {
+      _positioned = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final paragraph = _source.currentContext?.findRenderObject() as RenderParagraph?;
+        if (paragraph == null) return;
+        final at = paragraph.getOffsetForCaret(TextPosition(offset: offset), Rect.zero);
+        paragraph.showOnScreen(rect: Rect.fromCenter(center: at, width: 140, height: 180));
+      });
+    }
+    final colors = Theme.of(context).colorScheme;
+    return SelectionArea(child: Builder(builder: (context) => RichText(
+      key: _source,
+      selectionRegistrar: SelectionContainer.maybeOf(context),
+      selectionColor: DefaultSelectionStyle.of(context).selectionColor,
+      textScaler: MediaQuery.textScalerOf(context),
+      text: TextSpan(style: DefaultTextStyle.of(context).style.merge(style), children: [
+        TextSpan(text: text.substring(0, start)),
+        TextSpan(style: TextStyle(backgroundColor: colors.primaryContainer, color: colors.onPrimaryContainer), children: [
+          TextSpan(text: prefix),
+          if (mark.isNotEmpty) TextSpan(text: mark, style: TextStyle(backgroundColor: colors.primary, color: colors.onPrimary)),
+          TextSpan(text: text.substring(offset + mark.length, end)),
+        ]),
+        TextSpan(text: text.substring(end)),
+      ]),
+    )));
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(path.split('/').last)),
+      appBar: AppBar(
+        title: Text(widget.path.split('/').last, overflow: TextOverflow.ellipsis),
+        actions: [
+          if (widget.line != null) Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: Text('第 ${widget.line} 行${widget.column == null ? '' : ' · 第 ${widget.column} 列'}'),
+          ),
+        ],
+      ),
       body: FutureBuilder<HostEvent_File>(
-        future: remote.readFile(project, path),
+        future: _file,
         builder: (_, snap) {
           if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
           if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')));
@@ -255,7 +338,7 @@ class FilePage extends StatelessWidget {
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.all(8),
-                  child: SelectableText(text, style: const TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.35)),
+                  child: _content(text),
                 ),
               ),
             ),

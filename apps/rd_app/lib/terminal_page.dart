@@ -1,13 +1,18 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
+import 'projects_page.dart';
 import 'remote_terminal.dart';
+import 'src/rust/api/client.dart';
+import 'terminal_link.dart';
 
 class TerminalPage extends StatefulWidget {
-  const TerminalPage({super.key, required this.remote, required this.title});
+  const TerminalPage({super.key, required this.remote, required this.title, this.project});
   final RemoteTerminal remote;
   final String title;
+  final ProjectInfo? project;
 
   @override
   State<TerminalPage> createState() => _TerminalPageState();
@@ -22,6 +27,62 @@ class _TerminalPageState extends State<TerminalPage> {
   final _controller = TerminalController();
   final _focus = FocusNode();
   double _fontSize = _defaultFontSize;
+  late ProjectInfo? _project = widget.project;
+  final _view = GlobalKey<TerminalViewState>();
+  PointerDownEvent? _down;
+  TerminalLink? _hit;
+
+  // xterm 4.0.0 的手势层只派发 onSingleTapUp，未调用 TerminalView.onTapUp。
+  // 旁听短按，不与终端的滚动、长按选字和输入手势竞争。
+  void _pointerDown(PointerDownEvent event) {
+    final render = _view.currentState?.renderTerminal;
+    if (_down != null || render == null || event.buttons != kPrimaryButton || _controller.selection != null) {
+      _down = null;
+      return;
+    }
+    final cell = render.getCellOffset(render.globalToLocal(event.position));
+    _hit = TerminalLink.at(widget.remote.terminal.buffer, cell);
+    _down = event;
+  }
+
+  void _pointerUp(PointerUpEvent event) {
+    final down = _down;
+    final hit = _hit;
+    _down = null;
+    if (down == null || down.pointer != event.pointer || hit == null ||
+        event.timeStamp - down.timeStamp >= kLongPressTimeout || _controller.selection != null) {
+      return;
+    }
+    _openFiles(link: hit);
+  }
+
+  Future<void> _openFiles({TerminalLink? link, bool switchProject = false}) async {
+    _focus.unfocus();
+    final remote = widget.remote;
+    final nav = Navigator.of(context);
+    var project = _project;
+    if (project == null || switchProject) {
+      project = await nav.push<ProjectInfo>(MaterialPageRoute(builder: (_) => ProjectsPage(remote: remote, pick: true)));
+      if (!mounted || project == null) return;
+      setState(() => _project = project);
+    }
+    final p = project;
+    if (link == null) {
+      await nav.push(MaterialPageRoute<void>(builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(p.name)),
+        body: DirView(remote: remote, project: p.id, path: ''),
+      )));
+      return;
+    }
+    final path = link.relativeTo(p.name, p.relPath);
+    if (path == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('无法在项目 ${p.name} 中定位该路径')));
+      return;
+    }
+    await nav.push(MaterialPageRoute<void>(
+      builder: (_) => projectFilePage(remote, p.id, path, line: link.line, column: link.column),
+    ));
+  }
 
   @override
   void initState() {
@@ -67,17 +128,12 @@ class _TerminalPageState extends State<TerminalPage> {
       child: Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
-          title: Text(widget.title),
+          title: Text(widget.title, overflow: TextOverflow.ellipsis),
           actions: [
             IconButton(
-              icon: const Icon(Icons.text_decrease),
-              tooltip: '缩小字号（增加列数）',
-              onPressed: _fontSize <= _minFontSize ? null : () => _stepFontSize(-1.0),
-            ),
-            IconButton(
-              icon: const Icon(Icons.text_increase),
-              tooltip: '放大字号',
-              onPressed: _fontSize >= _maxFontSize ? null : () => _stepFontSize(1.0),
+              icon: const Icon(Icons.folder_open_outlined),
+              tooltip: '项目文件',
+              onPressed: () => _openFiles(),
             ),
             // 软键盘会占掉大半屏幕：需要通读输出时收起，要输入时再唤出
             IconButton(
@@ -91,9 +147,24 @@ class _TerminalPageState extends State<TerminalPage> {
                 }
               },
             ),
+            PopupMenuButton<int>(
+              tooltip: '终端选项',
+              onSelected: (value) {
+                if (value == 0) {
+                  _openFiles(switchProject: true);
+                } else {
+                  _stepFontSize(value.toDouble());
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(value: -1, enabled: _fontSize > _minFontSize, child: const Text('缩小字号（增加列数）')),
+                PopupMenuItem(value: 1, enabled: _fontSize < _maxFontSize, child: const Text('放大字号')),
+                if (_project != null) const PopupMenuItem(value: 0, child: Text('切换文件浏览项目')),
+              ],
+            ),
             ValueListenableBuilder<LinkState>(
               valueListenable: r.state,
-              builder: (_, st, __) => Padding(
+              builder: (_, st, _) => Padding(
                 padding: const EdgeInsets.only(right: 12),
                 child: Center(child: _StateDot(st)),
               ),
@@ -104,18 +175,28 @@ class _TerminalPageState extends State<TerminalPage> {
           child: Column(
             children: [
               Expanded(
-                child: TerminalView(
-                  r.terminal,
-                  controller: _controller,
-                  focusNode: _focus,
-                  autofocus: true,
-                  deleteDetection: true,
-                  textStyle: TerminalStyle(fontSize: _fontSize),
+                child: Listener(
+                  onPointerDown: _pointerDown,
+                  onPointerMove: (event) {
+                    final down = _down;
+                    if (down != null && (event.position - down.position).distance > kTouchSlop) _down = null;
+                  },
+                  onPointerCancel: (_) => _down = null,
+                  onPointerUp: _pointerUp,
+                  child: TerminalView(
+                    r.terminal,
+                    key: _view,
+                    controller: _controller,
+                    focusNode: _focus,
+                    autofocus: true,
+                    deleteDetection: true,
+                    textStyle: TerminalStyle(fontSize: _fontSize),
+                  ),
                 ),
               ),
               ValueListenableBuilder<int?>(
                 valueListenable: r.exitCode,
-                builder: (_, code, __) => code == null
+                builder: (_, code, _) => code == null
                     ? const SizedBox.shrink()
                     : Container(
                         width: double.infinity,
@@ -185,7 +266,7 @@ class _ShortcutBar extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         child: ValueListenableBuilder<bool>(
           valueListenable: r.ctrlArmed,
-          builder: (_, ctrl, __) => Row(children: [
+          builder: (_, ctrl, _) => Row(children: [
             _btn('Esc', () => r.key(TerminalKey.escape)),
             _btn('Tab', () => r.key(TerminalKey.tab)),
             _btn('Ctrl', r.toggleCtrl, active: ctrl),
