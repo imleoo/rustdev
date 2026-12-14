@@ -7,8 +7,8 @@ description = "RustDev 宿主机的桌面界面：启动、配置，并显示设
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.26"
 
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-wry = { version = "0.53", default-features = false, features = ["os-webview", "protocol"] }
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+wry = { version = "0.53", default-features = false, features = ["os-webview", "protocol", "x11"] }
 
 [dependencies]
 ammonia = "4"

@@ -1970,6 +1970,9 @@ impl App {
             || self.ui_state.preview_req.as_ref().is_some_and(|req| preview::overlay_intersects(&ctx, req.rect))
             || !matches!(self.wb.push_plan(), rd_workbench::workbench::PlanState::Idle);
         self.web_preview.sync(frame, self.ui_state.preview_req.as_ref(), occluded);
+        if let Some(err) = self.web_preview.init_error.take() {
+            self.message = Some((err, true));
+        }
     }
 }
 

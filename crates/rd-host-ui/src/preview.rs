@@ -15,10 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use std::borrow::Cow;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 const MERMAID_JS: &[u8] = include_bytes!("../assets/mermaid.min.js");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -73,7 +73,7 @@ fn percent_encode_path(rel: &str) -> String {
     out
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn percent_decode_path(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -476,19 +476,14 @@ pub fn overlay_intersects(ctx: &egui::Context, rect: Rect) -> bool {
     })
 }
 
-/// 在 `egui` 布局中占好预览区域：原生 WebView 启用时提交 `PreviewRequest`，否则降级显示提示。
+/// 在 `egui` 布局中占好预览区域：返回 `PreviewRequest`，由 WebPreview 在原位置绘制原生 WebView。
 pub fn reserve_pane(ui: &mut egui::Ui, kind: DocKind, content: &str, project_dir: Option<PathBuf>, doc_rel: &str, cjk: bool) -> PreviewRequest {
     let dark = ui.visuals().dark_mode;
     let avail = ui.available_size();
     let (rect, _resp) = ui.allocate_exact_size(avail, egui::Sense::hover());
-    // 给无 WebView 环境（如 Linux 控制台/无头测试）提供底色与简短提示
+    // 给 WebView 尚未就绪/初始化失败的环境提供底色
     let bg = if dark { Color32::from_rgb(24, 24, 27) } else { Color32::WHITE };
     ui.painter().rect_filled(rect, 0.0, bg);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.0)));
-        child.label(RichText::new(if cjk { "当前平台未启用原生 WebView 预览" } else { "Native WebView preview is unavailable on this platform" }).color(Color32::GRAY));
-    }
     PreviewRequest {
         rect,
         kind,
@@ -500,7 +495,7 @@ pub fn reserve_pane(ui: &mut egui::Ui, kind: DocKind, content: &str, project_dir
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 struct SharedBundle {
     html: String,
     project_dir: Option<PathBuf>,
@@ -509,9 +504,9 @@ struct SharedBundle {
 
 /// 原生内嵌 WebView 控制器（macOS WKWebView / Windows WebView2），支持防抖刷新、滚动保持和浮层自动避让。
 pub struct WebPreview {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     webview: Option<wry::WebView>,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     shared: Arc<Mutex<SharedBundle>>,
     last_bounds: Option<(i32, i32, u32, u32)>,
     visible: bool,
@@ -524,9 +519,9 @@ pub struct WebPreview {
 impl Default for WebPreview {
     fn default() -> Self {
         Self {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             webview: None,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             shared: Arc::new(Mutex::new(SharedBundle { html: String::new(), project_dir: None, doc_rel: String::new() })),
             last_bounds: None,
             visible: false,
@@ -538,7 +533,7 @@ impl Default for WebPreview {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn mime_for(path: &str) -> &'static str {
     let lower = path.to_lowercase();
     if lower.ends_with(".html") || lower.ends_with(".htm") {
@@ -599,7 +594,7 @@ fn mime_for(path: &str) -> &'static str {
 }
 
 /// 按 HTTP Range（206 Partial Content）或完整文件（200 OK）返回本地项目文件，支持音视频拖拽进度条。
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn serve_local_file(abs: &Path, rel: &str, range_header: Option<&str>) -> wry::http::Response<Cow<'static, [u8]>> {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(abs) else {
@@ -666,7 +661,7 @@ fn content_hash(req: &PreviewRequest) -> u64 {
 impl WebPreview {
     pub fn hide(&mut self) {
         if self.visible {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             if let Some(wv) = &self.webview {
                 let _ = wv.set_visible(false);
             }
@@ -684,7 +679,7 @@ impl WebPreview {
             return;
         }
 
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             let Some(frame) = frame else { return };
             // 懒创建原生子 WebView
@@ -798,10 +793,6 @@ impl WebPreview {
                 let _ = wv.set_visible(true);
                 self.visible = true;
             }
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let _ = (frame, req, occluded);
         }
     }
 
