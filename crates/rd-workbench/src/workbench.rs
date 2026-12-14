@@ -1205,6 +1205,11 @@ impl Workbench {
         }
     }
 
+    /// 确保目录处于展开状态（新建文件夹后自动展开用）。
+    pub fn expand_dir(&mut self, rel: &str) {
+        self.expanded.insert(rel.to_string());
+    }
+
     // ───────────── 文件树：新建 / 重命名 / 删除 ─────────────
 
     /// 在 `parent_rel` 目录（空串 = 项目根）下新建文件；成功返回新文件的相对路径。

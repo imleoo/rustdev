@@ -36,6 +36,10 @@ pub struct UiState {
     pub diff_hunk: usize,
     /// 从 diff「打开源码」时记录来源（文件、是否暂存、改动块序号），由 App 压入后退栈
     pub nav_push: Option<NavPush>,
+    /// 文件树内联编辑草稿：新建文件 / 新建文件夹 / 重命名
+    pub tree_edit: Option<TreeEdit>,
+    /// 刚打开的草稿输入框要抢焦点（只抢一次）
+    pub tree_edit_focus: bool,
     /// 本帧中栏文档预览区域的原生 WebView 请求
     pub preview_req: Option<preview::PreviewRequest>,
 }
@@ -47,16 +51,32 @@ pub struct NavPush {
     pub hunk: usize,
 }
 
+/// 文件树的内联编辑：在 `rel`（新建时是目标父目录，重命名时是原条目）位置编辑 `draft` 名字。
+pub struct TreeEdit {
+    pub kind: TreeEditKind,
+    pub rel: String,
+    pub draft: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TreeEditKind {
+    NewFile,
+    NewDir,
+    Rename,
+}
+
 impl UiState {
     pub fn has_dialog(&self) -> bool {
         self.confirm.is_some() || self.conflict
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Confirm {
     CloseTab(usize),
     ExitEdit,
+    /// 删除文件树里的文件/文件夹（rel，显示名）
+    DeleteEntry { rel: String, name: String },
 }
 
 fn tone_color(t: Tone) -> Color32 {
@@ -153,6 +173,7 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
         Side::Git => wb.t("源代码管理", "Source Control"),
     };
     let mut refresh = false;
+    let mut new_entry: Option<TreeEditKind> = None;
     egui::containers::Sides::new().shrink_left().show(
         ui,
         |ui| {
@@ -160,8 +181,20 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
         },
         |ui| {
             refresh = ui.small_button("⟳").on_hover_text(wb.t("刷新", "Refresh")).clicked();
+            if *side == Side::Files {
+                if ui.small_button("＋").on_hover_text(wb.t("在项目根新建文件", "New file in project root")).clicked() {
+                    new_entry = Some(TreeEditKind::NewFile);
+                }
+                if ui.small_button("🗀＋").on_hover_text(wb.t("在项目根新建文件夹", "New folder in project root")).clicked() {
+                    new_entry = Some(TreeEditKind::NewDir);
+                }
+            }
         },
     );
+    if let Some(kind) = new_entry {
+        st.tree_edit = Some(TreeEdit { kind, rel: String::new(), draft: String::new() });
+        st.tree_edit_focus = true;
+    }
     if refresh {
         match *side {
             Side::Files => wb.rescan(),
@@ -176,7 +209,7 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
         return;
     }
     match *side {
-        Side::Files => tree(wb, ui),
+        Side::Files => tree(wb, st, ui),
         Side::Git => git_panel(wb, st, ui),
     }
 }
@@ -199,14 +232,26 @@ fn project_picker(wb: &mut Workbench, ui: &mut egui::Ui) {
 }
 
 /// 文件树：整行可点，文件夹有折叠箭头和缩进线，文件带 Git 状态字母，含改动的文件夹显示圆点。
-fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
+/// 行上右键：新建文件/新建文件夹/重命名/删除（VS Code「文件」菜单的树内入口）；新建与重命名在树里内联输入，回车或点别处提交，Esc 取消。
+fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     let active = wb.active_tab().filter(|t| t.kind == TabKind::File).map(|t| t.rel.clone());
     let mut toggle = None;
     let mut open_preview = None;
     let mut open_pinned = None;
+    let mut commit: Option<String> = None;
+    let mut cancel = false;
     egui::ScrollArea::vertical().auto_shrink(false).id_salt("tree").show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        // 项目根下的新建草稿排在最顶上
+        if st.tree_edit.as_ref().is_some_and(|e| e.rel.is_empty() && !matches!(e.kind, TreeEditKind::Rename)) {
+            render_tree_draft(st, ui, 0, &mut commit, &mut cancel);
+        }
         for r in wb.tree_rows() {
+            // 重命名草稿：原行换成输入框
+            if st.tree_edit.as_ref().is_some_and(|e| e.kind == TreeEditKind::Rename && e.rel == r.rel) {
+                render_tree_draft(st, ui, r.depth, &mut commit, &mut cancel);
+                continue;
+            }
             let letter = r.status.map(|(c, _)| c.to_string());
             let mut row = Row::new(&r.name);
             row.depth = r.depth;
@@ -220,6 +265,31 @@ fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
                 row.right = Some(("●", tone_color(Tone::Modified)));
             }
             let resp = widgets::row(ui, &row, &[]).response;
+            resp.context_menu(|ui| {
+                let parent = if r.is_dir { r.rel.clone() } else { r.rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default() };
+                if ui.button(wb.t("新建文件", "New File…")).clicked() {
+                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewFile, rel: parent.clone(), draft: String::new() });
+                    st.tree_edit_focus = true;
+                    ui.close();
+                }
+                if ui.button(wb.t("新建文件夹", "New Folder…")).clicked() {
+                    if r.is_dir && !r.expanded {
+                        wb.toggle_dir(&r.rel);
+                    }
+                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewDir, rel: parent.clone(), draft: String::new() });
+                    st.tree_edit_focus = true;
+                    ui.close();
+                }
+                if ui.button(wb.t("重命名", "Rename…")).clicked() {
+                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::Rename, rel: r.rel.clone(), draft: r.name.clone() });
+                    st.tree_edit_focus = true;
+                    ui.close();
+                }
+                if ui.button(RichText::new(wb.t("删除…", "Delete…")).color(tone_color(Tone::Conflict))).clicked() {
+                    st.confirm = Some(Confirm::DeleteEntry { rel: r.rel.clone(), name: r.name.clone() });
+                    ui.close();
+                }
+            });
             if resp.double_clicked() && !r.is_dir {
                 open_pinned = Some(r.rel.clone());
             } else if resp.clicked() {
@@ -229,8 +299,21 @@ fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
                     open_preview = Some(r.rel.clone());
                 }
             }
+            // 目录下的新建草稿行：紧跟目录行之后，深一层缩进
+            if st.tree_edit.as_ref().is_some_and(|e| !matches!(e.kind, TreeEditKind::Rename) && e.rel == r.rel && r.is_dir) {
+                render_tree_draft(st, ui, r.depth + 1, &mut commit, &mut cancel);
+            }
         }
     });
+    if st.tree_edit_focus {
+        st.tree_edit_focus = false;
+    }
+    if cancel {
+        st.tree_edit = None;
+    }
+    if let Some(name) = commit {
+        apply_tree_edit(wb, st, name);
+    }
     if let Some(r) = toggle {
         wb.toggle_dir(&r);
     }
@@ -238,6 +321,51 @@ fn tree(wb: &mut Workbench, ui: &mut egui::Ui) {
         wb.open_file(&r);
     } else if let Some(r) = open_preview {
         wb.open_file_preview(&r);
+    }
+}
+
+/// 渲染一行内联名字输入框；Enter 或失焦提交（空名字当取消），Esc 取消。
+fn render_tree_draft(st: &mut UiState, ui: &mut egui::Ui, depth: usize, commit: &mut Option<String>, cancel: &mut bool) {
+    let Some(edit) = st.tree_edit.as_mut() else { return };
+    ui.horizontal(|ui| {
+        ui.add_space(depth as f32 * 16.0 + 8.0);
+        let id = ui.scope_id().with(("tree_edit", edit.rel.clone(), format!("{:?}", edit.kind)));
+        let resp = ui.add(egui::TextEdit::singleline(&mut edit.draft).id(id).desired_width(ui.available_width().max(80.0)).hint_text(match edit.kind {
+            TreeEditKind::NewFile => "文件名",
+            TreeEditKind::NewDir => "文件夹名",
+            TreeEditKind::Rename => "新名字",
+        }));
+        if st.tree_edit_focus {
+            resp.request_focus();
+        }
+        let pressed = |k| ui.input(|i| i.key_pressed(k));
+        if resp.has_focus() && pressed(egui::Key::Escape) {
+            *cancel = true;
+        } else if (resp.has_focus() && pressed(egui::Key::Enter)) || (resp.lost_focus() && !*cancel) {
+            *commit = Some(edit.draft.clone());
+        }
+    });
+}
+
+/// 提交树里的名字编辑；失败时保留草稿让用户改，错误走浮条提示。
+fn apply_tree_edit(wb: &mut Workbench, st: &mut UiState, name: String) {
+    let Some(edit) = st.tree_edit.take() else { return };
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return; // 空名字等于取消
+    }
+    let res = match edit.kind {
+        TreeEditKind::NewFile => wb.create_file(&edit.rel, &name).map(|rel| {
+            wb.open_file(&rel);
+        }),
+        TreeEditKind::NewDir => wb.create_dir(&edit.rel, &name).map(|rel| {
+            wb.expand_dir(&rel);
+        }),
+        TreeEditKind::Rename => wb.rename_entry(&edit.rel, &name).map(|_| ()),
+    };
+    if let Err(e) = res {
+        st.tree_edit = Some(edit); // 保留草稿，改名重试
+        st.msg = Some((e, true));
     }
 }
 
@@ -1139,15 +1267,30 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
         }
     }
 
-    // 丢弃未保存的修改
-    if let Some(c) = st.confirm {
+    // 丢弃未保存的修改 / 删除文件树条目
+    if let Some(c) = st.confirm.clone() {
+        let (title, body, action_label) = match &c {
+            Confirm::CloseTab(_) | Confirm::ExitEdit => (
+                wb.t("放弃未保存的修改？", "Discard unsaved changes?"),
+                String::new(),
+                wb.t("放弃修改", "Discard"),
+            ),
+            Confirm::DeleteEntry { name, .. } => (
+                wb.t("删除？", "Delete?"),
+                if wb.cjk { format!("「{name}」会被永久删除，且无法撤销。") } else { format!("“{name}” will be deleted permanently and cannot be undone.") },
+                wb.t("删除", "Delete"),
+            ),
+        };
         let mut decision = None;
-        egui::Window::new(wb.t("放弃未保存的修改？", "Discard unsaved changes?")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(title).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+            if !body.is_empty() {
+                ui.label(&body);
+            }
             ui.horizontal(|ui| {
                 if ui.button(wb.t("取消", "Cancel")).clicked() {
                     decision = Some(false);
                 }
-                if ui.button(RichText::new(wb.t("放弃修改", "Discard")).color(tone_color(Tone::Conflict))).clicked() {
+                if ui.button(RichText::new(action_label).color(tone_color(Tone::Conflict))).clicked() {
                     decision = Some(true);
                 }
             });
@@ -1157,6 +1300,11 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
                 match c {
                     Confirm::CloseTab(i) => wb.close_tab(i),
                     Confirm::ExitEdit => wb.discard_edit(),
+                    Confirm::DeleteEntry { rel, .. } => {
+                        if let Err(e) = wb.delete_entry(&rel) {
+                            st.msg = Some((e, true));
+                        }
+                    }
                 }
                 st.confirm = None;
             }
