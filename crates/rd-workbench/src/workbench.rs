@@ -1124,6 +1124,87 @@ impl Workbench {
         }
     }
 
+    /// 全部保存：依次保存所有脏标签；返回（相对路径，错误）列表，冲突的文件也在里面由界面提示。
+    /// 自动保存走同一个入口，失败静默不打断输入。
+    pub fn save_all(&mut self) -> Vec<(String, String)> {
+        let mut failed = Vec::new();
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].edit.as_ref().is_some_and(EditState::dirty) {
+                let prev = self.active;
+                self.active = i;
+                let rel = self.tabs[i].rel.clone();
+                let res = self.save_edit(false);
+                self.active = prev;
+                match res {
+                    SaveResult::Saved => {}
+                    SaveResult::Conflict => failed.push((rel, "conflict".into())),
+                    SaveResult::Error(e) => failed.push((rel, e)),
+                }
+            }
+        }
+        failed
+    }
+
+    /// 另存为：把当前编辑缓冲写到 `rel`（项目内相对路径）。目标不存在就创建；已存在则要求磁盘内容能读出 rev，
+    /// 否则报冲突。成功后当前标签改指向新文件，撤销记录清空（另存为是一条新的编辑起点）。
+    pub fn save_edit_as(&mut self, rel: &str) -> SaveResult {
+        let Some(dir) = self.project_dir() else { return SaveResult::Error("没有项目".into()) };
+        let target = match files::safe_join(&dir, rel) {
+            Ok(p) => p,
+            Err(e) => return SaveResult::Error(format!("{e:#}")),
+        };
+        let (out, base) = {
+            let Some(tab) = self.tabs.get(self.active) else { return SaveResult::Error("没有打开的文件".into()) };
+            let Some(edit) = tab.edit.as_ref() else { return SaveResult::Error("没有在编辑".into()) };
+            let out = if edit.crlf { edit.text.replace('\n', "\r\n") } else { edit.text.clone() };
+            // 已存在的目标按磁盘现状校验（不覆盖别人的改动）；新建目标以空内容为基准
+            let base = if target.exists() {
+                match files::read_file(&target, files::MAX_READ) {
+                    Ok(f) if !f.binary && !f.truncated => f.rev,
+                    Ok(_) => return SaveResult::Error("目标文件是二进制或过大，不能覆盖".into()),
+                    Err(e) => return SaveResult::Error(format!("{e:#}")),
+                }
+            } else {
+                match files::create_file(&dir, rel) {
+                    Ok(_) => files::rev_of(b""),
+                    Err(e) => return SaveResult::Error(format!("{e:#}")),
+                }
+            };
+            (out, base)
+        };
+        let write_res = files::write_local(&target, out.as_bytes(), &base);
+        match write_res {
+            Ok((_, rev)) => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.rel = rel.to_string();
+                    if let Some(edit) = tab.edit.as_mut() {
+                        edit.orig = edit.text.clone();
+                        edit.base_rev = rev.clone();
+                        edit.changed_on_disk = false;
+                    }
+                    tab.rev = rev;
+                    tab.source = Some(out);
+                    tab.mtime = std::fs::metadata(&target).and_then(|m| m.modified()).ok();
+                    if let Some(edit) = tab.edit.as_mut() {
+                        edit.undo.clear();
+                        edit.redo.clear();
+                        edit.last_record = None;
+                    }
+                }
+                self.git.last_poll = None;
+                SaveResult::Saved
+            }
+            Err(e) => {
+                let m = format!("{e:#}");
+                if m.contains("conflict") {
+                    SaveResult::Conflict
+                } else {
+                    SaveResult::Error(m)
+                }
+            }
+        }
+    }
+
     // ───────────── Git 写操作 ─────────────
 
     pub fn busy_op(&self) -> Option<&str> {

@@ -4,6 +4,7 @@ use rd_core::account::format_device_code;
 use rd_core::proto::{ExternalInfo, ExternalStatus};
 use rd_host::status::{now_unix, AccountState, EventKind, HostStatus, LinkState};
 use rd_workbench::{
+    workbench::SaveResult,
     engine::Running,
     settings::{self, Settings},
     terminals::{assess, Assess, Caveat, TermSlot, Terminals},
@@ -160,6 +161,8 @@ pub struct App {
     quick_open: bool,
     /// 「打开文件夹…」刚选好、等扫描出项目后自动选中的目录
     pending_open_dir: Option<std::path::PathBuf>,
+    /// 上次自动保存的时间（自动保存开启时每 2 秒一轮）
+    last_auto_save: Option<Instant>,
     /// 审查导航后退栈：从终端或 diff 跳到别处时记录来源，⌘[（Windows/Linux Alt+←）返回
     nav_stack: Vec<NavOrigin>,
     /// 终端路径点击失败的提示与出现时间
@@ -230,6 +233,7 @@ impl App {
             rename_session: None,
             quick_open: false,
             pending_open_dir: None,
+            last_auto_save: None,
             nav_stack: Vec::new(),
             link_notice: None,
             quick_query: String::new(),
@@ -1322,6 +1326,43 @@ impl App {
         self.pending_open_dir = Some(p);
     }
 
+    /// 「另存为…」：把当前编辑缓冲存成项目内的另一个文件；成功后标签改指向新文件。
+    fn save_as_dialog(&mut self) {
+        let Some(dir) = self.wb.project_dir().map(|d| d.to_path_buf()) else {
+            self.message = Some((self.t("先选择一个项目再另存为", "Select a project first").into(), true));
+            return;
+        };
+        let current = self.wb.active_tab().and_then(|t| t.edit.as_ref()).map(|_| {
+            let rel = self.wb.active_tab().unwrap().rel.clone();
+            rel.rsplit('/').next().unwrap_or(&rel).to_string()
+        });
+        let Some(current) = current else {
+            self.message = Some((self.t("当前没有在编辑的文件", "No file is being edited").into(), true));
+            return;
+        };
+        let Some(p) = rfd::FileDialog::new().set_directory(&dir).set_file_name(&current).save_file() else { return };
+        let Some(rel) = p.strip_prefix(&dir).ok().map(|r| r.to_string_lossy().into_owned()) else {
+            let msg = format!("{}：{}", self.t("目标在当前项目之外，未保存", "Target is outside the project, not saved"), p.display());
+            self.message = Some((msg, true));
+            return;
+        };
+        match self.wb.save_edit_as(&rel) {
+            SaveResult::Saved => self.message = Some((format!("{} {rel}", self.t("已另存为", "Saved as")), false)),
+            SaveResult::Conflict => self.message = Some((self.t("目标文件在磁盘上已被改动，另存为失败", "Target changed on disk; save-as failed").into(), true)),
+            SaveResult::Error(e) => self.message = Some((e, true)),
+        }
+    }
+
+    /// 切换自动保存并立即写盘保存设置。
+    fn toggle_auto_save(&mut self) {
+        self.saved.auto_save = !self.saved.auto_save;
+        let on = self.saved.auto_save;
+        match self.saved.save(&settings::dir()) {
+            Ok(()) => self.message = Some((if on { self.t("自动保存：开", "Auto save: on").into() } else { self.t("自动保存：关", "Auto save: off").into() }, false)),
+            Err(e) => self.message = Some((format!("{e:#}"), true)),
+        }
+    }
+
     /// 终端路径点击失败时的短暂提示，3 秒后消失。
     fn link_notice_overlay(&mut self, ctx: &egui::Context) {
         let Some((msg, at)) = self.link_notice.as_ref() else { return };
@@ -1385,7 +1426,7 @@ impl App {
             resp.request_focus();
             ui.separator();
             if is_cmd {
-            let cmds: [(&str, &str, u8); 8] = [
+            let cmds: [(&str, &str, u8); 10] = [
                 ("显示/隐藏左侧栏", "Toggle Left Sidebar", 1),
                 ("显示/隐藏底部 Shell 终端", "Toggle Bottom Shell", 2),
                 ("显示/隐藏右侧 AI 栏", "Toggle Right AI Panel", 3),
@@ -1394,6 +1435,8 @@ impl App {
                 ("打开宿主机与设备设置", "Open Host & Device Settings", 6),
                 ("打开文件…", "Open File…", 7),
                 ("打开文件夹…", "Open Folder…", 8),
+                ("另存为…", "Save As…", 9),
+                ("切换自动保存", "Toggle Auto Save", 10),
             ];
                 for (zh, en, id) in cmds {
                     let label = self.t(zh, en);
@@ -1422,6 +1465,14 @@ impl App {
                                 6 => self.show_host = true,
                                 7 => self.open_file_dialog(),
                                 8 => self.open_folder_dialog(),
+                                9 => {
+                                    self.save_as_dialog();
+                                    close = true;
+                                }
+                                10 => {
+                                    self.toggle_auto_save();
+                                    close = true;
+                                }
                                 _ => {}
                             }
                             close = true;
@@ -1774,6 +1825,12 @@ impl App {
                 self.panel_widths.1 = r.response.rect.width();
             }
             let _ = r;
+        }
+
+        // 自动保存：每 2 秒把所有脏文件静默写回；冲突或失败不弹窗（手动 ⌘S 再提示）
+        if self.saved.auto_save && self.last_auto_save.map(|t| t.elapsed() >= Duration::from_secs(2)).unwrap_or(true) {
+            self.last_auto_save = Some(Instant::now());
+            let _ = self.wb.save_all();
         }
 
         // 「打开文件夹…」的目录扫描出项目后自动选中
