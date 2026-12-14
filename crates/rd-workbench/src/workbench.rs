@@ -485,6 +485,8 @@ pub struct Workbench {
     views: HashMap<String, (Option<(usize, usize)>, f32)>,
     /// 当前项目异步扫描出的可见文件列表（用于快速打开与项目搜索）
     file_index: Vec<String>,
+    /// 最近打开的文件（MRU，最多 20 条）；快速打开空查询时优先返回
+    recent: Vec<String>,
     index_rx: Option<(PathBuf, Receiver<Vec<String>>)>,
     /// 提示文字的语言
     pub cjk: bool,
@@ -545,6 +547,7 @@ impl Workbench {
             plan_rx: None,
             project_states: HashMap::new(),
             views: HashMap::new(),
+            recent: Vec::new(),
             file_index: vec![],
             index_rx: None,
             cjk,
@@ -567,6 +570,17 @@ impl Workbench {
             return;
         }
         self.rescan_with(roots);
+    }
+
+    /// 「打开文件夹…」：把目录加进项目根并重新扫描（目录本身是仓库时直接成为项目）。
+    pub fn add_root(&mut self, dir: PathBuf) {
+        if self.roots.contains(&dir) {
+            self.rescan();
+        } else {
+            let mut roots = self.roots.clone();
+            roots.push(dir);
+            self.rescan_with(roots);
+        }
     }
 
     /// 重新扫描项目、清掉文件树缓存。
@@ -680,10 +694,29 @@ impl Workbench {
         }
     }
 
+    /// 最近打开的文件（MRU，新的在前）。
+    pub fn recent_files(&self) -> &[String] {
+        &self.recent
+    }
+
     /// 快速打开匹配：支持 `path:line`，按文件名精确 > 前缀 > 路径包含排序。
+    /// 空查询先返回最近打开的文件，再按索引顺序补齐。
     pub fn search_files(&self, raw_query: &str, limit: usize) -> (Vec<String>, Option<usize>) {
         let (q_raw, line) = parse_quick_query(raw_query);
         let q = q_raw.to_lowercase();
+        if q.is_empty() {
+            let mut out = self.recent.clone();
+            for rel in &self.file_index {
+                if out.len() >= limit {
+                    break;
+                }
+                if !out.contains(rel) {
+                    out.push(rel.clone());
+                }
+            }
+            out.truncate(limit);
+            return (out, line);
+        }
         let mut scored: Vec<(u8, usize, &String)> = Vec::new();
         for rel in &self.file_index {
             let low = rel.to_lowercase();
@@ -904,6 +937,11 @@ impl Workbench {
     // ───────────── 标签页 ─────────────
 
     fn open_with(&mut self, rel: &str, kind: TabKind, preview: bool, goto_line: Option<usize>) {
+        if kind == TabKind::File {
+            self.recent.retain(|r| r != rel);
+            self.recent.insert(0, rel.to_string());
+            self.recent.truncate(20);
+        }
         if let Some(i) = self.tabs.iter().position(|t| t.rel == rel && t.kind == kind) {
             self.active = i;
             if !preview {

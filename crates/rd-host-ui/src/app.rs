@@ -158,6 +158,8 @@ pub struct App {
     rename_session: Option<(u64, String)>,
     /// 快速打开 / 命令面板是否打开及当前输入
     quick_open: bool,
+    /// 「打开文件夹…」刚选好、等扫描出项目后自动选中的目录
+    pending_open_dir: Option<std::path::PathBuf>,
     /// 审查导航后退栈：从终端或 diff 跳到别处时记录来源，⌘[（Windows/Linux Alt+←）返回
     nav_stack: Vec<NavOrigin>,
     /// 终端路径点击失败的提示与出现时间
@@ -227,6 +229,7 @@ impl App {
             show_externals: false,
             rename_session: None,
             quick_open: false,
+            pending_open_dir: None,
             nav_stack: Vec::new(),
             link_notice: None,
             quick_query: String::new(),
@@ -1290,6 +1293,35 @@ impl App {
         }
     }
 
+    /// 「打开文件…」：系统文件对话框，从当前项目目录起；选中的文件必须在项目内（越界提示，不自动打开）。
+    fn open_file_dialog(&mut self) {
+        let Some(dir) = self.wb.project_dir().map(|d| d.to_path_buf()) else {
+            self.message = Some((self.t("先选择一个项目再打开文件", "Select a project first").into(), true));
+            return;
+        };
+        if let Some(p) = rfd::FileDialog::new().set_directory(&dir).pick_file() {
+            match p.strip_prefix(&dir) {
+                Ok(rel) => self.wb.open_file(&rel.to_string_lossy()),
+                Err(_) => {
+                    let msg = format!("{}：{}", self.t("文件在当前项目之外，未打开", "File is outside the project, not opened"), p.display());
+                    self.message = Some((msg, true));
+                }
+            }
+        }
+    }
+
+    /// 「打开文件夹…」：选中一个 Git 仓库目录，加入项目根并自动选中打开。
+    fn open_folder_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new().pick_folder() else { return };
+        if !p.join(".git").exists() {
+            let msg = format!("{}：{}", self.t("该目录不是 Git 仓库（没有 .git），未添加", "Not a Git repository (no .git), not added"), p.display());
+            self.message = Some((msg, true));
+            return;
+        }
+        self.wb.add_root(p.clone());
+        self.pending_open_dir = Some(p);
+    }
+
     /// 终端路径点击失败时的短暂提示，3 秒后消失。
     fn link_notice_overlay(&mut self, ctx: &egui::Context) {
         let Some((msg, at)) = self.link_notice.as_ref() else { return };
@@ -1353,14 +1385,16 @@ impl App {
             resp.request_focus();
             ui.separator();
             if is_cmd {
-                let cmds: [(&str, &str, u8); 6] = [
-                    ("显示/隐藏左侧栏", "Toggle Left Sidebar", 1),
-                    ("显示/隐藏底部 Shell 终端", "Toggle Bottom Shell", 2),
-                    ("显示/隐藏右侧 AI 栏", "Toggle Right AI Panel", 3),
-                    ("在当前项目新建终端", "New Shell in Current Project", 4),
-                    ("在当前项目新建 AI 会话", "New AI Session in Current Project", 5),
-                    ("打开宿主机与设备设置", "Open Host & Device Settings", 6),
-                ];
+            let cmds: [(&str, &str, u8); 8] = [
+                ("显示/隐藏左侧栏", "Toggle Left Sidebar", 1),
+                ("显示/隐藏底部 Shell 终端", "Toggle Bottom Shell", 2),
+                ("显示/隐藏右侧 AI 栏", "Toggle Right AI Panel", 3),
+                ("在当前项目新建终端", "New Shell in Current Project", 4),
+                ("在当前项目新建 AI 会话", "New AI Session in Current Project", 5),
+                ("打开宿主机与设备设置", "Open Host & Device Settings", 6),
+                ("打开文件…", "Open File…", 7),
+                ("打开文件夹…", "Open Folder…", 8),
+            ];
                 for (zh, en, id) in cmds {
                     let label = self.t(zh, en);
                     if q.is_empty() || label.to_lowercase().contains(&q) || en.to_lowercase().contains(&q) {
@@ -1386,6 +1420,8 @@ impl App {
                                     }
                                 }
                                 6 => self.show_host = true,
+                                7 => self.open_file_dialog(),
+                                8 => self.open_folder_dialog(),
                                 _ => {}
                             }
                             close = true;
@@ -1738,6 +1774,14 @@ impl App {
                 self.panel_widths.1 = r.response.rect.width();
             }
             let _ = r;
+        }
+
+        // 「打开文件夹…」的目录扫描出项目后自动选中
+        if let Some(dir) = self.pending_open_dir.clone() {
+            if let Some(i) = self.wb.projects().iter().position(|p| p.dir == dir) {
+                self.wb.select(Some(i));
+                self.pending_open_dir = None;
+            }
         }
 
         self.ui_state.preview_req = None;
