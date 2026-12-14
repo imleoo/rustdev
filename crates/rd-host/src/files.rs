@@ -190,6 +190,96 @@ pub fn write_local(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, Str
     write_checked(path, data, base_rev)
 }
 
+// ---- 新建 / 重命名 / 删除（桌面端文件树用）----
+// 与读取同一套防线：路径必须相对且落在项目目录内，敏感名称一律拒绝。
+
+/// 校验一个新名字：非空、不是 `.`/`..`、不带路径分隔符、不是敏感名（含 Windows 设备名与结尾点/空格）。
+fn check_new_name(name: &str, windows: bool) -> Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        bail!("invalid name");
+    }
+    if is_sensitive_for(name, windows) {
+        bail!("this name is not allowed");
+    }
+    Ok(())
+}
+
+/// 解析一个**可能还不存在**的项目内相对路径：规范化、逐段查敏感名、确认仍落在项目目录内。
+/// 与 [`safe_join`] 的区别是允许目标尚未创建（新建用的正是它）；已存在的路径照样可用。
+fn join_new_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    if rel.contains('\0') {
+        bail!("invalid path");
+    }
+    let mut clean = PathBuf::new();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(n) => {
+                let n = n.to_string_lossy();
+                if is_sensitive(&n) {
+                    bail!("access to this path is not allowed");
+                }
+                clean.push(&*n);
+            }
+            Component::CurDir => {}
+            // 绝对路径、盘符、`..` 一律拒绝
+            _ => bail!("path must be relative and stay inside the project"),
+        }
+    }
+    let root = project_dir.canonicalize().context("project directory")?;
+    let joined = root.join(&clean);
+    if !joined.starts_with(&root) {
+        bail!("path escapes the project");
+    }
+    Ok(joined)
+}
+
+/// 在项目内新建空文件。父目录必须已存在，目标已存在（或是指向任何东西的链接）时拒绝。
+pub fn create_file(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    let path = join_new_path(project_dir, rel)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("invalid name"))?;
+    check_new_name(name, cfg!(windows))?;
+    if path.symlink_metadata().is_ok() {
+        bail!("already exists: {rel}");
+    }
+    std::fs::write(&path, b"").context("create file")?;
+    Ok(path)
+}
+
+/// 在项目内新建目录（`a/b/c` 会把中间目录一起建出来）。目标已存在时拒绝。
+pub fn create_dir(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    let path = join_new_path(project_dir, rel)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("invalid name"))?;
+    check_new_name(name, cfg!(windows))?;
+    if path.symlink_metadata().is_ok() {
+        bail!("already exists: {rel}");
+    }
+    std::fs::create_dir_all(&path).context("create directory")?;
+    Ok(path)
+}
+
+/// 同目录内重命名。目标名字过 [`check_new_name`]，已存在时拒绝；不跟随链接（来源经 [`safe_join`] 校验）。
+pub fn rename_entry(project_dir: &Path, rel: &str, new_name: &str) -> Result<PathBuf> {
+    let old = safe_join(project_dir, rel)?;
+    check_new_name(new_name, cfg!(windows))?;
+    let parent = old.parent().ok_or_else(|| anyhow!("no parent directory"))?;
+    let target = parent.join(new_name);
+    if target.symlink_metadata().is_ok() {
+        bail!("already exists: {new_name}");
+    }
+    std::fs::rename(&old, &target).context("rename")?;
+    Ok(target)
+}
+
+/// 删除文件或整个目录。路径与 [`safe_join`] 同规则：项目内、非敏感、不穿链接；敏感内容（如 `.git`）永远删不到。
+pub fn delete_entry(project_dir: &Path, rel: &str) -> Result<()> {
+    let path = safe_join(project_dir, rel)?;
+    if path.is_dir() {
+        std::fs::remove_dir_all(&path).context("delete directory")
+    } else {
+        std::fs::remove_file(&path).context("delete file")
+    }
+}
+
 fn write_checked(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
     use std::io::Write;
     if data.len() > MAX_READ {
@@ -507,6 +597,43 @@ mod tests {
             assert!(!is_windows_unsafe_name(ok), "{ok:?} 不是设备名");
         }
         assert!(is_sensitive_for("aux.md", true) && !is_sensitive_for("aux.md", false));
+    }
+
+    // ---- 新建 / 重命名 / 删除 ----
+
+    #[test]
+    fn create_rename_delete_follow_the_same_defense_line() {
+        let (t, p) = project();
+        // 新建文件
+        create_file(&p, "src/new.rs").unwrap();
+        assert_eq!(std::fs::read(&p.join("src/new.rs")).unwrap(), b"");
+        assert!(create_file(&p, "src/new.rs").is_err(), "重复创建被拒绝");
+        assert!(create_file(&p, ".env").is_err(), "敏感名拒绝");
+        assert!(create_file(&p, "../outside.txt").is_err(), "越界拒绝");
+        assert!(create_file(&p, "sub/inner.txt").is_err(), "父目录不存在时报错");
+        if cfg!(windows) {
+            assert!(create_file(&p, "aux.md").is_err(), "Windows 设备名拒绝");
+        }
+        // 新建目录
+        create_dir(&p, "docs/guide").unwrap();
+        assert!(create_dir(&p, "docs/guide").is_err(), "已存在拒绝");
+        assert!(create_dir(&p, ".ssh/keys").is_err(), "敏感中间段拒绝");
+        // 重命名
+        let moved = rename_entry(&p, "src/new.rs", "renamed.rs").unwrap();
+        assert!(moved.ends_with("src/renamed.rs"));
+        assert!(rename_entry(&p, "src/renamed.rs", ".env").is_err(), "重命名成敏感名被拒绝");
+        assert!(rename_entry(&p, "src/renamed.rs", "main.rs").is_err(), "目标已存在拒绝");
+        assert!(rename_entry(&p, "nope.rs", "x.rs").is_err(), "来源不存在拒绝");
+        // 删除
+        delete_entry(&p, "src/renamed.rs").unwrap();
+        assert!(!p.join("src/renamed.rs").exists());
+        assert!(delete_entry(&p, ".env").is_err(), "敏感文件永远删不到");
+        assert!(delete_entry(&p, ".git").is_err());
+        delete_entry(&p, "docs").unwrap();
+        assert!(!p.join("docs").exists(), "目录整体删除");
+        assert!(delete_entry(&p, "gone.txt").is_err(), "不存在的路径报错");
+        // 项目外的文件安然无恙
+        assert_eq!(std::fs::read_to_string(t.0.join("outside.txt")).unwrap(), "outside secret\n");
     }
 
     #[test]

@@ -1205,6 +1205,67 @@ impl Workbench {
         }
     }
 
+    // ───────────── 文件树：新建 / 重命名 / 删除 ─────────────
+
+    /// 在 `parent_rel` 目录（空串 = 项目根）下新建文件；成功返回新文件的相对路径。
+    /// 同名冲突、非法或敏感名字一律报错（底层沿用 `files.rs` 的全部防线）。
+    pub fn create_file(&mut self, parent_rel: &str, name: &str) -> Result<String, String> {
+        let rel = if parent_rel.is_empty() { name.to_string() } else { format!("{parent_rel}/{name}") };
+        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        files::create_file(&dir, &rel).map_err(|e| format!("{e:#}"))?;
+        self.listings.remove(parent_rel);
+        Ok(rel)
+    }
+
+    /// 在 `parent_rel` 目录下新建文件夹（支持 `a/b` 多级）；成功返回相对路径。
+    pub fn create_dir(&mut self, parent_rel: &str, name: &str) -> Result<String, String> {
+        let rel = if parent_rel.is_empty() { name.to_string() } else { format!("{parent_rel}/{name}") };
+        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        files::create_dir(&dir, &rel).map_err(|e| format!("{e:#}"))?;
+        self.listings.remove(parent_rel);
+        Ok(rel)
+    }
+
+    /// 重命名文件或文件夹；返回新的相对路径。打开的标签、展开目录与列表缓存同步更新。
+    pub fn rename_entry(&mut self, rel: &str, new_name: &str) -> Result<String, String> {
+        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        files::rename_entry(&dir, rel, new_name).map_err(|e| format!("{e:#}"))?;
+        let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        let new_rel = if parent.is_empty() { new_name.to_string() } else { format!("{parent}/{new_name}") };
+        for t in &mut self.tabs {
+            if t.rel == rel {
+                t.rel = new_rel.clone();
+            }
+        }
+        let old_prefix = format!("{rel}/");
+        let moved: Vec<String> = self.expanded.iter().filter(|k| k.starts_with(&old_prefix)).cloned().collect();
+        for k in moved {
+            self.expanded.remove(&k);
+            self.expanded.insert(format!("{new_rel}{}", &k[rel.len()..]));
+        }
+        if self.expanded.remove(rel) {
+            self.expanded.insert(new_rel.clone());
+        }
+        self.listings.clear();
+        Ok(new_rel)
+    }
+
+    /// 删除文件或整个文件夹。有未保存修改的标签会被打开时先拒绝（界面层负责确认）；
+    /// 受影响的标签与展开目录一并清理。
+    pub fn delete_entry(&mut self, rel: &str) -> Result<(), String> {
+        let under = |r: &str| r == rel || r.starts_with(&format!("{rel}/"));
+        if self.tabs.iter().any(|t| under(&t.rel) && t.edit.as_ref().is_some_and(EditState::dirty)) {
+            return Err("有未保存的修改，先保存或关闭再删除".into());
+        }
+        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        files::delete_entry(&dir, rel).map_err(|e| format!("{e:#}"))?;
+        self.tabs.retain(|t| !under(&t.rel));
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        self.expanded.retain(|k| !under(k));
+        self.listings.clear();
+        Ok(())
+    }
+
     /// 展开状态下的整棵树，按显示顺序平铺。
     pub fn tree_rows(&mut self) -> Vec<TreeRow> {
         let mut out = Vec::new();
@@ -1343,6 +1404,51 @@ mod tests {
             e.record(before, None, false);
         }
         assert_eq!(e.undo.len(), 200, "撤销栈有上限");
+    }
+
+    #[test]
+    fn tree_create_rename_and_delete_update_tabs_and_state() {
+        let root = tmp("fsmgmt");
+        let repo = root.join("p");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+
+        // 新建：成功返回相对路径；重复、敏感名被拒绝
+        assert_eq!(w.create_file("", "new.rs").unwrap(), "new.rs");
+        assert!(repo.join("new.rs").exists());
+        assert!(w.create_file("", "new.rs").is_err(), "重复创建拒绝");
+        assert!(w.create_file("", ".env").is_err(), "敏感名拒绝");
+        assert_eq!(w.create_dir("", "docs/guide").unwrap(), "docs/guide");
+
+        // 重命名：打开的标签跟随改名
+        w.open_file("new.rs");
+        assert_eq!(w.rename_entry("new.rs", "renamed.rs").unwrap(), "renamed.rs");
+        assert_eq!(w.active_tab().unwrap().rel, "renamed.rs", "标签跟随改名");
+        assert!(repo.join("renamed.rs").exists() && !repo.join("new.rs").exists());
+
+        // 删除：脏标签拒绝；保存后放行并关闭受影响标签
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "x\n".into();
+        assert!(w.delete_entry("renamed.rs").is_err(), "有未保存修改时拒绝删除");
+        assert_eq!(w.save_edit(false), SaveResult::Saved);
+        w.discard_edit();
+        assert!(w.delete_entry("renamed.rs").is_ok());
+        assert!(w.tabs().is_empty(), "受影响标签被关闭");
+        assert!(!repo.join("renamed.rs").exists());
+
+        // 删除目录连子树：子树里的标签被关闭，其他标签保留
+        w.create_file("", "keep.txt").unwrap();
+        w.create_file("docs/guide", "d.md").unwrap();
+        w.open_file("keep.txt");
+        w.open_file("docs/guide/d.md");
+        w.delete_entry("docs").unwrap();
+        assert!(!repo.join("docs").exists());
+        let rels: Vec<&str> = w.tabs().iter().map(|t| t.rel.as_str()).collect();
+        assert_eq!(rels, ["keep.txt"], "子树标签被关闭，其他保留");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
