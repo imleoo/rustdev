@@ -97,25 +97,27 @@ fn class_color(c: Class, dark: bool) -> Option<Color32> {
     };
     match c {
         Class::Plain | Class::Operator => None,
-        Class::Keyword => rgb((86, 156, 214), (0, 0, 255)),
-        Class::String => rgb((206, 145, 120), (163, 21, 21)),
-        Class::Comment => rgb((106, 153, 85), (0, 128, 0)),
+        Class::Keyword => rgb((86, 156, 214), (100, 69, 184)),
+        Class::String => rgb((206, 145, 120), (168, 63, 51)),
+        Class::Comment => rgb((106, 153, 85), (82, 119, 103)),
         Class::Number => rgb((181, 206, 168), (9, 134, 88)),
         Class::Constant => rgb((79, 193, 255), (0, 112, 193)),
-        Class::Type => rgb((78, 201, 176), (38, 127, 153)),
+        Class::Type => rgb((78, 201, 176), (20, 103, 153)),
         Class::Function => rgb((220, 220, 170), (121, 94, 38)),
-        Class::Heading => rgb((86, 156, 214), (0, 0, 255)),
+        Class::Heading => rgb((86, 156, 214), (100, 69, 184)),
     }
 }
 
 /// 超过这个大小的编辑缓冲不逐段着色（每帧重新排版太慢），按纯文本显示。
 const MAX_COLORED_EDIT_BYTES: usize = 300_000;
 
+const EDITOR_LINE_SPACING: f32 = 1.4;
+
 /// 把编辑缓冲按每行的高亮段排成带颜色的文字。`text` 与 `runs` 按 `\n` 分行对应；对不上的偏移 `segments` 会忽略。
 fn highlight_job(text: &str, runs: &[Vec<rd_workbench::highlight::Run>], font: &egui::FontId, dark: bool, base: Color32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    let fmt = |color: Color32| egui::TextFormat { font_id: font.clone(), color, ..Default::default() };
+    let fmt = |color: Color32| egui::TextFormat { font_id: font.clone(), line_height: Some(font.size * EDITOR_LINE_SPACING), color, ..Default::default() };
     if text.len() > MAX_COLORED_EDIT_BYTES {
         job.append(text, 0.0, fmt(base));
         return job;
@@ -137,25 +139,16 @@ fn highlight_job(text: &str, runs: &[Vec<rd_workbench::highlight::Run>], font: &
 /// 最左边的图标栏：资源管理器、源代码管理（带改动数角标），底部放设置入口。返回是否点击了设置。
 pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> bool {
     ui.spacing_mut().item_spacing.y = 0.0;
-    // 图标用单色 emoji（egui 自带的 emoji 字体），比自绘矢量直观；颜色跟随主题
-    if widgets::activity_button(ui, *side == Side::Files, 0, wb.t("资源管理器", "Explorer"), |p, c, col| { p.text(c, egui::Align2::CENTER_CENTER, "📁", egui::FontId::proportional(19.0), col); }).clicked() {
+    ui.add_space(4.0);
+    if widgets::activity_button(ui, *side == Side::Files, 0, wb.t("资源管理器", "Explorer"), widgets::paint_files_icon).clicked() {
         *side = Side::Files;
     }
-    if widgets::activity_button(ui, *side == Side::Git, wb.change_count(), wb.t("源代码管理", "Source Control"), |p, c, col| { p.text(c, egui::Align2::CENTER_CENTER, "🌿", egui::FontId::proportional(19.0), col); }).clicked() {
+    if widgets::activity_button(ui, *side == Side::Git, wb.change_count(), wb.t("源代码管理", "Source Control"), |p, c, col| widgets::paint_branch_icon(p, c, 20.0, col)).clicked() {
         *side = Side::Git;
     }
-    let mut open_settings = false;
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-        ui.add_space(6.0);
-        if ui
-            .add_sized([40.0, 40.0], egui::Button::new(RichText::new("⚙").size(20.0)).frame(false))
-            .on_hover_text(wb.t("宿主机与设置", "Host & Settings"))
-            .clicked()
-        {
-            open_settings = true;
-        }
-    });
-    open_settings
+        widgets::activity_button(ui, false, 0, wb.t("宿主机与设置", "Host & Settings"), widgets::paint_settings).clicked()
+    }).inner
 }
 
 /// 侧栏：资源管理器 / 源代码管理。`tabs_inline`：窄窗口里侧栏单独占满窗口，没有图标栏，就在顶上放文字切换。
@@ -178,7 +171,7 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
     egui::containers::Sides::new().shrink_left().show(
         ui,
         |ui| {
-            ui.add(egui::Label::new(RichText::new(title.to_uppercase()).small().strong().color(Color32::GRAY)).truncate());
+            ui.add(egui::Label::new(RichText::new(title.to_uppercase()).strong()).truncate());
         },
         |ui| {
             refresh = ui.small_button("⟳").on_hover_text(wb.t("刷新", "Refresh")).clicked();
@@ -227,8 +220,12 @@ fn project_picker(wb: &mut Workbench, ui: &mut egui::Ui) {
     let mut pick = None;
     // 下拉框占满一行；名字太长就截断（不能让它撑宽面板）
     egui::ComboBox::from_id_salt("project").selected_text(label).width(ui.available_width()).truncate().show_ui(ui, |ui| {
+        // ComboBox 默认允许菜单按内容扩宽。长路径换行，避免伸进原生预览区。
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         for (i, p) in wb.projects().iter().enumerate() {
-            if ui.selectable_label(wb.selected() == Some(i), format!("{}  {}", p.name, if p.rel == "." { "" } else { p.rel.as_str() })).clicked() {
+            let parent = p.rel.rsplit_once('/').map(|(dir, _)| dir);
+            let label = parent.map_or_else(|| p.name.clone(), |dir| format!("{}\n{dir}", p.name));
+            if ui.selectable_label(wb.selected() == Some(i), label).clicked() {
                 pick = Some(i);
             }
         }
@@ -262,6 +259,7 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             }
             let letter = r.status.map(|(c, _)| c.to_string());
             let mut row = Row::new(&r.name);
+            row.tree_entry = true;
             row.depth = r.depth;
             row.chevron = r.is_dir.then_some(r.expanded);
             row.selected = !r.is_dir && active.as_deref() == Some(r.rel.as_str());
@@ -526,6 +524,7 @@ pub enum StatusAction {
 /// 底部状态栏：左侧分支、改动数、正在跑的 Git 操作；右侧连接状态、其他挂接数、当前文件行列/编码/语言。
 /// 背景色固定，连接变化只以文字和圆点表达，不改变整条背景色。
 pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui, link_dot: Color32, link_label: &str, other_attached: usize) -> Option<StatusAction> {
+    ui.spacing_mut().interact_size.y = 22.0;
     let fg = Color32::from_rgb(220, 224, 232);
     let muted = Color32::from_rgb(160, 166, 178);
     let small = |t: String, c: Color32| RichText::new(t).small().color(c);
@@ -684,9 +683,9 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if editing {
-                    save |= ui.add_enabled(dirty, egui::Button::new(l_save).small()).on_hover_text("Ctrl/Cmd+S").clicked();
+                    save |= ui.add_enabled(dirty, egui::Button::new(RichText::new(l_save).small())).on_hover_text("Ctrl/Cmd+S").clicked();
                 }
-                if ui.small_button(l_vsc).on_hover_text(wb.t("在 VS Code 中打开当前文件", "Open in VS Code")).clicked() {
+                if ui.button(RichText::new(l_vsc).small()).on_hover_text(wb.t("在 VS Code 中打开当前文件", "Open in VS Code")).clicked() {
                     open_vscode_req = Some((rel.clone(), line_hint));
                 }
                 if editing {
@@ -1039,7 +1038,7 @@ fn code_editor_with_gutter(
     restore_view: Option<(Option<(usize, usize)>, f32)>,
 ) -> (bool, Option<(usize, usize)>, f32) {
     let runs = edit.live.runs();
-    let row_h = ui.fonts_mut(|f| f.row_height(font));
+    let row_h = font.size * EDITOR_LINE_SPACING;
     let digit_w = ui.fonts_mut(|f| f.glyph_width(font, '8')).max(7.0);
     let total_lines = edit.text.bytes().filter(|&b| b == b'\n').count() + 1;
     let digits = total_lines.to_string().len().max(3);
@@ -1121,8 +1120,8 @@ fn code_editor_with_gutter(
                         if y + placed.row.size.y >= clip.top() - row_h && y <= clip.bottom() + row_h {
                             let col = if active_line == Some(line_no) { active_color } else { num_color };
                             painter.text(
-                                egui::pos2(gutter_rect.right() - 8.0, y),
-                                egui::Align2::RIGHT_TOP,
+                                egui::pos2(gutter_rect.right() - 8.0, y + placed.row.size.y / 2.0),
+                                egui::Align2::RIGHT_CENTER,
                                 line_no.to_string(),
                                 font.clone(),
                                 col,
@@ -1399,6 +1398,52 @@ mod tests {
         }
         assert!(wb.change_count() >= 2, "没有读到 git 改动");
         wb
+    }
+
+    #[test]
+    fn project_popup_stays_in_sidebar_and_releases_preview_after_selection() {
+        let root = std::env::temp_dir().join(format!("rd-project-popup-{}", std::process::id()));
+        let second = root.join("workspaces-with-a-long-directory-name/second-project-with-a-long-name");
+        std::fs::create_dir_all(root.join("first/.git")).unwrap();
+        std::fs::create_dir_all(second.join(".git")).unwrap();
+        let mut wb = Workbench::new(vec![root.clone()], true, std::sync::Arc::new(|| {}));
+        for _ in 0..400 {
+            wb.tick();
+            if !wb.is_scanning() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(wb.selected(), Some(0));
+        let ctx = egui::Context::default();
+        let mut frame = |click: Option<egui::Pos2>| {
+            let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), ..Default::default() };
+            if let Some(pos) = click {
+                input.events.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                }
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Panel::left("sidebar").exact_size(160.0).show(ui, |ui| project_picker(&mut wb, ui));
+            });
+            out.textures_delta.clear();
+        };
+        frame(None);
+        frame(Some(egui::pos2(40.0, 13.0)));
+        frame(None);
+        frame(None);
+        let popup = ctx.memory(|m| m.areas().visible_layer_ids().into_iter()
+            .find(|l| l.order == egui::Order::Foreground).and_then(|l| m.area_rect(l.id))).expect("项目菜单未打开");
+        assert!(popup.right() <= 160.0, "项目下拉菜单越过侧栏 {popup:?}");
+        assert!(preview::overlay_intersects(&ctx, popup));
+        assert!(!preview::overlay_intersects(&ctx, egui::Rect::from_min_max(egui::pos2(168.0, 0.0), egui::pos2(640.0, 500.0))));
+        frame(Some(popup.center_bottom() - egui::vec2(0.0, 16.0)));
+        frame(None);
+        frame(None);
+        assert!(!preview::overlay_intersects(&ctx, popup));
+        assert_eq!(wb.project_dir(), Some(second));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

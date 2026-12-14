@@ -107,17 +107,9 @@ impl App {
         }
     }
 
-    pub fn start(&mut self, notify: Notify) {
-        let mut s = self.settings.clone();
-        if let Err(e) = s.validate() {
-            self.message = Some(format!("{e:#}"));
-            return;
-        }
-        self.wb.set_roots(s.effective_roots());
-        match Running::start(&self.dir, &s, move || notify()) {
-            Ok(r) => self.running = Some(r),
-            Err(e) => self.message = Some(format!("{e:#}")),
-        }
+    pub fn start(&mut self, notify: Notify) -> anyhow::Result<()> {
+        self.running = Some(Running::start(&self.dir, &self.settings, move || notify())?);
+        Ok(())
     }
 
     pub fn has_unsaved(&self) -> bool {
@@ -170,6 +162,13 @@ impl App {
 
     // ───────────── 输入 ─────────────
 
+    // 已结束的会话仍挂接以便回看输出，但不能再接收输入。
+    pub fn terminal_running(&self) -> bool {
+        self.terms.active_id()
+            .and_then(|id| self.running.as_ref()?.state.mgr.get(id))
+            .is_some_and(|session| session.is_running())
+    }
+
     pub fn on_key(&mut self, k: KeyEvent) {
         if k.kind == KeyEventKind::Release {
             return;
@@ -191,19 +190,16 @@ impl App {
             }
             return;
         }
-        let in_pty = self.focus == Pane::Terminal && self.terms.active().is_some();
-        if in_pty {
-            if keys::is_prefix(&k) {
-                self.prefix = true;
-            } else if let Some(t) = self.terms.active() {
+        if keys::is_prefix(&k) {
+            self.prefix = true;
+            return;
+        }
+        if self.focus == Pane::Terminal && self.terminal_running() {
+            if let Some(t) = self.terms.active() {
                 if let Some(b) = keys::key_bytes(&k, t.application_cursor()) {
                     t.send(&b);
                 }
             }
-            return;
-        }
-        if keys::is_prefix(&k) {
-            self.prefix = true;
             return;
         }
         if self.command(k) {
@@ -224,7 +220,7 @@ impl App {
                 e.insert_str(text);
             }
             self.sync_live();
-        } else if self.popup.is_none() && self.focus == Pane::Terminal {
+        } else if self.popup.is_none() && self.focus == Pane::Terminal && self.terminal_running() {
             if let Some(t) = self.terms.active() {
                 t.paste(text);
             }
@@ -247,7 +243,7 @@ impl App {
             };
         };
         if k.modifiers.contains(KeyModifiers::CONTROL) {
-            if c == ']' {
+            if c == ']' && self.terminal_running() {
                 if let Some(t) = self.terms.active() {
                     t.send(&[0x1d]); // 前缀键连按两次：发送一个真正的 Ctrl-]
                 }

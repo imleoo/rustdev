@@ -108,7 +108,7 @@ fn main() -> Result<()> {
 
 fn run(mut app: App, notify: Notify, rx: mpsc::Receiver<Msg>) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
-    app.start(notify);
+    app.start(notify)?;
     loop {
         terminal.draw(|f| ui::draw(&mut app, f))?;
         // 倒计时、会话数没有事件通知：最多等 500ms 就刷新一次

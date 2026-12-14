@@ -154,6 +154,7 @@ pub struct App {
     pref_bottom_open: bool,
     bottom_maximized: bool,
     show_host: bool,
+    host_collapsed: bool,
     show_externals: bool,
     /// 正在重命名的会话 `(id, draft_name)`
     rename_session: Option<(u64, String)>,
@@ -229,6 +230,7 @@ impl App {
             pref_bottom_open: true,
             bottom_maximized: false,
             show_host,
+            host_collapsed: false,
             show_externals: false,
             rename_session: None,
             quick_open: false,
@@ -377,13 +379,13 @@ impl App {
             self.t("显示/隐藏左侧栏", "Toggle left sidebar"),
         );
         let shortcut_hint = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
-        let search_label = if self.cjk { format!("🔍 搜索文件或运行命令  {shortcut_hint}") } else { format!("🔍 Search files or run command  {shortcut_hint}") };
+        let search_label = self.t("搜索文件或运行命令", "Search files or run command");
         let is_running = self.running.is_some();
         let can_go_back = !self.nav_stack.is_empty();
         let (show_host, pref_r, pref_b, pref_l) = (self.show_host, self.pref_right_open, self.pref_bottom_open, self.pref_left_open);
         let (mut open_quick, mut toggle_host, mut do_start, mut do_retry, mut toggle_r, mut toggle_b, mut toggle_l, mut go_back_req) = (false, false, false, false, false, false, false, false);
 
-        egui::containers::Sides::new().shrink_left().height(30.0).show(
+        egui::containers::Sides::new().shrink_left().height(40.0).show(
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -396,7 +398,7 @@ impl App {
                         ui.ctx().copy_text(code.code.clone());
                     }
                 }
-                if ui.add(egui::Button::new(RichText::new(search_label).small().color(Color32::GRAY))).clicked() {
+                if widgets::search_button(ui, search_label, shortcut_hint, if can_go_back { 42.0 } else { 0.0 }).clicked() {
                     open_quick = true;
                 }
                 if can_go_back {
@@ -412,14 +414,14 @@ impl App {
                     Some(LinkState::Offline { error, .. }) => Some(error.as_str()),
                     _ => None,
                 };
-                if ui.selectable_label(show_host, format!("● {l_dev}")).on_hover_text(offline_err.unwrap_or(&link_text)).clicked() {
+                if ui.selectable_label(show_host, l_dev).on_hover_text(offline_err.unwrap_or(&link_text)).clicked() {
                     toggle_host = true;
                 }
                 if !is_running {
-                    if ui.small_button(l_start).clicked() {
+                    if ui.button(l_start).clicked() {
                         do_start = true;
                     }
-                } else if offline_err.is_some() && ui.small_button(l_retry).clicked() {
+                } else if offline_err.is_some() && ui.button(l_retry).clicked() {
                     do_retry = true;
                 }
                 ui.label(RichText::new("●").color(color).size(10.0)).on_hover_text(&link_text);
@@ -469,21 +471,33 @@ impl App {
     }
 
     fn account_panel(&mut self, ui: &mut egui::Ui, status: &HostStatus) {
-        ui.group(|ui| {
+        egui::Frame::NONE.fill(ui.visuals().panel_fill).corner_radius(10).inner_margin(14).show(ui, |ui| {
             ui.set_width(ui.available_width());
             match (&status.account, &status.code) {
                 (AccountState::Joined { contact }, _) => {
-                    ui.label(RichText::new(self.t("已加入账号", "Joined account")).small().color(Color32::GRAY));
-                    ui.label(RichText::new(contact).size(20.0).strong());
-                    ui.label(self.t("用同一账号登录手机 App，即可在“我的宿主机”里连接本机。", "Sign in to the phone app with the same account to connect to this host."));
-                    if ui.button(self.t("退出账号", "Leave account")).clicked() {
-                        self.confirm = Some(Confirm::Leave);
-                    }
+                    let account_label = self.t("已绑定账号", "Linked account");
+                    egui::containers::Sides::new().shrink_left().show(
+                        ui,
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.label(RichText::new(account_label).small().color(ui.visuals().selection.stroke.color));
+                                ui.add(egui::Label::new(RichText::new(contact).size(18.0).strong()).truncate()).on_hover_text(contact);
+                            });
+                        },
+                        |ui| {
+                            if ui.button(self.t("退出账号", "Leave account")).clicked() {
+                                self.confirm = Some(Confirm::Leave);
+                            }
+                        },
+                    );
+                    ui.label(RichText::new(self.t("手机登录同一账号后，可在「我的宿主机」连接本机。", "Sign in with this account on your phone to connect from My Hosts.")).small());
                 }
                 (_, Some(code)) => {
                     ui.label(RichText::new(self.t("设备码", "Device code")).small().color(Color32::GRAY));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format_device_code(&code.code)).monospace().size(46.0).strong());
+                        let size = ((ui.available_width() - 70.0) / 8.0).clamp(16.0, 36.0);
+                        ui.label(RichText::new(format_device_code(&code.code)).monospace().size(size).strong());
                         if ui.button(self.t("复制", "Copy")).clicked() {
                             ui.ctx().copy_text(code.code.clone());
                         }
@@ -508,25 +522,39 @@ impl App {
     }
 
     fn devices_panel(&self, ui: &mut egui::Ui, status: &HostStatus) {
-        if let Some(r) = &self.running {
-            let tools = r.state.tools.names().join("、");
-            ui.label(RichText::new(if self.cjk { format!("可用工具：{tools}") } else { format!("Tools: {tools}") }).small().color(Color32::GRAY));
-        }
         let sessions = self.running.as_ref().map_or(0, |r| r.running_sessions());
-        ui.label(RichText::new(if self.cjk { format!("已连接的设备（{}）　运行中的会话 {}", status.devices.len(), sessions) } else { format!("Connected devices ({})   running sessions {}", status.devices.len(), sessions) }).strong());
-        if status.devices.is_empty() {
-            ui.label(RichText::new(self.t("没有设备连接", "No device connected")).color(Color32::GRAY));
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(self.t("已连接设备", "Connected devices")).strong());
+            ui.label(RichText::new(status.devices.len().to_string()).size(17.0).color(ui.visuals().selection.stroke.color));
+            ui.add_space(16.0);
+            ui.label(RichText::new(self.t("运行中会话", "Active sessions")).strong());
+            ui.label(RichText::new(sessions.to_string()).size(17.0).color(ui.visuals().selection.stroke.color));
+        });
         for d in &status.devices {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&d.fingerprint).monospace());
-                ui.label(RichText::new(self.ago(d.since_unix)).small().color(Color32::GRAY));
+            egui::containers::Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    ui.add(egui::Label::new(RichText::new(&d.fingerprint).monospace()).truncate()).on_hover_text(&d.fingerprint);
+                },
+                |ui| {
+                    ui.label(RichText::new(self.ago(d.since_unix)).small());
+                },
+            );
+        }
+        if let Some(r) = &self.running {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(self.t("可用工具", "Tools")).small());
+                for name in r.state.tools.names() {
+                    egui::Frame::NONE.fill(ui.visuals().panel_fill).corner_radius(5).inner_margin(egui::Margin::symmetric(7, 3)).show(ui, |ui| {
+                        ui.label(RichText::new(name).small());
+                    });
+                }
             });
         }
     }
 
     fn events_panel(&self, ui: &mut egui::Ui, status: &HostStatus) {
-        egui::CollapsingHeader::new(self.t("活动", "Activity")).default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(self.t("近期活动", "Recent activity")).strong()).default_open(false).show(ui, |ui| {
             if status.events.is_empty() {
                 ui.label(RichText::new(self.t("暂无", "Nothing yet")).color(Color32::GRAY));
             }
@@ -541,7 +569,8 @@ impl App {
 
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
         let title = self.t("设置", "Settings");
-        egui::CollapsingHeader::new(title).default_open(self.running.is_none()).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(title).strong()).default_open(self.running.is_none()).show(ui, |ui| {
+            ui.visuals_mut().extreme_bg_color = ui.visuals().panel_fill;
             let (l_name, l_home, l_roots, l_server, l_pin, l_auto) = (
                 self.t("设备名", "Device name"),
                 self.t("使用用户家目录作为项目目录", "Use the home folder as project root"),
@@ -550,11 +579,8 @@ impl App {
                 self.t("服务器指纹（留空则不校验）", "Server fingerprint (empty = don't pin)"),
                 self.t("打开本程序时自动启动", "Start automatically when this app opens"),
             );
-            egui::Grid::new("settings").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                ui.label(l_name);
-                ui.add(egui::TextEdit::singleline(&mut self.draft.device_name).desired_width(280.0));
-                ui.end_row();
-            });
+            ui.label(l_name);
+            ui.add(egui::TextEdit::singleline(&mut self.draft.device_name).desired_width(f32::INFINITY));
             ui.checkbox(&mut self.draft.use_home_root, l_home);
             if self.draft.use_home_root {
                 if let Some(h) = settings::home() {
@@ -565,17 +591,18 @@ impl App {
             let mut remove = None;
             for (i, r) in self.draft.roots.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("✕").clicked() {
+                    if ui.small_button(self.t("移除", "Remove")).clicked() {
                         remove = Some(i);
                     }
-                    ui.label(r);
+                    ui.add(egui::Label::new(r).truncate()).on_hover_text(r);
                 });
             }
             if let Some(i) = remove {
                 self.draft.roots.remove(i);
             }
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.root_input).desired_width(220.0).hint_text("/path/to/projects"));
+            ui.horizontal_wrapped(|ui| {
+                let width = (ui.available_width() - 150.0).max(100.0);
+                ui.add(egui::TextEdit::singleline(&mut self.root_input).desired_width(width).hint_text("/path/to/projects"));
                 if ui.button(self.t("添加", "Add")).clicked() && !self.root_input.trim().is_empty() {
                     self.draft.roots.push(std::mem::take(&mut self.root_input));
                 }
@@ -950,11 +977,11 @@ impl App {
         let show_ext = self.show_externals;
         let mut selected_tool = self.terms.tool.clone();
         let (mut focus_ai, mut toggle_ext, mut create_ai) = (false, false, false);
-        egui::containers::Sides::new().shrink_left().height(28.0).show(
+        egui::containers::Sides::new().shrink_left().height(34.0).show(
             ui,
             |ui| {
-                let title_color = if is_focused { widgets::ACCENT } else { Color32::GRAY };
-                if ui.add(egui::Label::new(RichText::new(ai_title).small().strong().color(title_color)).sense(egui::Sense::click())).clicked() {
+                let title_color = if is_focused { ui.visuals().selection.stroke.color } else { ui.visuals().text_color() };
+                if ui.add(egui::Label::new(RichText::new(ai_title).strong().color(title_color)).sense(egui::Sense::click())).clicked() {
                     focus_ai = true;
                 }
                 if let Some(p) = &active_proj {
@@ -968,7 +995,7 @@ impl App {
                         toggle_ext = true;
                     }
                 }
-                if ui.small_button("＋").on_hover_text(new_tip).clicked() {
+                if ui.button("＋").on_hover_text(new_tip).clicked() {
                     create_ai = true;
                 }
                 egui::ComboBox::from_id_salt("ai_tool").width(96.0).selected_text(selected_tool.clone()).show_ui(ui, |ui| {
@@ -994,8 +1021,7 @@ impl App {
         let sessions = self.terms.sessions_for(&host, TermSlot::Ai);
         let active = self.terms.active_id_in(TermSlot::Ai);
         let (mut pick, mut detach_active, mut kill_req, mut rename_req, mut force_fit) = (None, false, None, None, false);
-        ui.horizontal(|ui| {
-            ui.set_height(26.0);
+        if !sessions.is_empty() {
             egui::ScrollArea::horizontal().id_salt("ai_tabs_scroll").max_height(26.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -1034,7 +1060,7 @@ impl App {
                     }
                 });
             });
-        });
+        }
 
         if let Some(id) = pick {
             let slot = self.terms.attach_in(TermSlot::Ai, id, &host);
@@ -1077,10 +1103,17 @@ impl App {
             }
             None => {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(RichText::new(self.t("右侧专供 AI 会话（Claude / Codex / Agy 等）", "Right panel is dedicated to AI sessions")).color(Color32::GRAY));
-                    ui.add_space(8.0);
-                    if ui.button(format!("＋ {}", self.t("在当前项目新建 AI 会话", "New AI session in current project"))).clicked() {
+                    let space = ui.available_height();
+                    if space >= 146.0 {
+                        ui.add_space((space - 136.0) * 0.40);
+                        widgets::spark(ui);
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(self.t("开始 AI 会话", "Start an AI session")).size(17.0).strong());
+                        ui.add(egui::Label::new(RichText::new(proj.as_deref().unwrap_or(self.t("未选择项目", "No project"))).small().weak()).truncate());
+                        ui.add_space(10.0);
+                    }
+                    let label = RichText::new(self.t("＋ 新建会话", "+ New session")).color(Color32::WHITE);
+                    if ui.add(egui::Button::new(label).fill(widgets::ACCENT).min_size(egui::vec2(120.0, 32.0))).on_hover_text(new_tip).clicked() {
                         self.terms.create_in(TermSlot::Ai, &host, cwd, proj);
                         self.set_focus(DesktopFocus::RightAi);
                     }
@@ -1128,8 +1161,8 @@ impl App {
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let title_color = if is_focused { widgets::ACCENT } else { Color32::GRAY };
-                if ui.add(egui::Label::new(RichText::new(l_term).small().strong().color(title_color)).sense(egui::Sense::click())).clicked() {
+                let title_color = if is_focused { ui.visuals().selection.stroke.color } else { ui.visuals().text_color() };
+                if ui.add(egui::Label::new(RichText::new(l_term).strong().color(title_color)).sense(egui::Sense::click())).clicked() {
                     focus_shell = true;
                 }
                 egui::ScrollArea::horizontal().id_salt("shell_tabs_scroll").max_height(26.0).show(ui, |ui| {
@@ -1166,14 +1199,14 @@ impl App {
             },
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui.small_button("−").on_hover_text(t_hide).clicked() {
+                if ui.button("−").on_hover_text(t_hide).clicked() {
                     hide_bottom = true;
                 }
                 let max_icon = if bottom_max { "❐" } else { "□" };
-                if ui.small_button(max_icon).on_hover_text(t_max).clicked() {
+                if ui.button(max_icon).on_hover_text(t_max).clicked() {
                     toggle_max = true;
                 }
-                if has_host && ui.small_button("＋").on_hover_text(t_new).clicked() {
+                if has_host && ui.button("＋").on_hover_text(t_new).clicked() {
                     create_new = true;
                 }
             },
@@ -1232,8 +1265,11 @@ impl App {
                 }
             }
             (Some(h), None) => {
-                ui.centered_and_justified(|ui| {
-                    if ui.button(format!("＋ {}", self.t("在当前项目新建终端", "New terminal in current project"))).clicked() {
+                ui.vertical_centered(|ui| {
+                    ui.set_min_height(ui.available_height());
+                    ui.add_space(((ui.available_height() - 32.0) / 2.0).max(0.0));
+                    let button = egui::Button::new(self.t("＋ 新建终端", "+ New terminal")).min_size(egui::vec2(124.0, 32.0));
+                    if ui.add(button).on_hover_text(t_new).clicked() {
                         self.terms.create_in(TermSlot::Shell, &h, cwd, proj);
                         self.set_focus(DesktopFocus::BottomShell);
                     }
@@ -1623,39 +1659,80 @@ impl App {
     }
 
     fn host_window(&mut self, ctx: &egui::Context, status: Option<&HostStatus>) {
-        let mut open = self.show_host;
-        let max_w = (ctx.content_rect().width() - 16.0).max(280.0);
-        egui::Window::new(self.t("宿主机", "Host")).open(&mut open).default_width(460.0_f32.min(max_w)).max_width(max_w).max_height((ctx.content_rect().height() - 16.0).max(240.0)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some((m, is_err)) = self.message.clone() {
-                    ui.label(RichText::new(m).color(if is_err { Color32::from_rgb(230, 100, 90) } else { Color32::from_rgb(60, 190, 100) }));
-                    ui.add_space(6.0);
-                }
-                if let Some(st) = status {
-                    if st.link == LinkState::Connected {
-                        self.account_panel(ui, st);
-                    }
-                    ui.add_space(6.0);
-                    if ui.button(self.t("停止宿主机", "Stop host")).clicked() {
-                        if self.busy() {
-                            self.confirm = Some(Confirm::Stop);
-                        } else {
-                            self.stop();
+        if !self.show_host {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let max_w = (screen.width() - 52.0).max(240.0);
+        let width = 468.0_f32.min(max_w);
+        let style = ctx.global_style();
+        let frame = egui::Frame::window(&style).fill(style.visuals.extreme_bg_color).inner_margin(18).corner_radius(14);
+        let title = self.t("宿主机", "Host");
+        let (color, link) = self.link_summary(status);
+        egui::Window::new(title)
+            .title_bar(false)
+            .frame(frame)
+            .default_pos(screen.center() - egui::vec2(width / 2.0, 210.0))
+            .default_width(width)
+            .max_width(max_w)
+            .max_height((screen.height() - 52.0).max(240.0))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.spacing_mut().interact_size.y = 28.0;
+                egui::containers::Sides::new().shrink_left().show(
+                    ui,
+                    |ui| {
+                        ui.heading(title);
+                        ui.label(RichText::new("●").size(10.0).color(color));
+                        ui.label(RichText::new(link).small());
+                    },
+                    |ui| {
+                        if ui.add(egui::Button::new(RichText::new("×").size(20.0)).frame(false)).on_hover_text(self.t("关闭", "Close")).clicked() {
+                            self.show_host = false;
+                            self.host_collapsed = false;
                         }
-                    }
-                    ui.add_space(8.0);
-                    self.devices_panel(ui, st);
-                    ui.add_space(8.0);
-                    self.events_panel(ui, st);
-                } else {
-                    ui.label(RichText::new(self.t("宿主机没有运行。点顶栏的“启动”，手机才能连接本机。", "The host is not running. Press Start so phones can connect.")).color(Color32::GRAY));
+                        let (icon, tip) = if self.host_collapsed { ("+", self.t("展开", "Expand")) } else { ("−", self.t("折叠", "Collapse")) };
+                        if ui.add(egui::Button::new(icon).frame(false)).on_hover_text(tip).clicked() {
+                            self.host_collapsed = !self.host_collapsed;
+                        }
+                    },
+                );
+                if self.host_collapsed {
+                    return;
                 }
-                ui.add_space(8.0);
-                ui.separator();
-                self.settings_panel(ui);
+                let height = (screen.height() - if status.is_some() { 166.0 } else { 116.0 }).max(100.0);
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                    if let Some((m, is_err)) = &self.message {
+                        ui.label(RichText::new(m).color(if *is_err { Color32::from_rgb(220, 80, 70) } else { Color32::from_rgb(60, 190, 100) }));
+                    }
+                    if let Some(st) = status {
+                        if st.link == LinkState::Connected {
+                            self.account_panel(ui, st);
+                            ui.add_space(4.0);
+                        }
+                        self.devices_panel(ui, st);
+                        ui.separator();
+                        self.events_panel(ui, st);
+                    } else {
+                        ui.label(self.t("在顶栏启动宿主机后，手机即可连接。", "Press Start in the toolbar to allow phone connections."));
+                    }
+                    ui.separator();
+                    self.settings_panel(ui);
+                });
+                if status.is_some() {
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let danger = if ui.visuals().dark_mode { Color32::from_rgb(255, 148, 142) } else { Color32::from_rgb(180, 52, 52) };
+                        if ui.button(RichText::new(self.t("停止宿主机", "Stop host")).color(danger)).clicked() {
+                            if self.busy() {
+                                self.confirm = Some(Confirm::Stop);
+                            } else {
+                                self.stop();
+                            }
+                        }
+                    });
+                }
             });
-        });
-        self.show_host = open;
     }
 }
 
@@ -1738,7 +1815,7 @@ impl App {
         let (width, height) = (rect.width(), rect.height());
         let eff = compute_desktop_layout(width, height, self.pref_left_open, self.pref_right_open, self.pref_bottom_open, self.bottom_maximized, self.focus);
 
-        egui::Panel::top("top").show(ui, |ui| {
+        egui::Panel::top("top").frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).inner_margin(egui::Margin::symmetric(12, 3))).show(ui, |ui| {
             self.header(ui, status.as_ref());
             if eff.compact {
                 ui.horizontal(|ui| {
@@ -1758,7 +1835,7 @@ impl App {
         // 底部状态栏（高 22 点，固定中性背景色，不随连接状态变色）
         let (link_dot, link_label) = self.link_summary(status.as_ref());
         let other_attached = host_arc.as_ref().map_or(0, |h| self.terms.external_attachments(h));
-        let status_bg = Color32::from_rgb(36, 39, 46);
+        let status_bg = Color32::from_rgb(31, 44, 67);
         let mut status_act = None;
         egui::Panel::bottom("status")
             .exact_size(22.0)
@@ -1781,7 +1858,7 @@ impl App {
 
         // 左栏贯穿工作区全高：44 点活动栏 + 默认 200 点侧栏
         if eff.show_left {
-            let bar_fill = ui.visuals().widgets.noninteractive.bg_fill;
+            let bar_fill = ui.visuals().extreme_bg_color;
             let mut open_settings = false;
             egui::Panel::left("activity")
                 .exact_size(ACTIVITY_BAR_W)
@@ -1843,7 +1920,7 @@ impl App {
 
         self.ui_state.preview_req = None;
         // 中栏：窄窗口按焦点切单栏；常规窗口上方代码/diff + 下方独立 Shell 终端
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).inner_margin(8)).show(ui, |ui| {
             if eff.compact && !eff.show_left && !eff.show_right {
                 match self.focus {
                     DesktopFocus::Explorer => panes::explorer(&mut self.wb, &mut self.side, &mut self.ui_state, ui, true),
@@ -1890,6 +1967,7 @@ impl App {
             || self.takeover.is_some()
             || self.rename_session.is_some()
             || self.ui_state.has_dialog()
+            || self.ui_state.preview_req.as_ref().is_some_and(|req| preview::overlay_intersects(&ctx, req.rect))
             || !matches!(self.wb.push_plan(), rd_workbench::workbench::PlanState::Idle);
         self.web_preview.sync(frame, self.ui_state.preview_req.as_ref(), occluded);
     }

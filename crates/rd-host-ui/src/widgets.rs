@@ -5,11 +5,11 @@
 
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, TextFormat, Ui, Vec2};
 
-pub const ROW_H: f32 = 24.0;
+pub const ROW_H: f32 = 27.0;
 pub const INDENT: f32 = 14.0;
-pub const TAB_H: f32 = 32.0;
+pub const TAB_H: f32 = 36.0;
 /// VS Code 的强调色。
-pub const ACCENT: Color32 = Color32::from_rgb(0, 122, 204);
+pub const ACCENT: Color32 = Color32::from_rgb(48, 99, 219);
 
 fn body_font(ui: &Ui) -> FontId {
     egui::TextStyle::Body.resolve(ui.style())
@@ -29,7 +29,45 @@ fn one_line(ui: &Ui, max_width: f32, parts: &[(&str, FontId, Color32)]) -> std::
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+pub fn search_button(ui: &mut Ui, label: &str, shortcut: &str, reserve: f32) -> Response {
+    let width = (ui.available_width() - reserve).clamp(30.0, 300.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 29.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let p = ui.painter_at(rect);
+    let v = ui.visuals();
+    let color = if v.dark_mode { Color32::from_rgb(170, 185, 208) } else { Color32::from_rgb(87, 103, 129) };
+    p.rect_filled(rect, 7.0, if resp.hovered() { v.widgets.hovered.weak_bg_fill } else { v.panel_fill });
+    p.rect_stroke(rect, 7.0, v.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+    let c = rect.left_center() + Vec2::new(14.0, -1.0);
+    let stroke = Stroke::new(1.5, color);
+    p.circle_stroke(c, 4.5, stroke);
+    p.line_segment([c + Vec2::splat(3.0), c + Vec2::splat(7.0)], stroke);
+    if width > 100.0 {
+        let g = one_line(ui, width - 87.0, &[(label, small_font(ui), color)]);
+        p.galley(rect.left_center() + Vec2::new(29.0, -g.size().y / 2.0), g, color);
+        p.text(rect.right_center() - Vec2::new(10.0, 0.0), egui::Align2::RIGHT_CENTER, shortcut, small_font(ui), color);
+    }
+    resp.on_hover_text(label)
+}
+
+pub fn spark(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 14.0, ui.visuals().selection.bg_fill);
+    let color = ui.visuals().selection.stroke.color;
+    for (offset, size) in [(Vec2::new(-2.0, 2.0), 11.0), (Vec2::new(8.0, -8.0), 4.0)] {
+        let c = rect.center() + offset;
+        for axis in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+            let tip = c + axis * size;
+            let side = axis.rot90() * size * 0.28;
+            let base = c + axis * size * 0.28;
+            p.add(egui::Shape::convex_polygon(vec![c - axis * size * 0.14, base + side, tip, base - side], color, Stroke::NONE));
+        }
+    }
+}
+
 pub struct Row<'a> {
+    pub tree_entry: bool,
     pub depth: usize,
     /// `Some(展开了吗)` 画折叠箭头；`None` 不画（文件），但仍按箭头的宽度缩进，和文件夹名对齐
     pub chevron: Option<bool>,
@@ -47,7 +85,7 @@ pub struct Row<'a> {
 
 impl<'a> Row<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { depth: 0, chevron: None, label, color: None, strong: false, hint: None, selected: false, right: None, guides: true }
+        Self { tree_entry: false, depth: 0, chevron: None, label, color: None, strong: false, hint: None, selected: false, right: None, guides: true }
     }
 }
 
@@ -87,9 +125,9 @@ pub fn row(ui: &mut Ui, r: &Row, actions: &[(&str, &str)]) -> RowOut {
     let visuals = ui.visuals().clone();
     let painter = ui.painter_at(rect);
     if r.selected {
-        painter.rect_filled(rect, 0.0, visuals.selection.bg_fill.gamma_multiply(0.55));
+        painter.rect_filled(rect.shrink2(Vec2::new(0.0, 1.0)), 5.0, visuals.selection.bg_fill);
     } else if hover {
-        painter.rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
+        painter.rect_filled(rect.shrink2(Vec2::new(0.0, 1.0)), 5.0, visuals.widgets.hovered.weak_bg_fill);
     }
     let base = visuals.text_color();
     // 缩进线
@@ -131,7 +169,18 @@ pub fn row(ui: &mut Ui, r: &Row, actions: &[(&str, &str)]) -> RowOut {
         painter.add(egui::Shape::convex_polygon(pts, base.gamma_multiply(0.85), Stroke::NONE));
     }
     x += 14.0;
-    let label_color = r.color.unwrap_or(base);
+    if r.tree_entry {
+        let c = Pos2::new(x + 6.0, rect.center().y);
+        if r.chevron.is_some() {
+            let blue = Color32::from_rgb(105, 151, 224);
+            painter.rect_filled(Rect::from_min_size(c - Vec2::new(7.0, 6.0), Vec2::new(7.0, 5.0)), 1.5, blue);
+            painter.rect_filled(Rect::from_min_size(c - Vec2::new(7.0, 4.0), Vec2::new(14.0, 10.0)), 2.0, blue);
+        } else {
+            paint_document(&painter, c, r.label);
+        }
+        x += 20.0;
+    }
+    let label_color = r.color.unwrap_or(if r.selected { visuals.selection.stroke.color } else { base });
     let font = if r.strong { egui::FontId::new(body_font(ui).size, egui::FontFamily::Proportional) } else { body_font(ui) };
     let mut parts: Vec<(&str, FontId, Color32)> = vec![(r.label, font, label_color)];
     let hint_text;
@@ -169,7 +218,7 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
             ui.spacing_mut().item_spacing.x = 0.0;
             for (i, t) in specs.iter().enumerate() {
                 let g_probe = one_line(ui, 1000.0, &[(t.title, body_font(ui), visuals.text_color())]);
-                let w = (g_probe.size().x + 48.0).clamp(96.0, 220.0);
+                let w = (g_probe.size().x + 60.0).clamp(96.0, 220.0);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TAB_H), Sense::click());
                 let hover = resp.hovered() || ui.rect_contains_pointer(rect);
                 let bg = if t.active { visuals.extreme_bg_color } else { visuals.faint_bg_color };
@@ -182,15 +231,19 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
                 let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(18.0));
                 let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
                 let color = if t.active { visuals.text_color() } else { visuals.text_color().gamma_multiply(0.7) };
-                let g = one_line(ui, w - 36.0, &[(t.title, body_font(ui), color)]);
-                painter.galley(Pos2::new(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, color);
+                paint_document(&painter, rect.left_center() + Vec2::new(16.0, 0.0), t.tooltip);
+                let g = one_line(ui, w - 54.0, &[(t.title, body_font(ui), color)]);
+                painter.galley(Pos2::new(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, color);
                 if close.hovered() {
                     painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
                 }
                 if t.dirty && !close.hovered() {
                     painter.circle_filled(close_rect.center(), 4.0, color);
                 } else if t.active || hover || close.hovered() {
-                    painter.text(close_rect.center(), egui::Align2::CENTER_CENTER, "✕", small_font(ui), color);
+                    for dy in [-3.5, 3.5] {
+                        let d = Vec2::new(3.5, dy);
+                        painter.line_segment([close_rect.center() - d, close_rect.center() + d], Stroke::new(1.3, color));
+                    }
                 }
                 resp.on_hover_text(t.tooltip);
                 if close.clicked() {
@@ -225,6 +278,20 @@ pub fn breadcrumb(ui: &mut Ui, rel: &str) {
 
 // ───────────── 矢量图标（不依赖字体里有没有这个字形） ─────────────
 
+fn paint_document(p: &egui::Painter, c: Pos2, name: &str) {
+    let color = match name.rsplit('.').next().unwrap_or_default() {
+        "rs" | "html" | "json" | "toml" => Color32::from_rgb(201, 119, 49),
+        "md" | "ts" | "py" | "go" => Color32::from_rgb(69, 134, 218),
+        "gradle" | "properties" | "vue" => Color32::from_rgb(32, 151, 136),
+        _ => Color32::from_rgb(130, 145, 169),
+    };
+    let s = Stroke::new(1.2, color);
+    p.rect_stroke(Rect::from_center_size(c, Vec2::new(10.0, 13.0)), 1.5, s, egui::StrokeKind::Middle);
+    for y in [-1.5, 1.5] {
+        p.hline(c.x - 2.5..=c.x + 2.5, c.y + y, s);
+    }
+}
+
 /// 资源管理器：两页叠着的文件。
 pub fn paint_files_icon(p: &egui::Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.6, color);
@@ -247,14 +314,26 @@ pub fn paint_branch_icon(p: &egui::Painter, c: Pos2, size: f32, color: Color32) 
     }
 }
 
-/// 图标栏里的一个按钮：激活时左侧有强调条；`badge` 是右上角的数字。
+pub fn paint_settings(p: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    for (x, y) in [(-3.0, -6.0), (4.0, 0.0), (-2.0, 6.0)] {
+        p.hline(c.x - 9.0..=c.x + x - 2.0, c.y + y, s);
+        p.hline(c.x + x + 2.0..=c.x + 9.0, c.y + y, s);
+        p.circle_stroke(c + Vec2::new(x, y), 2.0, s);
+    }
+}
+
+/// 图标栏里的一个按钮：激活时高亮背景；`badge` 是右上角的数字。
 pub fn activity_button(ui: &mut Ui, active: bool, badge: usize, tip: &str, paint: impl FnOnce(&egui::Painter, Pos2, Color32)) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
     let visuals = ui.visuals().clone();
-    let color = if active || resp.hovered() { visuals.text_color() } else { visuals.text_color().gamma_multiply(0.55) };
+    let color = if active { visuals.selection.stroke.color } else { visuals.text_color() };
     let painter = ui.painter_at(rect);
     if active {
-        painter.vline(rect.left() + 1.0, rect.y_range(), Stroke::new(2.0, ACCENT));
+        painter.rect_filled(Rect::from_center_size(rect.center(), Vec2::splat(36.0)), 9.0, visuals.selection.bg_fill);
+    } else if resp.hovered() {
+        painter.rect_filled(Rect::from_center_size(rect.center(), Vec2::splat(36.0)), 9.0, visuals.widgets.hovered.weak_bg_fill);
     }
     paint(&painter, rect.center(), color);
     if badge > 0 {

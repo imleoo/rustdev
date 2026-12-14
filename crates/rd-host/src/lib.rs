@@ -70,6 +70,28 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use status::{AccountState, ActiveDevice, CodeInfo, EventKind, HostCmd, HostStatus, LinkState};
 use tokio::sync::{mpsc, watch};
 
+pub struct HostKeyLock(std::fs::File);
+
+impl Drop for HostKeyLock {
+    fn drop(&mut self) {
+        // 并发启动子进程时，fork 到 exec 之间可能仍有文件描述符副本，不能等最后一个副本关闭。
+        let _ = self.0.unlock();
+    }
+}
+
+/// 同一密钥的第二条连接会顶掉第一条。调用方须持有文件锁直到断开，不能只锁住读取过程。
+pub fn load_host_identity(path: &std::path::Path) -> anyhow::Result<(Identity, HostKeyLock)> {
+    let id = Identity::load_or_create(path)?;
+    let file = std::fs::File::open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok((id, HostKeyLock(file))),
+        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "Host already running. Stop the other host first. 同一密钥已有宿主机正在运行，请先停止桌面版、TUI 或 rd-host。"
+        ),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
 /// 宿主机的全部共享状态。链路重连后依然存在，因此会话不会因为断线而丢。
 pub struct HostState {
     pub id: Arc<Identity>,
@@ -81,6 +103,8 @@ pub struct HostState {
     pub roots: Arc<Vec<std::path::PathBuf>>,
     /// 加入账号时显示在手机上的名称。
     pub device_name: String,
+    /// 仅无界面 CLI 直接向终端输出；TUI 和桌面版从状态订阅中显示信息。
+    console_output: bool,
     /// 最近一次申请到的设备码（仍在等待认领时才有值），供日志之外的调用方读取。
     enroll_code: std::sync::Mutex<Option<String>>,
     /// 向 server 确认账号归属的间隔。
@@ -104,12 +128,18 @@ impl HostState {
             external: Arc::new(external::External::real()),
             roots: Arc::new(roots),
             device_name: "host".into(),
+            console_output: false,
             enroll_code: std::sync::Mutex::new(None),
             account_poll: ACCOUNT_POLL,
             status: watch::channel(HostStatus::default()).0,
             cmd_tx,
             cmd_rx: tokio::sync::Mutex::new(cmd_rx),
         })
+    }
+
+    pub fn with_console_output(mut self: Arc<Self>) -> Arc<Self> {
+        Arc::get_mut(&mut self).expect("configure before sharing").console_output = true;
+        self
     }
 
     /// 设置加入账号时显示在手机上的名称。只能在构造阶段（尚未被共享时）调用。
@@ -259,7 +289,9 @@ pub async fn serve_link(mut link: Link, state: Arc<HostState>) {
                         }
                         (WHOAMI_ID, Ok(CtlReply::Error { code, retry_after_secs, .. })) => tracing::warn!("account status: {}", describe_error(code, retry_after_secs)),
                         (ENROLL_ID, Ok(CtlReply::HostCode { code, ttl_secs })) => {
-                            println!("设备码：{}   （{} 分钟内有效）\n请在已登录的手机 App 里选择“添加宿主机”，输入该设备码。", format_device_code(&code), ttl_secs / 60);
+                            if state.console_output {
+                                println!("设备码：{}   （{} 分钟内有效）\n请在已登录的手机 App 里选择“添加宿主机”，输入该设备码。", format_device_code(&code), ttl_secs / 60);
+                            }
                             *state.enroll_code.lock().unwrap() = Some(code.clone());
                             state.set(|s| {
                                 s.account = AccountState::NotJoined;
@@ -269,7 +301,9 @@ pub async fn serve_link(mut link: Link, state: Arc<HostState>) {
                             reenroll_at = Some(tokio::time::Instant::now() + Duration::from_secs(ttl_secs as u64 + 1));
                         }
                         (ENROLL_ID, Ok(CtlReply::HostEnrolled { account })) => {
-                            println!("本机已加入账号 {}", account.contact);
+                            if state.console_output {
+                                println!("本机已加入账号 {}", account.contact);
+                            }
                             *state.enroll_code.lock().unwrap() = None;
                             reenroll_at = None;
                             state.set(|s| {
@@ -358,8 +392,9 @@ pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostSt
     // 管道起不来只告警，不影响与 server 的连接。
     #[cfg(windows)]
     match ipc::spawn(state.clone()) {
-        Ok(name) => println!("local spawn pipe: {name}"),
-        Err(e) => eprintln!("warning: local spawn pipe unavailable: {e:#}"),
+        Ok(name) if state.console_output => println!("local spawn pipe: {name}"),
+        Err(e) if state.console_output => eprintln!("warning: local spawn pipe unavailable: {e:#}"),
+        _ => {}
     }
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -367,13 +402,19 @@ pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostSt
         let error = match Link::connect(&server, &state.id, pin.as_deref()).await {
             Ok(link) => {
                 backoff = Duration::from_secs(1);
-                println!("connected to {server}");
+                if state.console_output {
+                    println!("connected to {server}");
+                }
                 serve_link(link, state.clone()).await;
-                eprintln!("link lost, reconnecting in {backoff:?}");
+                if state.console_output {
+                    eprintln!("link lost, reconnecting in {backoff:?}");
+                }
                 "link lost".to_string()
             }
             Err(e) => {
-                eprintln!("connect failed: {e:#}, retrying in {backoff:?}");
+                if state.console_output {
+                    eprintln!("connect failed: {e:#}, retrying in {backoff:?}");
+                }
                 format!("{e:#}")
             }
         };
@@ -413,5 +454,26 @@ pub async fn enroll(link: &mut Link, name: &str, mut on_code: impl FnMut(&str, u
         }
         CtlReply::Error { code, retry_after_secs, .. } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
         other => Err(anyhow!("unexpected reply: {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn same_key_is_exclusive_until_host_stops() {
+        let dir = std::env::temp_dir().join(format!("rd-host-lock-{}-{}", std::process::id(), status::now_unix()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("host.key");
+        let (first, lock) = load_host_identity(&path).unwrap();
+        assert!(load_host_identity(&path).is_err());
+        let (other, other_lock) = load_host_identity(&dir.join("other.key")).unwrap();
+        assert_ne!(first.public_hex(), other.public_hex());
+        drop(lock);
+        let (next, next_lock) = load_host_identity(&path).unwrap();
+        assert_eq!(first.public_hex(), next.public_hex());
+        drop((next_lock, other_lock));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

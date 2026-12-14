@@ -177,7 +177,8 @@ fn draw_footer(app: &App, f: &mut Frame, r: Rect) {
         app.t("命令：1/2/3 切栏  t 新会话  o 换工具  n/N 切会话  x 关会话  g 文件/Git  p 项目  s 状态  q 退出  Ctrl-] 发送 Ctrl-]", "cmd: 1/2/3 pane  t new  o tool  n/N session  x close  g files/git  p project  s status  q quit  Ctrl-] sends Ctrl-]").to_string()
     } else {
         match app.focus {
-            Pane::Terminal if app.terms.active_id().is_some() => app.t("所有按键交给 AI 工具；Ctrl-] 再按键 = 命令（? 帮助）", "Keys go to the tool; Ctrl-] then a key = command (? help)").to_string(),
+            Pane::Terminal if app.terminal_running() => app.t("所有按键交给 AI 工具；Ctrl-] 再按键 = 命令（? 帮助）", "Keys go to the tool; Ctrl-] then a key = command (? help)").to_string(),
+            Pane::Terminal if app.terms.active_id().is_some() => app.t("t 新会话  o 换工具  n/N 切会话  x 关闭  Tab 切栏  ? 帮助", "t new session  o tool  n/N session  x close  Tab pane  ? help").to_string(),
             Pane::Terminal => app.t("t 新会话  o 换工具  E 其他终端里的工具  Tab 切栏  ? 帮助  q 退出", "t new session  o tool  E tools in other terminals  Tab pane  ? help  q quit").to_string(),
             Pane::Explorer if app.side == Side::Git => app.t("空格 暂存/取消  a 全部暂存  u 全部取消  c 提交  P 推送  Enter 看差异  g 文件  ? 帮助", "Space stage/unstage  a stage all  u unstage all  c commit  P push  Enter diff  g files  ? help").to_string(),
             Pane::Explorer => app.t("↑↓ 选择  Enter 打开  g 源代码管理  p 项目  Tab 切栏  ? 帮助  q 退出", "↑↓ move  Enter open  g source control  p project  Tab pane  ? help  q quit").to_string(),
@@ -254,12 +255,54 @@ fn draw_explorer(app: &mut App, f: &mut Frame, r: Rect) {
     }
 }
 
+fn draw_shortcuts(app: &App, f: &mut Frame, area: Rect) {
+    let heading = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    let key = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let shortcuts = [
+        ("", app.t("系统快捷键", "Keyboard shortcuts")),
+        ("?", app.t("查看完整帮助", "Show all shortcuts")),
+        ("Ctrl-]", app.t("终端输入时先按，再按命令键", "Prefix in a live terminal")),
+        ("1 / 2 / 3", app.t("文件 / 查看 / 终端", "Files / View / Terminal")),
+        ("Tab / Shift-Tab", app.t("循环切栏", "Cycle panes")),
+        ("p", app.t("切换项目", "Switch project")),
+        ("s / q", app.t("宿主机状态 / 退出宿主机", "Host status / Quit host")),
+        ("", app.t("终端会话", "Terminal sessions")),
+        ("t", app.t("在当前项目新建会话", "New session in project")),
+        ("o", app.t("切换工具", "Switch tool")),
+        ("n / N", app.t("下一个 / 上一个会话", "Next / previous session")),
+        ("x", app.t("结束当前会话", "End current session")),
+        ("E", app.t("查看外部工具", "External tools")),
+        ("", app.t("文件与编辑", "Files and editing")),
+        ("Enter", app.t("文件栏打开文件或差异", "Open file or diff in Files")),
+        ("g / r", app.t("切换文件与 Git / 刷新", "Files or Git / Refresh")),
+        ("[ / ] / w", app.t("上个 / 下个 / 关闭标签", "Previous / next / close tab")),
+        ("e", app.t("编辑当前文件", "Edit current file")),
+        ("Ctrl-S / Esc", app.t("保存 / 退出编辑", "Save / leave editor")),
+    ];
+    let spaced = area.height as usize >= shortcuts.len() + 2;
+    let mut lines = Vec::with_capacity(shortcuts.len() + 2);
+    for (keys, action) in shortcuts {
+        if keys.is_empty() {
+            if spaced && !lines.is_empty() {
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(Span::styled(action, heading)));
+        } else {
+            lines.push(Line::from(vec![Span::styled(format!("{keys:<16}"), key), Span::raw(action)]));
+        }
+    }
+    let x = area.width.saturating_sub(44) / 2;
+    let y = area.height.saturating_sub(lines.len() as u16) / 2;
+    let rect = Rect::new(area.x + x, area.y + y, area.width - x, area.height - y);
+    f.render_widget(Paragraph::new(lines), rect);
+}
+
 fn draw_viewer(app: &mut App, f: &mut Frame, r: Rect) {
     let block = pane_block(app, Pane::Viewer, format!(" {} ", app.t("查看", "View")));
     let inner = block.inner(r);
     f.render_widget(block, r);
     if app.wb.tabs().is_empty() {
-        f.render_widget(Paragraph::new(app.t("在文件栏按 Enter 打开文件；在源代码管理里按 Enter 查看差异", "Press Enter on a file, or on a change in Source Control to see its diff")).style(Style::default().fg(GRAY)).wrap(Wrap { trim: true }), inner);
+        draw_shortcuts(app, f, inner);
         return;
     }
     let [tab_row, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
@@ -421,7 +464,7 @@ fn draw_terminal(app: &mut App, f: &mut Frame, r: Rect) {
             c.set_style(style);
         }
     }
-    let cursor = (!screen.hide_cursor() && screen.scrollback() == 0 && focused && app.popup.is_none()).then(|| screen.cursor_position());
+    let cursor = (t.exited.is_none() && !screen.hide_cursor() && screen.scrollback() == 0 && focused && app.popup.is_none()).then(|| screen.cursor_position());
     if let Some((cy, cx)) = cursor {
         if cx < term_area.width && cy < term_area.height {
             f.set_cursor_position((term_area.x + cx, term_area.y + cy));
@@ -432,6 +475,7 @@ fn draw_terminal(app: &mut App, f: &mut Frame, r: Rect) {
             Some(c) => format!(" {} {c} ", app.t("会话已结束，退出码", "Session ended, exit code")),
             None => format!(" {} ", app.t("会话已结束", "Session ended")),
         };
+        let msg = format!("{msg} ·  {} ", app.t("t 新会话", "t new session"));
         let y = term_area.y + term_area.height.saturating_sub(1);
         f.render_widget(Paragraph::new(msg).style(Style::default().fg(Color::White).bg(Color::Red)), Rect::new(term_area.x, y, term_area.width, 1));
     }
@@ -681,16 +725,25 @@ mod tests {
         let mut app = app_in(dir.join("cfg"), vec![dir.display().to_string()]);
         let wide = render(&mut app, 170, 40);
         assert!(wide.contains("Files") && wide.contains("View") && wide.contains("Terminal"), "宽终端三栏都在");
+        assert!(wide.contains("Keyboard shortcuts") && wide.contains("New session in project"));
         assert!(!wide.contains(" 1 Files "), "三栏时不需要栏切换条");
 
         app.focus = Pane::Terminal;
-        let medium = render(&mut app, 110, 30);
+        let medium = render(&mut app, 90, 24);
         assert!(medium.contains("View") && medium.contains("Terminal") && medium.contains(" 1 Files "), "中等宽度显示相邻两栏并出现切换条");
         assert_eq!(app.rects.len(), 2);
+        assert!(medium.contains("Keyboard shortcuts") && medium.contains("Save / leave editor"));
 
         let narrow = render(&mut app, 60, 20);
         assert_eq!(app.rects.len(), 1, "窄终端一次一栏");
         assert!(narrow.contains(" 3 Terminal "));
+        app.on_key(key('2'));
+        assert!(render(&mut app, 60, 20).contains("Keyboard shortcuts"));
+        app.cjk = true;
+        // 测试缓冲逐格读取，中文宽字符的第二格为空格。
+        let chinese = render(&mut app, 90, 24).replace(' ', "");
+        assert!(chinese.contains("系统快捷键") && chinese.contains("保存/退出编辑"), "{chinese}");
+        app.cjk = false;
         app.on_key(key('1'));
         let narrow = render(&mut app, 60, 20);
         assert!(narrow.contains("Files") && app.rects[0].0 == Pane::Explorer, "按 1 切到文件栏");
@@ -741,6 +794,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(diff.contains("+// changed") && app.focus == Pane::Viewer, "{diff}");
+        assert!(!diff.contains("Keyboard shortcuts"));
+        app.on_key(key('w'));
+        assert!(render(&mut app, 170, 30).contains("Keyboard shortcuts"));
     }
 
     #[test]
@@ -841,7 +897,7 @@ mod tests {
         use rd_core::proto::{ExternalInfo, ExternalStatus};
         let root = tmp("ext");
         let mut app = app_in(tmp("cfg6"), vec![root.display().to_string()]);
-        app.start(notify());
+        app.start(notify()).unwrap();
         assert!(app.running.is_some());
         let mk = |pid: u32, tool: &str, sid: Option<&str>, confirmed: bool, status: ExternalStatus| ExternalInfo { pid, started: 1, tool: tool.into(), cwd: "/Users/me/work/proj".into(), session_id: sid.map(str::to_string), confirmed, status, tty: format!("ttys{pid}") };
         // pid 不存在：即使确认了接管，宿主机重新发现时也找不到它，不会动任何真实进程
@@ -1012,10 +1068,40 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn exited_terminal_accepts_new_session_without_prefix() {
+        let root = tmp("exit-project");
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let mut app = app_in(tmp("exit-config"), vec![root.display().to_string()]);
+        app.start(notify()).unwrap();
+        pump(&mut app, |a, _| a.wb.selected().is_some());
+        app.terms.tool = "shell".into();
+        app.on_key(key('t'));
+        let first = app.terms.active_id().unwrap();
+        for c in "exit 0".chars() {
+            app.on_key(key(c));
+        }
+        assert_eq!(app.terms.active_id(), Some(first), "运行中输入 t 仍交给 shell");
+        app.on_key(enter());
+        let ended = pump(&mut app, |_, s| s.contains("Session ended, exit code 0"));
+        app.on_key(key('t'));
+        let next = app.terms.active_id().unwrap();
+        assert_ne!(first, next, "退出后按 t 应新建会话");
+        assert!(ended.contains("t new session") && !ended.contains("Keys go to the tool"));
+        assert_eq!(app.terms.meta(next).unwrap().cwd.as_ref(), Some(&root));
+        app.on_key(ctrl(']'));
+        app.on_key(key('N'));
+        assert_eq!(app.terms.active_id(), Some(first));
+        app.on_key(key('n'));
+        assert_eq!(app.terms.active_id(), Some(next));
+        app.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_session_started_in_the_ui_runs_a_shell_and_shows_up_for_other_clients() {
         let root = tmp("term");
         let mut app = app_in(tmp("cfg2"), vec![root.display().to_string()]);
-        app.start(notify());
+        app.start(notify()).unwrap();
         assert!(app.running.is_some(), "{:?}", app.message);
         app.on_key(key('t')); // 新会话（默认选中第一个工具；测试机上通常只有 shell 或 AI 工具，下面强制用 shell）
         if let Some(id) = app.terms.active_id() {

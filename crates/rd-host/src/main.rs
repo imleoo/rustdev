@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use rd_core::{link::Link, noise::Identity};
+use rd_core::link::Link;
 use rd_host::{config::ToolRegistry, run_forever, HostState};
 use std::{path::PathBuf, sync::Arc};
 
@@ -85,7 +85,7 @@ async fn login_cmd(args: &[String]) -> Result<()> {
     if key.as_os_str().is_empty() {
         key = rd_host::resolve_default_key();
     }
-    let id = Identity::load_or_create(&key)?;
+    let (id, _key_lock) = rd_host::load_host_identity(&key)?;
     let mut link = Link::connect(&server, &id, pin.as_deref()).await?;
     let account = rd_host::enroll(&mut link, &name, |code, ttl| {
         println!("设备码：{}   （{} 分钟内有效）", rd_core::account::format_device_code(code), ttl / 60);
@@ -169,7 +169,8 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = Arc::new(Config::parse()?);
-    let id = Arc::new(Identity::load_or_create(&cfg.key)?);
+    let (id, _key_lock) = rd_host::load_host_identity(&cfg.key)?;
+    let id = Arc::new(id);
     let tools = Arc::new(match &cfg.tools {
         Some(p) => ToolRegistry::load(p)?,
         None => ToolRegistry::builtin(),
@@ -182,7 +183,7 @@ async fn main() -> Result<()> {
             _ => eprintln!("warning: --root {} is not an existing directory, ignored", r.display()),
         }
     }
-    let state = HostState::new(id.clone(), tools, roots.clone()).with_device_name(&cfg.device_name);
+    let state = HostState::new(id.clone(), tools, roots.clone()).with_device_name(&cfg.device_name).with_console_output();
 
     println!("host key: {}（身份指纹 {}）", cfg.key.display(), rd_core::account::fingerprint(&hex::decode(id.public_hex())?));
     println!("host public key: {}", id.public_hex());

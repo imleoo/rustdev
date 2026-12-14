@@ -466,6 +466,16 @@ pub struct PreviewRequest {
     pub cjk: bool,
 }
 
+/// 原生子窗口始终在 egui 之上，仅在菜单或提示与预览相交时避让。
+pub fn overlay_intersects(ctx: &egui::Context, rect: Rect) -> bool {
+    ctx.memory(|m| {
+        m.areas().visible_layer_ids().into_iter().any(|layer| {
+            matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
+                && m.area_rect(layer.id).is_some_and(|area| area.intersects(rect))
+        })
+    })
+}
+
 /// 在 `egui` 布局中占好预览区域：原生 WebView 启用时提交 `PreviewRequest`，否则降级显示提示。
 pub fn reserve_pane(ui: &mut egui::Ui, kind: DocKind, content: &str, project_dir: Option<PathBuf>, doc_rel: &str, cjk: bool) -> PreviewRequest {
     let dark = ui.visuals().dark_mode;

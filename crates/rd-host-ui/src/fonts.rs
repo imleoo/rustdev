@@ -1,6 +1,6 @@
 //! 找一个系统里的中文字体。egui 自带字体不含汉字；找不到时界面退回英文，避免一屏方块。
 
-use eframe::egui;
+use eframe::egui::{self, Color32};
 use std::sync::Arc;
 
 const CANDIDATES: &[&str] = &[
@@ -42,13 +42,33 @@ pub fn install_cjk(ctx: &egui::Context) -> bool {
     // 字号整体调大一档：默认的 12.5px 正文在桌面端偏小（深浅两个主题都改）
     let sizes = [
         (egui::TextStyle::Heading, egui::FontId::proportional(20.0)),
-        (egui::TextStyle::Body, egui::FontId::proportional(15.0)),
-        (egui::TextStyle::Button, egui::FontId::proportional(14.5)),
-        (egui::TextStyle::Small, egui::FontId::proportional(12.5)),
+        (egui::TextStyle::Body, egui::FontId::proportional(14.0)),
+        (egui::TextStyle::Button, egui::FontId::proportional(14.0)),
+        (egui::TextStyle::Small, egui::FontId::proportional(13.0)),
         (egui::TextStyle::Monospace, egui::FontId::monospace(14.0)),
     ];
     ctx.all_styles_mut(|style| {
         style.text_styles = sizes.clone().into();
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.interact_size.y = 26.0;
+        let v = &mut style.visuals;
+        let dark = v.dark_mode;
+        let rgb = Color32::from_rgb;
+        let text = if dark { rgb(218, 226, 240) } else { rgb(44, 57, 79) };
+        let edge = if dark { rgb(52, 62, 79) } else { rgb(221, 227, 237) };
+        let hover = if dark { rgb(48, 61, 82) } else { rgb(230, 236, 246) };
+        v.panel_fill = if dark { rgb(29, 35, 46) } else { rgb(246, 248, 252) };
+        v.extreme_bg_color = if dark { rgb(22, 27, 36) } else { Color32::WHITE };
+        v.selection.bg_fill = if dark { rgb(41, 70, 116) } else { rgb(218, 232, 255) };
+        v.selection.stroke.color = if dark { rgb(180, 210, 255) } else { rgb(26, 76, 174) };
+        v.widgets.noninteractive.bg_stroke.color = edge;
+        v.widgets.noninteractive.fg_stroke.color = text;
+        v.widgets.inactive.fg_stroke.color = text;
+        v.widgets.inactive.weak_bg_fill = if dark { rgb(41, 50, 66) } else { rgb(235, 240, 248) };
+        v.widgets.hovered.weak_bg_fill = hover;
+        v.widgets.hovered.bg_stroke.color = edge;
+        v.widgets.hovered.expansion = 0.0;
+        v.widgets.active.expansion = 0.0;
     });
     ok
 }
