@@ -42,6 +42,9 @@ pub struct UiState {
     pub tree_edit_focus: bool,
     /// 本帧中栏文档预览区域的原生 WebView 请求
     pub preview_req: Option<preview::PreviewRequest>,
+    /// 侧栏项目列表请求打开目录 / 关闭项目
+    pub open_folder_requested: bool,
+    pub close_project_requested: Option<String>,
 }
 
 /// 一次跳转的来源，供「后退」恢复
@@ -68,6 +71,21 @@ pub enum TreeEditKind {
 impl UiState {
     pub fn has_dialog(&self) -> bool {
         self.confirm.is_some() || self.conflict
+    }
+
+    /// 切换到另一个项目后清掉只属于原项目的瞬态界面状态（不重置用户的编辑偏好）。
+    pub fn on_project_switch(&mut self) {
+        self.commit_msg.clear();
+        self.commits_seen = 0;
+        self.confirm = None;
+        self.conflict = false;
+        self.msg = None;
+        self.find_open = false;
+        self.doc_views.clear();
+        self.diff_hunk = 0;
+        self.nav_push = None;
+        self.tree_edit = None;
+        self.preview_req = None;
     }
 }
 
@@ -202,11 +220,9 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
             Side::Git => wb.refresh_git(),
         }
     }
-    project_picker(wb, ui);
+    project_list(wb, st, ui);
     ui.add_space(4.0);
     if wb.selected().is_none() {
-        let msg = if wb.is_scanning() { wb.t("正在查找项目…", "Looking for projects…") } else { wb.t("没有找到项目。项目是项目目录下含 .git 的文件夹，可在“宿主机 → 设置”里添加目录。", "No projects found. A project is a folder with .git under a project folder; add folders in Host → Settings.") };
-        ui.label(RichText::new(msg).color(Color32::GRAY));
         return;
     }
     match *side {
@@ -215,24 +231,72 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
     }
 }
 
-fn project_picker(wb: &mut Workbench, ui: &mut egui::Ui) {
-    let label = wb.selected().and_then(|i| wb.projects().get(i)).map_or(wb.t("（无项目）", "(no project)").to_string(), |p| p.name.clone());
-    let mut pick = None;
-    // 下拉框占满一行；名字太长就截断（不能让它撑宽面板）
-    egui::ComboBox::from_id_salt("project").selected_text(label).width(ui.available_width()).truncate().show_ui(ui, |ui| {
-        // ComboBox 默认允许菜单按内容扩宽。长路径换行，避免伸进原生预览区。
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-        for (i, p) in wb.projects().iter().enumerate() {
-            let parent = p.rel.rsplit_once('/').map(|(dir, _)| dir);
-            let label = parent.map_or_else(|| p.name.clone(), |dir| format!("{}\n{dir}", p.name));
-            if ui.selectable_label(wb.selected() == Some(i), label).clicked() {
-                pick = Some(i);
+/// 左侧栏的已打开项目列表：点击切换，悬停出现关闭按钮，顶部 ＋ 打开目录。
+fn project_list(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
+    let mut open_folder = false;
+    egui::containers::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(RichText::new(format!("{} {}", wb.t("项目", "PROJECTS"), wb.projects().len())).strong()).truncate());
+        },
+        |ui| {
+            if ui.small_button("＋").on_hover_text(wb.t("打开目录…", "Open Folder…")).clicked() {
+                open_folder = true;
+            }
+        },
+    );
+    if wb.projects().is_empty() {
+        ui.label(
+            RichText::new(wb.t(
+                "还没有打开项目。点上方 ＋ 选择项目目录。",
+                "No projects open. Click ＋ to open a folder.",
+            ))
+            .small()
+            .color(Color32::GRAY),
+        );
+    } else {
+        let rows: Vec<(String, String, bool, bool, bool, String)> = wb
+            .projects()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let id = p.id.clone();
+                (id.clone(), p.name.clone(), p.missing(), wb.selected() == Some(i), wb.project_has_unsaved(&id), p.dir.display().to_string())
+            })
+            .collect();
+        let mut pick: Option<usize> = None;
+        let mut close: Option<String> = None;
+        let max_h = (ui.available_height() * 0.28).clamp(64.0, 150.0);
+        egui::ScrollArea::vertical().id_salt("project_list").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, (id, name, missing, selected, dirty, path)) in rows.iter().enumerate() {
+                let label = if *missing { format!("{name} {}", wb.t("（目录不存在）", "(missing)")) } else { name.clone() };
+                let mut row = widgets::Row::new(&label);
+                row.selected = *selected;
+                row.color = missing.then_some(Color32::GRAY);
+                if *dirty {
+                    row.right = Some(("●", Color32::from_rgb(226, 192, 141)));
+                }
+                let out = widgets::row(ui, &row, &[("✕", wb.t("关闭项目", "Close project"))]);
+                let resp = out.response.on_hover_text(path);
+                if out.action == Some(0) {
+                    close = Some(id.clone());
+                } else if resp.clicked() {
+                    pick = Some(i);
+                }
+            }
+        });
+        if let Some(i) = pick {
+            if wb.selected() != Some(i) {
+                wb.select(Some(i));
             }
         }
-    });
-    if let Some(i) = pick.filter(|i| wb.selected() != Some(*i)) {
-        // 有未保存的修改也可以切换：脏文件的编辑缓冲随项目快照保留，切回来原样恢复
-        wb.select(Some(i));
+        if let Some(id) = close {
+            st.close_project_requested = Some(id);
+        }
+    }
+    if open_folder {
+        st.open_folder_requested = true;
     }
 }
 
@@ -1388,7 +1452,7 @@ mod tests {
         git(&["init", "-q", "-b", "feature/a-very-long-branch-name-that-keeps-going-and-going"]);
         std::fs::write(repo.join("some/deeply/nested/directory/with/long/names/an-extremely-long-file-name-for-layout-testing.rs"), "x").unwrap();
         std::fs::write(repo.join("短.md"), "x").unwrap();
-        let mut wb = Workbench::new(vec![root], true, std::sync::Arc::new(|| {}));
+        let mut wb = Workbench::with_dirs(vec![repo.clone()], true, std::sync::Arc::new(|| {}));
         for _ in 0..400 {
             wb.tick();
             if wb.selected().is_some() && wb.change_count() >= 2 {
@@ -1401,21 +1465,17 @@ mod tests {
     }
 
     #[test]
-    fn project_popup_stays_in_sidebar_and_releases_preview_after_selection() {
+    fn sidebar_project_list_switches_projects_and_stays_inside_the_panel() {
         let root = std::env::temp_dir().join(format!("rd-project-popup-{}", std::process::id()));
-        let second = root.join("workspaces-with-a-long-directory-name/second-project-with-a-long-name");
-        std::fs::create_dir_all(root.join("first/.git")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let first = root.join("first");
+        let second = root.join("second-project-with-a-long-name");
+        std::fs::create_dir_all(first.join(".git")).unwrap();
         std::fs::create_dir_all(second.join(".git")).unwrap();
-        let mut wb = Workbench::new(vec![root.clone()], true, std::sync::Arc::new(|| {}));
-        for _ in 0..400 {
-            wb.tick();
-            if !wb.is_scanning() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let mut wb = Workbench::with_dirs(vec![first.clone(), second.clone()], true, std::sync::Arc::new(|| {}));
         assert_eq!(wb.selected(), Some(0));
         let ctx = egui::Context::default();
+        let mut st = UiState::default();
         let mut frame = |click: Option<egui::Pos2>| {
             let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), ..Default::default() };
             if let Some(pos) = click {
@@ -1424,26 +1484,21 @@ mod tests {
                     input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
                 }
             }
+            let _ = crate::widgets::probe::take();
             let mut out = ctx.run_ui(input, |ui| {
-                egui::Panel::left("sidebar").exact_size(160.0).show(ui, |ui| project_picker(&mut wb, ui));
+                egui::Panel::left("sidebar").exact_size(160.0).show(ui, |ui| project_list(&mut wb, &mut st, ui));
             });
             out.textures_delta.clear();
+            crate::widgets::probe::take()
         };
+        let rows = frame(None);
+        assert_eq!(rows.len(), 2, "应画出两个项目行：{rows:?}");
+        assert!(rows.iter().all(|r| r.right() <= 160.0), "项目行越过侧栏：{rows:?}");
+        let target = rows[1].center();
+        frame(Some(target));
         frame(None);
-        frame(Some(egui::pos2(40.0, 13.0)));
-        frame(None);
-        frame(None);
-        let popup = ctx.memory(|m| m.areas().visible_layer_ids().into_iter()
-            .find(|l| l.order == egui::Order::Foreground).and_then(|l| m.area_rect(l.id))).expect("项目菜单未打开");
-        assert!(popup.right() <= 160.0, "项目下拉菜单越过侧栏 {popup:?}");
-        assert!(preview::overlay_intersects(&ctx, popup));
-        assert!(!preview::overlay_intersects(&ctx, egui::Rect::from_min_max(egui::pos2(168.0, 0.0), egui::pos2(640.0, 500.0))));
-        frame(Some(popup.center_bottom() - egui::vec2(0.0, 16.0)));
-        frame(None);
-        frame(None);
-        assert!(!preview::overlay_intersects(&ctx, popup));
-        assert_eq!(wb.project_dir(), Some(second));
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(wb.project_dir(), Some(second.canonicalize().unwrap()));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1500,12 +1555,14 @@ mod tests {
                 });
                 o.textures_delta.clear();
             }
-            let rows = crate::widgets::probe::take();
-            assert!(rows.len() >= 3, "{side0:?}：应该有文件树/改动行，实际 {} 行", rows.len());
-            // 标题行 + 项目下拉框 + 间距（Git 视图还有提交框和按钮）占不了多少高度：第一行必须出现在面板上半部分的靠上位置
+            let all_rows = crate::widgets::probe::take();
+            let n_projects = wb.projects().len();
+            assert!(all_rows.len() >= 3 + n_projects, "{side0:?}：应该有项目行与文件树/改动行，实际 {} 行", all_rows.len());
+            // 标题行 + 项目列表 + 间距（Git 视图还有提交框和按钮）占不了多少高度：第一行必须出现在面板上半部分的靠上位置
             let limit = if side0 == Side::Files { 120.0 } else { 260.0 };
-            assert!(rows[0].top() - panel_top < limit, "{side0:?}：第一行离面板顶部 {} 像素，被挤到下面去了（上限 {limit}）", rows[0].top() - panel_top);
-            // 行之间紧挨着，没有被撑开的大空隙（分组标题与文件行之间也是紧挨着的）
+            assert!(all_rows[0].top() - panel_top < limit, "{side0:?}：第一行离面板顶部 {} 像素，被挤到下面去了（上限 {limit}）", all_rows[0].top() - panel_top);
+            // 文件树 / 改动行之间紧挨着，没有被撑开的大空隙（分组标题与文件行之间也是紧挨着的）
+            let rows = &all_rows[n_projects..];
             let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].top() - w[0].bottom()).collect();
             assert!(gaps.iter().all(|g| g.abs() < 1.0), "{side0:?}：行之间有空隙 {gaps:?}");
             assert!(rows.iter().all(|r| r.bottom() < 900.0), "{side0:?}：有行被挤到了屏幕外");

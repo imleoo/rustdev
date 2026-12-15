@@ -176,7 +176,7 @@ flowchart LR
 
 | 客户端 → 宿主机 | 含义 |
 |---|---|
-| `ListProjects` | 在宿主机 `--root` 配置的目录下找 git 项目，返回名称、分支、是否有改动、最近提交摘要与时间 |
+| `ListProjects` | 列出宿主机显式打开的项目目录，以及手机端发现根目录下的 git 仓库（两者按规范路径去重，显式打开优先）；返回名称、分支、是否有改动、最近提交摘要与时间；目录增删立即生效 |
 | `ListDir{project, path}` / `ReadFile{project, path}` | 列目录 / 读文件。`path` 相对项目根，空串表示项目根 |
 | `GitStatus{project}` / `GitDiff{project, path?}` | `git status --short --branch` / 相对 HEAD 的改动 |
 | `NewSessionInProject{tool, project, rows, cols}` | 在项目目录里启动工具并自动挂接 |
@@ -198,8 +198,8 @@ flowchart LR
 
 | 边界 | 实现 |
 |---|---|
-| 可见范围 | 只扫描显式配置的根目录；深度 ≤ 3；不跟随符号链接；跳过隐藏目录与 `node_modules`、`target` 等；找到仓库后不再向下 |
-| 项目 ID | 不透明字符串 `根序号:相对路径`，不含绝对路径。宿主机每次都重新解析，并确认它仍在根目录内且是 git 仓库 |
+| 可见范围 | 显式打开的项目目录（桌面界面打开或命令行 `--project`，不要求 git）＋ 手机端自动发现根目录（设置或 `--root`，默认家目录，扫描其中的 git 仓库） |
+| 项目 ID | 显式打开项目用持久化的不透明随机 ID（保存在 `host.toml`）；自动发现的 git 项目用 `d:根序号:相对路径`，不含绝对路径，解析时重新校验仍在根目录内且是 git 仓库。未知或目录已缺失的项目一律拒绝 |
 | 路径 | 只接受相对路径；拒绝绝对路径、`..`、NUL；规范化之后必须仍在项目目录内，因此指向项目外的符号链接被拒绝 |
 | 敏感文件 | `.env*`、`*.pem`、`*.key`、`*.p12`、`id_rsa*`、`id_ed25519*`、`.ssh`、`.aws`、`.gnupg`、`.npmrc`、`.netrc`、`credentials*`、`.git` 等：列表中隐藏、读取时拒绝，对指向它们的符号链接同样生效。这是纵深防御，不是穷举 |
 | 读取 | 上限 1 MiB，超出截断并标注；前 8KB 含 NUL 视为二进制，只返回大小；拒绝设备文件、管道 |
@@ -256,7 +256,7 @@ sequenceDiagram
 | 设备放行 | 默认拒绝；只放行 server 声明与本机同一账号的设备，宿主机自己检查这个声明 | ✅ `rd-host/tests/account_e2e.rs` |
 | 会话守护 | `portable-pty` 常驻 PTY，生命周期独立于客户端；每个订阅者有独立有界队列，队列满即丢弃该订阅者，绝不阻塞 PTY 读取；程序退出后会话保留，可查询退出码 | ✅ `rd-host::session`，10 项测试 |
 | 重连还原 | host 用 `vt100` 终端状态机实时解析输出；挂接时下发整屏还原序列，并在前缀显式切换备用屏幕模式；取快照与登记订阅在同一把锁内完成，快照与后续实时输出之间无缺口无重复。**弃用**原 v1（回放缓冲 + 触发 resize 重绘）：它依赖程序响应 resize，属未验证的推断 | ✅ 真实 claude、codex、less 逐单元格验证，见 [P0 验证报告](P0-Validation-Report) §10 |
-| 项目扫描 | 在根目录（默认用户家目录，`--root` 指定，`--no-root` 关闭）下 3 层内找 `.git`，调用 `git` 取分支、dirty、最近提交 | ✅ `rd-host::projects`、`git` |
+| 项目注册表 | 显式打开/关闭目录并持久化，另存手机端自动发现根目录；共享注册表让桌面界面、TUI 与宿主机进程实时同步；`ListProjects` 合并显式与发现项目并并发调用 `git` 取分支、dirty、最近提交 | ✅ `rd-host::projects`、`git` |
 | 工具注册表 | 只允许启动登记过的程序，不接受任意命令行。内置 `shell`，以及本机 PATH 里找得到的 `claude`、`codex`；可用 `--tools tools.toml` 叠加或覆盖；工具名限制为 `[A-Za-z0-9_-]`，1–64 字符 | ✅ `rd-host::config` |
 | 文件服务 | 目录树、预览、`git diff`；Markdown 可保存（§4.8）；路径必须在项目根内；敏感名单 | ✅ `rd-host::files`，Windows 路径语义未做（[Windows 宿主机](Windows-Host) §4） |
 | 权限 | 每设备独立授权：终端 / 文件只读 / 文件写入 | ⏳ |

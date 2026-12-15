@@ -10,21 +10,68 @@ use ratatui::{
     widgets::ListState,
 };
 use rd_core::proto::ExternalInfo;
-use rd_host::git::Change;
+use rd_host::{git::Change, projects::ProjectRegistry};
 use rd_workbench::{
     engine::Running,
     layout::{self, Mode, Pane, TUI_BREAKPOINTS},
     settings::Settings,
-    terminals::{assess, Assess, Terminals},
+    terminals::{assess, Assess, TermSlot, Terminals},
     workbench::{PlanState, SaveResult, Side, TreeRow, Workbench},
     Notify,
 };
 use std::path::PathBuf;
 
+/// 终端里的目录浏览器：0 是“打开当前目录”，1 是上级目录，后面是子目录。
+pub struct DirBrowser {
+    pub dir: PathBuf,
+    pub dirs: Vec<PathBuf>,
+    pub sel: usize,
+}
+
+impl DirBrowser {
+    pub fn new(dir: &std::path::Path) -> Result<Self, String> {
+        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !dir.is_dir() {
+            return Err(format!("not a directory: {}", dir.display()));
+        }
+        let mut dirs = Vec::new();
+        let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(e.path());
+            }
+        }
+        dirs.sort_by_key(|d| d.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
+        Ok(Self { dir, dirs, sel: 0 })
+    }
+
+    pub fn parent(&self) -> Option<PathBuf> {
+        self.dir.parent().map(|p| p.to_path_buf())
+    }
+
+    pub fn offset(&self) -> usize {
+        if self.parent().is_some() { 2 } else { 1 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.offset() + self.dirs.len()
+    }
+}
+
 pub enum Popup {
     Help,
     Status,
     Projects(usize),
+    /// 打开项目目录：浏览文件系统选择目录
+    BrowseProject(DirBrowser),
+    /// 打开项目目录：输入路径或 ~ 开头的路径
+    OpenProject(String),
+    /// 关闭有未保存修改的项目：s 保存并关闭，d 放弃并关闭，Esc 取消
+    ConfirmCloseProject { id: String, name: String },
     ConfirmQuit,
     /// 提交说明输入（Enter 提交，Alt-Enter 换行，Esc 取消）
     Commit(String),
@@ -51,6 +98,7 @@ pub struct App {
     pub dir: PathBuf,
     pub settings: Settings,
     pub running: Option<Running>,
+    pub projects: std::sync::Arc<ProjectRegistry>,
     pub wb: Workbench,
     pub terms: Terminals,
     pub side: Side,
@@ -74,12 +122,25 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(dir: PathBuf, settings: Settings, cjk: bool, notify: Notify) -> Self {
-        let wb = Workbench::new(settings.effective_roots(), cjk, notify.clone());
+    pub fn new(dir: PathBuf, mut settings: Settings, cjk: bool, notify: Notify) -> Self {
+        let registry = ProjectRegistry::from_saved(&settings.projects);
+        // 控制台界面没有导入对话框：旧版根目录配置在启动时扫描一次并全部导入
+        if !settings.legacy_roots.is_empty() {
+            let roots: Vec<PathBuf> = settings.legacy_roots.iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+            for p in rd_host::projects::scan(&roots) {
+                let _ = registry.open(&p.dir);
+            }
+            settings.projects = registry.saved();
+            settings.legacy_roots.clear();
+            let _ = settings.save(&dir);
+        }
+        registry.set_discovery_roots(settings.effective_scan_roots());
+        let wb = Workbench::new(registry.clone(), cjk, notify.clone());
         Self {
             dir,
             settings,
             running: None,
+            projects: registry,
             wb,
             terms: Terminals::new(notify),
             side: Side::Files,
@@ -108,7 +169,7 @@ impl App {
     }
 
     pub fn start(&mut self, notify: Notify) -> anyhow::Result<()> {
-        self.running = Some(Running::start(&self.dir, &self.settings, move || notify())?);
+        self.running = Some(Running::start(&self.dir, &self.settings, self.projects.clone(), move || notify())?);
         Ok(())
     }
 
@@ -215,6 +276,8 @@ impl App {
     pub fn on_paste(&mut self, text: &str) {
         if let Some(Popup::Commit(m)) = &mut self.popup {
             m.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        } else if let Some(Popup::OpenProject(path)) = &mut self.popup {
+            path.push_str(&text.replace(['\r', '\n'], ""));
         } else if self.popup.is_none() && self.focus == Pane::Viewer {
             if let Some(e) = &mut self.editor {
                 e.insert_str(text);
@@ -290,7 +353,9 @@ impl App {
         };
         self.terms.ensure_tool(&host);
         let cwd = self.wb.project_dir();
-        self.terms.create(&host, cwd);
+        let project_id = self.wb.active_project_id().map(str::to_string);
+        let project = self.wb.active_project_id().and_then(|id| self.wb.project_by_id(id)).map(|p| p.name.clone());
+        self.terms.create_in(TermSlot::Ai, &host, cwd, project, project_id);
         self.message = self.terms.error.clone();
         if self.terms.error.is_none() {
             self.focus = Pane::Terminal;
@@ -323,8 +388,159 @@ impl App {
         self.terms.close(id, &host);
     }
 
+    fn persist_projects(&mut self) {
+        let projects = self.wb.saved_projects();
+        if self.settings.projects != projects {
+            self.settings.projects = projects;
+            if let Err(e) = self.settings.save(&self.dir) {
+                self.message = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// 项目在 TUI 里的未保存判断：当前编辑器缓冲里的改动还没同步进工作台时也要算上。
+    fn project_dirty(&self, id: &str) -> bool {
+        let editor_dirty = self.wb.active_project_id() == Some(id) && self.editor.as_ref().is_some_and(|e| e.dirty);
+        editor_dirty || self.wb.project_has_unsaved(id)
+    }
+
+    fn open_project_path(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.message = Some(self.t("请输入项目目录路径", "Enter a folder path").into());
+            return;
+        }
+        let mut path = PathBuf::from(trimmed);
+        if trimmed == "~" || trimmed.starts_with("~/") {
+            if let Some(home) = rd_host::home_dir() {
+                path = if trimmed == "~" { home } else { home.join(&trimmed[2..]) };
+            }
+        }
+        match self.wb.open_dir(&path) {
+            Ok(p) => {
+                self.persist_projects();
+                self.editor = None;
+                self.tree.select(Some(0));
+                self.popup = None;
+                self.message = Some(format!("{}：{}", self.t("已打开项目", "Opened project"), p.name));
+            }
+            Err(e) => {
+                self.message = Some(format!("{}：{e:#}", self.t("无法打开目录", "Cannot open folder")));
+            }
+        }
+    }
+
+    fn close_project_now(&mut self, id: &str) {
+        if let Some(p) = self.wb.close_project(id) {
+            self.persist_projects();
+            self.editor = None;
+            self.tree.select(Some(0));
+            self.popup = None;
+            self.message = Some(format!("{}：{}", self.t("已关闭项目", "Closed project"), p.name));
+        }
+    }
+
+    fn open_project_browser(&mut self) {
+        let start = self
+            .wb
+            .project_dir()
+            .or_else(|| rd_host::home_dir())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        match DirBrowser::new(&start) {
+            Ok(b) => self.popup = Some(Popup::BrowseProject(b)),
+            Err(e) => self.message = Some(format!("{}：{e}", self.t("无法读取目录", "Cannot read folder"))),
+        }
+    }
+
+    fn browse_to(&mut self, dir: &std::path::Path) {
+        match DirBrowser::new(dir) {
+            Ok(b) => self.popup = Some(Popup::BrowseProject(b)),
+            Err(e) => self.message = Some(format!("{}：{e}", self.t("无法读取目录", "Cannot read folder"))),
+        }
+    }
+
     fn popup_key(&mut self, k: KeyEvent) {
         match &mut self.popup {
+            Some(Popup::BrowseProject(b)) => {
+                let mut choose: Option<PathBuf> = None;
+                let mut nav: Option<PathBuf> = None;
+                let mut typed: Option<String> = None;
+                let offset = b.offset();
+                let parent = b.parent();
+                match k.code {
+                    KeyCode::Up | KeyCode::Char('k') => b.sel = b.sel.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => b.sel = (b.sel + 1).min(b.len().saturating_sub(1)),
+                    KeyCode::Enter => {
+                        if b.sel == 0 {
+                            choose = Some(b.dir.clone());
+                        } else if parent.is_some() && b.sel == 1 {
+                            nav = parent.clone();
+                        } else if let Some(d) = b.dirs.get(b.sel - offset) {
+                            nav = Some(d.clone());
+                        }
+                    }
+                    KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => {
+                        if let Some(p) = parent {
+                            nav = Some(p);
+                        }
+                    }
+                    KeyCode::Char('t' | '/') => typed = Some(b.dir.display().to_string()),
+                    KeyCode::Esc | KeyCode::Char('q') => self.popup = None,
+                    _ => {}
+                }
+                if let Some(dir) = choose {
+                    self.open_project_path(&dir.to_string_lossy());
+                } else if let Some(dir) = nav {
+                    self.browse_to(&dir);
+                } else if let Some(path) = typed {
+                    self.popup = Some(Popup::OpenProject(path));
+                }
+                return;
+            }
+            Some(Popup::OpenProject(input)) => {
+                match k.code {
+                    KeyCode::Esc => self.popup = None,
+                    KeyCode::Enter => {
+                        let raw = input.clone();
+                        self.open_project_path(&raw);
+                    }
+                    KeyCode::Backspace => {
+                        input.pop();
+                    }
+                    KeyCode::Char('u' | 'U') if k.modifiers.contains(KeyModifiers::CONTROL) => input.clear(),
+                    KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => input.push(c),
+                    _ => {}
+                }
+                return;
+            }
+            Some(Popup::ConfirmCloseProject { id, .. }) => {
+                match k.code {
+                    KeyCode::Char('s' | 'S') => {
+                        let id = id.clone();
+                        if self.wb.active_project_id() == Some(id.as_str()) {
+                            self.sync_editor_text();
+                        }
+                        let failed = self.wb.save_project(&id);
+                        if failed.is_empty() {
+                            self.editor = None;
+                            self.close_project_now(&id);
+                        } else {
+                            let detail = failed.into_iter().map(|(rel, e)| format!("{rel}: {e}")).collect::<Vec<_>>().join("; ");
+                            self.message = Some(format!("{}：{detail}", self.t("保存失败，项目未关闭", "Save failed; project not closed")));
+                            self.popup = None;
+                        }
+                    }
+                    KeyCode::Char('d' | 'D') => {
+                        let id = id.clone();
+                        self.editor = None;
+                        self.close_project_now(&id);
+                    }
+                    KeyCode::Esc | KeyCode::Char('n' | 'N' | 'c' | 'C') => self.popup = None,
+                    _ => {}
+                }
+                return;
+            }
             Some(Popup::Commit(msg)) => {
                 match k.code {
                     KeyCode::Esc => self.popup = None,
@@ -439,6 +655,20 @@ impl App {
             (Some(Popup::ConfirmQuit), KeyCode::Char('y' | 'Y')) => self.quit = true,
             (Some(Popup::Projects(i)), KeyCode::Up | KeyCode::Char('k')) => *i = i.saturating_sub(1),
             (Some(Popup::Projects(i)), KeyCode::Down | KeyCode::Char('j')) => *i = (*i + 1).min(n_projects.saturating_sub(1)),
+            (Some(Popup::Projects(_)), KeyCode::Char('a' | 'A' | 'o' | 'O')) => {
+                self.open_project_browser();
+            }
+            (Some(Popup::Projects(i)), KeyCode::Char('d' | 'D' | 'x')) => {
+                let i = *i;
+                if let Some(p) = self.wb.projects().get(i).cloned() {
+                    let id = p.id.clone();
+                    if self.project_dirty(&id) {
+                        self.popup = Some(Popup::ConfirmCloseProject { id, name: p.name });
+                    } else {
+                        self.close_project_now(&id);
+                    }
+                }
+            }
             (Some(Popup::Projects(i)), KeyCode::Enter) => {
                 let i = *i;
                 self.popup = None;

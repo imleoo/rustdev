@@ -3,7 +3,7 @@ use rd_core::link::Link;
 use rd_host::{config::ToolRegistry, run_forever, HostState};
 use std::{path::PathBuf, sync::Arc};
 
-const USAGE: &str = "usage: rd-host --server URL [--key FILE] [--pin HEX] [--tools FILE] [--root DIR]... [--no-root] [--device-name NAME]
+const USAGE: &str = "usage: rd-host --server URL [--key FILE] [--pin HEX] [--tools FILE] [--root DIR]... [--no-root] [--project DIR]... [--device-name NAME]
        rd-host login --server URL [--key FILE] [--pin HEX] [--name NAME]
        rd-host run <tool> [--cwd DIR]    本机经 host 启动会话并挂接（手机可同时挂接；分离键 Ctrl-] 然后 d）
        rd-host attach <id>               挂接已有会话
@@ -17,15 +17,18 @@ struct Config {
     key: PathBuf,
     pin: Option<Vec<u8>>,
     tools: Option<PathBuf>,
+    /// 显式打开的目录（可重复）。
+    projects: Vec<PathBuf>,
+    /// 手机端可自动发现 Git 项目的根目录（可重复）；没写时默认用户家目录。
     roots: Vec<PathBuf>,
-    /// 不暴露任何项目目录（否则没写 --root 时默认用家目录）。
+    /// 关闭默认家目录/--root 的自动发现，只暴露 --project 显式打开的项目。
     no_root: bool,
     device_name: String,
 }
 
 impl Config {
     fn parse() -> Result<Self> {
-        let mut c = Config { server: String::new(), key: PathBuf::new(), pin: None, tools: None, roots: vec![], no_root: false, device_name: default_host_name() };
+        let mut c = Config { server: String::new(), key: PathBuf::new(), pin: None, tools: None, projects: vec![], roots: vec![], no_root: false, device_name: default_host_name() };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             let mut val = || args.next().with_context(|| format!("{a} needs a value"));
@@ -34,6 +37,7 @@ impl Config {
                 "--key" => c.key = val()?.into(),
                 "--pin" => c.pin = Some(hex::decode(val()?).context("--pin must be hex")?),
                 "--tools" => c.tools = Some(val()?.into()),
+                "--project" => c.projects.push(val()?.into()),
                 "--root" => c.roots.push(val()?.into()),
                 "--no-root" => c.no_root = true,
                 "--device-name" => c.device_name = val()?,
@@ -52,7 +56,7 @@ impl Config {
         if c.no_root && !c.roots.is_empty() {
             bail!("--no-root 与 --root 不能同时使用");
         }
-        // 没指定 --root 时默认用户家目录；扫描只认其中的 git 仓库，隐藏目录、Library 等会被跳过
+        // 没指定 --project 的发现范围时默认用家目录（与旧版一致）；只扫描 git 仓库
         if c.roots.is_empty() && !c.no_root {
             if let Some(home) = rd_host::home_dir() {
                 c.roots.push(home);
@@ -175,23 +179,36 @@ async fn main() -> Result<()> {
         Some(p) => ToolRegistry::load(p)?,
         None => ToolRegistry::builtin(),
     });
-    // 项目根目录：规范化后保存，不存在的给出提示并忽略
-    let mut roots = Vec::new();
+    // 显式打开的项目（桌面/TUI 侧栏）与手机端自动发现的根目录是两套：--project 打开目录，--root 设发现范围
+    let registry = rd_host::projects::ProjectRegistry::new();
+    for d in &cfg.projects {
+        if let Err(e) = registry.open(d) {
+            eprintln!("warning: --project {} ignored: {e:#}", d.display());
+        }
+    }
+    let mut scan_roots = Vec::new();
     for r in &cfg.roots {
         match r.canonicalize() {
-            Ok(p) if p.is_dir() => roots.push(p),
+            Ok(p) if p.is_dir() => scan_roots.push(p),
             _ => eprintln!("warning: --root {} is not an existing directory, ignored", r.display()),
         }
     }
-    let state = HostState::new(id.clone(), tools, roots.clone()).with_device_name(&cfg.device_name).with_console_output();
+    registry.set_discovery_roots(scan_roots.clone());
+    let projects = registry.list();
+    let state = HostState::new(id.clone(), tools, registry).with_device_name(&cfg.device_name).with_console_output();
 
     println!("host key: {}（身份指纹 {}）", cfg.key.display(), rd_core::account::fingerprint(&hex::decode(id.public_hex())?));
     println!("host public key: {}", id.public_hex());
     println!("tools: {}", state.tools.names().join(", "));
-    if roots.is_empty() {
-        println!("project roots: none (默认是家目录；当前被 --no-root 关闭或家目录不可用，加 --root DIR 可指定)");
+    if projects.is_empty() {
+        println!("opened projects: none (add with --project DIR or open folders in the desktop app)");
     } else {
-        println!("project roots: {}", roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", "));
+        println!("opened projects: {}", projects.iter().map(|p| p.dir.display().to_string()).collect::<Vec<_>>().join(", "));
+    }
+    if scan_roots.is_empty() {
+        println!("phone discovery roots: none");
+    } else {
+        println!("phone discovery roots: {}", scan_roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
     }
     println!("accounts: only devices of this host's account are admitted; if this host has not joined an account yet it will print a device code to enter in the app");
 

@@ -99,8 +99,8 @@ pub struct HostState {
     pub tools: Arc<ToolRegistry>,
     /// 发现并接管本机运行中的 CLI（docs/Session-Takeover.md §4）。
     pub external: Arc<external::External>,
-    /// 项目根目录。只有这些目录下的 git 仓库对客户端可见。
-    pub roots: Arc<Vec<std::path::PathBuf>>,
+    /// 已打开的项目目录注册表，界面打开/关闭目录后立即对客户端生效。
+    pub projects: Arc<projects::ProjectRegistry>,
     /// 加入账号时显示在手机上的名称。
     pub device_name: String,
     /// 仅无界面 CLI 直接向终端输出；TUI 和桌面版从状态订阅中显示信息。
@@ -119,14 +119,14 @@ pub struct HostState {
 impl HostState {
     /// 宿主机只放行 server 声明“与本机同一账号”的设备，这等于信任 server 的账号目录，见 docs/Accounts.md §3。
     /// 本机还没加入账号时，连上 server 后会自动申请设备码等待手机认领。
-    pub fn new(id: Arc<Identity>, tools: Arc<ToolRegistry>, roots: Vec<std::path::PathBuf>) -> Arc<Self> {
+    pub fn new(id: Arc<Identity>, tools: Arc<ToolRegistry>, projects: Arc<projects::ProjectRegistry>) -> Arc<Self> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             id,
             mgr: Arc::new(SessionManager::new()),
             tools,
             external: Arc::new(external::External::real()),
-            roots: Arc::new(roots),
+            projects,
             device_name: "host".into(),
             console_output: false,
             enroll_code: std::sync::Mutex::new(None),
@@ -368,7 +368,7 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
             s.devices.push(ActiveDevice { conn: cid, fingerprint: fp.clone(), since_unix: status::now_unix() });
             s.push_event(EventKind::DeviceConnected { fingerprint: fp.clone() });
         });
-        if let Err(e) = handler::serve_terminal(MsgConn::new(sc), state.mgr.clone(), state.tools.clone(), state.roots.clone(), state.external.clone()).await {
+        if let Err(e) = handler::serve_terminal(MsgConn::new(sc), state.mgr.clone(), state.tools.clone(), state.projects.clone(), state.external.clone()).await {
             tracing::info!("conn {cid}: device {who} ended: {e:#}");
         }
         tracing::info!("conn {cid}: device {who} disconnected");

@@ -2,6 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use rd_core::account::clean_device_name;
+use rd_host::projects::SavedProject;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -23,10 +24,17 @@ pub struct Settings {
     pub pin: String,
     /// 加入账号后显示在手机上的名称
     pub device_name: String,
-    /// 把用户家目录作为项目根目录
-    pub use_home_root: bool,
-    /// 额外的项目根目录
-    pub roots: Vec<String>,
+    /// 已打开的项目目录（显式打开，桌面/TUI 侧栏显示这些）
+    #[serde(default)]
+    pub projects: Vec<SavedProject>,
+    /// 手机端自动发现：把用户家目录作为可发现根目录（扫描其中的 git 仓库）
+    pub use_home_scan: bool,
+    /// 手机端自动发现的额外根目录
+    #[serde(default)]
+    pub scan_roots: Vec<String>,
+    /// 旧版配置里的项目根目录，仅在首次加载时用于一次性迁移导入，不写回文件
+    #[serde(skip)]
+    pub legacy_roots: Vec<String>,
     /// 打开界面时自动启动宿主机
     pub auto_start: bool,
     /// 自动保存：开启后界面定期把所有脏文件写回磁盘
@@ -41,8 +49,10 @@ impl Default for Settings {
             server: DEFAULT_SERVER.into(),
             pin: DEFAULT_PIN.into(),
             device_name: default_device_name(),
-            use_home_root: true,
-            roots: vec![],
+            projects: vec![],
+            use_home_scan: true,
+            scan_roots: vec![],
+            legacy_roots: vec![],
             auto_start: true,
             auto_save: false,
             auto_launch: false,
@@ -89,10 +99,48 @@ pub fn key_path(dir: &Path) -> PathBuf {
 
 impl Settings {
     /// 读取配置；文件不存在就用默认值。文件坏了返回错误，由界面提示，不会静默覆盖。
+    /// 旧版配置里的 use_home_root / roots 不自动生效，而是放进 legacy_roots 交给界面确认导入。
     pub fn load(dir: &Path) -> Result<Self> {
         let path = settings_path(dir);
         match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).with_context(|| format!("配置文件格式不对：{}", path.display())),
+            Ok(text) => {
+                let mut s: Self = toml::from_str(&text).with_context(|| format!("配置文件格式不对：{}", path.display()))?;
+                let legacy = toml::from_str::<toml::Value>(&text).ok();
+                if s.projects.is_empty() {
+                    if let Some(t) = legacy.as_ref().and_then(|v| v.as_table()) {
+                        if t.contains_key("use_home_root") || t.contains_key("roots") {
+                            let use_home = t.get("use_home_root").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let mut roots: Vec<String> = Vec::new();
+                            let mut scan_roots: Vec<String> = Vec::new();
+                            if let Some(arr) = t.get("roots").and_then(|v| v.as_array()) {
+                                for r in arr {
+                                    if let Some(v) = r.as_str() {
+                                        let v = v.trim();
+                                        if !v.is_empty() && !scan_roots.iter().any(|x| x == v) {
+                                            scan_roots.push(v.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                            if use_home {
+                                if let Some(h) = home() {
+                                    roots.push(h.display().to_string());
+                                }
+                            }
+                            for r in &scan_roots {
+                                if !roots.iter().any(|x| x == r) {
+                                    roots.push(r.clone());
+                                }
+                            }
+                            s.legacy_roots = roots;
+                            // 旧版的根目录同时就是手机端可自动发现项目的目录，迁移后保留
+                            s.use_home_scan = use_home;
+                            s.scan_roots = scan_roots;
+                        }
+                    }
+                }
+                Ok(s)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("读取 {} 失败", path.display())),
         }
@@ -120,9 +168,31 @@ impl Settings {
             bail!("服务器指纹应是 64 位十六进制，或留空");
         }
         self.device_name = clean_device_name(&self.device_name).context("设备名要 1–64 个字符，不能含控制字符")?;
-        self.roots = self.roots.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
-        self.roots.dedup();
+        self.projects.retain(|p| !p.id.trim().is_empty() && !p.path.trim().is_empty());
+        self.scan_roots = self.scan_roots.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+        self.scan_roots.dedup();
         Ok(())
+    }
+
+    /// 手机端实际生效的自动发现根目录：家目录（若启用）加上额外目录，只保留存在的目录，去重。
+    pub fn effective_scan_roots(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = vec![];
+        let mut add = |p: PathBuf| {
+            if let Ok(c) = p.canonicalize() {
+                if c.is_dir() && !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        };
+        if self.use_home_scan {
+            if let Some(h) = home() {
+                add(h);
+            }
+        }
+        for r in &self.scan_roots {
+            add(PathBuf::from(r));
+        }
+        out
     }
 
     pub fn pin_bytes(&self) -> Option<Vec<u8>> {
@@ -133,26 +203,6 @@ impl Settings {
         }
     }
 
-    /// 实际生效的项目根目录：家目录（若勾选）加上额外目录，只保留存在的目录，去重。
-    pub fn effective_roots(&self) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = vec![];
-        let mut add = |p: PathBuf| {
-            if let Ok(c) = p.canonicalize() {
-                if c.is_dir() && !out.contains(&c) {
-                    out.push(c);
-                }
-            }
-        };
-        if self.use_home_root {
-            if let Some(h) = home() {
-                add(h);
-            }
-        }
-        for r in &self.roots {
-            add(PathBuf::from(r));
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -169,9 +219,18 @@ mod tests {
     fn missing_file_gives_defaults_and_save_load_roundtrips() {
         let d = tmp("rt");
         assert_eq!(Settings::load(&d).unwrap(), Settings::default());
-        let s = Settings { server: "ws://127.0.0.1:1/ws".into(), pin: "ab".repeat(32), device_name: "我的 Mac".into(), use_home_root: false, roots: vec!["/tmp".into()], auto_start: false, auto_save: true, auto_launch: true };
+        let s = Settings {
+            server: "ws://127.0.0.1:1/ws".into(),
+            pin: "ab".repeat(32),
+            device_name: "我的 Mac".into(),
+            projects: vec![SavedProject { id: "abc".into(), path: "/tmp/app".into() }],
+            auto_start: false,
+            auto_save: true,
+            auto_launch: true,
+            ..Settings::default()
+        };
         s.save(&d).unwrap();
-        assert_eq!(Settings::load(&d).unwrap(), s, "auto_launch 往返");
+        assert_eq!(Settings::load(&d).unwrap(), s, "auto_launch 与项目列表往返");
         assert!(Settings::load(&d).unwrap().auto_save, "auto_save 往返");
         // 旧配置文件没有 auto_launch 字段：回落默认值
         std::fs::write(settings_path(&d), format!("server = \"ws://x\"\npin = \"{}\"\n", "ab".repeat(32))).unwrap();
@@ -196,16 +255,24 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(settings_path(&d), "device_name = \"x\"\nfuture_option = 1\n").unwrap();
         let s = Settings::load(&d).unwrap();
-        assert_eq!((s.device_name.as_str(), s.use_home_root, s.auto_start), ("x", true, true));
+        assert_eq!((s.device_name.as_str(), s.auto_start), ("x", true));
+        assert!(s.projects.is_empty() && s.legacy_roots.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn validation_rejects_bad_values_and_trims_good_ones() {
-        let ok = Settings { server: "  wss://example.com/ws ".into(), pin: format!("  {} ", "AB".repeat(32)), device_name: " Mac ".into(), roots: vec!["  /tmp ".into(), "".into()], ..Settings::default() };
+        let ok = Settings {
+            server: "  wss://example.com/ws ".into(),
+            pin: format!("  {} ", "AB".repeat(32)),
+            device_name: " Mac ".into(),
+            projects: vec![SavedProject { id: " ".into(), path: "/x".into() }, SavedProject { id: "ok".into(), path: "/x".into() }],
+            ..Settings::default()
+        };
         let mut v = ok.clone();
         v.validate().unwrap();
-        assert_eq!((v.server.as_str(), v.device_name.as_str(), v.roots.clone()), ("wss://example.com/ws", "Mac", vec!["/tmp".to_string()]));
+        assert_eq!((v.server.as_str(), v.device_name.as_str()), ("wss://example.com/ws", "Mac"));
+        assert_eq!(v.projects, vec![SavedProject { id: "ok".into(), path: "/x".into() }]);
         assert_eq!(v.pin, "ab".repeat(32));
         for bad in [
             Settings { server: "http://x".into(), ..ok.clone() },
@@ -222,12 +289,31 @@ mod tests {
     }
 
     #[test]
-    fn effective_roots_keep_only_existing_directories_without_duplicates() {
-        let d = tmp("roots");
-        std::fs::create_dir_all(d.join("a")).unwrap();
-        std::fs::write(d.join("file"), "x").unwrap();
-        let s = Settings { use_home_root: false, roots: vec![d.join("a").display().to_string(), d.join("a").display().to_string(), d.join("file").display().to_string(), d.join("missing").display().to_string()], ..Settings::default() };
-        assert_eq!(s.effective_roots(), vec![d.join("a").canonicalize().unwrap()]);
+    fn legacy_roots_are_offered_for_one_time_import_and_not_saved_back() {
+        let d = tmp("legacy");
+        let cfg = d.join("host.toml");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&cfg, "server = \"ws://x\"\npin = \"\"\nuse_home_root = false\nroots = [\"/tmp/a\", \"/tmp/a\", \"/tmp/b\"]\n").unwrap();
+        let mut s = Settings::load(&d).unwrap();
+        assert!(s.projects.is_empty());
+        assert_eq!(s.legacy_roots, vec!["/tmp/a".to_string(), "/tmp/b".to_string()]);
+        assert!(!s.use_home_scan, "旧版 use_home_root 映射为手机发现开关");
+        assert_eq!(s.scan_roots, vec!["/tmp/a".to_string(), "/tmp/b".to_string()]);
+        s.legacy_roots.clear();
+        s.save(&d).unwrap();
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        assert!(!text.contains("use_home_root") && !text.lines().any(|l| l.starts_with("roots =")), "旧字段不再写回：{text}");
+        assert!(Settings::load(&d).unwrap().legacy_roots.is_empty());
+        let d2 = tmp("scanroots");
+        std::fs::create_dir_all(d2.join("a")).unwrap();
+        std::fs::write(d2.join("file"), "x").unwrap();
+        let s2 = Settings {
+            use_home_scan: false,
+            scan_roots: vec![d2.join("a").display().to_string(), d2.join("a").display().to_string(), d2.join("file").display().to_string(), d2.join("missing").display().to_string()],
+            ..Settings::default()
+        };
+        assert_eq!(s2.effective_scan_roots(), vec![d2.join("a").canonicalize().unwrap()]);
+        let _ = std::fs::remove_dir_all(&d2);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

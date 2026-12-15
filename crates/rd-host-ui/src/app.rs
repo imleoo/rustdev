@@ -2,6 +2,7 @@ use crate::{fonts, panes, preview, terminal, widgets};
 use eframe::egui::{self, Color32, RichText};
 use rd_core::account::format_device_code;
 use rd_core::proto::{ExternalInfo, ExternalStatus};
+use rd_host::projects::{Project, ProjectRegistry, SavedProject};
 use rd_host::status::{now_unix, AccountState, EventKind, HostStatus, LinkState};
 use rd_workbench::{
     workbench::SaveResult,
@@ -13,7 +14,7 @@ use rd_workbench::{
 };
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{mpsc::{self, Receiver}, Arc},
     time::{Duration, Instant},
 };
 
@@ -24,6 +25,13 @@ enum Confirm {
     Leave,
     Restart,
     KillSession { id: u64, name: String, other_attached: usize },
+    CloseProject { id: String, name: String },
+}
+
+/// 旧版根目录配置的一次性导入：后台扫描旧 roots，结果出来后让用户勾选。
+enum LegacyImport {
+    Scanning(Receiver<Vec<Project>>),
+    Ready(Vec<(PathBuf, bool)>),
 }
 
 /// 双击面板分隔线（靠中栏一侧的边缘 ±6 点）把面板宽度复位到默认值。
@@ -57,7 +65,7 @@ enum NavOrigin {
     /// 从某个终端会话（右栏 AI 或底部 Shell）跳到了源码
     Terminal { session_id: u64, slot: TermSlot },
     /// 从 diff 标签跳到了源码
-    Diff { rel: String, staged: bool, hunk: usize },
+    Diff { project_id: Option<String>, rel: String, staged: bool, hunk: usize },
 }
 
 impl DesktopFocus {
@@ -134,7 +142,12 @@ pub struct App {
     saved: Settings,
     /// 设置面板里正在编辑的
     draft: Settings,
+    /// 设置面板里添加“手机可发现根目录”的输入框
     root_input: String,
+    /// 与宿主机进程共享的已打开项目注册表
+    projects: Arc<ProjectRegistry>,
+    /// 旧配置迁移状态
+    legacy_import: Option<LegacyImport>,
     running: Option<Running>,
     cjk: bool,
     /// (内容, 是否错误)
@@ -160,8 +173,6 @@ pub struct App {
     rename_session: Option<(u64, String)>,
     /// 快速打开 / 命令面板是否打开及当前输入
     quick_open: bool,
-    /// 「打开文件夹…」刚选好、等扫描出项目后自动选中的目录
-    pending_open_dir: Option<std::path::PathBuf>,
     /// 上次自动保存的时间（自动保存开启时每 2 秒一轮）
     last_auto_save: Option<Instant>,
     /// 审查导航后退栈：从终端或 diff 跳到别处时记录来源，⌘[（Windows/Linux Alt+←）返回
@@ -208,13 +219,17 @@ impl App {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        let wb = Workbench::new(saved.effective_roots(), cjk, notify.clone());
+        let registry = ProjectRegistry::from_saved(&saved.projects);
+        registry.set_discovery_roots(saved.effective_scan_roots());
+        let wb = Workbench::new(registry.clone(), cjk, notify.clone());
         let show_host = saved.server.is_empty(); // 第一次使用：先去填服务器地址
         let mut app = Self {
             dir,
             draft: saved.clone(),
             saved,
             root_input: String::new(),
+            projects: registry,
+            legacy_import: None,
             running: None,
             cjk,
             message: None,
@@ -234,7 +249,6 @@ impl App {
             show_externals: false,
             rename_session: None,
             quick_open: false,
-            pending_open_dir: None,
             last_auto_save: None,
             nav_stack: Vec::new(),
             link_notice: None,
@@ -254,6 +268,7 @@ impl App {
             #[cfg(test)]
             panel_widths: (0.0, 0.0),
         };
+        app.start_legacy_import(ctx);
         // 自启键值自愈：程序挪位置 / 重编译后，Run 键自动跟上当前 exe（键已正确就不动）
         #[cfg(windows)]
         if app.saved.auto_launch {
@@ -300,8 +315,7 @@ impl App {
             return;
         }
         let ctx = ctx.clone();
-        self.wb.set_roots(s.effective_roots());
-        match Running::start(&self.dir, &s, move || ctx.request_repaint()) {
+        match Running::start(&self.dir, &s, self.projects.clone(), move || ctx.request_repaint()) {
             Ok(r) => {
                 self.running = Some(r);
                 self.message = None;
@@ -571,25 +585,29 @@ impl App {
         let title = self.t("设置", "Settings");
         egui::CollapsingHeader::new(RichText::new(title).strong()).default_open(self.running.is_none()).show(ui, |ui| {
             ui.visuals_mut().extreme_bg_color = ui.visuals().panel_fill;
-            let (l_name, l_home, l_roots, l_server, l_pin, l_auto) = (
+            let (l_name, l_scan_home, l_scan_roots, l_server, l_pin, l_auto) = (
                 self.t("设备名", "Device name"),
-                self.t("使用用户家目录作为项目目录", "Use the home folder as project root"),
-                self.t("其他项目目录", "More project folders"),
+                self.t("手机端自动发现家目录下的 Git 项目", "Discover Git projects under home for phones"),
+                self.t("手机端可发现的额外项目目录", "More folders for phone discovery"),
                 self.t("服务器地址", "Server URL"),
                 self.t("服务器指纹（留空则不校验）", "Server fingerprint (empty = don't pin)"),
                 self.t("打开本程序时自动启动", "Start automatically when this app opens"),
             );
             ui.label(l_name);
             ui.add(egui::TextEdit::singleline(&mut self.draft.device_name).desired_width(f32::INFINITY));
-            ui.checkbox(&mut self.draft.use_home_root, l_home);
-            if self.draft.use_home_root {
+            ui.label(RichText::new(self.t(
+                "左侧栏“项目”列表是桌面端显式打开的项目；下面是手机端能自动发现的 Git 项目范围，手机不受左侧栏限制。",
+                "The Projects list on the left holds folders opened on this host; the settings below control Git projects discoverable by the phone, independent of that list.",
+            )).small().color(Color32::GRAY));
+            ui.checkbox(&mut self.draft.use_home_scan, l_scan_home);
+            if self.draft.use_home_scan {
                 if let Some(h) = settings::home() {
                     ui.label(RichText::new(h.display().to_string()).small().color(Color32::GRAY));
                 }
             }
-            ui.label(l_roots);
+            ui.label(l_scan_roots);
             let mut remove = None;
-            for (i, r) in self.draft.roots.iter().enumerate() {
+            for (i, r) in self.draft.scan_roots.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if ui.small_button(self.t("移除", "Remove")).clicked() {
                         remove = Some(i);
@@ -598,17 +616,17 @@ impl App {
                 });
             }
             if let Some(i) = remove {
-                self.draft.roots.remove(i);
+                self.draft.scan_roots.remove(i);
             }
             ui.horizontal_wrapped(|ui| {
                 let width = (ui.available_width() - 150.0).max(100.0);
                 ui.add(egui::TextEdit::singleline(&mut self.root_input).desired_width(width).hint_text("/path/to/projects"));
                 if ui.button(self.t("添加", "Add")).clicked() && !self.root_input.trim().is_empty() {
-                    self.draft.roots.push(std::mem::take(&mut self.root_input));
+                    self.draft.scan_roots.push(std::mem::take(&mut self.root_input));
                 }
                 if ui.button(self.t("选择…", "Browse…")).clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.draft.roots.push(p.display().to_string());
+                        self.draft.scan_roots.push(p.display().to_string());
                     }
                 }
             });
@@ -673,7 +691,7 @@ impl App {
             }
         }
         let was_running = self.running.is_some();
-        self.wb.set_roots(d.effective_roots());
+        self.projects.set_discovery_roots(d.effective_scan_roots());
         self.stop();
         self.draft = d.clone();
         self.saved = d;
@@ -734,21 +752,48 @@ impl App {
                     format!("End session \"{name}\"? The background process will be terminated. Use Detach to keep it running.")
                 },
             ),
+            Confirm::CloseProject { name, .. } => (
+                self.t("关闭项目？", "Close project?"),
+                if self.cjk {
+                    format!("项目「{name}」有未保存的修改。关闭项目只移除工作区，不会结束该项目里正在运行的终端会话。")
+                } else {
+                    format!("Project \"{name}\" has unsaved changes. Closing removes its workspace only; running terminal sessions keep running.")
+                },
+            ),
         };
-        let mut decision = None;
+        let mut action: Option<u8> = None; // 0 取消，1 确定/放弃并关闭，2 保存并关闭
         egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.label(body);
             ui.horizontal(|ui| {
                 if ui.button(self.t("取消", "Cancel")).clicked() {
-                    decision = Some(false);
+                    action = Some(0);
                 }
-                if ui.button(RichText::new(self.t("确定", "OK")).color(Color32::from_rgb(230, 100, 90))).clicked() {
-                    decision = Some(true);
+                if matches!(c, Confirm::CloseProject { .. }) {
+                    if ui.button(self.t("保存并关闭", "Save & Close")).clicked() {
+                        action = Some(2);
+                    }
+                    if ui.button(RichText::new(self.t("放弃并关闭", "Discard & Close")).color(Color32::from_rgb(230, 100, 90))).clicked() {
+                        action = Some(1);
+                    }
+                } else if ui.button(RichText::new(self.t("确定", "OK")).color(Color32::from_rgb(230, 100, 90))).clicked() {
+                    action = Some(1);
                 }
             });
         });
-        match decision {
-            Some(true) => {
+        match action {
+            Some(2) => {
+                if let Confirm::CloseProject { id, .. } = &c {
+                    let failed = self.wb.save_project(id);
+                    if failed.is_empty() {
+                        self.confirm = None;
+                        self.do_close_project(id);
+                    } else {
+                        let detail = failed.into_iter().map(|(rel, e)| format!("{rel}: {e}")).collect::<Vec<_>>().join("; ");
+                        self.message = Some((format!("{}：{detail}", self.t("保存失败，项目未关闭", "Save failed; project not closed")), true));
+                    }
+                }
+            }
+            Some(1) => {
                 self.confirm = None;
                 match c {
                     Confirm::Stop => self.stop(),
@@ -768,10 +813,15 @@ impl App {
                             self.terms.close(id, &host);
                         }
                     }
+                    Confirm::CloseProject { id, .. } => self.do_close_project(&id),
                 }
             }
-            Some(false) => self.confirm = None,
-            None => {}
+            Some(0) | None => {
+                if action == Some(0) {
+                    self.confirm = None;
+                }
+            }
+            Some(_) => {}
         }
     }
 
@@ -966,6 +1016,7 @@ impl App {
         }
         let cwd = self.wb.project_dir();
         let proj = self.current_project_name();
+        let project_id = self.wb.active_project_id().map(str::to_string);
         let ext_count = self.terms.externals().len();
 
         // 顶行（固定单行高度）：标题 + 工具选择 + 新建 + 外部接管入口
@@ -1013,7 +1064,7 @@ impl App {
             self.show_externals = !self.show_externals;
         }
         if create_ai {
-            self.terms.create_in(TermSlot::Ai, &host, cwd.clone(), proj.clone());
+            self.terms.create_in(TermSlot::Ai, &host, cwd.clone(), proj.clone(), project_id.clone());
             self.set_focus(DesktopFocus::RightAi);
         }
 
@@ -1114,7 +1165,7 @@ impl App {
                     }
                     let label = RichText::new(self.t("＋ 新建会话", "+ New session")).color(Color32::WHITE);
                     if ui.add(egui::Button::new(label).fill(widgets::ACCENT).min_size(egui::vec2(120.0, 32.0))).on_hover_text(new_tip).clicked() {
-                        self.terms.create_in(TermSlot::Ai, &host, cwd, proj);
+                        self.terms.create_in(TermSlot::Ai, &host, cwd, proj, project_id);
                         self.set_focus(DesktopFocus::RightAi);
                     }
                 });
@@ -1128,6 +1179,7 @@ impl App {
         let host = self.running.as_ref().map(|r| r.state.clone());
         let cwd = self.wb.project_dir();
         let proj = self.current_project_name();
+        let project_id = self.wb.active_project_id().map(str::to_string);
 
         let sessions = host.as_ref().map(|h| self.terms.sessions_for(h, TermSlot::Shell)).unwrap_or_default();
         let active = self.terms.active_id_in(TermSlot::Shell);
@@ -1229,7 +1281,7 @@ impl App {
 
         if let Some(h) = &host {
             if create_new {
-                self.terms.create_in(TermSlot::Shell, h, cwd.clone(), proj.clone());
+                self.terms.create_in(TermSlot::Shell, h, cwd.clone(), proj.clone(), project_id.clone());
                 self.set_focus(DesktopFocus::BottomShell);
             }
             if let Some(id) = pick {
@@ -1270,7 +1322,7 @@ impl App {
                     ui.add_space(((ui.available_height() - 32.0) / 2.0).max(0.0));
                     let button = egui::Button::new(self.t("＋ 新建终端", "+ New terminal")).min_size(egui::vec2(124.0, 32.0));
                     if ui.add(button).on_hover_text(t_new).clicked() {
-                        self.terms.create_in(TermSlot::Shell, &h, cwd, proj);
+                        self.terms.create_in(TermSlot::Shell, &h, cwd, proj, project_id);
                         self.set_focus(DesktopFocus::BottomShell);
                     }
                 });
@@ -1287,7 +1339,24 @@ impl App {
     /// ⌘/Ctrl+点击终端里的路径：唯一命中直接开到对应行；只能按文件名猜时交给快速打开选；
     /// 项目外或不存在的路径不打开，用浮条说明原因。跳转前把来源会话压入后退栈。
     fn open_terminal_path(&mut self, session_id: u64, slot: TermSlot, hit: terminal::PathHit) {
-        let cwd = self.terms.meta(session_id).and_then(|m| m.cwd.clone());
+        let meta = self.terms.meta(session_id);
+        let cwd = meta.and_then(|m| m.cwd.clone());
+        let project_id = meta.and_then(|m| m.project_id.clone());
+        if let Some(pid) = project_id {
+            if self.wb.active_project_id() != Some(pid.as_str()) {
+                match self.wb.project_index(&pid) {
+                    Some(i) => {
+                        self.wb.select(Some(i));
+                        self.on_project_switched();
+                    }
+                    None => {
+                        let msg = format!("{}：{}", self.t("会话所属项目已关闭", "The session's project is closed"), hit.path);
+                        self.link_notice = Some((msg, Instant::now()));
+                        return;
+                    }
+                }
+            }
+        }
         match self.wb.resolve_terminal_path(cwd.as_deref(), &hit.path) {
             PathResolution::Open(rel) => {
                 self.nav_stack.push(NavOrigin::Terminal { session_id, slot });
@@ -1325,7 +1394,15 @@ impl App {
                     self.set_focus(if s == TermSlot::Shell { DesktopFocus::BottomShell } else { DesktopFocus::RightAi });
                 }
             }
-            NavOrigin::Diff { rel, staged, hunk } => {
+            NavOrigin::Diff { project_id, rel, staged, hunk } => {
+                if let Some(pid) = project_id {
+                    if self.wb.active_project_id() != Some(pid.as_str()) {
+                        if let Some(i) = self.wb.project_index(&pid) {
+                            self.wb.select(Some(i));
+                            self.on_project_switched();
+                        }
+                    }
+                }
                 self.wb.open_diff(&rel, staged);
                 self.ui_state.diff_hunk = hunk;
                 self.set_focus(DesktopFocus::Editor);
@@ -1350,16 +1427,194 @@ impl App {
         }
     }
 
-    /// 「打开文件夹…」：选中一个 Git 仓库目录，加入项目根并自动选中打开。
+    /// 「打开目录…」：显式打开一个项目目录（不要求是 Git 仓库），立即对宿主机和手机生效。
     fn open_folder_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new().pick_folder() else { return };
-        if !p.join(".git").exists() {
-            let msg = format!("{}：{}", self.t("该目录不是 Git 仓库（没有 .git），未添加", "Not a Git repository (no .git), not added"), p.display());
-            self.message = Some((msg, true));
+        match self.wb.open_dir(&p) {
+            Ok(proj) => {
+                self.persist_projects();
+                self.on_project_switched();
+                self.message = Some((format!("{}：{}", self.t("已打开项目", "Opened project"), proj.name), false));
+            }
+            Err(e) => {
+                let msg = format!("{}：{}", self.t("无法打开目录", "Cannot open folder"), e);
+                self.message = Some((msg, true));
+            }
+        }
+    }
+
+    /// 项目列表变化后写回 host.toml（桌面界面与手机共用同一份已打开列表）。
+    fn persist_projects(&mut self) {
+        let projects = self.wb.saved_projects();
+        if projects == self.saved.projects && projects == self.draft.projects {
             return;
         }
-        self.wb.add_root(p.clone());
-        self.pending_open_dir = Some(p);
+        self.saved.projects = projects.clone();
+        self.draft.projects = projects;
+        if let Err(e) = self.saved.save(&self.dir) {
+            self.message = Some((format!("{e:#}"), true));
+        }
+    }
+
+    /// 切换或关闭项目后清掉只属于原项目的瞬态状态。
+    fn on_project_switched(&mut self) {
+        self.ui_state.on_project_switch();
+        self.quick_open = false;
+        self.quick_query.clear();
+        self.project_search_open = false;
+        self.link_notice = None;
+    }
+
+    fn request_close_project(&mut self, id: &str) {
+        let Some(p) = self.wb.project_by_id(id).cloned() else { return };
+        if self.wb.project_has_unsaved(id) {
+            self.confirm = Some(Confirm::CloseProject { id: id.to_string(), name: p.name });
+        } else {
+            self.do_close_project(id);
+        }
+    }
+
+    fn do_close_project(&mut self, id: &str) {
+        if let Some(p) = self.wb.close_project(id) {
+            self.persist_projects();
+            self.on_project_switched();
+            self.message = Some((format!("{}：{}", self.t("已关闭项目", "Closed project"), p.name), false));
+        }
+    }
+
+    fn start_legacy_import(&mut self, ctx: &egui::Context) {
+        if self.saved.legacy_roots.is_empty() {
+            return;
+        }
+        let roots: Vec<PathBuf> = self
+            .saved
+            .legacy_roots
+            .iter()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .collect();
+        if roots.is_empty() {
+            self.finish_legacy_import();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = rd_host::projects::scan(&roots);
+            let _ = tx.send(found);
+            ctx.request_repaint();
+        });
+        self.legacy_import = Some(LegacyImport::Scanning(rx));
+    }
+
+    fn finish_legacy_import(&mut self) {
+        self.saved.legacy_roots.clear();
+        self.draft.legacy_roots.clear();
+        if let Err(e) = self.saved.save(&self.dir) {
+            self.message = Some((format!("{e:#}"), true));
+        }
+    }
+
+    fn poll_legacy_import(&mut self) {
+        let done = match &self.legacy_import {
+            Some(LegacyImport::Scanning(rx)) => match rx.try_recv() {
+                Ok(list) => Some(list),
+                Err(mpsc::TryRecvError::Disconnected) => Some(vec![]),
+                Err(mpsc::TryRecvError::Empty) => None,
+            },
+            _ => None,
+        };
+        if let Some(list) = done {
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            for p in list {
+                if !dirs.contains(&p.dir) {
+                    dirs.push(p.dir);
+                }
+            }
+            self.legacy_import = Some(LegacyImport::Ready(dirs.into_iter().map(|d| (d, true)).collect()));
+        }
+    }
+
+    fn legacy_import_window(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.legacy_import.take() else { return };
+        let mut action: Option<(bool, Vec<PathBuf>)> = None;
+        match state {
+            LegacyImport::Scanning(rx) => {
+                let title = self.t("导入旧项目目录", "Import Legacy Project Folders");
+                let body = self.t("正在查找旧配置目录下的项目…", "Looking for projects in the legacy root folders…");
+                egui::Window::new(title)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(body);
+                    });
+                self.legacy_import = Some(LegacyImport::Scanning(rx));
+            }
+            LegacyImport::Ready(mut items) => {
+                let title = self.t("导入旧项目目录", "Import Legacy Project Folders");
+                let intro = self.t(
+                    "检测到旧版的项目根目录配置。选择要保留的项目（只导入所选目录，之后在左侧栏管理）：",
+                    "Legacy project root settings detected. Choose the projects to keep (only selected folders are imported):",
+                );
+                let none = self.t("未发现项目", "No projects found");
+                let import_lbl = self.t("导入所选", "Import Selected");
+                let skip_lbl = self.t("跳过", "Skip");
+                egui::Window::new(title).collapsible(false).resizable(true).default_width(460.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label(intro);
+                    if items.is_empty() {
+                        ui.label(RichText::new(none).color(Color32::GRAY));
+                    } else {
+                        egui::ScrollArea::vertical().id_salt("legacy_import_list").max_height(260.0).show(ui, |ui| {
+                            for (path, checked) in items.iter_mut() {
+                                let label = path.display().to_string();
+                                ui.checkbox(checked, label);
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        let can_import = items.iter().any(|(_, checked)| *checked);
+                        if ui.add_enabled(can_import, egui::Button::new(import_lbl)).clicked() {
+                            let selected: Vec<PathBuf> = items.iter().filter(|(_, c)| *c).map(|(p, _)| p.clone()).collect();
+                            action = Some((true, selected));
+                        }
+                        if ui.button(skip_lbl).clicked() {
+                            action = Some((false, vec![]));
+                        }
+                    });
+                });
+                if action.is_none() {
+                    self.legacy_import = Some(LegacyImport::Ready(items));
+                }
+            }
+        }
+        match action {
+            Some((true, dirs)) => {
+                let mut first_id: Option<String> = None;
+                for d in dirs {
+                    if let Ok(p) = self.wb.open_dir(&d) {
+                        if first_id.is_none() {
+                            first_id = Some(p.id);
+                        }
+                    }
+                }
+                if let Some(id) = first_id {
+                    if let Some(i) = self.wb.project_index(&id) {
+                        self.wb.select(Some(i));
+                    }
+                }
+                self.persist_projects();
+                self.on_project_switched();
+                self.finish_legacy_import();
+                self.legacy_import = None;
+            }
+            Some((false, _)) => {
+                self.finish_legacy_import();
+                self.legacy_import = None;
+                self.message = Some((self.t("已跳过旧项目导入", "Skipped legacy project import").to_string(), false));
+            }
+            None => {}
+        }
     }
 
     /// 「另存为…」：把当前编辑缓冲存成项目内的另一个文件；成功后标签改指向新文件。
@@ -1484,17 +1739,17 @@ impl App {
                                 3 => self.toggle_right_ai(),
                                 4 => {
                                     if let Some(h) = self.running.as_ref().map(|r| r.state.clone()) {
-                                        let (cwd, proj) = (self.wb.project_dir(), self.current_project_name());
+                                        let (cwd, proj, pid) = (self.wb.project_dir(), self.current_project_name(), self.wb.active_project_id().map(str::to_string));
                                         self.pref_bottom_open = true;
-                                        self.terms.create_in(TermSlot::Shell, &h, cwd, proj);
+                                        self.terms.create_in(TermSlot::Shell, &h, cwd, proj, pid);
                                         self.set_focus(DesktopFocus::BottomShell);
                                     }
                                 }
                                 5 => {
                                     if let Some(h) = self.running.as_ref().map(|r| r.state.clone()) {
-                                        let (cwd, proj) = (self.wb.project_dir(), self.current_project_name());
+                                        let (cwd, proj, pid) = (self.wb.project_dir(), self.current_project_name(), self.wb.active_project_id().map(str::to_string));
                                         self.pref_right_open = true;
-                                        self.terms.create_in(TermSlot::Ai, &h, cwd, proj);
+                                        self.terms.create_in(TermSlot::Ai, &h, cwd, proj, pid);
                                         self.set_focus(DesktopFocus::RightAi);
                                     }
                                 }
@@ -1767,6 +2022,8 @@ impl App {
         // 编辑缓冲的高亮还在重算时刷新得快一点，颜色尽快出现
         ctx.request_repaint_after(if self.wb.wants_fast_tick() || self.web_preview.wants_fast_tick() { Duration::from_millis(150) } else { Duration::from_secs(1) });
         self.wb.tick();
+        self.poll_legacy_import();
+        let active_before = self.wb.active_project_id().map(str::to_string);
         self.terms.sync(self.running.as_ref().map(|r| &*r.state));
 
         let status = self.running.as_ref().map(|r| r.status());
@@ -1910,14 +2167,6 @@ impl App {
             let _ = self.wb.save_all();
         }
 
-        // 「打开文件夹…」的目录扫描出项目后自动选中
-        if let Some(dir) = self.pending_open_dir.clone() {
-            if let Some(i) = self.wb.projects().iter().position(|p| p.dir == dir) {
-                self.wb.select(Some(i));
-                self.pending_open_dir = None;
-            }
-        }
-
         self.ui_state.preview_req = None;
         // 中栏：窄窗口按焦点切单栏；常规窗口上方代码/diff + 下方独立 Shell 终端
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).inner_margin(8)).show(ui, |ui| {
@@ -1945,10 +2194,22 @@ impl App {
             }
         });
 
+        if active_before != self.wb.active_project_id().map(str::to_string) {
+            self.on_project_switched();
+        }
+        if self.ui_state.open_folder_requested {
+            self.ui_state.open_folder_requested = false;
+            self.open_folder_dialog();
+        }
+        if let Some(id) = self.ui_state.close_project_requested.take() {
+            self.request_close_project(&id);
+        }
+
         self.quick_open_window(&ctx);
         self.link_notice_overlay(&ctx);
         self.project_search_window(&ctx);
         self.host_window(&ctx, status.as_ref());
+        self.legacy_import_window(&ctx);
         panes::dialogs(&mut self.wb, &ctx, &mut self.ui_state);
         self.rename_dialog(&ctx);
         self.takeover_dialog(&ctx);
@@ -1956,7 +2217,7 @@ impl App {
 
         // diff「打开源码」产生的跳转：来源进后退栈
         if let Some(p) = self.ui_state.nav_push.take() {
-            self.nav_stack.push(NavOrigin::Diff { rel: p.rel, staged: p.staged, hunk: p.hunk });
+            self.nav_stack.push(NavOrigin::Diff { project_id: self.wb.active_project_id().map(str::to_string), rel: p.rel, staged: p.staged, hunk: p.hunk });
         }
 
         // 同步原生子 WebView 预览（有浮层或弹窗时自动隐藏，避免遮挡 egui 浮层）
@@ -1966,6 +2227,7 @@ impl App {
             || self.confirm.is_some()
             || self.takeover.is_some()
             || self.rename_session.is_some()
+            || self.legacy_import.is_some()
             || self.ui_state.has_dialog()
             || self.ui_state.preview_req.as_ref().is_some_and(|req| preview::overlay_intersects(&ctx, req.rect))
             || !matches!(self.wb.push_plan(), rd_workbench::workbench::PlanState::Idle);
@@ -2004,7 +2266,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::write(repo.join("a-file-with-a-rather-long-name-to-widen-the-tree.rs"), "fn main() {}\n").unwrap();
         let cfg = root.join("cfg");
-        settings::Settings { server: "ws://127.0.0.1:9/x".into(), use_home_root: false, roots: vec![root.display().to_string()], auto_start: false, ..settings::Settings::default() }.save(&cfg).unwrap();
+        settings::Settings { server: "ws://127.0.0.1:9/x".into(), projects: vec![SavedProject { id: "test-project".into(), path: repo.display().to_string() }], auto_start: false, ..settings::Settings::default() }.save(&cfg).unwrap();
         let ctx = egui::Context::default();
         let mut app = App::with_dir(&ctx, cfg);
         app.show_host = false;
@@ -2016,7 +2278,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(app.wb.selected().is_some(), "没有扫描到项目");
+        assert!(app.wb.selected().is_some(), "没有打开项目");
         (ctx, app)
     }
 

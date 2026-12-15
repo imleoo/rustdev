@@ -198,7 +198,7 @@ fn draw_explorer(app: &mut App, f: &mut Frame, r: Rect) {
     let inner = block.inner(r);
     f.render_widget(block, r);
     if app.wb.selected().is_none() {
-        let msg = if app.wb.is_scanning() { app.t("正在查找项目…", "Looking for projects…") } else { app.t("没有找到项目（项目目录下含 .git 的文件夹）", "No projects found (folders with .git under the project folders)") };
+        let msg = app.t("还没有打开项目（按 p 项目管理，再按 a 打开目录）", "No projects open (press p then a to open a folder)");
         f.render_widget(Paragraph::new(msg).style(Style::default().fg(GRAY)).wrap(Wrap { trim: true }), inner);
         return;
     }
@@ -505,7 +505,7 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) {
                     "  1 / 2 / 3   切到 文件 / 查看 / 终端 栏（Tab、Shift-Tab 轮换）",
                     "  t   在当前项目里用选中的工具新建会话     o   换工具（claude、codex、agy、codebuddy、shell）",
                     "  n / N   切到下一个 / 上一个会话          x   结束当前会话",
-                    "  g   文件 / 源代码管理 切换               p   换项目        r   刷新",
+                    "  g   文件 / 源代码管理 切换               p   项目管理（↑↓ 切换、a 打开目录、d 关闭项目）  r 刷新",
                     "  s   宿主机状态（设备码、账号、设备）      q   退出（会结束宿主机和会话）",
                     "  E   别的终端里正在运行的 claude / codex / codebuddy / agy：列出、接管（结束原进程，在这里继续同一个对话）",
                     "  Ctrl-]   连按两次，发送一个真正的 Ctrl-]",
@@ -521,7 +521,7 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) {
                     "  1 / 2 / 3   focus Files / View / Terminal (Tab, Shift-Tab cycle)",
                     "  t   new session in the current project with the selected tool   o   switch tool",
                     "  n / N   next / previous session          x   end the current session",
-                    "  g   Files / Source Control               p   project        r   refresh",
+                    "  g   Files / Source Control               p   projects (↑↓ switch, a open folder, d close)  r refresh",
                     "  s   host status (device code, account, devices)   q   quit (stops the host and sessions)",
                     "  E   claude / codex / codebuddy / agy running in other terminals: list and take over (ends the original, continues the conversation here)",
                     "  Ctrl-]   press twice to send a literal Ctrl-]",
@@ -560,8 +560,77 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) {
             (app.t("宿主机", "Host").into(), v)
         }
         Popup::Projects(sel) => {
-            let v: Vec<Line> = app.wb.projects().iter().enumerate().map(|(i, p)| Line::from(Span::styled(format!(" {}  {}", p.name, if p.rel == "." { "" } else { p.rel.as_str() }), if i == *sel { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() }))).collect();
-            (app.t("选择项目（Enter 确定，Esc 取消）", "Pick a project (Enter, Esc)").into(), v)
+            let mut v: Vec<Line> = vec![Line::from(Span::styled(
+                app.t("↑↓ 选择　Enter 切换　a 打开目录　d 关闭项目　Esc 取消", "↑↓ select  Enter switch  a open folder  d close project  Esc cancel"),
+                Style::default().fg(GRAY),
+            )), Line::from("")];
+            if app.wb.projects().is_empty() {
+                v.push(Line::from(app.t("还没有项目，按 a 浏览并打开目录", "No projects yet; press a to browse and open a folder")));
+            }
+            for (i, p) in app.wb.projects().iter().enumerate() {
+                let dirty = app.wb.project_has_unsaved(&p.id);
+                let marker = if dirty { "● " } else { "  " };
+                let suffix = if p.missing() { app.t("（目录不存在）", "(missing)") } else { "" };
+                let style = if i == *sel { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+                v.push(Line::from(Span::styled(format!(" {i}. {marker}{} {suffix}", p.name), style)));
+            }
+            (app.t("项目（Enter 切换，Esc 取消）", "Projects (Enter switch, Esc cancel)").into(), v)
+        }
+        Popup::BrowseProject(b) => {
+            let hint = app.t("↑↓ 选择　Enter 进入/打开当前目录　←/Backspace 上级　t 输入路径　Esc 取消", "↑↓ select  Enter enter/open current  ←/Backspace parent  t type path  Esc cancel");
+            let mut v = vec![
+                Line::from(Span::styled(format!("{}  {}", app.t("目录", "Folder"), b.dir.display()), Style::default().add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled(hint, Style::default().fg(GRAY))),
+                Line::from(""),
+            ];
+            let push = |v: &mut Vec<Line>, i: usize, text: String| {
+                let style = if i == b.sel { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
+                v.push(Line::from(Span::styled(format!(" {text}"), style)));
+            };
+            push(&mut v, 0, app.t("[ 打开当前目录 ]", "[ Open this folder ]").to_string());
+            let mut i = 1;
+            if b.parent().is_some() {
+                push(&mut v, i, app.t(".. 上级目录", ".. parent folder").to_string());
+                i += 1;
+            }
+            for d in &b.dirs {
+                let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                push(&mut v, i, format!("{name}/"));
+                i += 1;
+            }
+            (app.t("打开项目目录", "Open Project Folder").into(), v)
+        }
+        Popup::OpenProject(input) => {
+            let mut v = vec![
+                Line::from(Span::styled(
+                    app.t("输入项目目录路径（支持 ~/），Enter 打开，Esc 取消", "Enter a folder path (supports ~/), Enter opens, Esc cancels"),
+                    Style::default().fg(GRAY),
+                )),
+                Line::from(""),
+                Line::from(format!("{input}█")),
+            ];
+            v.push(Line::from(Span::styled(
+                app.t("也可以先粘贴路径（Ctrl-V / 右键粘贴）", "You can paste a path (Ctrl-V / right-click paste)"),
+                Style::default().fg(GRAY),
+            )));
+            (app.t("打开项目目录", "Open Project Folder").into(), v)
+        }
+        Popup::ConfirmCloseProject { name, .. } => {
+            let body = if app.cjk {
+                format!("项目「{name}」有未保存的修改。关闭项目只移除工作区，不会结束该项目的终端会话。")
+            } else {
+                format!("Project \"{name}\" has unsaved changes. Closing removes its workspace only; terminal sessions keep running.")
+            };
+            (
+                app.t("关闭项目？", "Close project?").into(),
+                vec![
+                    Line::from(body),
+                    Line::from(Span::styled(
+                        app.t("s 保存并关闭　d 放弃并关闭　Esc 取消", "s save & close  d discard & close  Esc cancel"),
+                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                    )),
+                ],
+            )
         }
         Popup::External(sel) => {
             let list = app.terms.externals();
@@ -667,7 +736,7 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::App;
+    use crate::app::{App, Popup};
     use ratatui::{
         backend::TestBackend,
         crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -703,7 +772,13 @@ mod tests {
     }
 
     fn app_in(dir: PathBuf, roots: Vec<String>) -> App {
-        let s = Settings { server: "ws://127.0.0.1:9/x".into(), use_home_root: false, roots, ..Settings::default() };
+        let reg = rd_host::projects::ProjectRegistry::new();
+        for root in &roots {
+            for p in rd_host::projects::scan(&[PathBuf::from(root)]) {
+                let _ = reg.open(&p.dir);
+            }
+        }
+        let s = Settings { server: "ws://127.0.0.1:9/x".into(), projects: reg.saved(), ..Settings::default() };
         App::new(dir, s, false, notify())
     }
 
@@ -1135,5 +1210,75 @@ mod tests {
         render(&mut app, 60, 20);
         assert_eq!(host.mgr.list()[0].cols, before);
         app.stop();
+    }
+
+    #[test]
+    fn projects_can_be_opened_switched_and_closed_in_tui() {
+        let base = tmp("projmgmt");
+        let p1 = base.join("one");
+        let p2 = base.join("two");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        let cfg = tmp("cfg-pm");
+        let mut app = app_in(cfg.clone(), vec![]);
+
+        // p -> 项目列表，a -> 输入目录路径
+        app.on_key(key('p'));
+        assert!(matches!(app.popup, Some(Popup::Projects(_))));
+        app.on_key(key('a'));
+        assert!(matches!(app.popup, Some(Popup::BrowseProject(_))), "a 打开目录浏览器");
+        app.on_key(key('t'));
+        assert!(matches!(app.popup, Some(Popup::OpenProject(_))), "t 切换到路径输入");
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)); // Ctrl-U 清空预填的当前目录
+        for c in p1.to_string_lossy().chars() {
+            app.on_key(key(c));
+        }
+        app.on_key(enter());
+        assert_eq!(app.wb.project_dir(), Some(p1.canonicalize().unwrap()));
+        assert_eq!(app.settings.projects.len(), 1);
+
+        // 再打开第二个项目：用目录浏览器进上级目录，选中 two 后打开当前目录
+        app.on_key(key('p'));
+        app.on_key(key('a'));
+        assert!(matches!(app.popup, Some(Popup::BrowseProject(_))));
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        app.on_key(down);
+        app.on_key(enter()); // .. 上级目录 -> base
+        for _ in 0..3 {
+            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        app.on_key(enter()); // 进入 two
+        app.on_key(enter()); // 打开当前目录
+        assert_eq!(app.wb.project_dir(), Some(p2.canonicalize().unwrap()));
+        assert_eq!(app.settings.projects.len(), 2);
+        assert_eq!(Settings::load(&cfg).unwrap().projects.len(), 2);
+
+        // 在项目列表里切回第一个
+        app.on_key(key('p'));
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.on_key(enter());
+        assert_eq!(app.wb.project_dir(), Some(p1.canonicalize().unwrap()));
+
+        // 关闭没有未保存修改的项目：不弹确认
+        app.on_key(key('p'));
+        app.on_key(key('d'));
+        assert_eq!(app.wb.projects().len(), 1);
+        assert_eq!(app.wb.project_dir(), Some(p2.canonicalize().unwrap()));
+        assert_eq!(Settings::load(&cfg).unwrap().projects.len(), 1);
+
+        // 关闭有未保存修改的项目：先确认，按 d 放弃并关闭
+        std::fs::write(p2.join("a.txt"), "one\n").unwrap();
+        app.wb.open_file("a.txt");
+        app.wb.begin_edit().unwrap();
+        app.wb.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "changed\n".into();
+        app.on_key(key('p'));
+        app.on_key(key('d'));
+        assert!(matches!(app.popup, Some(Popup::ConfirmCloseProject { .. })));
+        app.on_key(key('d'));
+        assert!(app.wb.projects().is_empty());
+        assert!(app.wb.selected().is_none());
+        assert_eq!(Settings::load(&cfg).unwrap().projects.len(), 0);
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }

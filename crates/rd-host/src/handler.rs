@@ -53,13 +53,13 @@ pub async fn serve_terminal(
     mut conn: MsgConn,
     mgr: Arc<SessionManager>,
     tools: Arc<ToolRegistry>,
-    roots: Arc<Vec<PathBuf>>,
+    projects: Arc<projects::ProjectRegistry>,
     ext: Arc<External>,
 ) -> Result<()> {
     hello(&mut conn).await?;
 
     let mut cur: Option<Current> = None;
-    let result = loop_messages(&mut conn, &mgr, &tools, &roots, &ext, &mut cur).await;
+    let result = loop_messages(&mut conn, &mgr, &tools, &projects, &ext, &mut cur).await;
     if let Some(c) = cur.take() {
         c.session.detach(c.sub_id); // 断开只摘除订阅，会话继续运行
     }
@@ -70,14 +70,14 @@ async fn loop_messages(
     conn: &mut MsgConn,
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
-    roots: &Arc<Vec<PathBuf>>,
+    projects: &Arc<projects::ProjectRegistry>,
     ext: &Arc<External>,
     cur: &mut Option<Current>,
 ) -> Result<()> {
     loop {
         tokio::select! {
             msg = conn.recv::<ClientMsg>() => {
-                handle(conn, mgr, tools, roots, ext, cur, msg?).await?;
+                handle(conn, mgr, tools, projects, ext, cur, msg?).await?;
             }
             ev = next_event(cur) => {
                 match ev {
@@ -132,7 +132,7 @@ async fn handle(
     conn: &mut MsgConn,
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
-    roots: &Arc<Vec<PathBuf>>,
+    projects: &Arc<projects::ProjectRegistry>,
     ext: &Arc<External>,
     cur: &mut Option<Current>,
     msg: ClientMsg,
@@ -148,13 +148,13 @@ async fn handle(
             Ok(cwd) => start_session(conn, mgr, tools, cur, &tool, cwd, rows, cols).await?,
             Err(e) => return conn.send(&HostMsg::Error(format!("{e:#}"))).await,
         },
-        ClientMsg::NewSessionInProject { tool, project, rows, cols } => match projects::resolve(roots, &project) {
+        ClientMsg::NewSessionInProject { tool, project, rows, cols } => match projects.resolve(&project) {
             Ok(dir) => start_session(conn, mgr, tools, cur, &tool, Some(dir), rows, cols).await?,
             Err(e) => conn.send(&HostMsg::Error(format!("{e:#}"))).await?,
         },
-        ClientMsg::ListProjects => conn.send(&HostMsg::Projects(projects::list(roots.clone()).await)).await?,
+        ClientMsg::ListProjects => conn.send(&HostMsg::Projects(projects::list(projects.clone()).await)).await?,
         ClientMsg::ListDir { project, path } => {
-            let reply = match project_path(roots, &project, &path).await {
+            let reply = match project_path(projects, &project, &path).await {
                 Ok((_, real)) => match blocking(move || files::list_dir(&real)).await {
                     Ok(entries) => HostMsg::Dir { project, path, entries },
                     Err(e) => HostMsg::Error(format!("{e:#}")),
@@ -164,7 +164,7 @@ async fn handle(
             conn.send(&reply).await?
         }
         ClientMsg::ReadFile { project, path } => {
-            let reply = match project_path(roots, &project, &path).await {
+            let reply = match project_path(projects, &project, &path).await {
                 Ok((_, real)) => match blocking(move || files::read_file(&real, files::MAX_READ)).await {
                     Ok(f) => HostMsg::File { project, path, size: f.size, truncated: f.truncated, binary: f.binary, data: f.data, rev: f.rev },
                     Err(e) => HostMsg::Error(format!("{e:#}")),
@@ -174,7 +174,7 @@ async fn handle(
             conn.send(&reply).await?
         }
         ClientMsg::WriteFile { project, path, data, base_rev } => {
-            let reply = match project_path(roots, &project, &path).await {
+            let reply = match project_path(projects, &project, &path).await {
                 Ok((_, real)) => match blocking(move || files::write_text(&real, &data, &base_rev)).await {
                     Ok((size, rev)) => {
                         tracing::info!("wrote {path} ({size} bytes) in project {project}");
@@ -187,7 +187,7 @@ async fn handle(
             conn.send(&reply).await?
         }
         ClientMsg::GitStatus { project } => {
-            let reply = match projects::resolve(roots, &project) {
+            let reply = match projects.resolve(&project) {
                 Ok(dir) => match git::status(&dir).await {
                     Ok(text) => HostMsg::GitStatus { project, text },
                     Err(e) => HostMsg::Error(format!("{e:#}")),
@@ -197,7 +197,7 @@ async fn handle(
             conn.send(&reply).await?
         }
         ClientMsg::GitDiff { project, path } => {
-            let reply = match git_diff(roots, &project, path.as_deref()).await {
+            let reply = match git_diff(projects, &project, path.as_deref()).await {
                 Ok((text, truncated)) => HostMsg::GitDiff { project, path, text, truncated },
                 Err(e) => HostMsg::Error(format!("{e:#}")),
             };
@@ -253,18 +253,18 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 /// 项目 ID 加相对路径 -> 项目内的真实路径。
-async fn project_path(roots: &Arc<Vec<PathBuf>>, project: &str, path: &str) -> Result<(PathBuf, PathBuf)> {
-    let (roots, project, path) = (roots.clone(), project.to_string(), path.to_string());
+async fn project_path(registry: &Arc<projects::ProjectRegistry>, project: &str, path: &str) -> Result<(PathBuf, PathBuf)> {
+    let (registry, project, path) = (registry.clone(), project.to_string(), path.to_string());
     blocking(move || {
-        let dir = projects::resolve(&roots, &project)?;
+        let dir = registry.resolve(&project)?;
         let real = files::safe_join(&dir, &path)?;
         Ok((dir, real))
     })
     .await
 }
 
-async fn git_diff(roots: &Arc<Vec<PathBuf>>, project: &str, path: Option<&str>) -> Result<(String, bool)> {
-    let dir = projects::resolve(roots, project)?;
+async fn git_diff(registry: &Arc<projects::ProjectRegistry>, project: &str, path: Option<&str>) -> Result<(String, bool)> {
+    let dir = registry.resolve(project)?;
     match path {
         None => git::diff(&dir, None).await,
         Some(p) => {

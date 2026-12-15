@@ -5,7 +5,7 @@
 
 use crate::settings::{self, Settings};
 use anyhow::{Context, Result};
-use rd_host::{config::ToolRegistry, run_forever, status::HostStatus, HostState};
+use rd_host::{config::ToolRegistry, projects::ProjectRegistry, run_forever, status::HostStatus, HostState};
 use std::{path::{Path, PathBuf}, sync::Arc};
 use tokio::runtime::Runtime;
 
@@ -17,11 +17,11 @@ pub struct Running {
 
 impl Running {
     /// 按配置启动。失败（密钥读不了、目录不可写等）直接返回错误。
-    pub fn start(dir: &Path, s: &Settings, on_change: impl Fn() + Send + 'static) -> Result<Self> {
+    pub fn start(dir: &Path, s: &Settings, projects: Arc<ProjectRegistry>, on_change: impl Fn() + Send + 'static) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("创建 {} 失败", dir.display()))?;
         let (id, key_lock) = rd_host::load_host_identity(&settings::key_path(dir))?;
         let tools = Arc::new(ToolRegistry::builtin());
-        let state = HostState::new(Arc::new(id), tools, s.effective_roots()).with_device_name(&s.device_name);
+        let state = HostState::new(Arc::new(id), tools, projects).with_device_name(&s.device_name);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("rd-host").build().context("创建运行时失败")?;
         let mut rx = state.subscribe();
         rt.spawn(async move {

@@ -13,13 +13,13 @@ use rd_core::proto::DirEntry;
 use rd_host::{
     files,
     git::{self, Change},
-    projects::{self, Project},
+    projects::{Project, ProjectRegistry, SavedProject},
 };
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
     path::PathBuf,
-    sync::mpsc::{channel, Receiver},
+    sync::{mpsc::{channel, Receiver}, Arc},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -272,17 +272,6 @@ struct GitState {
     inflight: Option<(PathBuf, Receiver<(Result<Vec<Change>, String>, git::Info)>)>,
 }
 
-/// 切换项目时保存每个项目的标签页与展开目录，切回时自动恢复。脏文件的编辑缓冲（含撤销记录）也一并带走。
-#[derive(Default)]
-struct ProjectSnapshot {
-    /// (相对路径, 类型, 是否临时标签, 保存的编辑状态)
-    tabs: Vec<(String, TabKind, bool, Option<EditState>)>,
-    active: usize,
-    expanded: HashSet<String>,
-    /// 每个文件的（光标区间，纵向滚动偏移）
-    views: HashMap<String, (Option<(usize, usize)>, f32)>,
-}
-
 /// 项目内容全局搜索命中。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
@@ -461,12 +450,33 @@ fn scan_project_files(root: &std::path::Path, limit: usize) -> Vec<String> {
     out
 }
 
+/// 每个已打开项目自己的工作区状态。切换项目时整份移入/移出，不丢标签、撤销记录与 Git 状态。
+struct WorkspaceState {
+    expanded: HashSet<String>,
+    listings: HashMap<String, Vec<DirEntry>>,
+    git: GitState,
+    tabs: Vec<Tab>,
+    active: usize,
+    last_file_poll: Instant,
+    op: Option<(String, Receiver<OpResult>)>,
+    last_op: Option<OpResult>,
+    commits_made: u64,
+    plan: PlanState,
+    plan_rx: Option<Receiver<Result<PushPlan, String>>>,
+    views: HashMap<String, (Option<(usize, usize)>, f32)>,
+    file_index: Vec<String>,
+    recent: Vec<String>,
+    index_rx: Option<(PathBuf, Receiver<Vec<String>>)>,
+}
+
 pub struct Workbench {
     notify: Notify,
-    roots: Vec<PathBuf>,
+    /// 与宿主机进程共享的项目注册表；打开/关闭目录后两边同时看到变化。
+    registry: Arc<ProjectRegistry>,
     projects: Vec<Project>,
-    scanning: Option<Receiver<Vec<Project>>>,
     selected: Option<usize>,
+    active_id: Option<String>,
+    // 当前激活项目的工作区字段（其余项目在 `inactive` 里）
     expanded: HashSet<String>,
     listings: HashMap<String, Vec<DirEntry>>,
     git: GitState,
@@ -479,15 +489,15 @@ pub struct Workbench {
     pub commits_made: u64,
     plan: PlanState,
     plan_rx: Option<Receiver<Result<PushPlan, String>>>,
-    /// 按项目路径保存的标签与目录状态（切项目再回来自动恢复）
-    project_states: HashMap<PathBuf, ProjectSnapshot>,
-    /// 当前项目每个文件的（光标区间，滚动偏移）；由界面回报，切项目时进快照
+    /// 当前项目每个文件的（光标区间，滚动偏移）；切项目时随工作区保存
     views: HashMap<String, (Option<(usize, usize)>, f32)>,
     /// 当前项目异步扫描出的可见文件列表（用于快速打开与项目搜索）
     file_index: Vec<String>,
-    /// 最近打开的文件（MRU，最多 20 条）；快速打开空查询时优先返回
+    /// 最近打开的文件（MRU，最多 20 条）；每个项目各自维护
     recent: Vec<String>,
     index_rx: Option<(PathBuf, Receiver<Vec<String>>)>,
+    /// 其它已打开项目的完整工作区
+    inactive: HashMap<String, WorkspaceState>,
     /// 提示文字的语言
     pub cjk: bool,
 }
@@ -527,13 +537,15 @@ pub fn status_of(c: &Change, staged_view: bool) -> (char, Tone) {
 }
 
 impl Workbench {
-    pub fn new(roots: Vec<PathBuf>, cjk: bool, notify: Notify) -> Self {
+    /// 用共享注册表创建；已保存的项目立即可切换。
+    pub fn new(registry: Arc<ProjectRegistry>, cjk: bool, notify: Notify) -> Self {
+        let projects = registry.list();
         let mut w = Self {
             notify,
-            roots: vec![],
-            projects: vec![],
-            scanning: None,
+            registry,
+            projects,
             selected: None,
+            active_id: None,
             expanded: HashSet::new(),
             listings: HashMap::new(),
             git: GitState::default(),
@@ -545,15 +557,20 @@ impl Workbench {
             commits_made: 0,
             plan: PlanState::Idle,
             plan_rx: None,
-            project_states: HashMap::new(),
             views: HashMap::new(),
             recent: Vec::new(),
             file_index: vec![],
             index_rx: None,
+            inactive: HashMap::new(),
             cjk,
         };
-        w.set_roots(roots);
+        w.sync_projects();
         w
+    }
+
+    /// 每个目录作为一个打开项目（测试与简单工具使用）。
+    pub fn with_dirs(dirs: Vec<PathBuf>, cjk: bool, notify: Notify) -> Self {
+        Self::new(ProjectRegistry::from_dirs(&dirs), cjk, notify)
     }
 
     pub fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
@@ -564,45 +581,136 @@ impl Workbench {
         }
     }
 
-    /// 项目根目录变了（设置里改了）就重新扫描；一样就什么也不做。
-    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
-        if roots == self.roots && !self.projects.is_empty() {
+    /// 与宿主机共享的注册表，供打开/关闭项目后同步给界面。
+    pub fn registry(&self) -> Arc<ProjectRegistry> {
+        self.registry.clone()
+    }
+
+    pub fn saved_projects(&self) -> Vec<SavedProject> {
+        self.registry.saved()
+    }
+
+    pub fn sync_projects(&mut self) {
+        let list = self.registry.list();
+        if list == self.projects {
+            if self.active_id.is_none() && !self.projects.is_empty() {
+                self.select(Some(0));
+            }
             return;
         }
-        self.rescan_with(roots);
-    }
-
-    /// 「打开文件夹…」：把目录加进项目根并重新扫描（目录本身是仓库时直接成为项目）。
-    pub fn add_root(&mut self, dir: PathBuf) {
-        if self.roots.contains(&dir) {
-            self.rescan();
-        } else {
-            let mut roots = self.roots.clone();
-            roots.push(dir);
-            self.rescan_with(roots);
+        let active_id = self.active_id.clone();
+        let ids: HashSet<String> = list.iter().map(|p| p.id.clone()).collect();
+        self.projects = list;
+        self.inactive.retain(|id, _| ids.contains(id));
+        match active_id {
+            Some(id) if ids.contains(&id) => {
+                self.selected = self.projects.iter().position(|p| p.id == id);
+            }
+            Some(_) => {
+                // 当前项目被关闭：丢掉它的工作区，切到剩下的第一个项目
+                self.active_id = None;
+                self.selected = None;
+                self.clear_active();
+                if !self.projects.is_empty() {
+                    self.select(Some(0));
+                }
+            }
+            None => {
+                if !self.projects.is_empty() {
+                    self.select(Some(0));
+                } else {
+                    self.selected = None;
+                }
+            }
         }
     }
 
-    /// 重新扫描项目、清掉文件树缓存。
-    pub fn rescan(&mut self) {
-        self.listings.clear();
-        self.git.last_poll = None;
-        self.rescan_with(self.roots.clone());
+    /// 打开一个目录并切换过去；已在列表里则直接聚焦已有项目。
+    pub fn open_dir(&mut self, dir: &std::path::Path) -> anyhow::Result<Project> {
+        let p = self.registry.open(dir)?;
+        self.sync_projects();
+        if let Some(i) = self.projects.iter().position(|x| x.id == p.id) {
+            self.select(Some(i));
+        }
+        Ok(p)
     }
 
-    fn rescan_with(&mut self, roots: Vec<PathBuf>) {
-        self.roots = roots.clone();
-        let (tx, rx) = channel();
-        let notify = self.notify.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(projects::scan(&roots));
-            notify();
-        });
-        self.scanning = Some(rx);
+    /// 关闭项目工作区（不结束会话）。调用方先处理未保存确认。
+    pub fn close_project(&mut self, id: &str) -> Option<Project> {
+        let p = self.registry.remove(id)?;
+        self.sync_projects();
+        Some(p)
+    }
+
+    /// 从注册表刷新项目列表（外部修改配置后调用）。
+    pub fn reload_projects(&mut self) {
+        self.sync_projects();
+    }
+
+    fn clear_active(&mut self) {
+        self.expanded.clear();
+        self.listings.clear();
+        self.git = GitState::default();
+        self.tabs.clear();
+        self.active = 0;
+        self.last_file_poll = Instant::now();
+        self.op = None;
+        self.last_op = None;
+        self.commits_made = 0;
+        self.plan = PlanState::Idle;
+        self.plan_rx = None;
+        self.views.clear();
+        self.file_index.clear();
+        self.recent.clear();
+        self.index_rx = None;
+    }
+
+    fn take_workspace(&mut self) -> WorkspaceState {
+        WorkspaceState {
+            expanded: std::mem::take(&mut self.expanded),
+            listings: std::mem::take(&mut self.listings),
+            git: std::mem::replace(&mut self.git, GitState::default()),
+            tabs: std::mem::take(&mut self.tabs),
+            active: std::mem::replace(&mut self.active, 0),
+            last_file_poll: std::mem::replace(&mut self.last_file_poll, Instant::now()),
+            op: self.op.take(),
+            last_op: self.last_op.take(),
+            commits_made: std::mem::replace(&mut self.commits_made, 0),
+            plan: std::mem::replace(&mut self.plan, PlanState::Idle),
+            plan_rx: self.plan_rx.take(),
+            views: std::mem::take(&mut self.views),
+            file_index: std::mem::take(&mut self.file_index),
+            recent: std::mem::take(&mut self.recent),
+            index_rx: self.index_rx.take(),
+        }
+    }
+
+    fn install_workspace(&mut self, ws: WorkspaceState) {
+        self.expanded = ws.expanded;
+        self.listings = ws.listings;
+        self.git = ws.git;
+        self.tabs = ws.tabs;
+        self.active = ws.active;
+        self.last_file_poll = ws.last_file_poll;
+        self.op = ws.op;
+        self.last_op = ws.last_op;
+        self.commits_made = ws.commits_made;
+        self.plan = ws.plan;
+        self.plan_rx = ws.plan_rx;
+        self.views = ws.views;
+        self.file_index = ws.file_index;
+        self.recent = ws.recent;
+        self.index_rx = ws.index_rx;
+        // 切回来时把上次记录的阅读位置交给编辑器消费一次
+        for t in &mut self.tabs {
+            if let Some(v) = self.views.get(&t.rel) {
+                t.restore_view = Some(v.clone());
+            }
+        }
     }
 
     pub fn is_scanning(&self) -> bool {
-        self.scanning.is_some()
+        false
     }
 
     pub fn projects(&self) -> &[Project] {
@@ -613,56 +721,68 @@ impl Workbench {
         self.selected
     }
 
+    pub fn active_project_id(&self) -> Option<&str> {
+        self.active_id.as_deref()
+    }
+
+    pub fn project_by_id(&self, id: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn project_index(&self, id: &str) -> Option<usize> {
+        self.projects.iter().position(|p| p.id == id)
+    }
+
     pub fn project_dir(&self) -> Option<PathBuf> {
         self.selected.and_then(|i| self.projects.get(i)).map(|p| p.dir.clone())
     }
 
+    /// 切换激活项目：把当前工作区整份收进 `inactive`，换出目标工作区（没有就新建）。
     pub fn select(&mut self, idx: Option<usize>) {
-        // 保存旧项目的标签（含脏文件的编辑缓冲与撤销记录）、展开目录和阅读位置
-        if let Some(old_dir) = self.project_dir() {
-            let snap = ProjectSnapshot {
-                tabs: self.tabs.iter_mut().map(|t| (t.rel.clone(), t.kind, t.preview, t.edit.take())).collect(),
-                active: self.active,
-                expanded: self.expanded.clone(),
-                views: std::mem::take(&mut self.views),
-            };
-            self.project_states.insert(old_dir, snap);
+        let new_idx = idx.filter(|i| *i < self.projects.len());
+        let new_id = new_idx.and_then(|i| self.projects.get(i)).map(|p| p.id.clone());
+        if new_id == self.active_id {
+            self.selected = new_idx;
+            return;
         }
-        self.selected = idx.filter(|i| *i < self.projects.len());
-        self.expanded.clear();
-        self.listings.clear();
-        self.tabs.clear();
-        self.active = 0;
-        self.views.clear();
-        self.git = GitState::default();
-        self.plan = PlanState::Idle;
-        self.last_op = None;
-        self.file_index.clear();
-        self.index_rx = None;
-
-        // 恢复目标项目之前保存的标签和目录，并启动异步文件索引
-        if let Some(new_dir) = self.project_dir() {
-            // remove 取所有权：EditState 不可克隆（LiveHighlight 里挂着后台任务）
-            if let Some(snap) = self.project_states.remove(&new_dir) {
-                self.expanded = snap.expanded;
-                for (rel, kind, preview, edit) in snap.tabs {
-                    if files::safe_join(&new_dir, &rel).is_ok_and(|p| p.exists()) {
-                        // 固定打开：预览标签的复用逻辑会把刚恢复的标签挤掉；打开后再还原 preview 标记
-                        self.open_with(&rel, kind, false, None);
-                        if let Some(t) = self.tabs.last_mut() {
-                            t.preview = preview;
-                            t.restore_view = snap.views.get(&rel).cloned();
-                            if let Some(edit) = edit {
-                                t.edit = Some(edit);
-                            }
-                        }
-                    }
-                }
-                if !self.tabs.is_empty() {
-                    self.active = snap.active.min(self.tabs.len() - 1);
+        if let Some(old_id) = self.active_id.take() {
+            let ws = self.take_workspace();
+            self.inactive.insert(old_id, ws);
+        }
+        self.selected = new_idx;
+        self.active_id = new_id;
+        self.clear_active();
+        let mut fresh = true;
+        if let Some(id) = self.active_id.clone() {
+            if let Some(ws) = self.inactive.remove(&id) {
+                self.install_workspace(ws);
+                fresh = false;
+            }
+            if let Some(dir) = self.project_dir() {
+                if fresh {
+                    self.start_file_index(dir);
                 }
             }
-            self.start_file_index(new_dir);
+        }
+    }
+
+    /// 当前项目（或指定项目）有没有未保存修改。
+    pub fn project_has_unsaved(&self, id: &str) -> bool {
+        if self.active_id.as_deref() == Some(id) {
+            return self.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty));
+        }
+        self.inactive.get(id).is_some_and(|ws| ws.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty)))
+    }
+
+    /// 刷新当前项目的文件树与文件索引。
+    pub fn rescan(&mut self) {
+        self.sync_projects();
+        self.listings.clear();
+        self.git.last_poll = None;
+        self.last_file_poll = Instant::now() - FILE_POLL;
+        self.file_index.clear();
+        if let Some(dir) = self.project_dir() {
+            self.start_file_index(dir);
         }
     }
 
@@ -772,21 +892,10 @@ impl Workbench {
 
     // ───────────── 刷新 ─────────────
 
-    /// 每帧（或每个事件循环）调用：收扫描结果、定时刷新 git 状态、检查已打开文件是否被改动（AI 正在改文件时要能看到）。
+    /// 每帧（或每个事件循环）调用：同步项目列表、定时刷新当前项目 git 状态、检查已打开文件是否被改动（AI 正在改文件时要能看到）。
+    /// 非活动项目的完整状态保留在 `inactive`，不在这里高频轮询。
     pub fn tick(&mut self) {
-        if let Some(rx) = &self.scanning {
-            if let Ok(list) = rx.try_recv() {
-                self.scanning = None;
-                let keep = self.project_dir();
-                self.projects = list;
-                let idx = keep.and_then(|d| self.projects.iter().position(|p| p.dir == d)).or(if self.projects.is_empty() { None } else { Some(0) });
-                if idx != self.selected || self.tabs.is_empty() && self.selected.is_none() {
-                    self.select(idx);
-                } else {
-                    self.selected = idx;
-                }
-            }
-        }
+        self.sync_projects();
         if let Some((dir, rx)) = &self.index_rx {
             if let Ok(list) = rx.try_recv() {
                 if self.project_dir().as_ref() == Some(dir) {
@@ -1072,9 +1181,10 @@ impl Workbench {
         }
     }
 
-    /// 有没有未保存的修改（切换项目、退出前要先确认）。
+    /// 有没有未保存的修改（关闭项目、退出前要先确认）；所有已打开项目都算。
     pub fn has_unsaved(&self) -> bool {
         self.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty))
+            || self.inactive.values().any(|ws| ws.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty)))
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
@@ -1124,9 +1234,28 @@ impl Workbench {
         }
     }
 
-    /// 全部保存：依次保存所有脏标签；返回（相对路径，错误）列表，冲突的文件也在里面由界面提示。
-    /// 自动保存走同一个入口，失败静默不打断输入。
-    pub fn save_all(&mut self) -> Vec<(String, String)> {
+    /// 保存指定项目的所有脏标签（关闭项目前用）；不会改变当前激活项目。
+    pub fn save_project(&mut self, id: &str) -> Vec<(String, String)> {
+        self.sync_projects();
+        let orig = self.active_id.clone();
+        let mut failed = Vec::new();
+        if let Some(idx) = self.projects.iter().position(|p| p.id == id) {
+            if self.active_id.as_deref() == Some(id) {
+                failed = self.save_all_active();
+            } else if self.project_has_unsaved(id) {
+                self.select(Some(idx));
+                failed = self.save_all_active();
+                if let Some(orig) = orig {
+                    if let Some(i) = self.projects.iter().position(|p| p.id == orig) {
+                        self.select(Some(i));
+                    }
+                }
+            }
+        }
+        failed
+    }
+
+    fn save_all_active(&mut self) -> Vec<(String, String)> {
         let mut failed = Vec::new();
         for i in 0..self.tabs.len() {
             if self.tabs[i].edit.as_ref().is_some_and(EditState::dirty) {
@@ -1140,6 +1269,37 @@ impl Workbench {
                     SaveResult::Conflict => failed.push((rel, "conflict".into())),
                     SaveResult::Error(e) => failed.push((rel, e)),
                 }
+            }
+        }
+        failed
+    }
+
+    /// 全部保存：依次保存所有已打开项目的脏标签；返回（项目名/相对路径，错误）列表。
+    /// 自动保存走同一个入口，失败静默不打断输入。
+    pub fn save_all(&mut self) -> Vec<(String, String)> {
+        self.sync_projects();
+        let orig_id = self.active_id.clone();
+        let mut failed = Vec::new();
+        let ids: Vec<(String, String)> = self.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+        for (id, name) in ids {
+            if self.active_id.as_deref() == Some(&id) {
+                for (rel, e) in self.save_all_active() {
+                    failed.push((format!("{name}/{rel}"), e));
+                }
+                continue;
+            }
+            if !self.project_has_unsaved(&id) {
+                continue;
+            }
+            let Some(idx) = self.projects.iter().position(|p| p.id == id) else { continue };
+            self.select(Some(idx));
+            for (rel, e) in self.save_all_active() {
+                failed.push((format!("{name}/{rel}"), e));
+            }
+        }
+        if let Some(orig_id) = orig_id {
+            if let Some(idx) = self.projects.iter().position(|p| p.id == orig_id) {
+                self.select(Some(idx));
             }
         }
         failed
@@ -1537,7 +1697,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
 
         // 新建：成功返回相对路径；重复、敏感名被拒绝
@@ -1628,7 +1788,7 @@ mod tests {
         std::fs::write(repo.join("src/a.rs"), "one\ntwo\n").unwrap();
         std::fs::write(repo.join("new.txt"), "n\n").unwrap();
 
-        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
         assert_eq!(w.projects()[0].name, "proj");
         wait(&mut w, |w| w.change_count() == 3); // a.rs、new.txt，以及 git 眼里同样是未跟踪的 .env
@@ -1673,7 +1833,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("a.rs"), "fn a() {}\nlet x = 1;\n").unwrap();
-        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
         w.open_file("a.rs");
         assert!(w.active_tab().unwrap().hl.iter().all(|r| r.is_empty()), "刚打开时还是纯文本，不阻塞界面");
@@ -1708,8 +1868,7 @@ mod tests {
         std::fs::write(p1.join("a.txt"), "one\n").unwrap();
         std::fs::write(p1.join("b.txt"), "bee\n").unwrap();
         std::fs::write(p2.join("c.txt"), "sea\n").unwrap();
-        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
-        wait(&mut w, |w| w.projects().len() == 2);
+        let mut w = Workbench::with_dirs(vec![p1.clone(), p2.clone()], false, Arc::new(|| {}));
         let i1 = w.projects().iter().position(|p| p.name == "p1").unwrap();
         let i2 = w.projects().iter().position(|p| p.name == "p2").unwrap();
 
@@ -1757,7 +1916,7 @@ mod tests {
         std::fs::write(repo.join("bin.dat"), [0u8, 1, 2]).unwrap();
         std::fs::write(repo.join("latin.txt"), [0x66u8, 0xe9, 0x0a]).unwrap(); // 不是 UTF-8
         std::fs::write(repo.join(".env"), "K=1\n").unwrap();
-        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
 
         for f in ["bin.dat", "latin.txt", ".env"] {
@@ -1821,7 +1980,7 @@ mod tests {
         git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         std::fs::write(repo.join("b.txt"), "2\n").unwrap();
-        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
         wait(&mut w, |w| w.change_count() == 2);
 
@@ -1869,7 +2028,7 @@ mod tests {
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("real.txt"), "x").unwrap();
         std::fs::write(repo.join(".rd-write-0123abcd.tmp"), "half written").unwrap();
-        let mut w = Workbench::new(vec![root.clone()], false, Arc::new(|| {}));
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
         wait(&mut w, |w| w.change_count() >= 1);
         std::thread::sleep(Duration::from_millis(100));
@@ -1877,6 +2036,48 @@ mod tests {
         let (_, unstaged) = w.change_groups();
         assert_eq!(unstaged.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["real.txt"]);
         assert!(!w.tree_rows().iter().any(|r| r.name.contains(".rd-write-")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn close_project_drops_only_its_workspace_and_save_all_covers_inactive_projects() {
+        let root = tmp("close");
+        let p1 = root.join("p1");
+        let p2 = root.join("p2");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        git(&p1, &["init", "-q", "-b", "main"]);
+        git(&p2, &["init", "-q", "-b", "main"]);
+        std::fs::write(p1.join("a.txt"), "one\n").unwrap();
+        std::fs::write(p2.join("b.txt"), "two\n").unwrap();
+        let mut w = Workbench::with_dirs(vec![p1.clone(), p2.clone()], false, Arc::new(|| {}));
+        let id1 = w.projects()[0].id.clone();
+        let id2 = w.projects()[1].id.clone();
+
+        // p1 编辑成脏文件后切到 p2：p1 的状态和未保存修改仍在
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "ONE\n".into();
+        assert!(w.project_has_unsaved(&id1));
+        w.select(Some(1));
+        w.open_file("b.txt");
+        assert!(w.has_unsaved(), "非活动项目的未保存修改也算未保存");
+        assert!(w.project_has_unsaved(&id1) && !w.project_has_unsaved(&id2));
+
+        // save_all 覆盖所有已打开项目，且保存后仍回到原激活项目
+        let failed = w.save_all();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(std::fs::read_to_string(p1.join("a.txt")).unwrap(), "ONE\n");
+        assert_eq!(w.active_project_id(), Some(id2.as_str()), "保存其它项目不改变当前激活项目");
+        assert_eq!(w.tabs().len(), 1, "p2 的标签仍在");
+
+        // 关闭 p1 只丢掉它的工作区，p2 保持原样
+        assert!(w.close_project(&id1).is_some());
+        assert_eq!(w.projects().len(), 1);
+        assert_eq!(w.active_project_id(), Some(id2.as_str()));
+        assert_eq!(w.tabs().len(), 1);
+        assert!(!w.project_has_unsaved(&id1));
+        assert_eq!(w.saved_projects().len(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1889,8 +2090,7 @@ mod tests {
             git(&d, &["init", "-q", "-b", "main"]);
             std::fs::write(d.join("f.txt"), "x").unwrap();
         }
-        let mut w = Workbench::new(vec![root.clone()], true, Arc::new(|| {}));
-        wait(&mut w, |w| w.projects().len() == 2);
+        let mut w = Workbench::with_dirs(vec![root.join("a"), root.join("b")], true, Arc::new(|| {}));
         wait(&mut w, |w| w.change_count() == 1);
         w.open_file("f.txt");
         w.select(Some(1));

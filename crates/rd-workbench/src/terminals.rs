@@ -28,6 +28,8 @@ pub enum TermSlot {
 /// 会话展示元数据：启动时所属项目与用户自定义名称。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionMeta {
+    /// 会话所属项目的稳定 ID（桌面端创建的会话才有）
+    pub project_id: Option<String>,
     pub project: Option<String>,
     pub cwd: Option<PathBuf>,
     pub custom_name: Option<String>,
@@ -191,11 +193,11 @@ impl Terminals {
 
     /// 在 `cwd`（当前项目目录）里用当前工具新建会话并切过去（兼容旧入口，落入 AI 槽）。
     pub fn create(&mut self, host: &Arc<HostState>, cwd: Option<PathBuf>) {
-        self.create_in(TermSlot::Ai, host, cwd, None);
+        self.create_in(TermSlot::Ai, host, cwd, None, None);
     }
 
-    /// 在指定槽位新建会话并记录所属项目。返回新建成功的会话 ID。
-    pub fn create_in(&mut self, slot: TermSlot, host: &Arc<HostState>, cwd: Option<PathBuf>, project: Option<String>) -> Option<u64> {
+    /// 在指定槽位新建会话并记录所属项目（显示名与稳定 ID）。返回新建成功的会话 ID。
+    pub fn create_in(&mut self, slot: TermSlot, host: &Arc<HostState>, cwd: Option<PathBuf>, project: Option<String>, project_id: Option<String>) -> Option<u64> {
         let tool = match slot {
             TermSlot::Ai => self.tool.clone(),
             TermSlot::Shell => {
@@ -212,6 +214,7 @@ impl Terminals {
                 self.meta.insert(
                     id,
                     SessionMeta {
+                        project_id,
                         project: proj_name,
                         cwd,
                         custom_name: None,
@@ -470,7 +473,7 @@ mod tests {
         let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
         let tool = Tool { program: "sh".into(), args: vec!["-c".into(), "echo RESUMED \"$@\"; exec cat".into(), "sh".into()], env: HashMap::new() };
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), tool)]));
-        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, vec![]).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(2)));
+        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(2)));
 
         let mut t = Terminals::new(Arc::new(|| {}));
         t.poll(Some(&host), false);
@@ -512,7 +515,7 @@ mod tests {
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "busy"}).to_string()).unwrap();
         let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), Tool { program: "sh".into(), args: vec![], env: HashMap::new() })]));
-        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, vec![]).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(1)));
+        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(1)));
         let mut t = Terminals::new(Arc::new(|| {}));
         let list = wait(|| {
             t.poll(Some(&host), true);

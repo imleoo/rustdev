@@ -54,9 +54,9 @@ async fn start(clients: &[&Identity]) -> Stack {
     start_full(clients, vec![]).await.0
 }
 
-async fn start_full(clients: &[&Identity], roots: Vec<std::path::PathBuf>) -> (Stack, Arc<HostState>) {
+async fn start_full(clients: &[&Identity], projects: Vec<std::path::PathBuf>) -> (Stack, Arc<HostState>) {
     let host = Arc::new(Identity::generate().unwrap());
-    let state = HostState::new(host, Arc::new(registry()), roots);
+    let state = HostState::new(host, Arc::new(registry()), rd_host::projects::ProjectRegistry::from_dirs(&projects));
     let url = start_stack("e2e", Limits::default(), state.clone(), clients).await;
     let host_pub = state.id.public.clone();
     (Stack { url, host_pub }, state)
@@ -328,14 +328,14 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
 
     let client = Identity::generate().unwrap();
     let canon_root = root.canonicalize().unwrap();
-    let (stack, _state) = start_full(&[&client], vec![canon_root.clone()]).await;
+    let (stack, _state) = start_full(&[&client], vec![proj.canonicalize().unwrap()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
 
     // 项目列表：只有 git 仓库，且客户端看不到绝对路径
     let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!("expected Projects") };
     assert_eq!(list.len(), 1);
     let p = &list[0];
-    assert_eq!((p.name.as_str(), p.rel_path.as_str(), p.branch.as_deref(), p.dirty), ("proj", "proj", Some("main"), false));
+    assert_eq!((p.name.as_str(), p.rel_path.as_str(), p.branch.as_deref(), p.dirty), ("proj", ".", Some("main"), false));
     assert!(p.last_commit.as_deref().unwrap().ends_with("first commit"));
     assert!(!p.id.contains(canon_root.to_str().unwrap()), "项目 ID 不得包含绝对路径");
     let id = p.id.clone();
@@ -359,7 +359,7 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
     expect_attached(&mut m).await;
     let mut screen = Screen::new(24, 120);
     m.send(&ClientMsg::Input(b"pwd\n".to_vec())).await.unwrap();
-    let want = format!("{}/proj", canon_root.display());
+    let want = proj.canonicalize().unwrap().display().to_string();
     assert!(read_until(&mut m, &mut screen, 10, |s| s.text().contains(&want)).await.unwrap(), "{}", screen.text());
     m.send(&ClientMsg::Detach).await.unwrap();
     // 发出 Detach 时仍有终端输出在途，所以读到 Detached 为止
@@ -399,6 +399,77 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
 }
 
 #[tokio::test]
+async fn opened_and_closed_projects_take_effect_without_restarting_the_host() {
+    let root = std::env::temp_dir().join(format!("rd-e2e-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let a = root.join("a");
+    let b = root.join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(a.join("a.txt"), "a\n").unwrap();
+    std::fs::write(b.join("b.txt"), "b\n").unwrap();
+    let client = Identity::generate().unwrap();
+    let (stack, state) = start_full(&[&client], vec![a.canonicalize().unwrap()]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+
+    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!("expected Projects") };
+    assert_eq!(list.len(), 1);
+    let id_a = list[0].id.clone();
+
+    // 运行中的宿主机直接打开新目录：无需重启，手机立刻能看到
+    let p_b = state.projects.open(&b).unwrap();
+    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!("expected Projects") };
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().any(|p| p.id == p_b.id && p.name == "b"));
+    let HostMsg::File { data, .. } = ask(&mut m, ClientMsg::ReadFile { project: p_b.id.clone(), path: "b.txt".into() }).await else { panic!() };
+    assert_eq!(data, b"b\n");
+
+    // 关闭项目后远端不再可见，旧 ID 的文件与目录请求被拒绝
+    assert!(state.projects.remove(&id_a).is_some());
+    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!("expected Projects") };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, p_b.id);
+    assert!(matches!(ask(&mut m, ClientMsg::ReadFile { project: id_a, path: "a.txt".into() }).await, HostMsg::Error(_)));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn mobile_can_list_and_run_discovered_git_projects_without_host_opening_them() {
+    let root = std::env::temp_dir().join(format!("rd-e2e-discover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let scan_root = root.join("scan");
+    let repo_dir = scan_root.join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::write(repo_dir.join("README.md"), "discovered\n").unwrap();
+    git(&repo_dir, &["init", "-q", "-b", "main"]);
+    git(&repo_dir, &["add", "README.md"]);
+    git(&repo_dir, &["commit", "-q", "-m", "init"]);
+
+    let client = Identity::generate().unwrap();
+    let (stack, state) = start_full(&[&client], vec![]).await;
+    state.projects.set_discovery_roots(vec![scan_root.canonicalize().unwrap()]);
+    let mut m = connect(&stack, &client).await.unwrap();
+
+    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!("expected Projects") };
+    assert_eq!(list.len(), 1, "宿主机没有显式打开任何项目，但手机仍能看到发现根目录下的 git 项目");
+    let p = &list[0];
+    assert_eq!((p.name.as_str(), p.rel_path.as_str(), p.branch.as_deref()), ("repo", "repo", Some("main")));
+    assert!(p.id.starts_with("d:"), "发现项目使用 d: 前缀的不透明 ID：{}", p.id);
+    let id = p.id.clone();
+
+    let HostMsg::File { data, .. } = ask(&mut m, ClientMsg::ReadFile { project: id.clone(), path: "README.md".into() }).await else { panic!() };
+    assert_eq!(data, b"discovered\n");
+
+    m.send(&ClientMsg::NewSessionInProject { tool: "sh".into(), project: id, rows: 24, cols: 120 }).await.unwrap();
+    expect_attached(&mut m).await;
+    let mut screen = Screen::new(24, 120);
+    m.send(&ClientMsg::Input(b"pwd\n".to_vec())).await.unwrap();
+    let want = repo_dir.canonicalize().unwrap().display().to_string();
+    assert!(read_until(&mut m, &mut screen, 10, |s| s.text().contains(&want)).await.unwrap(), "{}", screen.text());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn without_configured_roots_no_projects_are_visible() {
     let client = Identity::generate().unwrap();
     let stack = start(&[&client]).await;
@@ -423,7 +494,7 @@ async fn markdown_can_be_read_edited_and_saved_over_the_wire_with_conflict_and_h
 
     let client = Identity::generate().unwrap();
     let canon_root = root.canonicalize().unwrap();
-    let (stack, _state) = start_full(&[&client], vec![canon_root.clone()]).await;
+    let (stack, _state) = start_full(&[&client], vec![proj.canonicalize().unwrap()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
     let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!() };
     let id = list[0].id.clone();
@@ -522,7 +593,7 @@ async fn takeover_a_real_process_over_the_full_stack() {
     let reg = ToolRegistry::from_tools([("claude".to_string(), tool("sh", &["-c", "echo RESUMED \"$@\"; exec cat", "sh"], &[]))]);
     let client = Identity::generate().unwrap();
     let host = Arc::new(Identity::generate().unwrap());
-    let state = HostState::new(host, Arc::new(reg), vec![]).with_external(External::new(Arc::new(RealSystem), Some(dir.clone()), Duration::from_secs(5)));
+    let state = HostState::new(host, Arc::new(reg), rd_host::projects::ProjectRegistry::new()).with_external(External::new(Arc::new(RealSystem), Some(dir.clone()), Duration::from_secs(5)));
     let url = start_stack("takeover", Limits::default(), state.clone(), &[&client]).await;
     let stack = Stack { url, host_pub: state.id.public.clone() };
     let mut m = connect(&stack, &client).await.unwrap();

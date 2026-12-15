@@ -54,7 +54,7 @@ async fn same_account_phone_reaches_the_host_without_any_pairing_step() {
     let (phone, host, stranger) = (Identity::generate().unwrap(), Arc::new(Identity::generate().unwrap()), Identity::generate().unwrap());
     let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
     let hl = host_join(&url, &mut plink, &host).await;
-    let state = HostState::new(host.clone(), registry(), vec![]).with_device_name("测试宿主机");
+    let state = HostState::new(host.clone(), registry(), rd_host::projects::ProjectRegistry::new()).with_device_name("测试宿主机");
     tokio::spawn(serve_link(hl, state));
 
     let tools = list_tools(&url, &phone, &host.public).await.expect("同账号的手机应能直接连接");
@@ -75,7 +75,7 @@ async fn a_host_refuses_devices_the_server_did_not_vouch_for() {
     // server 处在开发用的开放模式：它会把任何设备路由过来，但不会附带“同一账号”的声明。宿主机自己必须拒绝
     let (url, _sms, _clock) = start_server_with_clock("open", Limits { require_account: false, ..Limits::default() }).await;
     let (stranger, host) = (Identity::generate().unwrap(), Arc::new(Identity::generate().unwrap()));
-    let state = HostState::new(host.clone(), registry(), vec![]);
+    let state = HostState::new(host.clone(), registry(), rd_host::projects::ProjectRegistry::new());
     attach_host(&url, &state).await;
     assert!(list_tools(&url, &stranger, &host.public).await.is_err(), "没有账号担保的设备必须被宿主机拒绝");
     let mut rx = state.subscribe();
@@ -97,7 +97,7 @@ async fn removing_the_host_from_the_account_cuts_access_at_once() {
     let (phone, host) = (Identity::generate().unwrap(), Arc::new(Identity::generate().unwrap()));
     let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
     let hl = host_join(&url, &mut plink, &host).await;
-    let state = HostState::new(host.clone(), registry(), vec![]).with_device_name("测试宿主机");
+    let state = HostState::new(host.clone(), registry(), rd_host::projects::ProjectRegistry::new()).with_device_name("测试宿主机");
     tokio::spawn(serve_link(hl, state));
     assert!(list_tools(&url, &phone, &host.public).await.is_ok());
 
@@ -116,7 +116,7 @@ async fn a_service_host_requests_its_own_device_code_and_joins_when_claimed() {
     let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
 
     // 宿主机作为服务启动：没有登录过，自己申请设备码，不需要另开 `rd-host login`（同一密钥的第二条连接会顶掉服务）
-    let state = HostState::new(host.clone(), registry(), vec![]).with_device_name("RK3588");
+    let state = HostState::new(host.clone(), registry(), rd_host::projects::ProjectRegistry::new()).with_device_name("RK3588");
     let link = Link::connect(&url, &host, None).await.unwrap();
     tokio::spawn(serve_link(link, state.clone()));
     let code = tokio::time::timeout(T, async {
@@ -167,7 +167,7 @@ async fn the_status_follows_code_join_clients_leaving_and_removal_by_the_owner()
     let (phone, host) = (Identity::generate().unwrap(), Arc::new(Identity::generate().unwrap()));
     let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
 
-    let state = HostState::new(host.clone(), registry(), vec![]).with_device_name("RK3588").with_account_poll(Duration::from_millis(300));
+    let state = HostState::new(host.clone(), registry(), rd_host::projects::ProjectRegistry::new()).with_device_name("RK3588").with_account_poll(Duration::from_millis(300));
     let mut st = state.subscribe();
     assert_eq!(st.borrow().link, LinkState::Connecting, "还没连上");
     let link = Link::connect(&url, &host, None).await.unwrap();

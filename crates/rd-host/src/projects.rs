@@ -1,14 +1,18 @@
-//! 在宿主机配置的根目录下发现 git 项目。
+//! 宿主机显式打开的项目目录。
 //!
-//! 客户端永远看不到绝对路径：它拿到的是 `根序号:相对路径` 形式的不透明 ID，只能原样回传，
-//! 宿主机每次都重新解析并校验该 ID 仍指向根目录内的一个 git 仓库。
+//! 客户端永远看不到绝对路径：它拿到的是不透明的项目 ID，只能原样回传，
+//! 宿主机每次都从注册表里查回目录。注册表可在线增删，宿主机连接立即看到变化。
+//!
+//! 旧版按根目录递归扫描（[`scan`]）只保留给配置迁移使用，运行时不扫描。
 
 use crate::git;
 use anyhow::{anyhow, bail, Context, Result};
 use rd_core::proto::ProjectInfo;
+use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 use tokio::{sync::Semaphore, task::JoinSet};
 
@@ -20,12 +24,27 @@ const SKIP: &[&str] = &[
     "node_modules", "target", "venv", "__pycache__", "build", "dist", "Library", "Applications", "Pictures", "Movies", "Music", ".Trash",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
+    /// 给远端界面看的显示路径；直接打开的目录固定为 `.`，不泄露绝对路径。
     pub rel: String,
     pub dir: PathBuf,
+}
+
+impl Project {
+    /// 目录已经不存在（仅本地界面会展示这种条目，远端列表不返回）。
+    pub fn missing(&self) -> bool {
+        !self.dir.is_dir()
+    }
+}
+
+/// 持久化在 host.toml 里的已打开项目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedProject {
+    pub id: String,
+    pub path: String,
 }
 
 fn is_repo(dir: &Path) -> bool {
@@ -40,7 +59,150 @@ fn rel_string(rel: &Path) -> String {
     }
 }
 
-/// 扫描所有根目录。不跟随符号链接，不进入隐藏目录与 [`SKIP`]，找到仓库后不再向下找嵌套仓库。
+fn new_id() -> Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| anyhow!("random: {e}"))?;
+    Ok(hex::encode(b))
+}
+
+fn name_of(dir: &Path) -> String {
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned())
+}
+
+/// 共享的已打开项目注册表。桌面界面、控制台界面与宿主机进程共用同一份。
+#[derive(Debug, Default)]
+pub struct ProjectRegistry {
+    inner: RwLock<Vec<Project>>,
+    /// 手机端可见的自动发现根目录：扫描其中的 git 项目（桌面侧栏只显示显式打开的项目）。
+    discovery_roots: RwLock<Vec<PathBuf>>,
+}
+
+impl ProjectRegistry {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// 从持久化配置恢复。缺失的目录也保留在本地列表里（带缺失标记），但远端不可见。
+    pub fn from_saved(saved: &[SavedProject]) -> Arc<Self> {
+        let mut list: Vec<Project> = Vec::new();
+        for s in saved {
+            if s.id.trim().is_empty() || s.path.trim().is_empty() {
+                continue;
+            }
+            let raw = PathBuf::from(&s.path);
+            let dir = raw.canonicalize().unwrap_or(raw);
+            if list.iter().any(|p| p.id == s.id || p.dir == dir) {
+                continue;
+            }
+            list.push(Project { id: s.id.clone(), name: name_of(&dir), rel: ".".into(), dir });
+        }
+        Arc::new(Self { inner: RwLock::new(list), discovery_roots: RwLock::new(Vec::new()) })
+    }
+
+    /// 每个目录作为一个已打开项目（用于命令行 `--project` 与测试）。
+    pub fn from_dirs(dirs: &[PathBuf]) -> Arc<Self> {
+        let reg = Self::new();
+        for d in dirs {
+            let _ = reg.open(d);
+        }
+        reg
+    }
+
+    pub fn list(&self) -> Vec<Project> {
+        self.inner.read().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    pub fn get(&self, id: &str) -> Option<Project> {
+        self.inner.read().ok()?.iter().find(|p| p.id == id).cloned()
+    }
+
+    /// 设置远端可自动发现的根目录；只保留存在的目录并去重。
+    pub fn set_discovery_roots(&self, roots: Vec<PathBuf>) {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for r in roots {
+            if let Ok(c) = r.canonicalize() {
+                if c.is_dir() && !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        if let Ok(mut guard) = self.discovery_roots.write() {
+            *guard = out;
+        }
+    }
+
+    pub fn discovery_roots(&self) -> Vec<PathBuf> {
+        self.discovery_roots.read().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    pub fn saved(&self) -> Vec<SavedProject> {
+        self.list().into_iter().map(|p| SavedProject { id: p.id, path: p.dir.to_string_lossy().into_owned() }).collect()
+    }
+
+    /// 打开一个目录并加入注册表；已经在列表里就返回已有项目（规范化路径去重）。
+    pub fn open(&self, path: &Path) -> Result<Project> {
+        let dir = path.canonicalize().with_context(|| format!("project directory {}", path.display()))?;
+        if !dir.is_dir() {
+            bail!("not a directory: {}", path.display());
+        }
+        {
+            let guard = self.inner.read().map_err(|_| anyhow!("project registry poisoned"))?;
+            if let Some(existing) = guard.iter().find(|p| p.dir == dir) {
+                return Ok(existing.clone());
+            }
+        }
+        let mut guard = self.inner.write().map_err(|_| anyhow!("project registry poisoned"))?;
+        if let Some(existing) = guard.iter().find(|p| p.dir == dir) {
+            return Ok(existing.clone());
+        }
+        let mut id = new_id()?;
+        while guard.iter().any(|p| p.id == id) {
+            id = new_id()?;
+        }
+        let project = Project { id, name: name_of(&dir), rel: ".".into(), dir };
+        guard.push(project.clone());
+        Ok(project)
+    }
+
+    pub fn remove(&self, id: &str) -> Option<Project> {
+        let mut guard = self.inner.write().ok()?;
+        let i = guard.iter().position(|p| p.id == id)?;
+        Some(guard.remove(i))
+    }
+
+    /// 把客户端回传的不透明 ID 解析成当前仍存在的项目目录。
+    /// \`d:根序号:相对路径\` 是自动发现的 git 仓库；其余是显式打开的项目 ID。
+    pub fn resolve(&self, id: &str) -> Result<PathBuf> {
+        if let Some(rest) = id.strip_prefix("d:") {
+            let (ri, rel) = rest.split_once(':').ok_or_else(|| anyhow!("bad project id"))?;
+            let roots = self.discovery_roots();
+            let root = roots.get(ri.parse::<usize>().map_err(|_| anyhow!("bad project id"))?).ok_or_else(|| anyhow!("unknown project"))?;
+            let mut dir = root.canonicalize().context("project root")?;
+            let root_real = dir.clone();
+            for c in Path::new(rel).components() {
+                match c {
+                    Component::Normal(n) => dir.push(n),
+                    Component::CurDir => {}
+                    _ => bail!("bad project id"),
+                }
+            }
+            let real = dir.canonicalize().map_err(|_| anyhow!("unknown project"))?;
+            if !real.starts_with(&root_real) || !is_repo(&real) {
+                bail!("unknown project");
+            }
+            return Ok(real);
+        }
+        let p = self.get(id).ok_or_else(|| anyhow!("unknown project"))?;
+        if !p.dir.is_dir() {
+            bail!("unknown project");
+        }
+        Ok(p.dir.canonicalize().unwrap_or(p.dir))
+    }
+}
+
+/// 旧版扫描：在配置的根目录下发现 git 项目，只用于旧配置一次性导入。不跟随符号链接，不进入隐藏目录与 [`SKIP`]，找到仓库后不再向下找嵌套仓库。
 pub fn scan(roots: &[PathBuf]) -> Vec<Project> {
     let mut out = Vec::new();
     let mut visited = 0usize;
@@ -78,29 +240,24 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Project> {
     out
 }
 
-/// 把客户端回传的 ID 解析成项目目录，并确认它仍在根目录内且是 git 仓库。
-pub fn resolve(roots: &[PathBuf], id: &str) -> Result<PathBuf> {
-    let (ri, rel) = id.split_once(':').ok_or_else(|| anyhow!("bad project id"))?;
-    let root = roots.get(ri.parse::<usize>().map_err(|_| anyhow!("bad project id"))?).ok_or_else(|| anyhow!("unknown project"))?;
-    let mut dir = root.canonicalize().context("project root")?;
-    let root_real = dir.clone();
-    for c in Path::new(rel).components() {
-        match c {
-            Component::Normal(n) => dir.push(n),
-            Component::CurDir => {}
-            _ => bail!("bad project id"),
+/// 取每个远端可见项目的 git 摘要：显式打开的项目 + 自动发现根目录下的 git 仓库。
+/// 同一目录只出现一次，显式打开的项目优先；缺失目录与 git 调用失败不返回给远端。
+pub async fn list(registry: Arc<ProjectRegistry>) -> Vec<ProjectInfo> {
+    let opened: Vec<Project> = registry.list().into_iter().filter(|p| !p.missing()).collect();
+    let roots = registry.discovery_roots();
+    let scanned = if roots.is_empty() {
+        Vec::new()
+    } else {
+        tokio::task::spawn_blocking(move || scan(&roots)).await.unwrap_or_default()
+    };
+    let mut seen: HashSet<PathBuf> = opened.iter().map(|p| p.dir.canonicalize().unwrap_or_else(|_| p.dir.clone())).collect();
+    let mut projects = opened;
+    for p in scanned {
+        let canonical = p.dir.canonicalize().unwrap_or_else(|_| p.dir.clone());
+        if seen.insert(canonical) {
+            projects.push(Project { id: format!("d:{}", p.id), name: p.name, rel: p.rel, dir: p.dir });
         }
     }
-    let real = dir.canonicalize().map_err(|_| anyhow!("unknown project"))?;
-    if !real.starts_with(&root_real) || !is_repo(&real) {
-        bail!("unknown project");
-    }
-    Ok(real)
-}
-
-/// 扫描并取每个项目的 git 摘要。git 调用并发执行但限制并发数。
-pub async fn list(roots: Arc<Vec<PathBuf>>) -> Vec<ProjectInfo> {
-    let projects = tokio::task::spawn_blocking(move || scan(&roots)).await.unwrap_or_default();
     let gate = Arc::new(Semaphore::new(6));
     let mut set = JoinSet::new();
     for p in projects {
@@ -156,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_repos_up_to_depth_three_and_skips_noise() {
+    fn legacy_scan_finds_repos_up_to_depth_three_and_skips_noise() {
         let root = tmp("scan");
         repo(&root.join("a"));
         repo(&root.join("group/b"));
@@ -173,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn root_itself_can_be_a_project_and_linked_dirs_are_not_followed() {
+    fn legacy_scan_root_itself_can_be_a_project_and_linked_dirs_are_not_followed() {
         let root = tmp("self");
         repo(&root);
         assert_eq!(scan(std::slice::from_ref(&root))[0].id, "0:.");
@@ -189,26 +346,83 @@ mod tests {
     }
 
     #[test]
-    fn resolve_accepts_known_projects_and_rejects_everything_else() {
-        let root = tmp("resolve");
-        repo(&root.join("app"));
-        std::fs::create_dir_all(root.join("not-a-repo")).unwrap();
-        let outside = tmp("outside");
-        repo(&outside.join("evil"));
-        link_dir(&outside.join("evil"), &root.join("evil-link"));
-        let roots = vec![root.clone()];
+    fn registry_opens_dedupes_resolves_and_persists_opaque_ids() {
+        let root = tmp("registry");
+        let app = root.join("app");
+        repo(&app);
+        let reg = ProjectRegistry::new();
 
-        assert!(resolve(&roots, "0:app").unwrap().ends_with("app"));
-        let mut bad_ids = vec!["0:not-a-repo", "0:../outside", "0:/etc", "1:app", "x:app", "app", "0:evil-link", "0:app/../not-a-repo", "-1:app", "0:nope"];
-        if cfg!(windows) {
-            // 反斜杠是 Windows 的分隔符，`..` 与盘符、UNC 前缀同样要被拒绝
-            bad_ids.extend(["0:..\\outside", "0:C:\\Windows", "0:\\\\server\\share"]);
-        }
-        for bad in bad_ids {
-            assert!(resolve(&roots, bad).is_err(), "应拒绝：{bad:?}");
-        }
-        for d in [root, outside] {
-            std::fs::remove_dir_all(d).unwrap();
-        }
+        let p = reg.open(&app).unwrap();
+        assert_eq!((p.name.as_str(), p.rel.as_str()), ("app", "."));
+        assert!(!p.id.contains(root.to_str().unwrap()), "项目 ID 不得包含绝对路径");
+        assert_eq!(reg.open(&app).unwrap().id, p.id, "同一目录重复打开返回同一项目");
+        assert_eq!(reg.resolve(&p.id).unwrap(), app.canonicalize().unwrap());
+        assert!(reg.resolve("0:app").is_err());
+        assert!(reg.resolve("missing").is_err());
+        assert!(reg.open(&root.join("nope")).is_err(), "不存在的目录拒绝");
+        std::fs::write(root.join("file"), "x").unwrap();
+        assert!(reg.open(&root.join("file")).is_err(), "文件不能当项目");
+
+        let saved = reg.saved();
+        assert_eq!(saved.len(), 1);
+        let reg2 = ProjectRegistry::from_saved(&saved);
+        assert_eq!(reg2.get(&p.id).unwrap().dir, app.canonicalize().unwrap());
+        assert_eq!(reg2.saved(), saved);
+
+        assert!(reg.remove(&p.id).is_some());
+        assert!(reg.get(&p.id).is_none());
+        assert!(reg.resolve(&p.id).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_saved_directories_stay_local_but_cannot_resolve() {
+        let root = tmp("missing");
+        let app = root.join("gone");
+        repo(&app);
+        let reg = ProjectRegistry::from_dirs(&[app.clone()]);
+        let id = reg.list()[0].id.clone();
+        std::fs::remove_dir_all(&app).unwrap();
+        let p = reg.get(&id).unwrap();
+        assert!(p.missing());
+        assert!(reg.resolve(&id).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn mobile_list_merges_discovered_git_repos_and_opened_directories() {
+        let root = tmp("discover");
+        let scan_root = root.join("scan");
+        let discovered_dir = scan_root.join("repo");
+        repo(&discovered_dir);
+        std::fs::create_dir_all(scan_root.join("plain")).unwrap();
+        let opened_dir = root.join("opened");
+        std::fs::create_dir_all(&opened_dir).unwrap();
+        std::fs::write(opened_dir.join("a.txt"), "x").unwrap();
+
+        let reg = ProjectRegistry::new();
+        let opened = reg.open(&opened_dir).unwrap();
+        let out = list(reg.clone()).await;
+        assert_eq!(out.len(), 1, "没有任何发现根目录时只有显式打开的项目");
+        assert_eq!(out[0].id, opened.id);
+
+        reg.set_discovery_roots(vec![scan_root.clone()]);
+        let out = list(reg.clone()).await;
+        assert_eq!(out.len(), 2, "{out:?}");
+        let d = out.iter().find(|p| p.name == "repo").unwrap();
+        assert!(d.id.starts_with("d:"), "发现的项目用 d: 前缀 ID：{}", d.id);
+        assert_eq!(d.rel_path, "repo");
+        assert_eq!(reg.resolve(&d.id).unwrap(), discovered_dir.canonicalize().unwrap());
+        assert!(reg.resolve("d:0:../outside").is_err());
+        assert!(reg.resolve("d:1:repo").is_err());
+        assert!(out.iter().any(|p| p.id == opened.id && p.rel_path == "."));
+
+        // 同一目录被显式打开后以显式项目为准，不重复出现
+        let opened_repo = reg.open(&discovered_dir).unwrap();
+        let out = list(reg.clone()).await;
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|p| p.id == opened_repo.id));
+        assert!(!out.iter().any(|p| p.id == d.id));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

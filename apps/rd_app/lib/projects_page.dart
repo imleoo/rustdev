@@ -24,7 +24,7 @@ String _size(int n) {
   return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
 }
 
-/// 宿主机上配置的根目录下的 git 项目。
+/// 宿主机上可用的项目：显式打开的目录，以及可发现根目录下的 Git 仓库。
 class ProjectsPage extends StatefulWidget {
   const ProjectsPage({super.key, required this.remote, this.pick = false});
   final RemoteTerminal remote;
@@ -34,11 +34,26 @@ class ProjectsPage extends StatefulWidget {
   State<ProjectsPage> createState() => _ProjectsPageState();
 }
 
-class _ProjectsPageState extends State<ProjectsPage> {
+class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.remote.refreshProjects();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从后台回来时刷新一次：用户可能刚在宿主机上打开或关闭了项目
+    if (state == AppLifecycleState.resumed) {
+      widget.remote.refreshProjects();
+    }
   }
 
   @override
@@ -68,7 +83,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   CircularProgressIndicator(),
                   SizedBox(height: 16),
-                  Text('正在读取项目…\n宿主机在扫描项目目录，目录大时要几秒', textAlign: TextAlign.center),
+                  Text('正在读取项目…\n读取宿主机已打开和可发现的项目', textAlign: TextAlign.center),
                 ]),
               ),
             );
@@ -88,7 +103,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
             );
           }
           if (list.isEmpty) {
-            return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('没有发现 git 项目\n\n请在宿主机的设置里添加项目所在的目录', textAlign: TextAlign.center)));
+            return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('宿主机没有可显示的项目\n\n可在宿主机设置里开启家目录/添加可发现目录，或打开项目目录后点右上角刷新', textAlign: TextAlign.center)));
           }
           return Column(children: [
             if (loading) const LinearProgressIndicator(minHeight: 2),
