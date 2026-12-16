@@ -315,6 +315,7 @@ impl Session {
         if s.exit.is_some() || s.size == (rows, cols) {
             return Ok(());
         }
+        tracing::debug!("session {} resize {:?} -> {:?}（{} 个挂接）", self.id, s.size, (rows, cols), s.subs.len());
         self.master.lock().unwrap().resize(pty_size(rows, cols)).context("resize pty")?;
         s.parser.set_size(nz(rows), nz(cols));
         s.size = (rows, cols);

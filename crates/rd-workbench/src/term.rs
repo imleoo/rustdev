@@ -34,6 +34,8 @@ pub struct TermCore {
     unseen_output: bool,
     /// 上一次由本端界面传入 `fit()` 的可用行列数，用于区分“本端窗口真变了”和“每帧重绘”。
     last_fit: Option<(u16, u16)>,
+    /// 上一次 `fit()` 时会话的挂接数；变化说明手机等其他端连上或离开了，需要重新适配。
+    last_attached: usize,
 }
 
 impl TermCore {
@@ -56,7 +58,7 @@ impl TermCore {
             }
             wake(); // 订阅被丢弃或会话结束，也让界面刷新一次
         })?;
-        Ok(Self { session, sub_id: att.sub_id, parser, rx, exited: att.exited, notify, sel: None, unseen_output: false, last_fit: None })
+        Ok(Self { session, sub_id: att.sub_id, parser, rx, exited: att.exited, notify, sel: None, unseen_output: false, last_fit: None, last_attached: 0 })
     }
 
     pub fn session_id(&self) -> u64 {
@@ -98,6 +100,7 @@ impl TermCore {
             let prev_fit = self.last_fit;
             if let Ok(mut fresh) = Self::attach(self.session.clone(), self.notify.clone()) {
                 fresh.last_fit = prev_fit;
+                fresh.last_attached = self.last_attached;
                 *self = fresh;
             }
         }
@@ -107,25 +110,37 @@ impl TermCore {
         }
     }
 
-    /// 按界面可用的行列数调整 PTY；最后一个调整的一端为准（与手机端一致）。
-    /// 立即模式界面每帧都会调用本方法，只有本端可用尺寸真正变化时才 resize，
-    /// 避免手机端调整 PTY 后在下一帧又被桌面端抢回桌面宽度。
+    /// 按界面可用的行列数调整 PTY，以宿主机窗口为准。
+    ///
+    /// 立即模式界面每帧都会调用本方法，只在下面三种时机才真正改 PTY：
+    /// - 本端窗口（面板）的可用行列数变了（拖动窗口、切换面板）；
+    /// - 会话的挂接数变了（手机等其他端连上或离开）：连上时对方挂接会把 PTY 改成它的尺寸，这里立刻适配回本端窗口；
+    /// - 首次调用。
+    ///
+    /// 其余时候（普通重绘）不动：手机在连着期间自己调整的尺寸（键盘弹出、转屏）不会被下一帧抢回，避免两端互相拉扯。
     pub fn fit(&mut self, rows: u16, cols: u16) {
         let size = (rows.max(2), cols.max(2));
-        if self.last_fit == Some(size) {
+        let info = self.session.info();
+        let changed = self.last_fit != Some(size) || self.last_attached != info.attached;
+        self.last_fit = Some(size);
+        self.last_attached = info.attached;
+        if !changed || (info.rows, info.cols) == size {
             return;
         }
-        self.last_fit = Some(size);
-        if self.exited.is_none() && size != self.size() && self.session.resize(size.0, size.1).is_ok() {
-            self.parser.set_size(nz(size.0), nz(size.1));
-            self.sel = None;
+        self.apply_size(size);
+    }
+
+    /// 主动将 PTY 尺寸适配回本机面板当前记录的尺寸（手机在连着期间调整过尺寸后，用户手动抢回）。
+    pub fn force_fit(&mut self) {
+        if let Some(size) = self.last_fit {
+            self.apply_size(size);
         }
     }
 
-    /// 主动将 PTY 尺寸适配回本机面板当前记录的尺寸（用于手机端改窄后手动恢复本机宽度）。
-    pub fn force_fit(&mut self) {
-        if let Some((rows, cols)) = self.last_fit.take() {
-            self.fit(rows, cols);
+    fn apply_size(&mut self, size: (u16, u16)) {
+        if self.exited.is_none() && self.session.resize(size.0, size.1).is_ok() {
+            self.parser.set_size(nz(size.0), nz(size.1));
+            self.sel = None;
         }
     }
 
@@ -350,32 +365,72 @@ mod tests {
         SpawnSpec { program, args, cwd: None, env: Vec::new(), rows: 24, cols: 80 }
     }
 
+    fn size_of(session: &Session) -> (u16, u16) {
+        let i = session.info();
+        (i.rows, i.cols)
+    }
+
     #[tokio::test]
-    async fn fit_does_not_override_remote_resize_on_redraw() {
+    async fn fit_follows_the_host_window_and_refits_when_a_remote_viewer_joins_or_leaves() {
         let mgr = SessionManager::new();
         let session = mgr.create("t", idle_spec()).unwrap();
         let notify: Notify = Arc::new(|| {});
         let mut pane = TermCore::attach(session.clone(), notify).unwrap();
 
-        // 桌面端首次绘制：按桌面窗口尺寸调整 PTY
         pane.fit(35, 110);
-        assert_eq!((session.info().rows, session.info().cols), (35, 110));
-        assert_eq!(pane.size(), (35, 110));
-
-        // 手机端发起 resize（窄屏 46 列）
-        session.resize(18, 46).unwrap();
-
-        // 桌面端下一帧 pump + fit（窗口本身没变，仍传 35x110）
-        pane.pump();
-        assert_eq!(pane.size(), (18, 46));
-        pane.fit(35, 110);
-        assert_eq!((session.info().rows, session.info().cols), (18, 46), "每帧重绘不应抢回手机端的尺寸");
-        assert_eq!(pane.size(), (18, 46));
-
-        // 桌面端窗口本身被拖动改变尺寸时，再按新尺寸接管
+        assert_eq!(size_of(&session), (35, 110));
         pane.fit(36, 112);
-        assert_eq!((session.info().rows, session.info().cols), (36, 112));
+        assert_eq!(size_of(&session), (36, 112), "拖动窗口跟着变");
+
+        // 手机挂接：挂接动作把 PTY 改成手机的尺寸，宿主机下一帧自动适配回本机窗口，不必手动拖右栏
+        let phone = session.attach(18, 46).unwrap();
+        assert_eq!(size_of(&session), (18, 46));
+        pane.pump();
+        pane.fit(36, 112);
+        assert_eq!(size_of(&session), (36, 112));
         assert_eq!(pane.size(), (36, 112));
+
+        // 手机连着期间自己调整（键盘弹出）：普通重绘不抢回，避免两端拉扯
+        session.resize(18, 46).unwrap();
+        pane.pump();
+        pane.fit(36, 112);
+        pane.fit(36, 112);
+        assert_eq!(size_of(&session), (18, 46));
+        assert_eq!(pane.size(), (18, 46));
+
+        // 宿主机窗口被拖动：重新以本机窗口为准
+        pane.fit(40, 120);
+        assert_eq!(size_of(&session), (40, 120));
+
+        // 手机改了尺寸后离开：下一帧适配回本机窗口，窗口大小没变也一样
+        session.resize(18, 46).unwrap();
+        session.detach(phone.sub_id);
+        pane.pump();
+        pane.fit(40, 120);
+        assert_eq!(size_of(&session), (40, 120));
+        assert_eq!(pane.size(), (40, 120));
+
+        let _ = session.kill();
+    }
+
+    #[tokio::test]
+    async fn force_fit_takes_the_size_back_after_the_phone_changed_it() {
+        let mgr = SessionManager::new();
+        let session = mgr.create("t", idle_spec()).unwrap();
+        let notify: Notify = Arc::new(|| {});
+        let mut pane = TermCore::attach(session.clone(), notify).unwrap();
+        pane.fit(35, 110);
+        let _phone = session.attach(18, 46).unwrap();
+        pane.pump();
+        pane.fit(35, 110);
+        session.resize(18, 46).unwrap(); // 手机连着期间自己调整
+        pane.pump();
+        pane.fit(35, 110);
+        assert_eq!(size_of(&session), (18, 46));
+
+        pane.force_fit();
+        assert_eq!(size_of(&session), (35, 110));
+        assert_eq!(pane.size(), (35, 110));
 
         let _ = session.kill();
     }

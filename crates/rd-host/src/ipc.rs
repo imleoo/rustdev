@@ -286,7 +286,7 @@ mod tests {
             "cmd".into(),
             Tool { program: std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()), args: vec![], env: HashMap::new() },
         )]));
-        let state = crate::HostState::new(id, tools, rd_host::projects::ProjectRegistry::new());
+        let state = crate::HostState::new(id, tools, crate::projects::ProjectRegistry::new());
 
         let name = pipe_name(&dir);
         tokio::spawn(serve_loop(name.clone(), state.clone()));
