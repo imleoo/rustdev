@@ -45,6 +45,8 @@ pub struct UiState {
     /// 侧栏项目列表请求打开目录 / 关闭项目
     pub open_folder_requested: bool,
     pub close_project_requested: Option<String>,
+    /// 要显示给用户的一条提示（由 App 取走，显示成全局 Toast）：（内容，是否错误）
+    pub notice: Option<(String, bool)>,
 }
 
 /// 一次跳转的来源，供「后退」恢复
@@ -69,6 +71,11 @@ pub enum TreeEditKind {
 }
 
 impl UiState {
+    /// 应用启动时的初始状态：编辑器默认自动换行。
+    pub fn new() -> Self {
+        Self { wrap_lines: true, ..Self::default() }
+    }
+
     pub fn has_dialog(&self) -> bool {
         self.confirm.is_some() || self.conflict
     }
@@ -97,13 +104,66 @@ enum Confirm {
     DeleteEntry { rel: String, name: String },
 }
 
-fn tone_color(t: Tone) -> Color32 {
+static DARK_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 每帧开头由 App 设置当前是不是深色主题；语义色据此取深色或浅色那一套，不用到处传参数。
+pub fn set_dark(dark: bool) {
+    DARK_THEME.store(dark, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn is_dark() -> bool {
+    DARK_THEME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 次要文字（说明、占位、行号）：深浅主题各一个，正文对比度都在 4.5:1 以上。
+pub fn weak_color() -> Color32 {
+    weak_rgb(is_dark())
+}
+
+fn weak_rgb(dark: bool) -> Color32 {
+    if dark { Color32::from_rgb(148, 163, 184) } else { Color32::from_rgb(88, 103, 128) }
+}
+
+/// 警告色（忙、连接中、需要注意）：浅底上用深琥珀色，深底上用亮黄。
+pub fn warn_color() -> Color32 {
+    warn_rgb(is_dark())
+}
+
+fn warn_rgb(dark: bool) -> Color32 {
+    if dark { Color32::from_rgb(251, 191, 36) } else { Color32::from_rgb(180, 83, 9) }
+}
+
+/// Git 状态与成败的语义色。深色主题沿用原来的亮色；浅色主题用深一档的颜色，在 #F6F8FC 侧栏上对比度 ≥ 4.5:1。
+pub(crate) fn tone_color(t: Tone) -> Color32 {
+    tone_rgb(t, is_dark())
+}
+
+fn tone_rgb(t: Tone, dark: bool) -> Color32 {
+    let c = |d: (u8, u8, u8), l: (u8, u8, u8)| {
+        let (r, g, b) = if dark { d } else { l };
+        Color32::from_rgb(r, g, b)
+    };
     match t {
-        Tone::Added => Color32::from_rgb(115, 201, 144),
-        Tone::Deleted => Color32::from_rgb(220, 90, 70),
-        Tone::Renamed => Color32::from_rgb(90, 160, 230),
-        Tone::Conflict => Color32::from_rgb(230, 100, 90),
-        Tone::Modified => Color32::from_rgb(226, 192, 141),
+        Tone::Added => c((115, 201, 144), (21, 128, 61)),
+        Tone::Deleted => c((220, 90, 70), (185, 28, 28)),
+        Tone::Renamed => c((90, 160, 230), (37, 99, 235)),
+        Tone::Conflict => c((230, 100, 90), (200, 30, 30)),
+        Tone::Modified => c((226, 192, 141), (180, 83, 9)),
+    }
+}
+
+/// 底部状态栏的配色：跟随明暗主题（浅色主题不再硬配一条深蓝底）。
+pub struct StatusPalette {
+    pub bg: Color32,
+    pub fg: Color32,
+    pub muted: Color32,
+}
+
+pub fn status_palette(dark: bool) -> StatusPalette {
+    if dark {
+        StatusPalette { bg: Color32::from_rgb(26, 34, 48), fg: Color32::from_rgb(197, 208, 227), muted: Color32::from_rgb(148, 163, 184) }
+    } else {
+        StatusPalette { bg: Color32::from_rgb(237, 241, 247), fg: Color32::from_rgb(59, 72, 94), muted: Color32::from_rgb(84, 99, 124) }
     }
 }
 
@@ -121,6 +181,7 @@ fn class_color(c: Class, dark: bool) -> Option<Color32> {
         Class::Number => rgb((181, 206, 168), (9, 134, 88)),
         Class::Constant => rgb((79, 193, 255), (0, 112, 193)),
         Class::Type => rgb((78, 201, 176), (20, 103, 153)),
+        Class::Variable => rgb((156, 220, 254), (0, 16, 128)),
         Class::Function => rgb((220, 220, 170), (121, 94, 38)),
         Class::Heading => rgb((86, 156, 214), (100, 69, 184)),
     }
@@ -220,8 +281,6 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
             Side::Git => wb.refresh_git(),
         }
     }
-    project_list(wb, st, ui);
-    ui.add_space(4.0);
     if wb.selected().is_none() {
         return;
     }
@@ -231,72 +290,59 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
     }
 }
 
-/// 左侧栏的已打开项目列表：点击切换，悬停出现关闭按钮，顶部 ＋ 打开目录。
-fn project_list(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
-    let mut open_folder = false;
-    egui::containers::Sides::new().shrink_left().show(
-        ui,
-        |ui| {
-            ui.add(egui::Label::new(RichText::new(format!("{} {}", wb.t("项目", "PROJECTS"), wb.projects().len())).strong()).truncate());
-        },
-        |ui| {
-            if ui.small_button("＋").on_hover_text(wb.t("打开目录…", "Open Folder…")).clicked() {
-                open_folder = true;
-            }
-        },
-    );
-    if wb.projects().is_empty() {
-        ui.label(
-            RichText::new(wb.t(
-                "还没有打开项目。点上方 ＋ 选择项目目录。",
-                "No projects open. Click ＋ to open a folder.",
-            ))
-            .small()
-            .color(Color32::GRAY),
-        );
-    } else {
-        let rows: Vec<(String, String, bool, bool, bool, String)> = wb
-            .projects()
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let id = p.id.clone();
-                (id.clone(), p.name.clone(), p.missing(), wb.selected() == Some(i), wb.project_has_unsaved(&id), p.dir.display().to_string())
-            })
-            .collect();
-        let mut pick: Option<usize> = None;
-        let mut close: Option<String> = None;
-        let max_h = (ui.available_height() * 0.28).clamp(64.0, 150.0);
-        egui::ScrollArea::vertical().id_salt("project_list").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (i, (id, name, missing, selected, dirty, path)) in rows.iter().enumerate() {
-                let label = if *missing { format!("{name} {}", wb.t("（目录不存在）", "(missing)")) } else { name.clone() };
-                let mut row = widgets::Row::new(&label);
-                row.selected = *selected;
-                row.color = missing.then_some(Color32::GRAY);
-                if *dirty {
-                    row.right = Some(("●", Color32::from_rgb(226, 192, 141)));
-                }
-                let out = widgets::row(ui, &row, &[("✕", wb.t("关闭项目", "Close project"))]);
-                let resp = out.response.on_hover_text(path);
-                if out.action == Some(0) {
-                    close = Some(id.clone());
-                } else if resp.clicked() {
-                    pick = Some(i);
-                }
-            }
-        });
-        if let Some(i) = pick {
-            if wb.selected() != Some(i) {
+/// 分栏视图：左边源码宽 `left_w`（相对宽度）。`split_left_right_at_x` 要的是绝对 x 坐标，
+/// 直接传宽度会让左栏被截掉 `avail.left()` 那么多（侧栏在左边时差几百点）。
+fn split_view_rects(avail: egui::Rect, left_w: f32) -> (egui::Rect, egui::Rect) {
+    avail.split_left_right_at_x(avail.left() + left_w)
+}
+
+/// 窗口顶部的标签栏：本机项目在前，远程宿主机在后。点击切换，× 或中键关闭，＋ 打开目录，显示器图标连接远程宿主机。
+/// 远程标签激活时，本机项目标签都不显示为激活。
+pub fn project_tabs(wb: &mut Workbench, st: &mut UiState, remote: &mut crate::remote_ui::RemoteUi, ui: &mut egui::Ui) {
+    let remote_on = remote.is_active();
+    let rows: Vec<(String, String, bool, bool, bool, String)> = wb
+        .projects()
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let id = p.id.clone();
+            let tip = if p.missing() { format!("{}（目录不存在）", p.dir.display()) } else { p.dir.display().to_string() };
+            (id.clone(), p.name.clone(), p.missing(), wb.selected() == Some(i) && !remote_on, wb.project_has_unsaved(&id), tip)
+        })
+        .collect();
+    let strip = remote.strip();
+    let mut specs: Vec<widgets::ProjectTab> = rows
+        .iter()
+        .map(|(_, name, missing, selected, dirty, tip)| widgets::ProjectTab { title: name, tooltip: tip, active: *selected, dirty: *dirty, missing: *missing, remote: false })
+        .collect();
+    specs.extend(strip.iter().map(|t| widgets::ProjectTab { title: &t.title, tooltip: &t.tooltip, active: t.active, dirty: false, missing: false, remote: true }));
+    let out = widgets::project_tabs(ui, &specs, wb.t("打开目录…", "Open Folder…"), wb.t("打开目录…", "Open Folder…"), wb.t("连接远程宿主机…", "Connect to a remote host…"));
+    let local = rows.len();
+    if let Some(i) = out.activate {
+        if i < local {
+            // 从远程切回本机：先断开远程连接，再选中这个项目
+            if remote_on {
+                remote.deactivate();
+                wb.select(Some(i));
+            } else if wb.selected() != Some(i) {
                 wb.select(Some(i));
             }
-        }
-        if let Some(id) = close {
-            st.close_project_requested = Some(id);
+        } else {
+            remote.activate(i - local);
         }
     }
-    if open_folder {
+    if let Some(i) = out.close {
+        if i < local {
+            st.close_project_requested = Some(rows[i].0.clone());
+        } else {
+            remote.close_tab(i - local);
+        }
+    }
+    if out.new {
         st.open_folder_requested = true;
+    }
+    if out.new_remote {
+        remote.open_picker();
     }
 }
 
@@ -450,7 +496,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     // 只有确实不是 Git 仓库（取不到分支、取改动也失败、没有任何改动）才不显示面板；
     // 分支名取不到但改动列表是有的（例如状态还没刷新），照常显示，不能把改动藏起来
     if wb.branch().is_none() && wb.git_error().is_some() && wb.change_count() == 0 {
-        ui.label(RichText::new(wb.t("不是 Git 仓库", "Not a Git repository")).color(Color32::GRAY));
+        ui.label(RichText::new(wb.t("不是 Git 仓库", "Not a Git repository")).color(weak_color()));
         return;
     }
     if let Some(e) = wb.git_error() {
@@ -477,7 +523,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     if let Some(b) = &busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new(b).small().color(Color32::GRAY));
+            ui.label(RichText::new(b).small().color(weak_color()));
         });
     }
     ui.separator();
@@ -494,7 +540,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             });
             if !r.output.is_empty() {
                 egui::ScrollArea::vertical().max_height(120.0).id_salt("op-output").show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&r.output).monospace().small().color(if r.ok { Color32::GRAY } else { tone_color(Tone::Conflict) })).wrap());
+                    ui.add(egui::Label::new(RichText::new(&r.output).monospace().small().color(if r.ok { weak_color() } else { tone_color(Tone::Conflict) })).wrap());
                 });
             }
         }
@@ -503,7 +549,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         }
         if wb.change_count() == 0 && wb.git_error().is_none() {
             ui.add_space(6.0);
-            ui.label(RichText::new(wb.t("没有改动", "No changes")).color(Color32::GRAY));
+            ui.label(RichText::new(wb.t("没有改动", "No changes")).color(weak_color()));
         }
         for (idx, (title, list, is_staged)) in [(wb.t("暂存的更改", "Staged Changes"), staged.clone(), true), (wb.t("更改", "Changes"), unstaged.clone(), false)].into_iter().enumerate() {
             if list.is_empty() {
@@ -514,7 +560,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             head.chevron = Some(!st.collapsed[idx]);
             head.strong = true;
             head.guides = false;
-            head.right = Some((&count, Color32::GRAY));
+            head.right = Some((&count, weak_color()));
             let (glyph, tip) = if is_staged { ("−", wb.t("全部取消暂存", "Unstage all")) } else { ("+", wb.t("全部暂存", "Stage all")) };
             let out = widgets::row(ui, &head, &[(glyph, tip)]);
             if out.action == Some(0) && busy.is_none() {
@@ -583,14 +629,14 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
 pub enum StatusAction {
     OpenGit,
     OpenHost,
+    EnableAgyQuota,
 }
 
 /// 底部状态栏：左侧分支、改动数、正在跑的 Git 操作；右侧连接状态、其他挂接数、当前文件行列/编码/语言。
 /// 背景色固定，连接变化只以文字和圆点表达，不改变整条背景色。
-pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui, link_dot: Color32, link_label: &str, other_attached: usize) -> Option<StatusAction> {
+pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui, link_dot: Color32, link_label: &str, other_attached: usize, quotas: &[crate::quota::ToolQuota], agy_bridge: crate::quota::AgyBridge) -> Option<StatusAction> {
     ui.spacing_mut().interact_size.y = 22.0;
-    let fg = Color32::from_rgb(220, 224, 232);
-    let muted = Color32::from_rgb(160, 166, 178);
+    let StatusPalette { fg, muted, .. } = status_palette(ui.visuals().dark_mode);
     let small = |t: String, c: Color32| RichText::new(t).small().color(c);
     let (changes, busy) = (wb.change_count(), wb.busy_op().map(str::to_string));
     let mut right: Vec<String> = vec![];
@@ -633,6 +679,26 @@ pub fn status_bar(wb: &Workbench, ui: &mut egui::Ui, link_dot: Color32, link_lab
                 ui.add(egui::Spinner::new().size(11.0).color(fg));
                 ui.label(small(b.clone(), muted));
             }
+            // 各 AI 工具的订阅额度：每个窗口（5 小时 / 每周）一小段，底色按已用比例填充；悬停看重置时间
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let now = crate::quota::now_secs();
+            for q in quotas {
+                if let Some(d) = crate::quota::display(q, now, wb.cjk) {
+                    let segs: Vec<widgets::ChipSegment> = d.segments.iter().map(|s| widgets::ChipSegment { label: &s.label, value: &s.value, fill: s.fill, level: s.level }).collect();
+                    widgets::quota_group(ui, &d.name, &segs, muted, muted, fg, d.stale.then(warn_color)).on_hover_text(d.tooltip);
+                }
+            }
+            // agy 装了但还没启用额度显示：给一个一键启用的入口
+            if agy_bridge == crate::quota::AgyBridge::Disabled {
+                let tip = wb.t(
+                    "点击启用 agy 额度显示：会修改 agy 的 settings.json 里的 statusLine，agy 运行时把额度写到本机文件（不保存邮箱和项目路径）；可在“设备 → 设置”里关闭并还原。",
+                    "Click to show agy quota: edits statusLine in agy's settings.json so agy writes its quota to a local file (no email or paths). Turn off in Device → Settings.",
+                );
+                let seg = [widgets::ChipSegment { label: "", value: wb.t("点击启用", "enable"), fill: None, level: 0 }];
+                if widgets::quota_group(ui, "agy", &seg, muted, muted, fg, None).on_hover_text(tip).interact(egui::Sense::click()).clicked() {
+                    left_act = Some(StatusAction::EnableAgyQuota);
+                }
+            }
         },
         |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
@@ -664,7 +730,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     st.preview_req = None;
     if wb.tabs().is_empty() {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new(wb.t("在资源管理器里选一个文件，或在“源代码管理”里点改动的文件查看差异", "Pick a file in the Explorer, or click a changed file in Source Control to see its diff")).color(Color32::GRAY));
+            ui.label(RichText::new(wb.t("在资源管理器里选一个文件，或在“源代码管理”里点改动的文件查看差异", "Pick a file in the Explorer, or click a changed file in Source Control to see its diff")).color(weak_color()));
         });
         return;
     }
@@ -853,7 +919,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add(egui::TextEdit::singleline(&mut st.find_query).desired_width(150.0).hint_text(wb.t("查找…", "Find…")));
-            ui.label(RichText::new(format!("{count}")).small().color(Color32::GRAY));
+            ui.label(RichText::new(format!("{count}")).small().color(weak_color()));
             ui.add(egui::TextEdit::singleline(&mut st.replace_query).desired_width(130.0).hint_text(wb.t("替换为…", "Replace…")));
             if ui.add_enabled(count > 0, egui::Button::new(wb.t("替换", "Replace")).small()).clicked() {
                 do_replace_one = true;
@@ -868,12 +934,9 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         if (do_replace_one || do_replace_all) && !st.find_query.is_empty() {
             let active = wb.active();
             if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
-                if do_replace_all {
-                    edit.text = edit.text.replace(&st.find_query, &st.replace_query);
-                } else {
-                    edit.text = edit.text.replacen(&st.find_query, &st.replace_query, 1);
-                }
+                let replaced = edit.replace(&st.find_query, &st.replace_query, do_replace_all);
                 edit.live.on_change(edit.text.split('\n').map(str::to_string).collect());
+                st.notice = Some((if wb.cjk { format!("已替换 {replaced} 处（⌘Z 可撤销）") } else { format!("Replaced {replaced} (⌘Z to undo)") }, false));
                 wb.pin_tab(active);
             }
         }
@@ -911,7 +974,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             let total_w = avail.width();
             let ratio = if st.split_ratio > 0.01 { st.split_ratio } else { 0.5 };
             let left_w = (ratio * total_w).clamp(160.0, (total_w - 160.0).max(160.0));
-            let (left_rect, right_rect) = avail.split_left_right_at_x(left_w);
+            let (left_rect, right_rect) = split_view_rects(avail, left_w);
             let mut pinned = false;
             let mut view = None;
             // 左：源码
@@ -976,15 +1039,20 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         ui.label(RichText::new(n).small().color(tone_color(Tone::Modified)));
     }
     let is_diff = matches!(tab.kind, TabKind::Diff { .. });
+    lines_view(ui, ("view", active), &tab.lines, &tab.hl, is_diff);
+}
+
+/// 只读的逐行代码 / diff 视图：行号 + 语法着色；diff 按 `+` `-` `@@` 上底色。本机标签与远程宿主机共用。
+pub fn lines_view(ui: &mut egui::Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lines: &[String], hl: &[Vec<rd_workbench::highlight::Run>], is_diff: bool) {
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-    let digits = tab.lines.len().to_string().len().max(3);
+    let digits = lines.len().to_string().len().max(3);
     let (dark, base) = (ui.visuals().dark_mode, ui.visuals().text_color());
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::both().auto_shrink(false).id_salt(("view", active)).show_rows(ui, row_h, tab.lines.len(), |ui, range| {
+    egui::ScrollArea::both().auto_shrink(false).id_salt(id_salt).show_rows(ui, row_h, lines.len(), |ui, range| {
         for i in range {
-            let line = tab.lines[i].as_str();
-            let runs = tab.hl.get(i).map_or(&[][..], |r| r.as_slice());
+            let line = lines[i].as_str();
+            let runs = hl.get(i).map_or(&[][..], |r| r.as_slice());
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = f32::INFINITY;
             let mut put = |text: &str, color: Color32, bg: Color32| {
@@ -993,7 +1061,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             if is_diff {
                 let meta = line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ");
                 if meta {
-                    put(line, Color32::GRAY, Color32::TRANSPARENT);
+                    put(line, weak_color(), Color32::TRANSPARENT);
                 } else if line.starts_with("@@") {
                     put(line, Color32::from_rgb(110, 170, 240), Color32::TRANSPARENT);
                 } else {
@@ -1015,7 +1083,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                     }
                 }
             } else {
-                put(&format!("{:>w$}  ", i + 1, w = digits), Color32::GRAY, Color32::TRANSPARENT);
+                put(&format!("{:>w$}  ", i + 1, w = digits), weak_color(), Color32::TRANSPARENT);
                 for (class, text) in segments(line, runs) {
                     put(text, class_color(class, dark).unwrap_or(base), Color32::TRANSPARENT);
                 }
@@ -1024,6 +1092,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         }
     });
 }
+
 
 /// 编辑框 `id` 有焦点时，按 VS Code 的方式处理 Tab / Shift+Tab / 回车并改写 `text` 与光标，返回是否改了。
 /// 必须在该 `TextEdit` 显示之前调用才能抢先消费按键；输入法组合期间不拦截，免得 Enter 确认候选词时多出一个换行。
@@ -1242,13 +1311,12 @@ fn open_in_vscode(project_dir: &std::path::Path, rel: &str, line: usize) -> Resu
 
 /// 推送确认、编辑冲突、丢弃修改的对话框。
 pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
-    let anchor = egui::Align2::CENTER_CENTER;
     // 推送：先显示会推送什么，用户确认后才真正推送
     let mut push_decision = None;
     match wb.push_plan() {
         PlanState::Idle => {}
         PlanState::Loading => {
-            egui::Window::new(wb.t("推送", "Push")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+            widgets::dialog(ctx, "push_loading", wb.t("推送", "Push"), 360.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(wb.t("正在检查要推送的内容…", "Checking what will be pushed…"));
@@ -1257,23 +1325,27 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
         }
         PlanState::Failed(e) => {
             let e = e.clone();
-            egui::Window::new(wb.t("不能推送", "Can't push")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+            widgets::dialog(ctx, "push_failed", wb.t("不能推送", "Can't push"), 420.0, |ui| {
                 ui.label(RichText::new(e).color(tone_color(Tone::Conflict)));
-                if ui.button(wb.t("关闭", "Close")).clicked() {
-                    push_decision = Some(false);
-                }
+                widgets::dialog_actions(ui, |ui| {
+                    if widgets::secondary_button(ui, wb.t("关闭", "Close")).clicked() {
+                        push_decision = Some(false);
+                    }
+                });
             });
         }
         PlanState::Ready(plan) => {
             let plan = plan.clone();
-            egui::Window::new(wb.t("确认推送", "Confirm push")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+            widgets::dialog(ctx, "push_confirm", wb.t("确认推送", "Confirm push"), 460.0, |ui| {
                 ui.label(RichText::new(format!("{}  →  {}/{}", plan.branch, plan.remote, plan.remote_branch)).strong());
-                ui.label(RichText::new(&plan.url).small().color(Color32::GRAY));
+                ui.label(RichText::new(&plan.url).small().color(weak_color()));
                 if plan.ahead == 0 && !plan.new_upstream {
                     ui.label(wb.t("没有要推送的提交", "Nothing to push"));
-                    if ui.button(wb.t("关闭", "Close")).clicked() {
-                        push_decision = Some(false);
-                    }
+                    widgets::dialog_actions(ui, |ui| {
+                        if widgets::secondary_button(ui, wb.t("关闭", "Close")).clicked() {
+                            push_decision = Some(false);
+                        }
+                    });
                     return;
                 }
                 ui.label(if wb.cjk { format!("{} 个提交{}", plan.ahead, if plan.new_upstream { "；远端还没有这个分支，推送后会建立并关联" } else { "" }) } else { format!("{} commit(s){}", plan.ahead, if plan.new_upstream { "; the branch is new on the remote and will be set as upstream" } else { "" }) });
@@ -1281,15 +1353,15 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
                     ui.label(RichText::new(c).monospace().small());
                 }
                 if plan.ahead > plan.commits.len() {
-                    ui.label(RichText::new(format!("… +{}", plan.ahead - plan.commits.len())).small().color(Color32::GRAY));
+                    ui.label(RichText::new(format!("… +{}", plan.ahead - plan.commits.len())).small().color(weak_color()));
                 }
-                ui.label(RichText::new(wb.t("不会强制推送；认证用本机已有的 SSH 密钥或凭据助手。", "Never forced; authentication uses your existing SSH keys or credential helper.")).small().color(Color32::GRAY));
-                ui.horizontal(|ui| {
-                    if ui.button(wb.t("取消", "Cancel")).clicked() {
-                        push_decision = Some(false);
-                    }
-                    if ui.button(RichText::new(wb.t("推送", "Push")).strong()).clicked() {
+                ui.label(RichText::new(wb.t("不会强制推送；认证用本机已有的 SSH 密钥或凭据助手。", "Never forced; authentication uses your existing SSH keys or credential helper.")).small().color(weak_color()));
+                widgets::dialog_actions(ui, |ui| {
+                    if widgets::primary_button(ui, wb.t("推送", "Push")).clicked() {
                         push_decision = Some(true);
+                    }
+                    if widgets::secondary_button(ui, wb.t("取消", "Cancel")).clicked() {
+                        push_decision = Some(false);
                     }
                 });
             });
@@ -1306,17 +1378,17 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
     // 保存时文件在磁盘上已被改动
     if st.conflict {
         let mut decision = None;
-        egui::Window::new(wb.t("文件已被改动", "File changed on disk")).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+        widgets::dialog(ctx, "file_conflict", wb.t("文件已被改动", "File changed on disk"), 460.0, |ui| {
             ui.label(wb.t("打开之后这个文件在磁盘上又变了（可能是 AI 在写）。覆盖会丢掉磁盘上的新内容；重新载入会丢掉你的修改。", "The file changed on disk since you opened it (maybe the AI wrote it). Overwriting loses the new disk content; reloading loses your edits."));
-            ui.horizontal(|ui| {
-                if ui.button(wb.t("取消", "Cancel")).clicked() {
-                    decision = Some(0);
+            widgets::dialog_actions(ui, |ui| {
+                if widgets::danger_button(ui, wb.t("覆盖", "Overwrite")).clicked() {
+                    decision = Some(2);
                 }
-                if ui.button(wb.t("放弃我的修改，重新载入", "Discard mine, reload")).clicked() {
+                if widgets::secondary_button(ui, wb.t("放弃我的修改，重新载入", "Discard mine, reload")).clicked() {
                     decision = Some(1);
                 }
-                if ui.button(RichText::new(wb.t("覆盖", "Overwrite")).color(tone_color(Tone::Conflict))).clicked() {
-                    decision = Some(2);
+                if widgets::secondary_button(ui, wb.t("取消", "Cancel")).clicked() {
+                    decision = Some(0);
                 }
             });
         });
@@ -1353,19 +1425,22 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
             ),
         };
         let mut decision = None;
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(anchor, [0.0, 0.0]).show(ctx, |ui| {
+        widgets::dialog(ctx, "confirm_discard", title, 400.0, |ui| {
             if !body.is_empty() {
                 ui.label(&body);
             }
-            ui.horizontal(|ui| {
-                if ui.button(wb.t("取消", "Cancel")).clicked() {
-                    decision = Some(false);
-                }
-                if ui.button(RichText::new(action_label).color(tone_color(Tone::Conflict))).clicked() {
+            widgets::dialog_actions(ui, |ui| {
+                if widgets::danger_button(ui, action_label).clicked() {
                     decision = Some(true);
+                }
+                if widgets::secondary_button(ui, wb.t("取消", "Cancel")).clicked() {
+                    decision = Some(false);
                 }
             });
         });
+        if decision.is_none() && widgets::escape_pressed(ctx) {
+            decision = Some(false);
+        }
         match decision {
             Some(true) => {
                 match c {
@@ -1465,7 +1540,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_project_list_switches_projects_and_stays_inside_the_panel() {
+    fn project_tabs_switch_projects_and_fit_inside_the_window() {
         let root = std::env::temp_dir().join(format!("rd-project-popup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let first = root.join("first");
@@ -1486,14 +1561,15 @@ mod tests {
             }
             let _ = crate::widgets::probe::take();
             let mut out = ctx.run_ui(input, |ui| {
-                egui::Panel::left("sidebar").exact_size(160.0).show(ui, |ui| project_list(&mut wb, &mut st, ui));
+                egui::Panel::top("tabs").show(ui, |ui| project_tabs(&mut wb, &mut st, &mut crate::remote_ui::RemoteUi::new(std::sync::Arc::new(|| {})), ui));
             });
             out.textures_delta.clear();
             crate::widgets::probe::take()
         };
         let rows = frame(None);
-        assert_eq!(rows.len(), 2, "应画出两个项目行：{rows:?}");
-        assert!(rows.iter().all(|r| r.right() <= 160.0), "项目行越过侧栏：{rows:?}");
+        assert_eq!(rows.len(), 4, "应画出两个项目标签、一个＋和一个连接远程宿主机的按钮：{rows:?}");
+        assert!(rows.iter().all(|r| r.right() <= 1000.0), "标签越过窗口：{rows:?}");
+        assert!(rows.windows(2).all(|w| w[0].right() <= w[1].left() + 0.5), "标签重叠：{rows:?}");
         let target = rows[1].center();
         frame(Some(target));
         frame(None);
@@ -1556,13 +1632,12 @@ mod tests {
                 o.textures_delta.clear();
             }
             let all_rows = crate::widgets::probe::take();
-            let n_projects = wb.projects().len();
-            assert!(all_rows.len() >= 3 + n_projects, "{side0:?}：应该有项目行与文件树/改动行，实际 {} 行", all_rows.len());
-            // 标题行 + 项目列表 + 间距（Git 视图还有提交框和按钮）占不了多少高度：第一行必须出现在面板上半部分的靠上位置
+            assert!(all_rows.len() >= 3, "{side0:?}：应该有文件树/改动行，实际 {} 行", all_rows.len());
+            // 标题行 + 间距（Git 视图还有提交框和按钮）占不了多少高度：第一行必须出现在面板上半部分的靠上位置
             let limit = if side0 == Side::Files { 120.0 } else { 260.0 };
             assert!(all_rows[0].top() - panel_top < limit, "{side0:?}：第一行离面板顶部 {} 像素，被挤到下面去了（上限 {limit}）", all_rows[0].top() - panel_top);
             // 文件树 / 改动行之间紧挨着，没有被撑开的大空隙（分组标题与文件行之间也是紧挨着的）
-            let rows = &all_rows[n_projects..];
+            let rows = &all_rows;
             let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].top() - w[0].bottom()).collect();
             assert!(gaps.iter().all(|g| g.abs() < 1.0), "{side0:?}：行之间有空隙 {gaps:?}");
             assert!(rows.iter().all(|r| r.bottom() < 900.0), "{side0:?}：有行被挤到了屏幕外");
@@ -1603,5 +1678,55 @@ mod tests {
         let big = "x\n".repeat(MAX_COLORED_EDIT_BYTES);
         let job = highlight_job(&big, &[], &font, true, Color32::WHITE);
         assert_eq!(job.sections.len(), 1, "过大的缓冲不逐段着色");
+    }
+
+    #[test]
+    fn split_view_uses_an_absolute_x_so_the_left_pane_keeps_its_width() {
+        // 侧栏在左边时 avail 不从 0 开始：左栏宽度必须仍是 300，而不是被截成 300 - 250
+        let avail = egui::Rect::from_min_max(egui::pos2(250.0, 100.0), egui::pos2(950.0, 600.0));
+        let (left, right) = split_view_rects(avail, 300.0);
+        assert_eq!((left.left(), left.width()), (250.0, 300.0));
+        assert_eq!((right.left(), right.right()), (550.0, 950.0));
+        assert_eq!(left.right(), right.left(), "两块之间没有缝也不重叠");
+    }
+
+    /// WCAG 2 对比度
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let f = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn semantic_colors_are_readable_on_both_themes() {
+        let tones = [Tone::Added, Tone::Deleted, Tone::Renamed, Tone::Conflict, Tone::Modified];
+        // 浅色：侧栏 #F6F8FC、编辑区白、状态栏浅底
+        let light_bgs = [Color32::from_rgb(246, 248, 252), Color32::WHITE];
+        for bg in light_bgs {
+            for t in tones {
+                let c = contrast(tone_rgb(t, false), bg);
+                assert!(c >= 4.5, "浅色 {t:?} 对比度 {c:.2} < 4.5");
+            }
+            assert!(contrast(warn_rgb(false), bg) >= 4.5, "浅色警告色");
+            assert!(contrast(weak_rgb(false), bg) >= 4.5, "浅色次要文字");
+        }
+        // 深色：常见的深色面板底
+        let dark_bg = Color32::from_rgb(24, 26, 31);
+        for t in tones {
+            let c = contrast(tone_rgb(t, true), dark_bg);
+            assert!(c >= 4.5, "深色 {t:?} 对比度 {c:.2} < 4.5");
+        }
+        assert!(contrast(warn_rgb(true), dark_bg) >= 4.5 && contrast(weak_rgb(true), dark_bg) >= 4.5);
+        // 状态栏两套配色：正文与次要文字都要够
+        for dark in [false, true] {
+            let p = status_palette(dark);
+            assert!(contrast(p.fg, p.bg) >= 4.5 && contrast(p.muted, p.bg) >= 4.5, "状态栏 dark={dark}：{:.2} / {:.2}", contrast(p.fg, p.bg), contrast(p.muted, p.bg));
+        }
     }
 }

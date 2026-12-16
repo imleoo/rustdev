@@ -116,6 +116,23 @@ impl EditState {
         self.redo.clear();
     }
 
+    /// 查找替换：`all` 为假只换第一处。替换前先压入撤销栈（⌘Z 能整体撤销）；返回替换了几处。
+    pub fn replace(&mut self, find: &str, with: &str, all: bool) -> usize {
+        if find.is_empty() {
+            return 0;
+        }
+        let count = if all { self.text.matches(find).count() } else { usize::from(self.text.contains(find)) };
+        if count == 0 {
+            return 0;
+        }
+        let before = self.text.clone();
+        self.text = if all { self.text.replace(find, with) } else { self.text.replacen(find, with, 1) };
+        if self.text != before {
+            self.record(before, None, false);
+        }
+        count
+    }
+
     /// 回到上一条记录之前的文本；返回（新文本，需恢复的光标）。撤销后内容可重做。
     pub fn undo(&mut self, cursor: Option<(usize, usize)>) -> Option<(String, Option<(usize, usize)>)> {
         let (text, at) = self.undo.pop()?;
@@ -1149,9 +1166,12 @@ impl Workbench {
         let src = tab.source.clone().unwrap_or_default();
         let crlf = src.contains("\r\n");
         let text = src.replace("\r\n", "\n");
-        // 编辑缓冲保留原来的 tab 字符，而查看用的行已经把 tab 展开成空格，所以只有内容完全一致时才能直接沿用现成高亮
+        // 编辑缓冲保留原来的 tab 字符，而查看用的行已经把 tab 展开成空格，所以只有内容完全一致时才能直接沿用现成高亮。
+        // 查看用的高亮还没算完（可编辑文件打开即进入编辑，这一刻通常还在等后台）就不能沿用：
+        // 把“还没算出来的空高亮”当成现成结果会让这份缓冲不再重算，整个文件一直是黑白的。
         let raw: Vec<String> = text.split('\n').map(str::to_string).collect();
-        let seed = (raw.len() == tab.lines.len() + 1 && raw.iter().zip(&tab.lines).all(|(a, b)| a == b) && raw.last().is_some_and(String::is_empty)).then(|| {
+        let hl_ready = !tab.hl_dirty && tab.hl_pending.is_none();
+        let seed = (hl_ready && raw.len() == tab.lines.len() + 1 && raw.iter().zip(&tab.lines).all(|(a, b)| a == b) && raw.last().is_some_and(String::is_empty)).then(|| {
             let mut h = tab.hl.clone();
             h.resize(raw.len(), Vec::new());
             h
@@ -1630,6 +1650,35 @@ mod tests {
     }
 
     #[test]
+    fn find_replace_is_undoable_and_reports_the_count() {
+        let mut e = EditState {
+            text: "a b a b a\n".into(),
+            orig: "a b a b a\n".into(),
+            base_rev: String::new(),
+            crlf: false,
+            changed_on_disk: false,
+            live: crate::live::LiveHighlight::new("t.rs", vec!["a b a b a".into()], None),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_record: None,
+        };
+        assert_eq!(e.replace("a", "x", false), 1);
+        assert_eq!(e.text, "x b a b a\n");
+        assert_eq!(e.replace("a", "y", true), 2);
+        assert_eq!(e.text, "x b y b y\n");
+        assert_eq!(e.replace("zzz", "q", true), 0, "没有匹配不动文本也不压栈");
+        assert_eq!(e.replace("", "q", true), 0);
+        // 每次替换单独一条撤销，⌘Z 逐步回到原文
+        e.undo(None);
+        assert_eq!(e.text, "x b a b a\n");
+        e.undo(None);
+        assert_eq!(e.text, "a b a b a\n");
+        assert!(!e.dirty());
+        e.redo(None);
+        assert_eq!(e.text, "x b a b a\n");
+    }
+
+    #[test]
     fn undo_redo_walks_back_and_forth_and_survives_record() {
         let mut e = EditState {
             text: "one\n".into(),
@@ -1849,6 +1898,25 @@ mod tests {
         assert!(!t.hl[0].is_empty(), "第一行沿用旧高亮");
         assert!(t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Keyword) && !t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Number), "第二行里没变的 let 保持着色，新的 22 等重算：{:?}", t.hl[1]);
         wait(&mut w, |w| w.active_tab().is_some_and(|t| t.hl.len() == 2 && t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Number)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn opening_a_file_straight_into_edit_mode_still_gets_its_colors() {
+        // 可编辑文件打开即进入编辑：此刻查看用的后台高亮还没算完，编辑缓冲不能把“空高亮”当成现成结果沿用
+        let root = tmp("hl-edit-first");
+        let repo = root.join("p");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.py"), "import os\n\ndef main():\n    return \"x\"\n").unwrap();
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        w.open_file("a.py");
+        assert!(w.active_tab().unwrap().hl.is_empty() || w.active_tab().unwrap().hl.iter().all(|r| r.is_empty()), "刚打开时高亮还没到");
+        w.begin_edit().unwrap();
+        wait(&mut w, |w| {
+            w.active_tab().and_then(|t| t.edit.as_ref()).is_some_and(|e| e.live.runs().iter().any(|r| r.iter().any(|x| x.class == crate::highlight::Class::Keyword)))
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 

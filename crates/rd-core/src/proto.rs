@@ -9,7 +9,10 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// 协议版本。2→3：移除旧的配对方式（`Pair`、`Paired`），其后的变体序号整体前移。
 /// 3→4：新增 `ListExternal`、`Takeover`、`External`（追加在枚举末尾，已有变体序号不变），见 docs/Session-Takeover.md。
-pub const PROTO_VERSION: u16 = 4;
+/// 4→5：新增 `BrowseDir`、`OpenProject`、`CloseProject`、`CreateDir` 与 `Browse`、`Opened`：桌面端远程选择目录、新建项目。
+pub const PROTO_VERSION: u16 = 5;
+/// 宿主机仍接受的最低客户端版本。4→5 只在枚举末尾追加变体，版本 4 的客户端（手机端）照常可用；握手时宿主机回应客户端发来的版本。
+pub const MIN_PROTO_VERSION: u16 = 4;
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
 pub const MAX_MSG: usize = 4 * 1024 * 1024;
 
@@ -46,6 +49,15 @@ pub enum ClientMsg {
     /// `pid` 与 `started` 必须取自 [`HostMsg::External`]；进程已不是当时那个（pid 被复用）则拒绝。
     /// 进程不处于空闲状态时需要 `force`。
     Takeover { pid: u32, started: i64, force: bool, rows: u16, cols: u16 },
+    /// 列出宿主机上某个目录的子目录（只给名字，不给文件），用来选项目目录（协议版本 5 起）。
+    /// `path` 为空表示用户主目录；否则必须是绝对路径。
+    BrowseDir { path: String, show_hidden: bool },
+    /// 把一个目录作为项目打开；`init_git` 为真且它还不是 git 仓库时先 `git init`。应答 `Opened` 再跟一条 `Projects`。
+    OpenProject { path: String, init_git: bool },
+    /// 从宿主机的已打开项目里移除（只是不再列出，不删任何文件）。应答 `Projects`。
+    CloseProject { project: String },
+    /// 在 `parent` 下新建一个子目录，应答对 `parent` 的 `Browse`（新目录已在其中）。
+    CreateDir { parent: String, name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +145,30 @@ pub enum HostMsg {
     Written { project: String, path: String, size: u64, rev: String },
     /// `ListExternal` 的应答（协议版本 4 起）。
     External(Vec<ExternalInfo>),
+    /// `BrowseDir` / `CreateDir` 的应答（协议版本 5 起）。
+    Browse(BrowseListing),
+    /// `OpenProject` 成功：项目 ID（随后会跟一条 `Projects`）。
+    Opened { project: String },
+}
+
+/// 一个目录的内容。`path` 是规范化后的绝对路径，客户端只把它原样回传。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseListing {
+    pub path: String,
+    /// 上一级；已在根时为 `None`
+    pub parent: Option<String>,
+    pub home: String,
+    /// 这个目录本身是不是 git 仓库
+    pub is_git: bool,
+    pub dirs: Vec<BrowseEntry>,
+    /// 子目录太多，只列了前面一部分
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseEntry {
+    pub name: String,
+    pub is_git: bool,
 }
 
 /// 在 [`SecureConn`] 上收发 L3 消息，负责长度前缀与跨分片重组。

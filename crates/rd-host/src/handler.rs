@@ -1,9 +1,9 @@
 //! 一条已被放行（同一账号）的端到端连接上的终端协议处理。
 
-use crate::{config::ToolRegistry, external::External, files, git, projects};
+use crate::{browse, config::ToolRegistry, external::External, files, git, projects};
 use crate::session::{Session, SessionEvent, SessionManager, SpawnSpec};
 use anyhow::{bail, Result};
-use rd_core::proto::{ClientMsg, HostMsg, MsgConn, SessionInfo, PROTO_VERSION};
+use rd_core::proto::{ClientMsg, HostMsg, MsgConn, SessionInfo, MIN_PROTO_VERSION, PROTO_VERSION};
 use std::{path::PathBuf, sync::Arc};
 
 /// 同时运行的会话数上限，避免被远端耗尽宿主机资源。
@@ -38,12 +38,12 @@ pub(crate) fn to_wire(i: crate::session::SessionInfo) -> SessionInfo {
 /// 版本握手：客户端先发 Hello，版本必须匹配。
 async fn hello(conn: &mut MsgConn) -> Result<()> {
     match conn.recv::<ClientMsg>().await? {
-        ClientMsg::Hello { version } if version == PROTO_VERSION => {
-            conn.send(&HostMsg::Hello { version: PROTO_VERSION }).await?;
+        ClientMsg::Hello { version } if (MIN_PROTO_VERSION..=PROTO_VERSION).contains(&version) => {
+            conn.send(&HostMsg::Hello { version }).await?;
             Ok(())
         }
         _ => {
-            let _ = conn.send(&HostMsg::Error(format!("expected Hello with version {PROTO_VERSION}"))).await;
+            let _ = conn.send(&HostMsg::Error(format!("expected Hello with version {MIN_PROTO_VERSION}..={PROTO_VERSION}"))).await;
             bail!("bad hello");
         }
     }
@@ -238,6 +238,38 @@ async fn handle(
             }
             None => conn.send(&err("no such session")).await?,
         },
+        ClientMsg::BrowseDir { path, show_hidden } => {
+            let reply = match blocking(move || browse::browse(&path, show_hidden)).await {
+                Ok(l) => HostMsg::Browse(l),
+                Err(e) => HostMsg::Error(format!("{e:#}")),
+            };
+            conn.send(&reply).await?
+        }
+        ClientMsg::CreateDir { parent, name } => {
+            let reply = match blocking(move || browse::create_dir(&parent, &name)).await {
+                Ok(l) => HostMsg::Browse(l),
+                Err(e) => HostMsg::Error(format!("{e:#}")),
+            };
+            conn.send(&reply).await?
+        }
+        ClientMsg::OpenProject { path, init_git } => {
+            let reg = projects.clone();
+            match blocking(move || browse::open_project(&reg, &path, init_git)).await {
+                Ok(p) => {
+                    tracing::info!("project opened remotely: {}", p.name);
+                    conn.send(&HostMsg::Opened { project: p.id }).await?;
+                    conn.send(&HostMsg::Projects(projects::list(projects.clone()).await)).await?
+                }
+                Err(e) => conn.send(&HostMsg::Error(format!("{e:#}"))).await?,
+            }
+        }
+        ClientMsg::CloseProject { project } => {
+            if projects.remove(&project).is_none() {
+                conn.send(&err("unknown project")).await?
+            } else {
+                conn.send(&HostMsg::Projects(projects::list(projects.clone()).await)).await?
+            }
+        }
         ClientMsg::ListExternal => conn.send(&HostMsg::External(ext.list_excluding(tools, &mgr.ttys()).await)).await?,
         ClientMsg::Takeover { pid, started, force, rows, cols } => match ext.take_over(mgr, tools, pid, started, force, rows, cols).await {
             Ok(s) => attach_to(conn, cur, s, rows, cols).await?,

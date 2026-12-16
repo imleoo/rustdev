@@ -44,6 +44,7 @@ pub async fn connect_host(server_url: &str, id: &Identity, host_public: &[u8], p
     m.send(&ClientMsg::Hello { version: PROTO_VERSION }).await?;
     match tokio::time::timeout(ROUTE_TIMEOUT, m.recv::<HostMsg>()).await.map_err(|_| anyhow!("host did not answer Hello"))?? {
         HostMsg::Hello { version } if version == PROTO_VERSION => Ok(m),
+        HostMsg::Error(e) if e.starts_with("expected Hello") => bail!("宿主机版本太旧，不支持这个客户端（需要协议版本 {PROTO_VERSION}）：{e}"),
         HostMsg::Error(e) => bail!("host refused: {e}"),
         other => bail!("unexpected reply to Hello: {other:?}"),
     }

@@ -1,0 +1,137 @@
+//! 桌面界面连接另一台宿主机的整套流程：真实 server、真实宿主机、真实账号，界面逐帧驱动。
+//! 登录走 `Remote` 的接口（输入框不好在无头环境里敲），其余——连接、文件树点击、会话、终端适配、切回本机——都经过真实的界面代码。
+
+use super::*;
+use rd_workbench::{
+    remote::Status,
+    testkit::{self, EMAIL, TMO},
+};
+use std::sync::atomic::Ordering;
+
+fn frame(ctx: &egui::Context, app: &mut App, extra: Vec<egui::Event>) {
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events: extra, ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
+    out.textures_delta.clear();
+}
+
+/// 一直画帧，直到条件成立。
+fn frames_until(ctx: &egui::Context, app: &mut App, what: &str, mut f: impl FnMut(&mut App) -> bool) {
+    let end = Instant::now() + TMO;
+    loop {
+        frame(ctx, app, vec![]);
+        if f(app) {
+            return;
+        }
+        assert!(Instant::now() < end, "等待超时：{what}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn click(ctx: &egui::Context, app: &mut App, pos: egui::Pos2) {
+    let m = egui::Modifiers::NONE;
+    let ev = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: m };
+    frame(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+    frame(ctx, app, vec![ev(true)]);
+    frame(ctx, app, vec![ev(false)]);
+}
+
+/// 左栏文件树里的行（高度是 `ROW_H`、靠左），按从上到下排序。
+fn tree_rows(ctx: &egui::Context, app: &mut App) -> Vec<egui::Rect> {
+    let _ = widgets::probe::take();
+    frame(ctx, app, vec![]);
+    let mut rows: Vec<_> = widgets::probe::take().into_iter().filter(|r| (r.height() - widgets::ROW_H).abs() < 0.5 && r.min.x < 300.0 && r.min.y > 60.0).collect();
+    rows.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+    rows.dedup_by(|a, b| a.min.y == b.min.y);
+    rows
+}
+
+#[test]
+fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
+    let w = testkit::world("gui");
+    let cfg = w.dir.join("cfg");
+    settings::Settings { server: w.url.clone(), pin: String::new(), auto_start: false, ..settings::Settings::default() }.save(&cfg).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    assert!(!app.remote_ui.is_active(), "一开始是本机界面");
+
+    // 登录并选宿主机（打开面板会建立客户端并查询账号）
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().expect("打开面板就该建好客户端");
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+    assert!(app.remote_ui.is_active());
+    assert_eq!(app.remote_ui.strip().len(), 1);
+    assert_eq!(app.remote_ui.strip()[0].title, "RK3588");
+
+    // 连上之后界面自己去要项目与根目录
+    frames_until(&ctx, &mut app, "项目与根目录", |a| {
+        let Some(h) = a.remote_ui.host_mut() else { return false };
+        h.status == Status::Ready && h.projects_loaded && h.dirs.values().any(|d| d.iter().any(|e| e.name == "README.md"))
+    });
+    let (pid, root) = {
+        let h = app.remote_ui.host_mut().unwrap();
+        (h.projects[0].id.clone(), h.dirs.keys().next().cloned().unwrap())
+    };
+    assert_eq!(root, (pid.clone(), String::new()));
+
+    // 点文件树：文件夹在前（src），再是文件。展开 src，再点 README.md
+    let rows = tree_rows(&ctx, &mut app);
+    assert!(rows.len() >= 2, "文件树应有 src 和 README.md：{rows:?}");
+    click(&ctx, &mut app, rows[0].center());
+    frames_until(&ctx, &mut app, "src 目录列表", |a| a.remote_ui.host_mut().unwrap().dirs.contains_key(&(pid.clone(), "src".into())));
+    let rows = tree_rows(&ctx, &mut app);
+    assert!(rows.len() >= 3, "展开 src 后多出 main.rs：{rows:?}");
+    // 顺序：src / src/main.rs / README.md
+    click(&ctx, &mut app, rows[2].center());
+    frames_until(&ctx, &mut app, "README 内容", |a| a.remote_ui.open_in_tab().is_some_and(|(_, p)| p == "README.md") && a.remote_ui.host_mut().unwrap().files.contains_key(&(pid.clone(), "README.md".into())));
+
+    // 会话：新建、终端适配到右栏大小、输入、收到输出
+    app.remote_ui.host_mut().unwrap().new_session("sh", Some(&pid), 24, 80);
+    frames_until(&ctx, &mut app, "终端出现", |a| a.remote_ui.host_mut().unwrap().term.is_some());
+    frames_until(&ctx, &mut app, "提示符", |a| a.remote_ui.host_mut().unwrap().term.as_ref().unwrap().screen().contents().contains("RD>"));
+    let sid = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
+    app.remote_ui.host_mut().unwrap().term.as_mut().unwrap().send(b"echo gui-$((6*7))\n");
+    frames_until(&ctx, &mut app, "命令输出", |a| a.remote_ui.host_mut().unwrap().term.as_ref().unwrap().screen().contents().lines().any(|l| l.trim() == "gui-42"));
+    // 终端控件按右栏大小改了对端 PTY 的尺寸（不再是新建时的 24x80）
+    let (rows_n, cols_n) = app.remote_ui.host_mut().unwrap().term.as_ref().unwrap().size();
+    assert_ne!((rows_n, cols_n), (24, 80));
+    app.remote_ui.host_mut().unwrap().send(rd_core::proto::ClientMsg::ListSessions);
+    frames_until(&ctx, &mut app, "对端尺寸", |a| a.remote_ui.host_mut().unwrap().sessions.iter().any(|s| s.id == sid && (s.rows, s.cols) == (rows_n, cols_n)));
+
+    // 切回本机：远程标签不再激活，连接放掉，本机界面照常（对端会话还在）
+    app.remote_ui.deactivate();
+    frame(&ctx, &mut app, vec![]);
+    assert!(!app.remote_ui.is_active());
+    assert!(app.remote_ui.host_mut().is_none(), "切回本机就释放与 server 的连接");
+    assert!(w.dir.join("demo").exists());
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn the_connect_dialog_draws_while_logged_out_and_shows_a_wrong_code_error() {
+    let w = testkit::world("dlg");
+    let cfg = w.dir.join("cfg");
+    settings::Settings { server: w.url.clone(), pin: String::new(), auto_start: false, ..settings::Settings::default() }.save(&cfg).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    assert!(app.remote_ui.has_dialog());
+    // 全新的客户端密钥不属于任何账号：打开面板时自动查询，结束后是未登录
+    frames_until(&ctx, &mut app, "查询账号结束", |a| a.remote_ui.remote().is_some_and(|r| r.view().busy.is_none() && r.view().hosts_loaded));
+    assert_eq!(app.remote_ui.remote().unwrap().view().login, rd_workbench::remote::Login::LoggedOut);
+    // 发了验证码但填错：界面显示错误，仍然未登录，面板还开着
+    w.clock.0.fetch_add(61, Ordering::SeqCst);
+    app.remote_ui.remote().unwrap().send_code(EMAIL.into());
+    frames_until(&ctx, &mut app, "验证码已发出", |a| a.remote_ui.remote().is_some_and(|r| r.view().code_sent.is_some()));
+    app.remote_ui.remote().unwrap().verify(EMAIL.into(), "000000".into());
+    frames_until(&ctx, &mut app, "错误显示在面板里", |a| a.remote_ui.dialog_error().is_some());
+    assert!(app.remote_ui.dialog_error().unwrap().contains("验证码"));
+    assert!(app.remote_ui.has_dialog());
+    assert_eq!(app.remote_ui.remote().unwrap().view().login, rd_workbench::remote::Login::LoggedOut);
+    let _ = std::fs::remove_dir_all(&w.dir);
+}

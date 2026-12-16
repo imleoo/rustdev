@@ -22,6 +22,8 @@ pub enum Class {
     Keyword,
     /// 类型、类名、标签的属性名
     Type,
+    /// 变量、参数、成员
+    Variable,
     Function,
     Operator,
     /// Markdown 标题
@@ -44,7 +46,9 @@ struct Scopes {
     keyword_op: Scope,
     keyword: Scope,
     storage: Scope,
-    function: [Scope; 4],
+    function: [Scope; 5],
+    variable_language: Scope,
+    variable: Scope,
     tag: Scope,
     types: [Scope; 5],
     attr: Scope,
@@ -65,7 +69,9 @@ fn scopes() -> &'static Scopes {
             keyword_op: s("keyword.operator"),
             keyword: s("keyword"),
             storage: s("storage"),
-            function: [s("entity.name.function"), s("support.function"), s("variable.function"), s("meta.function-call")],
+            function: [s("entity.name.function"), s("support.function"), s("variable.function"), s("meta.function-call"), s("support.macro")],
+            variable_language: s("variable.language"),
+            variable: s("variable"),
             tag: s("entity.name.tag"),
             types: [s("entity.name"), s("support.type"), s("support.class"), s("entity.other.inherited-class"), s("storage.type.class")],
             attr: s("entity.other.attribute-name"),
@@ -99,7 +105,7 @@ fn classify(stack: &[Scope]) -> Class {
         if is(&c.keyword_op) {
             return Class::Operator;
         }
-        if is(&c.keyword) || is(&c.storage) && !is(&c.types[4]) || is(&c.tag) {
+        if is(&c.keyword) || is(&c.storage) && !is(&c.types[4]) || is(&c.tag) || is(&c.variable_language) {
             return Class::Keyword;
         }
         if c.function.iter().any(is) || is(&c.link) {
@@ -108,8 +114,61 @@ fn classify(stack: &[Scope]) -> Class {
         if c.types.iter().any(is) || is(&c.attr) {
             return Class::Type;
         }
+        if is(&c.variable) {
+            return Class::Variable;
+        }
     }
     Class::Plain
+}
+
+/// 这些语言的语法定义不给局部变量、参数、成员、方法调用单独打作用域（Rust 里只有 `meta.block`，Dart 里只有 `source.dart`），
+/// 结果就是一大半标识符没有颜色。对它们里面没被认出的标识符按通行的习惯着色。
+fn guesses_identifiers(syntax_name: &str) -> bool {
+    matches!(
+        syntax_name,
+        "Rust" | "Dart" | "Go" | "Java" | "Kotlin" | "Swift" | "C" | "C++" | "C#" | "Objective-C" | "Objective-C++" | "Scala" | "Ruby" | "PHP" | "Lua" | "Python" | "JavaScript" | "TypeScript" | "TypeScriptReact" | "JavaScript (Babel)"
+    )
+}
+
+/// 没被语法认出的一段代码文字：后面紧跟 `(` 的是函数，全大写的是常量，首字母大写的是类型，其余是变量。
+fn guess_runs(body: &str, range: Range<usize>, shift: u32, runs: &mut Vec<Run>) {
+    let mut chars = body[range.clone()].char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if !(c.is_alphabetic() || c == '_') {
+            continue;
+        }
+        let start = range.start + i;
+        let mut end = start + c.len_utf8();
+        while let Some(&(j, d)) = chars.peek() {
+            if d.is_alphanumeric() || d == '_' {
+                end = range.start + j + d.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let word = &body[start..end];
+        if word == "_" {
+            continue;
+        }
+        let class = if body[end..].trim_start().starts_with('(') {
+            Class::Function
+        } else if word.len() > 1 && word.chars().all(|c| c.is_uppercase() || c.is_ascii_digit() || c == '_') {
+            Class::Constant
+        } else if word.chars().next().is_some_and(char::is_uppercase) {
+            Class::Type
+        } else {
+            Class::Variable
+        };
+        push_run(runs, class, start as u32 + shift, end as u32 + shift);
+    }
+}
+
+fn push_run(runs: &mut Vec<Run>, class: Class, s: u32, e: u32) {
+    match runs.last_mut() {
+        Some(last) if last.class == class && last.end == s => last.end = e,
+        _ => runs.push(Run { class, start: s, end: e }),
+    }
 }
 
 fn syntaxes() -> &'static SyntaxSet {
@@ -120,11 +179,25 @@ fn syntaxes() -> &'static SyntaxSet {
 /// 按文件名找语法：先试整个文件名（`Makefile`、`Dockerfile`），再试扩展名。
 fn find_syntax(rel: &str) -> Option<&'static SyntaxReference> {
     let ss = syntaxes();
-    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let mut name = rel.rsplit('/').next().unwrap_or(rel);
+    // `server.yaml.example`、`.env.local`、`a.json.bak`：按去掉后缀之后的名字找
+    for suffix in [".example", ".sample", ".template", ".tmpl", ".dist", ".local", ".bak", ".backup", ".orig"] {
+        if let Some(inner) = name.strip_suffix(suffix).filter(|n| n.contains('.')) {
+            name = inner;
+            break;
+        }
+    }
     let ext = name.rsplit_once('.').map(|(_, e)| e);
     let alias = match ext {
         Some("tsx" | "mts" | "cts") => Some("ts"),
         Some("jsx" | "mjs" | "cjs") => Some("js"),
+        Some("jsonc" | "jsonl" | "ndjson" | "webmanifest") => Some("json"),
+        Some("mdx") => Some("md"),
+        Some("wxml" | "plist" | "storyboard" | "xib" | "entitlements" | "svg" | "xsd" | "xsl") => Some("xml"),
+        Some("wxss") => Some("css"),
+        Some("astro") => Some("html"),
+        Some("service" | "timer" | "socket" | "mount" | "path" | "npmrc" | "editorconfig") => Some("ini"),
+        Some("dockerignore" | "eslintignore" | "prettierignore" | "npmignore" | "gitkeep") => Some("gitignore"),
         Some("lock") if name == "Cargo.lock" => Some("toml"),
         Some("zsh") => Some("sh"),
         _ => None,
@@ -150,8 +223,27 @@ fn is_diff_meta(l: &str) -> bool {
 /// 去掉每行第一列的 `+`/`-`/空格后按文件语法高亮，文件头与 `@@` 行不处理，每个 `@@` 重置解析状态。
 /// 没有对应语法时返回 `None`。结果比 `lines` 短时，后面的行按纯文本显示。
 pub fn highlight(rel: &str, lines: &[String], diff: bool) -> Option<Vec<Vec<Run>>> {
-    let syntax = find_syntax(rel)?;
+    highlight_with(find_syntax(rel)?, lines, diff)
+}
+
+/// 按语言名（Markdown 围栏代码块的 info string：`rust`、`py`、`ts`、`bash`……）找语法。
+fn find_syntax_by_token(token: &str) -> Option<&'static SyntaxReference> {
+    syntaxes().find_syntax_by_token(token).filter(|s| s.name != "Plain Text")
+}
+
+/// 这个语言名有没有高亮语法。
+pub fn token_supported(token: &str) -> bool {
+    find_syntax_by_token(token).is_some()
+}
+
+/// 按语言名高亮（Markdown 代码块用）；没有对应语法返回 `None`。
+pub fn highlight_token(token: &str, lines: &[String]) -> Option<Vec<Vec<Run>>> {
+    highlight_with(find_syntax_by_token(token)?, lines, false)
+}
+
+fn highlight_with(syntax: &'static SyntaxReference, lines: &[String], diff: bool) -> Option<Vec<Vec<Run>>> {
     let ss = syntaxes();
+    let guess = guesses_identifiers(&syntax.name);
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
     let mut out: Vec<Vec<Run>> = Vec::with_capacity(lines.len().min(MAX_LINES));
@@ -188,13 +280,12 @@ pub fn highlight(rel: &str, lines: &[String], diff: bool) -> Option<Vec<Vec<Run>
             }
             let class = classify(stack.as_slice());
             if class == Class::Plain {
+                if guess {
+                    guess_runs(body, range.start..end, shift, &mut runs);
+                }
                 return;
             }
-            let (s, e) = (range.start as u32 + shift, end as u32 + shift);
-            match runs.last_mut() {
-                Some(last) if last.class == class && last.end == s => last.end = e,
-                _ => runs.push(Run { class, start: s, end: e }),
-            }
+            push_run(&mut runs, class, range.start as u32 + shift, end as u32 + shift);
         };
         let mut last = 0;
         for (pos, op) in &ops {
@@ -346,5 +437,55 @@ mod tests {
         let bad = [Run { class: Class::Keyword, start: 1, end: 99 }, Run { class: Class::String, start: 0, end: 1 }];
         let s = segments("中文", &bad);
         assert_eq!(s.iter().map(|(_, t)| *t).collect::<String>(), "中文", "非字符边界的偏移被忽略，不会 panic");
+    }
+
+    fn class_of(file: &str, line: &str, word: &str) -> Class {
+        let runs = highlight(file, &[line.to_string()], false).unwrap();
+        let at = line.find(word).unwrap() as u32;
+        runs[0].iter().find(|r| r.start <= at && at < r.end).map_or(Class::Plain, |r| r.class)
+    }
+
+    #[test]
+    fn variables_parameters_members_self_and_macros_are_colored() {
+        let rs = "    let total = compute(self.count, MAX_N); println!(\"{}\", total);";
+        assert_eq!(class_of("a.rs", rs, "total"), Class::Variable);
+        assert_eq!(class_of("a.rs", rs, "compute"), Class::Function);
+        assert_eq!(class_of("a.rs", rs, "self"), Class::Keyword);
+        assert_eq!(class_of("a.rs", rs, "count"), Class::Variable);
+        assert_eq!(class_of("a.rs", rs, "MAX_N"), Class::Constant);
+        assert_eq!(class_of("a.rs", rs, "println"), Class::Function);
+        let go = "\tresult, err := svc.Load(ctx, name)";
+        assert_eq!(class_of("a.go", go, "result"), Class::Variable);
+        assert_eq!(class_of("a.go", go, "ctx"), Class::Variable);
+        assert_eq!(class_of("a.go", go, "Load"), Class::Function);
+    }
+
+    #[test]
+    fn dart_identifiers_that_the_syntax_leaves_unscoped_are_guessed() {
+        let dart = "  final names = items.map((e) => e.name).toList();";
+        assert_eq!(class_of("a.dart", dart, "names"), Class::Variable);
+        assert_eq!(class_of("a.dart", dart, "map"), Class::Function);
+        assert_eq!(class_of("a.dart", dart, "toList"), Class::Function);
+        assert_eq!(class_of("a.dart", dart, "final"), Class::Keyword);
+        assert_eq!(class_of("a.dart", "  String title = 'x';", "String"), Class::Type);
+    }
+
+    #[test]
+    fn guessing_never_touches_strings_comments_or_prose_languages() {
+        let rs = "let s = \"plain words here\"; // some words";
+        assert_eq!(class_of("a.rs", rs, "plain"), Class::String);
+        assert_eq!(class_of("a.rs", rs, "some"), Class::Comment);
+        // Markdown 正文不是代码，不猜；YAML 的值本来就是语法认出的字符串，不受启发式影响
+        assert_eq!(class_of("a.md", "just some words in a paragraph", "words"), Class::Plain);
+        assert_eq!(class_of("a.yaml", "name: some plain value", "plain"), Class::String);
+    }
+
+    #[test]
+    fn more_common_project_files_find_a_syntax() {
+        for f in ["a.jsonc", "events.jsonl", "page.mdx", "rustdev.service", "x.timer", ".dockerignore", ".eslintignore", "Info.plist", "a.wxml", "a.wxss", "server.yaml.example", "config.example.yaml", ".env.example", "a.json.bak", "page.astro", ".npmrc"] {
+            assert!(supported(f), "{f} 没有语法");
+        }
+        assert_eq!(language_name("server.yaml.example"), Some("YAML"));
+        assert!(!supported("data.bin") && !supported("README") && !supported("a.example"));
     }
 }

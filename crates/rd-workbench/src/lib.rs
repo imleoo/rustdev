@@ -11,9 +11,12 @@ pub mod layout;
 pub mod live;
 #[cfg(unix)]
 pub mod env_path;
+pub mod remote;
 pub mod settings;
 pub mod term;
 pub mod terminals;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod workbench;
 
 /// 状态变化时唤醒界面重绘的回调（桌面界面传 `request_repaint`，控制台界面传事件通道的发送）。

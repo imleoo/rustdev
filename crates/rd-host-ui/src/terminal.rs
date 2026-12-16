@@ -163,29 +163,23 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         let lines: Vec<&str> = paste_text.lines().collect();
         let preview: String = lines.iter().take(6).copied().collect::<Vec<_>>().join("\n");
         let mut decision = None;
-        egui::Window::new("确认多行粘贴")
-            .id(state_id.with("paste_confirm"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .max_width(420.0)
-            .show(ui.ctx(), |ui| {
-                ui.label(format!("即将向未启用括号粘贴的终端发送 {} 行内容：", lines.len()));
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(egui::RichText::new(&preview).monospace().small());
-                    if lines.len() > 6 {
-                        ui.label(egui::RichText::new(format!("… 共 {} 行", lines.len())).small().color(Color32::GRAY));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("取消").clicked() {
-                        decision = Some(false);
-                    }
-                    if ui.button(egui::RichText::new("粘贴并发送").color(Color32::from_rgb(230, 180, 40))).clicked() {
-                        decision = Some(true);
-                    }
-                });
+        crate::widgets::dialog(ui.ctx(), "paste_confirm", "确认多行粘贴", 440.0, |ui| {
+            ui.label(format!("即将向未启用括号粘贴的终端发送 {} 行内容：", lines.len()));
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(egui::RichText::new(&preview).monospace().small());
+                if lines.len() > 6 {
+                    ui.label(egui::RichText::new(format!("… 共 {} 行", lines.len())).small().color(crate::panes::weak_color()));
+                }
             });
+            crate::widgets::dialog_actions(ui, |ui| {
+                if crate::widgets::danger_button(ui, "粘贴并发送").clicked() {
+                    decision = Some(true);
+                }
+                if crate::widgets::secondary_button(ui, "取消").clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
         match decision {
             Some(true) => {
                 term.paste(&paste_text);

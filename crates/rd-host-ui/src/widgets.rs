@@ -257,6 +257,212 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
     out
 }
 
+// ───────────── 状态栏里的额度小胶囊 ─────────────
+
+pub const QUOTA_CHIP_H: f32 = 16.0;
+
+/// 额度组里的一段：`5h 43%`，底色按已用比例从左往右填充。
+pub struct ChipSegment<'a> {
+    pub label: &'a str,
+    pub value: &'a str,
+    pub fill: Option<f32>,
+    /// 0 正常（绿），1 偏高（黄），2 将尽（红）
+    pub level: u8,
+}
+
+/// 状态栏里一个工具的额度：`名字` + 每个窗口一小段胶囊。整组是一个控件，悬停看详情。
+/// `stale` 有值表示最近一次刷新失败（数据可能是旧的），名字前画一个这个颜色的小圆点。
+pub fn quota_group(ui: &mut Ui, name: &str, segments: &[ChipSegment], name_color: Color32, label_color: Color32, value_color: Color32, stale: Option<Color32>) -> Response {
+    let font = small_font(ui);
+    let dark = ui.visuals().dark_mode;
+    let name_g = one_line(ui, 300.0, &[(name, font.clone(), name_color)]);
+    let seg_g: Vec<_> = segments
+        .iter()
+        .map(|s| {
+            let value_c = if s.level == 2 { if dark { Color32::from_rgb(255, 170, 160) } else { Color32::from_rgb(185, 28, 28) } } else { value_color };
+            one_line(ui, 300.0, &[(s.label, font.clone(), label_color), (if s.label.is_empty() || s.value.is_empty() { "" } else { " " }, font.clone(), label_color), (s.value, font.clone(), value_c)])
+        })
+        .collect();
+    let (name_gap, seg_gap, pad): (f32, f32, f32) = (6.0, 4.0, 7.0);
+    let dot_w = if stale.is_some() { 10.0 } else { 0.0 };
+    let total = dot_w + name_g.size().x + seg_g.iter().enumerate().map(|(i, g)| if i == 0 { name_gap } else { seg_gap } + g.size().x + pad * 2.0).sum::<f32>();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total, QUOTA_CHIP_H), Sense::hover());
+    #[cfg(test)]
+    probe::push(rect);
+    let p = ui.painter_at(rect);
+    if let Some(c) = stale {
+        p.circle_filled(Pos2::new(rect.left() + 3.5, rect.center().y), 3.0, c);
+    }
+    p.galley(Pos2::new(rect.left() + dot_w, rect.center().y - name_g.size().y / 2.0), name_g.clone(), name_color);
+    let radius = QUOTA_CHIP_H / 2.0;
+    let mut x = rect.left() + dot_w + name_g.size().x + name_gap;
+    for (s, g) in segments.iter().zip(seg_g) {
+        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(g.size().x + pad * 2.0, QUOTA_CHIP_H));
+        let hover = resp.hovered();
+        p.rect_filled(r, radius, if dark { Color32::from_white_alpha(if hover { 30 } else { 20 }) } else { Color32::from_black_alpha(if hover { 24 } else { 14 }) });
+        if let Some(f) = s.fill.filter(|f| *f > 0.0) {
+            let color = match s.level {
+                2 => Color32::from_rgba_unmultiplied(255, 120, 110, 135),
+                1 => Color32::from_rgba_unmultiplied(230, 190, 90, 120),
+                _ => Color32::from_rgba_unmultiplied(90, 190, 130, 105),
+            };
+            let part = Rect::from_min_size(r.min, Vec2::new((r.width() * f.clamp(0.0, 1.0)).max(radius), r.height()));
+            p.with_clip_rect(part).rect_filled(r, radius, color);
+        }
+        p.galley(Pos2::new(r.left() + pad, r.center().y - g.size().y / 2.0), g, value_color);
+        x = r.right() + seg_gap;
+    }
+    resp
+}
+
+// ───────────── 项目标签栏（Chrome 风格） ─────────────
+
+pub const PROJECT_TAB_H: f32 = 36.0;
+
+/// 标签栏的底色：浅色主题下比顶栏明显深一档，激活的标签（与顶栏同色）才一眼能看出来。
+pub fn project_strip_fill(v: &egui::Visuals) -> Color32 {
+    if v.dark_mode { v.panel_fill } else { Color32::from_rgb(212, 219, 232) }
+}
+
+pub struct ProjectTab<'a> {
+    pub title: &'a str,
+    pub tooltip: &'a str,
+    pub active: bool,
+    /// 有未保存的修改：关闭处显示圆点
+    pub dirty: bool,
+    /// 目录已不存在：标题变灰
+    pub missing: bool,
+    /// 远程宿主机标签：带显示器图标，激活线用绿色
+    pub remote: bool,
+}
+
+#[derive(Default)]
+pub struct ProjectTabsOut {
+    pub activate: Option<usize>,
+    pub close: Option<usize>,
+    pub new: bool,
+    /// 点了"连接远程宿主机"
+    pub new_remote: bool,
+}
+
+/// 窗口顶部的项目标签栏：激活的标签与下方顶栏同色相连，其余标签放在底色条上；
+/// 标签放不下时整体等比变窄（最窄 56 点），关闭按钮在悬停或激活时出现，中键也能关闭；
+/// 末尾的 ＋ 打开目录，没有任何项目时 ＋ 旁边带文字提示。
+pub fn project_tabs(ui: &mut Ui, specs: &[ProjectTab], new_tip: &str, empty_label: &str, remote_tip: &str) -> ProjectTabsOut {
+    let mut out = ProjectTabsOut::default();
+    let visuals = ui.visuals().clone();
+    let strip_bg = project_strip_fill(&visuals);
+    let active_bg = visuals.extreme_bg_color;
+    let sep = visuals.widgets.noninteractive.bg_stroke.color;
+    let plus_w = if specs.is_empty() { 30.0 + one_line(ui, 1000.0, &[(empty_label, body_font(ui), visuals.text_color())]).size().x + 12.0 } else { 34.0 };
+    let remote_w = 34.0;
+    let left_pad = 8.0;
+    let room = (ui.available_width() - plus_w - remote_w - left_pad - 8.0).max(56.0);
+    let natural: Vec<f32> = specs
+        .iter()
+        .map(|t| (one_line(ui, 1000.0, &[(t.title, body_font(ui), visuals.text_color())]).size().x + 56.0 + if t.remote { 16.0 } else { 0.0 }).clamp(110.0, 236.0))
+        .collect();
+    let total: f32 = natural.iter().sum();
+    let scale = if total > room { room / total } else { 1.0 };
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    ui.horizontal(|ui| {
+        ui.add_space(left_pad);
+        for (i, t) in specs.iter().enumerate() {
+            let w = (natural[i] * scale).max(56.0);
+            let (slot, resp) = ui.allocate_exact_size(Vec2::new(w, PROJECT_TAB_H), Sense::click());
+            #[cfg(test)]
+            probe::push(slot);
+            let rect = Rect::from_min_max(slot.min + Vec2::new(0.0, 4.0), slot.max);
+            let hover = ui.rect_contains_pointer(rect);
+            let painter = ui.painter_at(slot);
+            let radius = egui::CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+            if t.active {
+                painter.rect_filled(rect, radius, active_bg);
+                painter.rect_filled(Rect::from_min_max(rect.min + Vec2::new(9.0, 0.0), Pos2::new(rect.right() - 9.0, rect.top() + 2.5)), 1.0, if t.remote { REMOTE_ACCENT } else { ACCENT });
+            } else if hover {
+                painter.rect_filled(rect.shrink2(Vec2::new(2.0, 0.0)), radius, strip_bg.lerp_to_gamma(active_bg, 0.55));
+            } else if i + 1 < specs.len() && !specs[i + 1].active {
+                painter.vline(rect.right(), Rect::from_center_size(Pos2::new(rect.right(), rect.center().y), Vec2::new(0.0, 16.0)).y_range(), Stroke::new(1.0, sep));
+            }
+            let base = if t.missing { visuals.text_color().gamma_multiply(0.45) } else { visuals.text_color() };
+            let color = if t.active { if t.missing { base } else { visuals.strong_text_color() } } else { base.gamma_multiply(0.62) };
+            let show_close = w >= 72.0 && (t.active || hover);
+            let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 16.0, rect.center().y), Vec2::splat(18.0));
+            let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
+            let text_right = rect.right() - if w >= 72.0 { 30.0 } else { 8.0 };
+            let text_left = rect.left() + if t.remote { 32.0 } else { 14.0 };
+            if t.remote {
+                paint_monitor(&painter, Pos2::new(rect.left() + 21.0, rect.center().y), color);
+            }
+            let g = one_line(ui, (text_right - text_left).max(1.0), &[(t.title, body_font(ui), color)]);
+            painter.galley(Pos2::new(text_left, rect.center().y - g.size().y / 2.0), g, color);
+            if w >= 72.0 {
+                if close.hovered() {
+                    painter.rect_filled(close_rect, 9.0, visuals.widgets.hovered.bg_fill);
+                }
+                if t.dirty && !close.hovered() {
+                    painter.circle_filled(close_rect.center(), 4.0, color);
+                } else if show_close || close.hovered() {
+                    for dy in [-3.5, 3.5] {
+                        let d = Vec2::new(3.5, dy);
+                        painter.line_segment([close_rect.center() - d, close_rect.center() + d], Stroke::new(1.3, color));
+                    }
+                }
+            }
+            resp.clone().on_hover_text(t.tooltip);
+            if (close.clicked() && w >= 72.0) || resp.middle_clicked() {
+                out.close = Some(i);
+            } else if hover && !close.hovered() && ui.input(|inp| inp.pointer.primary_clicked()) {
+                out.activate = Some(i);
+            }
+        }
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(plus_w, PROJECT_TAB_H), Sense::click());
+        #[cfg(test)]
+        probe::push(rect);
+        let btn = Rect::from_min_max(rect.min + Vec2::new(4.0, 7.0), Pos2::new(rect.right() - 2.0, rect.bottom() - 3.0));
+        let painter = ui.painter_at(rect);
+        if resp.hovered() {
+            painter.rect_filled(btn, 8.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let color = visuals.text_color().gamma_multiply(0.75);
+        let c = Pos2::new(btn.left() + 13.0, btn.center().y);
+        painter.hline(c.x - 5.0..=c.x + 5.0, c.y, Stroke::new(1.5, color));
+        painter.vline(c.x, c.y - 5.0..=c.y + 5.0, Stroke::new(1.5, color));
+        if specs.is_empty() {
+            let g = one_line(ui, plus_w - 30.0, &[(empty_label, body_font(ui), color)]);
+            painter.galley(Pos2::new(btn.left() + 26.0, btn.center().y - g.size().y / 2.0), g, color);
+        }
+        if resp.on_hover_text(new_tip).clicked() {
+            out.new = true;
+        }
+        // 连接远程宿主机
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(remote_w, PROJECT_TAB_H), Sense::click());
+        #[cfg(test)]
+        probe::push(rect);
+        let btn = Rect::from_min_max(rect.min + Vec2::new(2.0, 7.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 3.0));
+        if resp.hovered() {
+            ui.painter_at(rect).rect_filled(btn, 8.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        paint_monitor(&ui.painter_at(rect), btn.center(), visuals.text_color().gamma_multiply(0.75));
+        if resp.on_hover_text(remote_tip).clicked() {
+            out.new_remote = true;
+        }
+    });
+    out
+}
+
+/// 远程宿主机的强调色（激活标签的顶线）：和本机项目的蓝色区分开。
+pub const REMOTE_ACCENT: Color32 = Color32::from_rgb(34, 160, 98);
+
+/// 小显示器图标：屏幕外框 + 底座。
+pub fn paint_monitor(p: &egui::Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    let screen = Rect::from_center_size(c - Vec2::new(0.0, 1.5), Vec2::new(13.0, 9.0));
+    p.rect_stroke(screen, 1.5, stroke, egui::StrokeKind::Inside);
+    p.line_segment([Pos2::new(c.x, screen.bottom()), Pos2::new(c.x, screen.bottom() + 3.0)], stroke);
+    p.line_segment([Pos2::new(c.x - 3.5, screen.bottom() + 3.0), Pos2::new(c.x + 3.5, screen.bottom() + 3.0)], stroke);
+}
+
 /// 面包屑：`src › main › lib.rs`，最后一段是当前文件。超出宽度时截断。
 pub fn breadcrumb(ui: &mut Ui, rel: &str) {
     let width = ui.available_width();
@@ -405,6 +611,26 @@ mod tests {
     }
 
     #[test]
+    fn quota_groups_are_one_small_pill_high_and_stay_in_a_row() {
+        run(900.0, 100.0, |ui| {
+            let _ = probe::take();
+            ui.horizontal(|ui| {
+                let two = [ChipSegment { label: "5h", value: "43%", fill: Some(0.43), level: 0 }, ChipSegment { label: "7d", value: "92%", fill: Some(0.92), level: 2 }];
+                let cost = [ChipSegment { label: "24h", value: "232", fill: None, level: 0 }, ChipSegment { label: "7d", value: "2118", fill: None, level: 0 }];
+                let none = [ChipSegment { label: "", value: "—", fill: None, level: 0 }];
+                for (name, segs) in [("claude", &two[..]), ("codex", &two[..]), ("agy", &two[..]), ("codebuddy", &cost[..]), ("x", &none[..])] {
+                    quota_group(ui, name, segs, Color32::GRAY, Color32::GRAY, Color32::WHITE, if name == "x" { Some(Color32::YELLOW) } else { None });
+                }
+            });
+            let groups = probe::take();
+            assert_eq!(groups.len(), 5);
+            assert!(groups.iter().all(|r| (r.height() - QUOTA_CHIP_H).abs() < 0.01), "{groups:?}");
+            assert!(groups.windows(2).all(|w| w[0].right() <= w[1].left() + 0.5 && (w[0].center().y - w[1].center().y).abs() < 0.5), "{groups:?}");
+            assert!(groups[4].right() < 900.0, "五组应该放得进 900 点宽：{groups:?}");
+        });
+    }
+
+    #[test]
     fn breadcrumb_and_icons_do_not_take_more_than_a_line() {
         run(300.0, 400.0, |ui| {
             ui.set_max_width(180.0);
@@ -416,4 +642,119 @@ mod tests {
             paint_branch_icon(&ui.painter_at(rect), rect.center(), 16.0, Color32::WHITE);
         });
     }
+}
+
+// ───────────── 对话框：统一的外观 ─────────────
+//
+// 所有弹窗都走 `dialog`：压暗背景、圆角卡片、大标题、统一的按钮。不要再直接用 `egui::Window` 做对话框。
+
+/// 全局样式微调：控件与窗口的圆角、弹出菜单的阴影。只改外观，不改尺寸与间距，所以不影响布局。
+pub fn apply_style(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        let r = egui::CornerRadius::same(7);
+        let w = &mut s.visuals.widgets;
+        for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            v.corner_radius = r;
+        }
+        s.visuals.window_corner_radius = egui::CornerRadius::same(14);
+        s.visuals.menu_corner_radius = egui::CornerRadius::same(10);
+        s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(70) };
+    });
+}
+
+/// 对话框背后的遮罩：压暗整个窗口并吃掉点击，让用户只能操作对话框。
+/// 返回遮罩本身是否被点击（点在对话框外面），浮层类对话框据此关闭。
+pub fn scrim(ctx: &egui::Context) -> bool {
+    let rect = ctx.content_rect();
+    let dark = ctx.global_style().visuals.dark_mode;
+    egui::Area::new(egui::Id::new("dialog_scrim"))
+        .order(egui::Order::Middle)
+        .fixed_pos(rect.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(if dark { 150 } else { 90 }));
+            resp.clicked()
+        })
+        .inner
+}
+
+/// 用户按了 Esc（对话框用它当"取消"）。
+pub fn escape_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+/// 对话框：居中的圆角卡片，上面是大标题，下面是 `body` 画的内容。`id` 要在整个程序里唯一。
+/// 内容宽度固定为 `width`；按钮请放进 [`dialog_actions`]。
+pub fn dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    dialog_at(ctx, id, Some(title), width, egui::Align2::CENTER_CENTER, [0.0, -24.0], body)
+}
+
+/// 同 [`dialog`]，但可以指定位置，也可以没有标题（快速打开这类浮层）。
+pub fn dialog_at<R>(ctx: &egui::Context, id: &str, title: Option<&str>, width: f32, anchor: egui::Align2, offset: [f32; 2], body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    dialog_overlay(ctx, id, title, width, anchor, offset, body).0
+}
+
+/// 同 [`dialog_at`]，另外返回"点在了对话框外面"，快速打开、搜索这类浮层用它来关闭自己。
+pub fn dialog_overlay<R>(ctx: &egui::Context, id: &str, title: Option<&str>, width: f32, anchor: egui::Align2, offset: [f32; 2], body: impl FnOnce(&mut Ui) -> R) -> (Option<R>, bool) {
+    let outside = scrim(ctx);
+    let v = ctx.global_style().visuals.clone();
+    let frame = egui::Frame::new()
+        .fill(v.window_fill)
+        .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::same(22))
+        .shadow(egui::epaint::Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(if v.dark_mode { 140 } else { 60 }) });
+    let inner = egui::Window::new(id)
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .order(egui::Order::Foreground)
+        .anchor(anchor, offset)
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 9.0);
+            ui.spacing_mut().button_padding = Vec2::new(14.0, 6.0);
+            if let Some(t) = title {
+                ui.label(egui::RichText::new(t).size(17.0).strong());
+                ui.add_space(2.0);
+            }
+            body(ui)
+        })
+        .and_then(|r| r.inner);
+    (inner, outside)
+}
+
+/// 对话框底部的按钮行：靠右，**先加的在最右边**，所以先加主要按钮，再加"取消"。
+pub fn dialog_actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(8.0);
+    // 不能直接用 right_to_left 布局：它会占满剩下的全部高度，把对话框撑得很高
+    egui::containers::Sides::new().show(ui, |_| {}, add).1
+}
+
+const BUTTON_MIN: Vec2 = Vec2::new(84.0, 32.0);
+
+fn filled_button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
+    ui.add(egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong()).fill(fill).min_size(BUTTON_MIN))
+}
+
+/// 主要操作（蓝色）。
+pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
+    filled_button(ui, text, ACCENT)
+}
+
+/// 危险操作（红色）：结束进程、丢弃修改。
+pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
+    filled_button(ui, text, Color32::from_rgb(204, 62, 52))
+}
+
+/// 次要操作（取消、关闭）。
+pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
+    ui.add(egui::Button::new(text).min_size(BUTTON_MIN))
+}
+
+/// 对话框里的说明文字：次要颜色、自动换行。
+pub fn dialog_hint(ui: &mut Ui, text: impl Into<String>) {
+    ui.add(egui::Label::new(egui::RichText::new(text.into()).small().color(crate::panes::weak_color())).wrap());
 }

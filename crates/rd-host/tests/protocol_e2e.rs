@@ -175,6 +175,27 @@ async fn bad_requests_get_errors_not_crashes() {
     }
 }
 
+/// 手机端还停在版本 4：宿主机照常接受，并按对方的版本回应（对方只认自己编译进去的版本号）。
+#[tokio::test]
+async fn a_version_4_client_is_still_accepted_and_gets_its_own_version_back() {
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut link = Link::connect(&stack.url, &client, None).await.unwrap();
+    link.tx.send(Frame::new(FrameType::Route, 0, stack.host_pub.clone())).await.unwrap();
+    let opened = loop {
+        let f = timeout(T, link.rx.recv()).await.unwrap().unwrap();
+        if f.ftype == FrameType::ConnOpen {
+            break f;
+        }
+    };
+    let conn = Conn::opened(opened, link.tx.clone(), link.rx).unwrap();
+    let mut m = MsgConn::new(e2e::initiate(conn, &client, &stack.host_pub).await.unwrap());
+    m.send(&ClientMsg::Hello { version: rd_core::proto::MIN_PROTO_VERSION }).await.unwrap();
+    assert_eq!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Hello { version: rd_core::proto::MIN_PROTO_VERSION });
+    m.send(&ClientMsg::ListTools).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Tools(_)));
+}
+
 #[tokio::test]
 async fn wrong_protocol_version_is_refused() {
     let client = Identity::generate().unwrap();

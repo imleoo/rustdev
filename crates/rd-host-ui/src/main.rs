@@ -9,6 +9,8 @@ mod app;
 mod fonts;
 mod panes;
 mod preview;
+mod quota;
+mod remote_ui;
 mod terminal;
 #[cfg(windows)]
 mod tray;
@@ -18,6 +20,10 @@ mod widgets;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // agy 的状态栏命令入口：不开窗口，只把额度写进配置目录
+    if std::env::args().nth(1).as_deref() == Some("--agy-statusline") {
+        std::process::exit(quota::agy_statusline_main(&rd_workbench::settings::dir()));
+    }
     // 单实例：宿主机已在后台跑（管道可连）时，请它显示窗口后本进程退出
     #[cfg(windows)]
     if wake::wake_running_host() {

@@ -144,7 +144,7 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::GitStatus { project, text } => HostEvent::GitStatus { project, text },
         HostMsg::GitDiff { project, path, text, truncated } => HostEvent::GitDiff { project, path, text, truncated },
         // 接管本机进程的界面在 App 侧尚未实现（docs/Session-Takeover.md M4），先不转给 Dart
-        HostMsg::External(_) => return None,
+        HostMsg::External(_) | HostMsg::Browse(_) | HostMsg::Opened { .. } => return None,
     })
 }
 

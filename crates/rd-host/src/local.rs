@@ -311,7 +311,11 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         | ClientMsg::GitDiff { .. }
         | ClientMsg::NewSessionInProject { .. }
         | ClientMsg::ListExternal
-        | ClientMsg::Takeover { .. } => conn.send(&err("not available on the local channel")).await?,
+        | ClientMsg::Takeover { .. }
+        | ClientMsg::BrowseDir { .. }
+        | ClientMsg::OpenProject { .. }
+        | ClientMsg::CloseProject { .. }
+        | ClientMsg::CreateDir { .. } => conn.send(&err("not available on the local channel")).await?,
     }
     Ok(())
 }

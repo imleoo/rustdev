@@ -167,6 +167,58 @@ fn build_sanitizer() -> ammonia::Builder<'static> {
     b
 }
 
+/// 围栏代码块 info string 里的语言名（```rust、```py title="x"、```{.ts}）；没有或没有对应语法时返回 `None`。
+fn fence_language(info: &str) -> Option<String> {
+    let token = info.split(|c: char| c.is_whitespace() || c == ',' || c == '{' || c == '}').find(|w| !w.is_empty())?.trim_start_matches('.').to_ascii_lowercase();
+    rd_workbench::highlight::token_supported(&token).then_some(token)
+}
+
+/// 超过这么多行的代码块不上色（预览是整篇重新编译的，不能被一个超大代码块拖慢）。
+const MAX_HIGHLIGHT_BLOCK_LINES: usize = 1500;
+
+fn highlight_class_name(c: rd_workbench::highlight::Class) -> Option<&'static str> {
+    use rd_workbench::highlight::Class;
+    Some(match c {
+        Class::Plain | Class::Operator => return None,
+        Class::Comment => "hl-c",
+        Class::String => "hl-s",
+        Class::Number => "hl-n",
+        Class::Constant => "hl-k",
+        Class::Keyword | Class::Heading => "hl-kw",
+        Class::Type => "hl-t",
+        Class::Function => "hl-f",
+        Class::Variable => "hl-v",
+    })
+}
+
+/// 一个围栏代码块的 HTML：每个被认出的片段包一层 `<span class="hl-…">`，颜色在页面样式里按明暗主题给。
+fn render_code_block(token: &str, code: &str) -> String {
+    let code = code.strip_suffix('\n').unwrap_or(code);
+    let lines: Vec<String> = code.split('\n').map(|l| l.replace('\t', "    ")).collect();
+    let runs = if lines.len() <= MAX_HIGHLIGHT_BLOCK_LINES { rd_workbench::highlight::highlight_token(token, &lines) } else { None };
+    let mut out = format!("<pre><code class=\"language-{}\">", html_escape(token));
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let line_runs = runs.as_ref().and_then(|r| r.get(i)).map_or(&[][..], |r| r.as_slice());
+        for (class, seg) in rd_workbench::highlight::segments(line, line_runs) {
+            match highlight_class_name(class) {
+                Some(name) => {
+                    out.push_str("<span class=\"");
+                    out.push_str(name);
+                    out.push_str("\">");
+                    out.push_str(&html_escape(seg));
+                    out.push_str("</span>");
+                }
+                None => out.push_str(&html_escape(seg)),
+            }
+        }
+    }
+    out.push_str("</code></pre>\n");
+    out
+}
+
 /// 将 Markdown 转为净化后的 HTML 片段（支持完整 GFM、内嵌 HTML 与 Mermaid 代码块）。
 /// 返回 `(html_body, has_mermaid, stripped_active)`。
 pub fn compile_markdown_body(markdown: &str) -> (String, bool, bool) {
@@ -182,6 +234,8 @@ pub fn compile_markdown_body(markdown: &str) -> (String, bool, bool) {
     let mut raw_html = String::with_capacity(markdown.len() * 2);
     let mut in_mermaid = false;
     let mut mermaid_buf = String::new();
+    let mut code_lang: Option<String> = None;
+    let mut code_buf = String::new();
     let mut has_mermaid = false;
     let mut has_raw_active_html = false;
     let mut buf_events: Vec<Event<'_>> = Vec::new();
@@ -205,6 +259,20 @@ pub fn compile_markdown_body(markdown: &str) -> (String, bool, bool) {
             }
             Event::Text(t) if in_mermaid => {
                 mermaid_buf.push_str(&t);
+            }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info))) if fence_language(info).is_some() => {
+                if !buf_events.is_empty() {
+                    pulldown_cmark::html::push_html(&mut raw_html, buf_events.drain(..));
+                }
+                code_lang = fence_language(info);
+                code_buf.clear();
+            }
+            Event::Text(t) if code_lang.is_some() => code_buf.push_str(&t),
+            Event::End(TagEnd::CodeBlock) if code_lang.is_some() => {
+                if let Some(token) = code_lang.take() {
+                    raw_html.push_str(&render_code_block(&token, &code_buf));
+                }
+                code_buf.clear();
             }
             Event::Html(ref h) | Event::InlineHtml(ref h) => {
                 if contains_active_content(h) {
@@ -251,6 +319,12 @@ pub fn build_preview_document(kind: DocKind, content: &str, doc_rel: &str, dark:
         ("#18181b", "#e4e4e7", "#a1a1aa", "#2e3138", "#23262e", "#1f232b", "#60a5fa", "#3b2f14", "#facc15")
     } else {
         ("#ffffff", "#1f2328", "#656d76", "#d0d7de", "#f6f8fa", "#f6f8fa", "#0969da", "#fff8c5", "#9a6700")
+    };
+    // 与编辑器同一套颜色（接近 VS Code 的 Dark+ / Light+）
+    let (hl_c, hl_s, hl_n, hl_k, hl_kw, hl_t, hl_f, hl_v) = if dark {
+        ("#6a9955", "#ce9178", "#b5cea8", "#4fc1ff", "#569cd6", "#4ec9b0", "#dcdcaa", "#9cdcfe")
+    } else {
+        ("#527767", "#a83f33", "#098658", "#0070c1", "#6445b8", "#146799", "#795e26", "#001080")
     };
     let mermaid_theme = if dark { "dark" } else { "default" };
     let doc_key = html_escape(doc_rel);
@@ -327,6 +401,8 @@ pub fn build_preview_document(kind: DocKind, content: &str, doc_rel: &str, dark:
     overflow-x: auto; border: 1px solid {border};
   }}
   pre code {{ background: transparent; padding: 0; font-size: 13px; }}
+  .hl-c {{ color: {hl_c}; }} .hl-s {{ color: {hl_s}; }} .hl-n {{ color: {hl_n}; }} .hl-k {{ color: {hl_k}; }}
+  .hl-kw {{ color: {hl_kw}; }} .hl-t {{ color: {hl_t}; }} .hl-f {{ color: {hl_f}; }} .hl-v {{ color: {hl_v}; }}
   table {{ border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }}
   th, td {{ border: 1px solid {border}; padding: 6px 12px; text-align: left; }}
   th {{ background: {code_bg}; font-weight: 600; }}
@@ -466,11 +542,12 @@ pub struct PreviewRequest {
     pub cjk: bool,
 }
 
-/// 原生子窗口始终在 egui 之上，仅在菜单或提示与预览相交时避让。
+/// 原生子窗口始终在 egui 之上，菜单、提示和弹窗（`egui::Window` 是 `Order::Middle`，例如终端的多行粘贴确认）
+/// 与预览相交时都要避让，否则弹窗会被 WebView 盖住、点不到。
 pub fn overlay_intersects(ctx: &egui::Context, rect: Rect) -> bool {
     ctx.memory(|m| {
         m.areas().visible_layer_ids().into_iter().any(|layer| {
-            matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
+            matches!(layer.order, egui::Order::Middle | egui::Order::Foreground | egui::Order::Tooltip)
                 && m.area_rect(layer.id).is_some_and(|area| area.intersects(rect))
         })
     })
@@ -872,5 +949,51 @@ flowchart LR
         assert!(resolve_local_asset(&dir, "docs/readme.md", "../../../etc/passwd").is_err());
         assert!(resolve_local_asset(&dir, "docs/readme.md", "missing.png").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fenced_code_blocks_are_syntax_highlighted_and_stay_escaped() {
+        let md = "前文\n\n```rust\nfn main() {\n    let s = \"<b>&\"; // c\n}\n```\n\n```unknownlang\n<script>alert(1)</script>\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\n后文";
+        let (html, has_mermaid, _) = compile_markdown_body(md);
+        assert!(html.contains("<code class=\"language-rust\">"), "{html}");
+        assert!(html.contains("<span class=\"hl-kw\">fn</span>"), "{html}");
+        assert!(html.contains("<span class=\"hl-s\">") && html.contains("&lt;b&gt;&amp;"), "字符串里的特殊字符要转义：{html}");
+        assert!(html.contains("<span class=\"hl-c\">// c</span>"), "{html}");
+        // 不认识的语言不上色，脚本照旧被转义
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !html.contains("<script>"), "{html}");
+        assert!(has_mermaid && html.contains("class=\"mermaid\""), "mermaid 不受影响：{html}");
+        // 前后文的顺序不乱
+        let (a, b, c) = (html.find("前文").unwrap(), html.find("language-rust").unwrap(), html.find("后文").unwrap());
+        assert!(a < b && b < c, "{html}");
+        assert_eq!(fence_language("py title=\"x\"").as_deref(), Some("py"));
+        assert_eq!(fence_language("{.ts}").as_deref(), Some("ts"));
+        assert_eq!(fence_language("nonsense-lang"), None);
+        assert_eq!(fence_language(""), None);
+    }
+
+    #[test]
+    fn dialog_windows_over_the_preview_make_the_native_webview_step_aside() {
+        let ctx = egui::Context::default();
+        let pane = Rect::from_min_size(egui::pos2(300.0, 100.0), egui::vec2(600.0, 500.0));
+        let mut run = |show: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                if show {
+                    // 终端的“确认多行粘贴”就是这样的 egui::Window（Order::Middle）
+                    egui::Window::new("确认多行粘贴").anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
+                        ui.label("x");
+                    });
+                }
+            });
+            out.textures_delta.clear();
+        };
+        run(false);
+        run(false);
+        assert!(!overlay_intersects(&ctx, pane), "没有弹窗时不避让");
+        run(true);
+        run(true);
+        assert!(overlay_intersects(&ctx, pane), "弹窗压在预览上时 WebView 必须避让");
+        let far = Rect::from_min_size(egui::pos2(0.0, 600.0), egui::vec2(100.0, 50.0));
+        assert!(!overlay_intersects(&ctx, far), "弹窗没碰到的区域不避让");
     }
 }

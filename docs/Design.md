@@ -153,7 +153,7 @@ flowchart LR
 
 ### 4.7 L3 终端协议
 
-编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须等于当前的 `PROTO_VERSION`（现为 **4**），否则回 `Error`（`expected Hello with version 4`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。版本 3 相对 2：移除旧配对方式的 `Pair`、`Paired`，其后的变体序号整体前移，所以版本号随之升高。版本 4 相对 3：在枚举末尾追加 `ListExternal`、`Takeover` 与 `External`，用于发现并接管宿主机上正在运行的 CLI，见 [会话接管](Session-Takeover) §4。
+编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须在 `MIN_PROTO_VERSION..=PROTO_VERSION`（现为 **4..=5**）内，宿主机回应客户端发来的版本；超出范围回 `Error`（`expected Hello with version 4..=5`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。版本 3 相对 2：移除旧配对方式的 `Pair`、`Paired`，其后的变体序号整体前移，所以版本号随之升高。版本 4 相对 3：在枚举末尾追加 `ListExternal`、`Takeover` 与 `External`，用于发现并接管宿主机上正在运行的 CLI，见 [会话接管](Session-Takeover) §4。版本 5 相对 4：只在末尾追加 `BrowseDir`、`OpenProject`、`CloseProject`、`CreateDir` 与 `Browse`、`Opened`，用于远程选择目录与新建项目（§4.8）；因为只追加，版本 4 的手机端仍可连接，不必同时升级。
 
 | 客户端 → 宿主机 | 含义 |
 |---|---|
@@ -183,6 +183,17 @@ flowchart LR
 | `WriteFile{project, path, data, base_rev}` | 覆盖保存已存在的 Markdown 文件（协议版本 2 起，追加在枚举末尾） |
 
 应答为 `Projects`、`Dir`、`File`、`Written`、`GitStatus`、`GitDiff`，失败统一返回 `Error`。
+
+**选择目录与新建项目**（协议版本 5 起，`rd-host/src/browse.rs`，有单元与端到端测试）：
+
+| 客户端 → 宿主机 | 含义 | 应答 |
+|---|---|---|
+| `BrowseDir{path, show_hidden}` | 列出某个目录的**子目录**（只给名字与是否 git 仓库，不给文件）。`path` 空串是用户主目录，否则必须是已存在目录的绝对路径 | `Browse{path, parent, home, is_git, dirs, truncated}`，最多 3000 个子目录 |
+| `CreateDir{parent, name}` | 在 `parent` 下新建一层目录；`name` 不能含 `/` `\` 控制字符，不能是 `.` `..`，已存在则失败 | 对 `parent` 的 `Browse` |
+| `OpenProject{path, init_git}` | 把目录作为项目打开（规范化路径去重）；`init_git` 且尚不是仓库时先 `git init` | `Opened{project}` + `Projects` |
+| `CloseProject{project}` | 从已打开项目里移除，不删任何文件 | `Projects` |
+
+权限边界：`BrowseDir` 让已放行的设备能看到宿主机上任意目录的名字，这比"只收项目 ID + 相对路径"的文件通道宽，但能连上宿主机的设备本来就能在终端里 `ls` 与 `mkdir`，没有新增能力；文件内容的读写仍然只走受限通道。桌面宿主机会把远程打开 / 关闭的项目写回 `host.toml`；无界面的 `rd-host` 不持久化（项目只在进程内有效，重启后回到 `--project` 指定的列表）。
 
 **Markdown 写入规则**（`files::write_text`，有单元与端到端测试）：
 

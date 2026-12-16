@@ -29,6 +29,7 @@ fn class_style(c: Class) -> Style {
         Class::Number => Color::LightGreen,
         Class::Constant => Color::LightMagenta,
         Class::Type => Color::Cyan,
+        Class::Variable => Color::LightCyan,
         Class::Function => Color::LightYellow,
         Class::Heading => return Style::default().fg(Color::LightBlue).add_modifier(Modifier::BOLD),
     };

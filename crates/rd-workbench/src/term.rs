@@ -21,9 +21,22 @@ fn nz(v: u16) -> NonZeroU16 {
 /// 逻辑行 `0` 表示实时屏幕顶行，负数表示历史回滚区里的行（向上滚动 `sb` 行时，视口第 `r` 行对应逻辑行 `r as i32 - sb as i32`）。
 pub type Selection = Option<((i32, u16), (i32, u16))>;
 
+/// 远程会话的输出口：输入、改尺寸、结束都发给远程连接，由它转成协议消息。
+pub trait RemoteIo: Send + Sync {
+    fn write_input(&self, bytes: &[u8]);
+    fn resize(&self, rows: u16, cols: u16);
+    fn kill(&self);
+}
+
+/// 终端背后的会话：宿主机本机的 PTY，或经 server 连到的另一台宿主机上的会话。
+enum Backend {
+    Local { session: Arc<Session>, sub_id: u64 },
+    /// `size` 是已通知对端的行列数（远程没有"会话当前尺寸"可查，自己记）。
+    Remote { id: u64, io: Arc<dyn RemoteIo>, size: (u16, u16) },
+}
+
 pub struct TermCore {
-    session: Arc<Session>,
-    sub_id: u64,
+    backend: Backend,
     parser: vt100::Parser,
     rx: mpsc::Receiver<SessionEvent>,
     /// 会话已结束（含退出码）
@@ -58,11 +71,25 @@ impl TermCore {
             }
             wake(); // 订阅被丢弃或会话结束，也让界面刷新一次
         })?;
-        Ok(Self { session, sub_id: att.sub_id, parser, rx, exited: att.exited, notify, sel: None, unseen_output: false, last_fit: None, last_attached: 0 })
+        Ok(Self { backend: Backend::Local { session, sub_id: att.sub_id }, parser, rx, exited: att.exited, notify, sel: None, unseen_output: false, last_fit: None, last_attached: 0 })
+    }
+
+    /// 挂接远程会话：`snapshot` 是对端 `Attach` 后给的整屏还原序列，之后的输出从 `rx` 进来。
+    pub fn remote(id: u64, rows: u16, cols: u16, snapshot: &[u8], io: Arc<dyn RemoteIo>, rx: mpsc::Receiver<SessionEvent>, notify: Notify) -> Self {
+        let mut parser = vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK);
+        parser.process(snapshot);
+        Self { backend: Backend::Remote { id, io, size: (rows, cols) }, parser, rx, exited: None, notify, sel: None, unseen_output: false, last_fit: None, last_attached: 0 }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.backend, Backend::Remote { .. })
     }
 
     pub fn session_id(&self) -> u64 {
-        self.session.id
+        match &self.backend {
+            Backend::Local { session, .. } => session.id,
+            Backend::Remote { id, .. } => *id,
+        }
     }
 
     pub fn screen(&self) -> &vt100::Screen {
@@ -91,22 +118,27 @@ impl TermCore {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     // 订阅被宿主机丢掉（消费太慢）而会话还在：重新挂接，快照会还原当前整屏
-                    lost = self.exited.is_none() && self.session.is_running();
+                    lost = self.exited.is_none() && matches!(&self.backend, Backend::Local { session, .. } if session.is_running());
                     break;
                 }
             }
         }
         if lost {
-            let prev_fit = self.last_fit;
-            if let Ok(mut fresh) = Self::attach(self.session.clone(), self.notify.clone()) {
-                fresh.last_fit = prev_fit;
-                fresh.last_attached = self.last_attached;
-                *self = fresh;
+            if let Backend::Local { session, .. } = &self.backend {
+                let prev_fit = self.last_fit;
+                if let Ok(mut fresh) = Self::attach(session.clone(), self.notify.clone()) {
+                    fresh.last_fit = prev_fit;
+                    fresh.last_attached = self.last_attached;
+                    *self = fresh;
+                }
             }
         }
-        let info = self.session.info();
-        if (info.rows, info.cols) != self.size() {
-            self.parser.set_size(nz(info.rows), nz(info.cols));
+        // 手机在连着期间调整了尺寸：跟着改本地屏幕。远程会话的尺寸只由本端设定，不用同步
+        if let Backend::Local { session, .. } = &self.backend {
+            let info = session.info();
+            if (info.rows, info.cols) != self.size() {
+                self.parser.set_size(nz(info.rows), nz(info.cols));
+            }
         }
     }
 
@@ -120,11 +152,18 @@ impl TermCore {
     /// 其余时候（普通重绘）不动：手机在连着期间自己调整的尺寸（键盘弹出、转屏）不会被下一帧抢回，避免两端互相拉扯。
     pub fn fit(&mut self, rows: u16, cols: u16) {
         let size = (rows.max(2), cols.max(2));
-        let info = self.session.info();
-        let changed = self.last_fit != Some(size) || self.last_attached != info.attached;
+        let (cur, attached) = match &self.backend {
+            Backend::Local { session, .. } => {
+                let info = session.info();
+                ((info.rows, info.cols), info.attached)
+            }
+            // 远程没有"其他端连上或离开"的信号，只在本端窗口变化时调整
+            Backend::Remote { size, .. } => (*size, self.last_attached),
+        };
+        let changed = self.last_fit != Some(size) || self.last_attached != attached;
         self.last_fit = Some(size);
-        self.last_attached = info.attached;
-        if !changed || (info.rows, info.cols) == size {
+        self.last_attached = attached;
+        if !changed || cur == size {
             return;
         }
         self.apply_size(size);
@@ -138,7 +177,18 @@ impl TermCore {
     }
 
     fn apply_size(&mut self, size: (u16, u16)) {
-        if self.exited.is_none() && self.session.resize(size.0, size.1).is_ok() {
+        if self.exited.is_some() {
+            return;
+        }
+        let ok = match &mut self.backend {
+            Backend::Local { session, .. } => session.resize(size.0, size.1).is_ok(),
+            Backend::Remote { io, size: sent, .. } => {
+                io.resize(size.0, size.1);
+                *sent = size;
+                true
+            }
+        };
+        if ok {
             self.parser.set_size(nz(size.0), nz(size.1));
             self.sel = None;
         }
@@ -154,7 +204,12 @@ impl TermCore {
         self.parser.screen_mut().set_scrollback(0);
         self.unseen_output = false;
         self.sel = None;
-        let _ = self.session.write_input(bytes);
+        match &self.backend {
+            Backend::Local { session, .. } => {
+                let _ = session.write_input(bytes);
+            }
+            Backend::Remote { io, .. } => io.write_input(bytes),
+        }
     }
 
     pub fn bracketed_paste(&self) -> bool {
@@ -342,13 +397,21 @@ impl TermCore {
     }
 
     pub fn kill(&self) {
-        let _ = self.session.kill();
+        match &self.backend {
+            Backend::Local { session, .. } => {
+                let _ = session.kill();
+            }
+            Backend::Remote { io, .. } => io.kill(),
+        }
     }
 }
 
 impl Drop for TermCore {
     fn drop(&mut self) {
-        self.session.detach(self.sub_id);
+        // 远程会话不需要摘除：连接换到别的会话或断开时，对端自己处理
+        if let Backend::Local { session, sub_id } = &self.backend {
+            session.detach(*sub_id);
+        }
     }
 }
 
