@@ -5,6 +5,7 @@ pub use vt100;
 
 pub mod editing;
 pub mod engine;
+pub mod git_sync;
 pub mod git_write;
 pub mod highlight;
 pub mod layout;

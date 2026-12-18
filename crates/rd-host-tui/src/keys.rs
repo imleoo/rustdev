@@ -3,8 +3,12 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// 前缀键：Ctrl-]（与 `rd-host attach` 的分离键一致）。终端有焦点时所有按键都交给程序，只有它例外。
+///
+/// 普通终端发的是字节 `0x1d`，crossterm 0.29 在没有增强键盘协议时把 `0x1c..=0x1f` 解码成
+/// `Ctrl-4 / Ctrl-5 / Ctrl-6 / Ctrl-7`（见它的 `parse.rs`），不是 `Ctrl-\ / Ctrl-] / Ctrl-^ / Ctrl-_`；
+/// 开了增强协议的终端才会给出 `Ctrl-]`。两种都要认，否则前缀在大多数终端里根本不工作。
 pub fn is_prefix(k: &KeyEvent) -> bool {
-    k.code == KeyCode::Char(']') && k.modifiers.contains(KeyModifiers::CONTROL)
+    k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char(']' | '5'))
 }
 
 pub fn key_bytes(k: &KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
@@ -27,8 +31,11 @@ pub fn key_bytes(k: &KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
             'a'..='z' => vec![c.to_ascii_lowercase() as u8 - b'a' + 1],
             '@' | ' ' => vec![0],
             '[' => vec![0x1b],
-            '\\' => vec![0x1c],
-            ']' => vec![0x1d],
+            // 0x1c..=0x1f：增强协议下是 Ctrl-\ Ctrl-] Ctrl-^ Ctrl-_，普通终端下 crossterm 解成 Ctrl-4..7，两种都转回原字节
+            '\\' | '4' => vec![0x1c],
+            ']' | '5' => vec![0x1d],
+            '^' | '6' => vec![0x1e],
+            '_' | '7' => vec![0x1f],
             _ => return None,
         },
         KeyCode::Char(c) => c.to_string().into_bytes(),
@@ -99,6 +106,24 @@ mod tests {
         assert_eq!(key_bytes(&k(KeyCode::F(1), n), false), Some(b"\x1bOP".to_vec()));
         assert_eq!(key_bytes(&k(KeyCode::F(5), n), false), Some(b"\x1b[15~".to_vec()));
         assert_eq!(key_bytes(&k(KeyCode::F(12), n), false), Some(b"\x1b[24~".to_vec()));
+    }
+
+    /// 普通终端发的原始字节 0x1d，crossterm 0.29 解成 `Ctrl-5`（`parse.rs`：`0x1c..=0x1f` → `'4'..='7'`），不是 `Ctrl-]`。
+    /// 以前只认 `Ctrl-]`：前缀在没有增强键盘协议的终端里根本不工作，后面的 `p` `q` `x` 进了正在运行的程序。
+    #[test]
+    fn the_prefix_works_as_decoded_from_the_raw_byte_and_control_bytes_round_trip() {
+        let c = KeyModifiers::CONTROL;
+        assert!(is_prefix(&k(KeyCode::Char('5'), c)), "0x1d 被解成 Ctrl-5");
+        assert!(!is_prefix(&k(KeyCode::Char('5'), KeyModifiers::NONE)), "普通的 5 不是前缀");
+        assert!(!is_prefix(&k(KeyCode::Char('4'), c)) && !is_prefix(&k(KeyCode::Char('6'), c)));
+        // 这几个原始字节解出来的键，转回终端时必须还是原来的字节（以前 Ctrl-4/6/7 直接被吞掉）
+        for (raw, decoded) in [(0x1c, '4'), (0x1d, '5'), (0x1e, '6'), (0x1f, '7')] {
+            assert_eq!(key_bytes(&k(KeyCode::Char(decoded), c), false), Some(vec![raw]), "0x{raw:02x}");
+        }
+        // 开了增强协议的终端给出的是原来的符号，同样要对
+        for (raw, sym) in [(0x1c, '\\'), (0x1d, ']'), (0x1e, '^'), (0x1f, '_')] {
+            assert_eq!(key_bytes(&k(KeyCode::Char(sym), c), false), Some(vec![raw]));
+        }
     }
 
     #[test]

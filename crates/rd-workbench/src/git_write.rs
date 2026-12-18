@@ -65,25 +65,27 @@ async fn run_ok(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// 暂存：新增、修改、删除都算（重命名要把新旧路径都带上）。
+/// 路径按**字面**匹配（`--literal-pathspecs`）：文件名里可以有 `*` `[]` `?`，不加它们会被当成通配符，一次选中别的文件。
 pub async fn stage(dir: &Path, paths: &[String]) -> Result<Out> {
-    let mut args = vec!["add", "-A", "--"];
+    let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
     args.extend(paths.iter().map(String::as_str));
     run(dir, &args, None).await
 }
 
 /// 取消暂存。用 `reset` 而不是 `restore --staged`：还没有任何提交的仓库里前者也能用。
 pub async fn unstage(dir: &Path, paths: &[String]) -> Result<Out> {
-    let mut args = vec!["reset", "-q", "--"];
+    let mut args = vec!["--literal-pathspecs", "reset", "-q", "--"];
     args.extend(paths.iter().map(String::as_str));
     run(dir, &args, None).await
 }
 
+/// 全部暂存：只限项目所在的子目录（`git reset` 不带路径会重置整个仓库的暂存区，包括项目之外的文件）。
 pub async fn stage_all(dir: &Path) -> Result<Out> {
-    run(dir, &["add", "-A"], None).await
+    run(dir, &["--literal-pathspecs", "add", "-A", "--", "."], None).await
 }
 
 pub async fn unstage_all(dir: &Path) -> Result<Out> {
-    run(dir, &["reset", "-q"], None).await
+    run(dir, &["--literal-pathspecs", "reset", "-q", "--", "."], None).await
 }
 
 /// 提交已暂存的内容。说明从标准输入给，避免参数长度与引号问题；钩子照常执行，它们的输出会原样返回。
@@ -93,6 +95,44 @@ pub async fn commit(dir: &Path, message: &str) -> Result<Out> {
         bail!("提交说明不能为空");
     }
     run(dir, &["commit", "-F", "-"], Some(&format!("{msg}\n"))).await
+}
+
+/// 用户开始写提交说明时看到的仓库状态：提交只能作用在**这个**暂存内容、这个分支、这个 HEAD 上。
+/// 说明写到一半时，别处（另一个终端、IDE）改了暂存区或切了分支，提交就会带上用户从没看过的东西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitBase {
+    /// 当前提交号；还没有任何提交的仓库为空串
+    pub head: String,
+    /// 当前分支；游离 HEAD 为空串
+    pub branch: String,
+    /// 暂存区的树对象号（`git write-tree`：同一份暂存内容得到同一个号）
+    pub tree: String,
+}
+
+pub async fn commit_base(dir: &Path) -> Result<CommitBase> {
+    let head = run(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).await?;
+    let head = if head.ok { head.text.trim().to_string() } else { String::new() };
+    let branch = run(dir, &["symbolic-ref", "-q", "--short", "HEAD"], None).await?;
+    let branch = if branch.ok { branch.text.trim().to_string() } else { String::new() };
+    let tree = run_ok(dir, &["write-tree"]).await?.trim().to_string();
+    Ok(CommitBase { head, branch, tree })
+}
+
+/// 只提交用户确认时看到的那份暂存内容：状态变了就拒绝，什么都不提交。
+/// 检查和 `git commit` 之间仍有毫秒级窗口（要求外部工具恰好卡在这一刻改仓库）；窗口内的改动没有办法由我们挡住。
+pub async fn commit_expecting(dir: &Path, message: &str, expect: &CommitBase) -> Result<Out> {
+    let now = commit_base(dir).await?;
+    if now != *expect {
+        let what = if now.branch != expect.branch {
+            "分支"
+        } else if now.head != expect.head {
+            "HEAD"
+        } else {
+            "暂存区"
+        };
+        bail!("写提交说明期间{what}被别处改了，没有提交；请重新检查已暂存的内容后再提交");
+    }
+    commit(dir, message).await
 }
 
 /// 推送前给用户确认的内容：推哪个分支、到哪、多少个提交。
@@ -107,8 +147,29 @@ pub struct PushPlan {
     pub ahead: usize,
     /// 将要推送的提交（`短哈希 说明`），最多 8 条
     pub commits: Vec<String>,
-    /// 远端地址，已去掉内嵌的用户名口令
+    /// 远端地址，已去掉内嵌的用户名口令；这是**实际会推送到的**地址（独立的 `pushurl` 优先于 `url`），多个地址用逗号分隔
     pub url: String,
+    /// 确认的是哪个提交：完整的提交号。推送时 HEAD 已经不是它（确认之后分支上又多了提交）就拒绝，推的也是它而不是“当时的 HEAD”
+    pub head: String,
+    /// 实际推送地址的原文（含口令，不用于显示），推送前再取一次对比
+    push_urls: Vec<String>,
+}
+
+/// `git remote get-url --push --all <remote>`：真正会推送到的地址列表。
+async fn push_urls(dir: &Path, remote: &str) -> Result<Vec<String>> {
+    let o = Command::new("git").args(["remote", "get-url", "--push", "--all", remote]).current_dir(dir).stdin(Stdio::null()).output().await.context("spawn git")?;
+    if !o.status.success() {
+        bail!("远端 {remote} 不存在");
+    }
+    if o.stdout.len() > OUTPUT_CAP {
+        bail!("远端 {remote} 的推送地址列表太长（超过 {} KiB），不能逐个确认", OUTPUT_CAP / 1024);
+    }
+    let text = String::from_utf8(o.stdout).map_err(|_| anyhow!("远端 {remote} 的推送地址不是有效的 UTF-8"))?;
+    let urls: Vec<String> = text.strip_suffix('\n').unwrap_or(&text).split('\n').map(str::to_string).collect();
+    if urls.iter().any(String::is_empty) {
+        bail!("远端 {remote} 的推送地址是空的，不知道该推到哪里");
+    }
+    Ok(urls)
 }
 
 /// 去掉 `https://user:token@host/…` 里的认证信息，只用于显示。
@@ -145,29 +206,37 @@ pub async fn push_plan(dir: &Path) -> Result<PushPlan> {
             .ok_or_else(|| anyhow!("没有配置远端：先 `git remote add origin <地址>`"))?;
         (remote.clone(), branch.clone(), true, vec!["HEAD".into(), "--not".into(), format!("--remotes={remote}")])
     };
-    let url = mask_url(&run_ok(dir, &["remote", "get-url", &remote]).await.map_err(|_| anyhow!("远端 {remote} 不存在"))?);
+    let urls = push_urls(dir, &remote).await?;
+    let url = urls.iter().map(|u| mask_url(u)).collect::<Vec<_>>().join(", ");
+    let head = run_ok(dir, &["rev-parse", "HEAD"]).await?.trim().to_string();
     let mut count_args: Vec<&str> = vec!["rev-list", "--count"];
     count_args.extend(range.iter().map(String::as_str));
     let ahead: usize = run_ok(dir, &count_args).await?.trim().parse().unwrap_or(0);
     let mut log_args: Vec<&str> = vec!["log", "--format=%h %s", "-n", "8"];
     log_args.extend(range.iter().map(String::as_str));
     let commits = run_ok(dir, &log_args).await.unwrap_or_default().lines().map(str::to_string).collect();
-    Ok(PushPlan { branch, remote, remote_branch, new_upstream, ahead, commits, url })
+    Ok(PushPlan { branch, remote, remote_branch, new_upstream, ahead, commits, url, head, push_urls: urls })
 }
 
-/// 按确认过的计划推送。显式写出 `HEAD:refs/heads/<远端分支>`，不依赖 `push.default`；从不加 `--force`。
-/// 当前分支和确认时不一样（确认后又切了分支）就拒绝。
+/// 按确认过的计划推送。核对当前分支、HEAD 与推送地址未变，不加 `--force`。
 pub async fn push(dir: &Path, plan: &PushPlan) -> Result<Out> {
     let now = run_ok(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await.unwrap_or_default();
     if now != plan.branch {
         bail!("当前分支已经不是 {}，请重新推送", plan.branch);
     }
-    let refspec = format!("HEAD:refs/heads/{}", plan.remote_branch);
+    let head_now = run_ok(dir, &["rev-parse", "HEAD"]).await.unwrap_or_default();
+    if head_now.trim() != plan.head {
+        bail!("分支 {} 上有了新的提交（确认的是 {}），请重新推送", plan.branch, plan.head.chars().take(8).collect::<String>());
+    }
+    if push_urls(dir, &plan.remote).await? != plan.push_urls {
+        bail!("远端 {} 的推送地址已经变了，请重新推送确认地址", plan.remote);
+    }
+    let refspec = format!("refs/heads/{}:refs/heads/{}", plan.branch, plan.remote_branch);
     let mut args = vec!["push"];
     if plan.new_upstream {
         args.push("-u");
     }
-    args.extend([plan.remote.as_str(), refspec.as_str()]);
+    args.extend(["--", plan.remote.as_str(), refspec.as_str()]);
     run(dir, &args, None).await
 }
 
@@ -242,6 +311,48 @@ mod tests {
         assert!(st.contains("D a.txt") && !st.contains("D  a.txt"), "{st}");
     }
 
+    /// 提交只作用在用户打开说明时看到的那份暂存内容、分支和 HEAD；说明写到一半时别处改了任何一项，一个提交都不产生。
+    #[tokio::test]
+    async fn a_commit_only_takes_the_state_the_user_saw_when_the_message_was_opened() {
+        let d = repo("commit-bound");
+        std::fs::write(d.join("a.txt"), "1\n").unwrap();
+        std::fs::write(d.join("b.txt"), "2\n").unwrap();
+        sh(&d, &["add", "a.txt"]);
+        let head = |d: &Path| std::process::Command::new("git").args(["rev-parse", "-q", "--verify", "HEAD"]).current_dir(d).output().unwrap().stdout;
+
+        // 对照：什么都没变，照常提交
+        let base = commit_base(&d).await.unwrap();
+        assert!(commit_expecting(&d, "first", &base).await.unwrap().ok);
+        let first = head(&d);
+
+        // 1. 暂存区变了（另一个终端又 add 了 b.txt）
+        std::fs::write(d.join("a.txt"), "1b\n").unwrap();
+        sh(&d, &["add", "a.txt"]);
+        let base = commit_base(&d).await.unwrap();
+        sh(&d, &["add", "b.txt"]);
+        let e = commit_expecting(&d, "second", &base).await.unwrap_err().to_string();
+        assert!(e.contains("暂存区"), "{e}");
+        assert_eq!(head(&d), first, "暂存区变了，不能产生提交");
+        assert_eq!(sh(&d, &["diff", "--cached", "--name-only"]), "a.txt\nb.txt");
+
+        // 2. 分支变了
+        let base = commit_base(&d).await.unwrap();
+        sh(&d, &["checkout", "-q", "-b", "other"]);
+        let e = commit_expecting(&d, "third", &base).await.unwrap_err().to_string();
+        assert!(e.contains("分支"), "{e}");
+        assert_eq!(head(&d), first);
+
+        // 3. HEAD 变了（同一分支上别处多了提交）
+        sh(&d, &["checkout", "-q", "main"]);
+        let base = commit_base(&d).await.unwrap();
+        sh(&d, &["commit", "-q", "-m", "elsewhere"]);
+        std::fs::write(d.join("c.txt"), "3\n").unwrap();
+        sh(&d, &["add", "c.txt"]);
+        let e = commit_expecting(&d, "fourth", &base).await.unwrap_err().to_string();
+        assert!(e.contains("HEAD") || e.contains("暂存区"), "{e}");
+        assert_eq!(sh(&d, &["log", "--format=%s"]), "elsewhere\nfirst");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failing_pre_commit_hook_blocks_the_commit_and_its_output_is_returned() {
@@ -301,6 +412,99 @@ mod tests {
         // 确认之后又切了分支：拒绝
         sh(&d, &["checkout", "-q", "-b", "other"]);
         assert!(push(&d, &plan).await.unwrap_err().to_string().contains("已经不是"));
+    }
+
+    /// 确认的是“把提交 A 推到某个地址”。确认之后同一分支又多了提交 B（正常快进，git 自己不会拦），
+    /// 或者推送地址被改成了另一个（独立的 `pushurl`），都不能照着旧计划推出去；推的永远是确认过的那个提交。
+    /// 单个文件的暂存 / 取消暂存按字面路径匹配。文件名里的 `[12]` `*` `?` 不能被当成通配符，一次选中别的文件。
+    #[tokio::test]
+    async fn staging_one_file_with_wildcard_characters_in_its_name_touches_only_that_file() {
+        let d = repo("literal-pathspec");
+        for n in ["f1.txt", "f2.txt", "f[12].txt"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        let staged = |d: &Path| sh(d, &["diff", "--cached", "--name-only"]);
+        let r = stage(&d, &["f[12].txt".to_string()]).await.unwrap();
+        assert!(r.ok, "{}", r.text);
+        assert_eq!(staged(&d), "f[12].txt", "通配符把别的文件也暂存了");
+        stage_all(&d).await.unwrap();
+        assert_eq!(staged(&d).lines().count(), 3);
+        let r = unstage(&d, &["f[12].txt".to_string()]).await.unwrap();
+        assert!(r.ok, "{}", r.text);
+        let left = staged(&d);
+        assert!(left.contains("f1.txt") && left.contains("f2.txt") && !left.contains("f[12].txt"), "取消暂存也要字面匹配：{left}");
+    }
+
+    /// 项目是仓库的子目录时，状态里的路径已统一成项目相对（见 `git::changes`）；暂存 / 取消暂存在项目目录里按这些路径执行，全部暂存 / 取消暂存只限项目子目录。
+    #[tokio::test]
+    async fn staging_in_a_subdirectory_project_uses_repo_root_paths_and_stays_inside_it() {
+        let top = repo("subdir-project");
+        let sub = top.join("crates/x");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "a").unwrap();
+        std::fs::write(top.join("top.txt"), "t").unwrap();
+        let staged = |d: &Path| sh(d, &["diff", "--cached", "--name-only"]);
+        let r = stage(&sub, &["a.txt".to_string()]).await.unwrap();
+        assert!(r.ok, "{}", r.text);
+        assert_eq!(staged(&top), "crates/x/a.txt", "项目相对的路径要能直接用");
+        sh(&top, &["reset", "-q"]);
+        // 全部暂存：只限项目子目录，项目之外的 top.txt 不动
+        stage_all(&sub).await.unwrap();
+        assert_eq!(staged(&top), "crates/x/a.txt", "全部暂存碰了项目之外的文件");
+        // 项目之外已经暂存的文件，在项目里“全部取消暂存”时不能被一起重置
+        sh(&top, &["add", "top.txt"]);
+        unstage_all(&sub).await.unwrap();
+        assert_eq!(staged(&top), "top.txt", "取消暂存重置了整个仓库的暂存区");
+    }
+
+    /// 地址列表太长时拒绝，避免截断后只确认其中一部分。
+    #[tokio::test]
+    async fn an_address_list_too_long_to_confirm_is_refused() {
+        let d = repo("push-long-url");
+        std::fs::write(d.join("a.txt"), "1\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-q", "-m", "one"]);
+        sh(&d, &["remote", "add", "origin", &format!("file:///{}", "a".repeat(OUTPUT_CAP + 10))]);
+        let err = push_plan(&d).await.unwrap_err().to_string();
+        assert!(err.contains("太长"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_push_goes_exactly_where_and_what_was_confirmed() {
+        let root = tmp("push-bound");
+        let remote = root.join("remote.git");
+        let other_remote = root.join("other.git");
+        for r in [&remote, &other_remote] {
+            std::fs::create_dir_all(r).unwrap();
+            sh(r, &["init", "-q", "--bare", "-b", "main"]);
+        }
+        let d = repo("push-bound-work");
+        std::fs::write(d.join("a.txt"), "1\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-q", "-m", "one"]);
+        sh(&d, &["remote", "add", "origin", remote.to_str().unwrap()]);
+
+        // 路径 A：确认之后同一分支多了一个提交
+        let plan = push_plan(&d).await.unwrap();
+        assert_eq!(plan.head, sh(&d, &["rev-parse", "HEAD"]), "计划记着完整的提交号");
+        std::fs::write(d.join("a.txt"), "2\n").unwrap();
+        sh(&d, &["commit", "-qam", "two"]);
+        let e = push(&d, &plan).await.unwrap_err().to_string();
+        assert!(e.contains("新的提交") || e.contains("重新"), "{e}");
+        assert!(sh(&remote, &["branch", "--list"]).is_empty(), "什么都没推出去");
+
+        // 路径 B：确认之后推送地址变了（独立的 pushurl 优先于 url）
+        let plan = push_plan(&d).await.unwrap();
+        sh(&d, &["config", "remote.origin.pushurl", other_remote.to_str().unwrap()]);
+        let e = push(&d, &plan).await.unwrap_err().to_string();
+        assert!(e.contains("地址") || e.contains("重新"), "{e}");
+        assert!(sh(&other_remote, &["branch", "--list"]).is_empty() && sh(&remote, &["branch", "--list"]).is_empty());
+
+        // 计划里展示的就是实际会推的地址（pushurl），不是 url
+        let plan = push_plan(&d).await.unwrap();
+        assert!(plan.url.contains("other.git") && !plan.url.contains("remote.git"), "{}", plan.url);
+        assert!(push(&d, &plan).await.unwrap().ok);
+        assert_eq!(sh(&other_remote, &["log", "-1", "--format=%s", "main"]), "two");
     }
 
     #[tokio::test]

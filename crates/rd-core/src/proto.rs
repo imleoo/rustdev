@@ -9,12 +9,22 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// 协议版本。2→3：移除旧的配对方式（`Pair`、`Paired`），其后的变体序号整体前移。
 /// 3→4：新增 `ListExternal`、`Takeover`、`External`（追加在枚举末尾，已有变体序号不变），见 docs/Session-Takeover.md。
+/// 5→6：新增 `InputTo`、`ResizeTo`（输入与改尺寸带目标会话号，切换会话时迟到的输入不会写进新会话）、
+/// `SwitchFailed`、`GitFailed`、`GitReq` / `GitReply`（带编号的 git 请求与应答）、`TakeoverChecked`（接管带上用户确认时看到的恢复对象）。
 /// 4→5：新增 `BrowseDir`、`OpenProject`、`CloseProject`、`CreateDir` 与 `Browse`、`Opened`：桌面端远程选择目录、新建项目。
-pub const PROTO_VERSION: u16 = 5;
+pub const PROTO_VERSION: u16 = 6;
 /// 宿主机仍接受的最低客户端版本。4→5 只在枚举末尾追加变体，版本 4 的客户端（手机端）照常可用；握手时宿主机回应客户端发来的版本。
 pub const MIN_PROTO_VERSION: u16 = 4;
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
 pub const MAX_MSG: usize = 4 * 1024 * 1024;
+
+/// 会话号低位的序号位数；高位是宿主机本次启动的时间，保证重启后旧会话号不会被复用。
+pub const SESSION_SEQ_BITS: u32 = 24;
+
+/// 给人看的会话号：去掉启动时间前缀，只剩序号。
+pub fn short_session_id(id: u64) -> u64 {
+    id & ((1 << SESSION_SEQ_BITS) - 1)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
@@ -58,6 +68,35 @@ pub enum ClientMsg {
     CloseProject { project: String },
     /// 在 `parent` 下新建一个子目录，应答对 `parent` 的 `Browse`（新目录已在其中）。
     CreateDir { parent: String, name: String },
+    /// 写入输入，并带上目标会话号（协议版本 6 起）。宿主机当前挂接的不是 `session`（刚切换走、迟到的输入）就丢弃，
+    /// 不会写进别的会话。旧的 `Input` 没有目标，只给版本 4、5 的客户端用。
+    InputTo { session: u64, data: Vec<u8> },
+    /// 改尺寸，同样带目标会话号（协议版本 6 起）。
+    ResizeTo { session: u64, rows: u16, cols: u16 },
+    /// 带请求编号的 git 请求（协议版本 6 起，桌面端用）：应答 [`HostMsg::GitReply`] 带回同一个编号，
+    /// 客户端据此把应答对上请求（应答可能乱序、迟到、重复请求之间互相超越），不必靠“按序到达”的假设。
+    /// 手机端和协议 4、5 的客户端仍用无编号的 `GitStatus` / `GitDiff`。
+    GitReq { id: u64, req: GitRequest },
+    /// 带“用户确认时看到的恢复对象”的接管（协议版本 6 起）：宿主机重新发现之后，`tool`、`cwd`、`session_id`
+    /// 有任何一项和这里不一样（同目录另一个会话刚写过、推测变了），就在结束原进程之前拒绝（错误以 `changed` 开头）。
+    /// 旧的 `Takeover` 没有这个核对，只给协议 4、5 的客户端用。
+    TakeoverChecked { pid: u32, started: i64, force: bool, rows: u16, cols: u16, tool: String, cwd: String, session_id: String },
+}
+
+/// [`ClientMsg::GitReq`] 的内容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitRequest {
+    Status { project: String },
+    /// `path` 为空则看整个项目相对 HEAD 的改动。
+    Diff { project: String, path: Option<String> },
+}
+
+/// [`HostMsg::GitReply`] 的内容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitResult {
+    Status(String),
+    Diff { text: String, truncated: bool },
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +188,16 @@ pub enum HostMsg {
     Browse(BrowseListing),
     /// `OpenProject` 成功：项目 ID（随后会跟一条 `Projects`）。
     Opened { project: String },
+    /// 挂接、新建、接管会话失败（会话不存在、数量到上限、目录无效…）（协议版本 6 起，只发给协议 6 的客户端）。
+    /// 和 `Error` 分开：客户端据此确定是它的切换请求失败了，不会把别的请求（读文件、git…）的错误误当成切换失败。
+    SwitchFailed(String),
+    /// `GitStatus` / `GitDiff` 失败（协议版本 6 起，只发给协议 6 的客户端，老客户端仍收到 `Error`）。
+    /// 每个 git 请求恰好得到一条应答：成功是 `GitStatus` / `GitDiff`，失败是它。客户端据此把失败对上请求
+    /// （`diff` 区分是状态还是 diff，`path` 是 diff 的路径），不会再把 git 的失败当成别的请求的错误，
+    /// 也不会因为失败没有应答而永远认为请求还在途。
+    GitFailed { project: String, path: Option<String>, diff: bool, message: String },
+    /// [`ClientMsg::GitReq`] 的应答，`id` 与请求相同。每个请求恰好一条应答，成功或失败（队列满被拒收时也是）。
+    GitReply { id: u64, result: GitResult },
 }
 
 /// 一个目录的内容。`path` 是规范化后的绝对路径，客户端只把它原样回传。
@@ -229,6 +278,9 @@ mod tests {
             ClientMsg::NewSession { tool: "shell".into(), cwd: Some("/tmp".into()), rows: 24, cols: 80 },
             ClientMsg::Input(vec![0, 1, 2, 255]),
             ClientMsg::Resize { rows: 1, cols: 65535 },
+            ClientMsg::GitReq { id: u64::MAX, req: GitRequest::Diff { project: "p".into(), path: Some("a b/中.rs".into()) } },
+            ClientMsg::GitReq { id: 0, req: GitRequest::Status { project: "p".into() } },
+            ClientMsg::TakeoverChecked { pid: u32::MAX, started: i64::MIN, force: true, rows: 24, cols: 80, tool: "claude".into(), cwd: "/a b/中".into(), session_id: "s-1".into() },
         ];
         for m in msgs {
             let b = postcard::to_stdvec(&m).unwrap();
@@ -245,6 +297,155 @@ mod tests {
         }]);
         let b = postcard::to_stdvec(&h).unwrap();
         assert_eq!(postcard::from_bytes::<HostMsg>(&b).unwrap(), h);
+        for r in [GitResult::Status("M a".into()), GitResult::Diff { text: "d".into(), truncated: true }, GitResult::Failed("x".into())] {
+            let m = HostMsg::GitReply { id: 7, result: r };
+            let b = postcard::to_stdvec(&m).unwrap();
+            assert_eq!(postcard::from_bytes::<HostMsg>(&b).unwrap(), m);
+        }
+    }
+
+    /// 变体 → 序号：**穷尽的 match**，枚举里新增变体而这里没补，编译就失败，不会悄悄漏测。
+    fn client_index(m: &ClientMsg) -> usize {
+        match m {
+            ClientMsg::Hello { .. } => 0,
+            ClientMsg::ListSessions => 1,
+            ClientMsg::NewSession { .. } => 2,
+            ClientMsg::Attach { .. } => 3,
+            ClientMsg::Detach => 4,
+            ClientMsg::Input(_) => 5,
+            ClientMsg::Resize { .. } => 6,
+            ClientMsg::Kill { .. } => 7,
+            ClientMsg::ListTools => 8,
+            ClientMsg::ListProjects => 9,
+            ClientMsg::ListDir { .. } => 10,
+            ClientMsg::ReadFile { .. } => 11,
+            ClientMsg::GitStatus { .. } => 12,
+            ClientMsg::GitDiff { .. } => 13,
+            ClientMsg::NewSessionInProject { .. } => 14,
+            ClientMsg::WriteFile { .. } => 15,
+            ClientMsg::ListExternal => 16,
+            ClientMsg::Takeover { .. } => 17,
+            ClientMsg::BrowseDir { .. } => 18,
+            ClientMsg::OpenProject { .. } => 19,
+            ClientMsg::CloseProject { .. } => 20,
+            ClientMsg::CreateDir { .. } => 21,
+            ClientMsg::InputTo { .. } => 22,
+            ClientMsg::ResizeTo { .. } => 23,
+            ClientMsg::GitReq { .. } => 24,
+            ClientMsg::TakeoverChecked { .. } => 25,
+        }
+    }
+
+    fn host_index(m: &HostMsg) -> usize {
+        match m {
+            HostMsg::Hello { .. } => 0,
+            HostMsg::Sessions(_) => 1,
+            HostMsg::Tools(_) => 2,
+            HostMsg::Attached { .. } => 3,
+            HostMsg::Snapshot(_) => 4,
+            HostMsg::Output(_) => 5,
+            HostMsg::Exited { .. } => 6,
+            HostMsg::Detached => 7,
+            HostMsg::Error(_) => 8,
+            HostMsg::Projects(_) => 9,
+            HostMsg::Dir { .. } => 10,
+            HostMsg::File { .. } => 11,
+            HostMsg::GitStatus { .. } => 12,
+            HostMsg::GitDiff { .. } => 13,
+            HostMsg::Written { .. } => 14,
+            HostMsg::External(_) => 15,
+            HostMsg::Browse(_) => 16,
+            HostMsg::Opened { .. } => 17,
+            HostMsg::SwitchFailed(_) => 18,
+            HostMsg::GitFailed { .. } => 19,
+            HostMsg::GitReply { .. } => 20,
+        }
+    }
+
+    /// 枚举声明里写了多少个变体（读本文件源码数出来，与测试表无关）。
+    /// 只用“表里最大序号 + 1”核对总数有漏洞：新增变体并补上穷尽 match 的一行、却忘了往表里加实例时，
+    /// 表里原有的序号依然连续，测试照样通过。这里独立数一遍源码里的变体，表少一项就失败。
+    fn declared_variants(enum_header: &str) -> usize {
+        let src = include_str!("proto.rs");
+        let start = src.find(enum_header).unwrap_or_else(|| panic!("找不到 {enum_header}"));
+        let body = &src[start + enum_header.len()..];
+        let body = &body[..body.find("\n}\n").expect("枚举没有结束")];
+        // 变体是缩进恰好 4 格、以大写字母开头的行（字段在更深的缩进，注释以 / 开头）
+        body.lines().filter(|l| l.starts_with("    ") && l[4..].chars().next().is_some_and(|c| c.is_ascii_uppercase())).count()
+    }
+
+    /// 每一个变体的序号都锁死：postcard 按序号编码，已经发布的变体换了位置，老客户端就会把消息当成别的消息解码；
+    /// 新变体只能追加在枚举末尾。这里逐个列出（新增变体时必须在此补一行，漏了会因为总数对不上而失败）。
+    #[test]
+    fn every_variant_index_is_pinned() {
+        let e = String::new;
+        let client: Vec<(&str, ClientMsg)> = vec![
+            ("Hello", ClientMsg::Hello { version: 1 }),
+            ("ListSessions", ClientMsg::ListSessions),
+            ("NewSession", ClientMsg::NewSession { tool: e(), cwd: None, rows: 1, cols: 1 }),
+            ("Attach", ClientMsg::Attach { session: 1, rows: 1, cols: 1 }),
+            ("Detach", ClientMsg::Detach),
+            ("Input", ClientMsg::Input(vec![])),
+            ("Resize", ClientMsg::Resize { rows: 1, cols: 1 }),
+            ("Kill", ClientMsg::Kill { session: 1 }),
+            ("ListTools", ClientMsg::ListTools),
+            ("ListProjects", ClientMsg::ListProjects),
+            ("ListDir", ClientMsg::ListDir { project: e(), path: e() }),
+            ("ReadFile", ClientMsg::ReadFile { project: e(), path: e() }),
+            ("GitStatus", ClientMsg::GitStatus { project: e() }),
+            ("GitDiff", ClientMsg::GitDiff { project: e(), path: None }),
+            ("NewSessionInProject", ClientMsg::NewSessionInProject { tool: e(), project: e(), rows: 1, cols: 1 }),
+            ("WriteFile", ClientMsg::WriteFile { project: e(), path: e(), data: vec![], base_rev: e() }),
+            ("ListExternal", ClientMsg::ListExternal),
+            ("Takeover", ClientMsg::Takeover { pid: 1, started: 1, force: false, rows: 1, cols: 1 }),
+            ("BrowseDir", ClientMsg::BrowseDir { path: e(), show_hidden: false }),
+            ("OpenProject", ClientMsg::OpenProject { path: e(), init_git: false }),
+            ("CloseProject", ClientMsg::CloseProject { project: e() }),
+            ("CreateDir", ClientMsg::CreateDir { parent: e(), name: e() }),
+            ("InputTo", ClientMsg::InputTo { session: 1, data: vec![] }),
+            ("ResizeTo", ClientMsg::ResizeTo { session: 1, rows: 1, cols: 1 }),
+            ("GitReq", ClientMsg::GitReq { id: 1, req: GitRequest::Status { project: e() } }),
+            ("TakeoverChecked", ClientMsg::TakeoverChecked { pid: 1, started: 1, force: false, rows: 1, cols: 1, tool: e(), cwd: e(), session_id: e() }),
+        ];
+        for (i, (name, m)) in client.iter().enumerate() {
+            assert_eq!(postcard::to_stdvec(m).unwrap()[0] as usize, i, "ClientMsg::{name} 的序号变了");
+            assert_eq!(client_index(m), i, "ClientMsg::{name} 在表里的位置与穷尽 match 不一致");
+        }
+        // 表要列全：最大序号 + 1 就是变体总数（穷尽 match 保证没有比它更大的）
+        assert_eq!(client.len(), client.iter().map(|(_, m)| client_index(m)).max().unwrap() + 1, "ClientMsg 的表缺了变体");
+        assert_eq!(client.len(), declared_variants("pub enum ClientMsg {"), "ClientMsg 声明了变体，但上面的表没有列出（或相反）");
+        let host: Vec<(&str, HostMsg)> = vec![
+            ("Hello", HostMsg::Hello { version: 1 }),
+            ("Sessions", HostMsg::Sessions(vec![])),
+            ("Tools", HostMsg::Tools(vec![])),
+            ("Attached", HostMsg::Attached { session: 1, rows: 1, cols: 1 }),
+            ("Snapshot", HostMsg::Snapshot(vec![])),
+            ("Output", HostMsg::Output(vec![])),
+            ("Exited", HostMsg::Exited { session: 1, code: None }),
+            ("Detached", HostMsg::Detached),
+            ("Error", HostMsg::Error(e())),
+            ("Projects", HostMsg::Projects(vec![])),
+            ("Dir", HostMsg::Dir { project: e(), path: e(), entries: vec![] }),
+            ("File", HostMsg::File { project: e(), path: e(), size: 0, truncated: false, binary: false, data: vec![], rev: e() }),
+            ("GitStatus", HostMsg::GitStatus { project: e(), text: e() }),
+            ("GitDiff", HostMsg::GitDiff { project: e(), path: None, text: e(), truncated: false }),
+            ("Written", HostMsg::Written { project: e(), path: e(), size: 0, rev: e() }),
+            ("External", HostMsg::External(vec![])),
+            ("Browse", HostMsg::Browse(BrowseListing { path: e(), parent: None, home: e(), is_git: false, dirs: vec![], truncated: false })),
+            ("Opened", HostMsg::Opened { project: e() }),
+            ("SwitchFailed", HostMsg::SwitchFailed(e())),
+            ("GitFailed", HostMsg::GitFailed { project: e(), path: None, diff: false, message: e() }),
+            ("GitReply", HostMsg::GitReply { id: 1, result: GitResult::Status(e()) }),
+        ];
+        for (i, (name, m)) in host.iter().enumerate() {
+            assert_eq!(postcard::to_stdvec(m).unwrap()[0] as usize, i, "HostMsg::{name} 的序号变了");
+            assert_eq!(host_index(m), i, "HostMsg::{name} 在表里的位置与穷尽 match 不一致");
+        }
+        assert_eq!(host.len(), host.iter().map(|(_, m)| host_index(m)).max().unwrap() + 1, "HostMsg 的表缺了变体");
+        assert_eq!(host.len(), declared_variants("pub enum HostMsg {"), "HostMsg 声明了变体，但上面的表没有列出（或相反）");
+        // 已经发布的最后一个变体（协议 5）：之后的都是协议 6 才有的
+        assert_eq!(client.iter().position(|(n, _)| *n == "CreateDir"), Some(21));
+        assert_eq!(host.iter().position(|(n, _)| *n == "Opened"), Some(17));
     }
 
     #[test]

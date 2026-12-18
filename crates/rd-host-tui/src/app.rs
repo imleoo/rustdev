@@ -62,6 +62,13 @@ impl DirBrowser {
     }
 }
 
+impl Popup {
+    /// 确认类弹窗：退出、关闭有改动的项目、放弃修改、接管进程、推送、保存冲突。
+    pub fn needs_sight(&self) -> bool {
+        matches!(self, Popup::ConfirmQuit | Popup::ConfirmCloseProject { .. } | Popup::ConfirmDiscard | Popup::ConfirmTakeover(_) | Popup::Push | Popup::Conflict)
+    }
+}
+
 pub enum Popup {
     Help,
     Status,
@@ -70,7 +77,7 @@ pub enum Popup {
     BrowseProject(DirBrowser),
     /// 打开项目目录：输入路径或 ~ 开头的路径
     OpenProject(String),
-    /// 关闭有未保存修改的项目：s 保存并关闭，d 放弃并关闭，Esc 取消
+    /// 关闭有未保存修改的项目：s 保存并关闭，y 放弃并关闭，Esc 取消
     ConfirmCloseProject { id: String, name: String },
     ConfirmQuit,
     /// 提交说明输入（Enter 提交，Alt-Enter 换行，Esc 取消）
@@ -95,6 +102,20 @@ pub enum GitItem {
 }
 
 pub struct App {
+    /// 已经完整送到屏幕上的帧数（主循环每画完并刷新一帧加一；读终端事件的线程用它给每个事件盖“采集时刻”的戳）。
+    pub frames: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// 当前确认框第一次**完整**画到屏幕上的那一帧的编号。只有在这一帧**之后**才采集到的按键才能确认：
+    /// 事件在框画出来之前就已经进了队列（哪怕是下一批才被处理），用户当时根本看不到内容。`None` = 还没完整画出来
+    /// （没画过，或者终端太小、内容被挤掉了一部分）。
+    pub confirm_frame: Option<u64>,
+    /// 确认框画出来时的“内容签名”（推送计划从“正在检查”变成“可推送”之类）：内容变了，之前的确认资格作废，要重新画出来才算。
+    pub confirm_sig: String,
+    /// 带项目范围的弹窗（提交说明、推送确认、项目列表）打开时的 (活动项目, 项目列表)：之后任何一方变了，弹窗就不再对得上。
+    popup_scope: Option<(Option<String>, Vec<String>)>,
+    /// 采集时已显示帧数小于它的按键都是弹窗被**主动关掉之前**按下的（事件循环里的校验关的，不是这个按键触发的）：
+    /// 用户按它时看的是那个弹窗，不能落到弹窗背后的普通命令上。
+    stale_before: u64,
+    deferred_output: Option<Popup>,
     pub dir: PathBuf,
     pub settings: Settings,
     pub running: Option<Running>,
@@ -119,6 +140,8 @@ pub struct App {
     pub editor: Option<TextBuffer>,
     /// 上次通知高亮时编辑缓冲的修改号
     live_rev: u64,
+    /// 当前编辑缓冲属于哪个项目的哪个文件：缓冲的内容只允许同步给它自己的文件（项目被别处关了、切了标签之后，旧内容不能写进别的文件）。
+    editing: Option<(String, String)>,
 }
 
 impl App {
@@ -149,6 +172,12 @@ impl App {
             git: ListState::default().with_selected(Some(0)),
             scroll: (0, 0),
             popup: None,
+            frames: Default::default(),
+            confirm_frame: None,
+            confirm_sig: String::new(),
+            popup_scope: None,
+            stale_before: 0,
+            deferred_output: None,
             prefix: false,
             message: None,
             quit: false,
@@ -157,6 +186,7 @@ impl App {
             mode: Mode::Wide,
             editor: None,
             live_rev: 0,
+            editing: None,
         }
     }
 
@@ -181,11 +211,20 @@ impl App {
         self.has_unsaved() || self.running.as_ref().is_some_and(|r| r.running_sessions() > 0 || !r.status().devices.is_empty())
     }
 
-    pub fn stop(&mut self) {
+    /// 停止宿主机。有会话没能结束时返回告警文字（同时放进 `message`）：退出终端界面时界面不会再重绘，
+    /// 调用方要在退回主屏之后把它打印出来，否则用户看不到。
+    pub fn stop(&mut self) -> Option<String> {
         self.terms.sync(None);
-        if let Some(r) = self.running.take() {
-            r.stop();
+        let left = self.running.take()?.stop();
+        let warning = self.leftover_warning(left);
+        if warning.is_some() {
+            self.message = warning.clone();
         }
+        warning
+    }
+
+    pub fn leftover_warning(&self, left: usize) -> Option<String> {
+        (left > 0).then(|| format!("{} {left} {}", self.t("宿主机已停止，但有", "Host stopped, but"), self.t("个会话没能结束，进程可能还在运行：请在系统里检查并手动结束", "session(s) could not be ended and may still be running: check and end them by hand")))
     }
 
     /// 窗口大小变了或每次绘制前：重新决定显示哪几栏。
@@ -230,10 +269,76 @@ impl App {
             .is_some_and(|session| session.is_running())
     }
 
+    /// 终端尺寸变了：确认框的布局要重算，之前“完整显示”的判断作废，等新尺寸下重新完整画出来才接受确认。
+    pub fn on_resize(&mut self) {
+        self.confirm_frame = None;
+    }
+
+    /// 丢弃在下一帧完整画出之前已排进队列的输入事件。
+    fn drop_queued_input(&mut self) {
+        self.stale_before = self.frames.load(std::sync::atomic::Ordering::SeqCst) + 1;
+    }
+
+    /// 一个主循环帧画完并刷新到终端之后调用。
+    pub fn frame_flushed(&self) {
+        self.frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 同步调用的场景（测试、没有读线程）：按键就是“此刻”采集的。
     pub fn on_key(&mut self, k: KeyEvent) {
+        let now = self.frames.load(std::sync::atomic::Ordering::SeqCst);
+        self.on_key_at(k, now);
+    }
+
+    /// `captured`：读终端事件的线程采集这个按键时已经完整显示的帧数。
+    pub fn on_key_at(&mut self, k: KeyEvent, captured: u64) {
         if k.kind == KeyEventKind::Release {
             return;
         }
+        // 弹窗是在别的项目里打开的（手机把项目关了、换了项目）：先关掉，**这次按键也一起丢掉**——
+        // 用户按它的时候看的是那个弹窗，不能让它落到弹窗背后的普通命令上（比如项目列表里的 `x` 变成结束当前终端会话）
+        if self.validate_popup() {
+            return;
+        }
+        // 弹窗已经被事件循环主动关掉了（`validate_popup` 在 `wb.tick()` 之后调用）：关掉之前采集的按键一律丢弃
+        if captured < self.stale_before {
+            return;
+        }
+        let before = self.confirm_kind();
+        if before.is_some() {
+            // 带 Shift 以外任何修饰键（Ctrl / Alt / Super / Hyper / Meta）的组合都不是确认：`Ctrl-Y` `Super-Y` 不能当成 `y`（所有确认框一致，唯一的入口）
+            if !(k.modifiers - KeyModifiers::SHIFT).is_empty() {
+                return;
+            }
+            // 确认框要等“完整画出来之后才采集到的”按键：框出现之前或刚出现、还没画出来时就已经进了队列的按键
+            // （同一批里、甚至下一批才被处理的）用户当时看不到内容，不能替他确认；按住不放的重复按键也不算。
+            // Esc 永远可以取消。
+            let armed = self.confirm_frame.is_some_and(|f| captured >= f);
+            let cancel = k.code == KeyCode::Esc && k.kind == KeyEventKind::Press;
+            if !cancel && (!armed || k.kind == KeyEventKind::Repeat) {
+                return;
+            }
+        }
+        let had_popup = self.popup.is_some();
+        self.dispatch_key(k);
+        // 弹窗是被这个按键关掉的：之前就已排在队列里的、同一次长按的重复键（普通终端里和第一次按键没有区别）
+        // 不能落到弹窗背后的普通命令上（帮助页里长按 `q` 变成退出宿主机，输出页里的 `x` 变成结束当前会话）。
+        // Esc / Enter 不算：它们没有对应的破坏性普通命令。
+        if had_popup && self.popup.is_none() && matches!(k.code, KeyCode::Char(_)) {
+            self.drop_queued_input();
+        }
+        let after = self.confirm_kind();
+        if after.is_some() && after != before {
+            self.confirm_frame = None; // 新出现的确认框：要等它完整画出来之后才接受确认
+        }
+    }
+
+    /// 当前弹窗若是“按一下键就会做危险事”的确认框，返回它的种类。
+    fn confirm_kind(&self) -> Option<std::mem::Discriminant<Popup>> {
+        self.popup.as_ref().filter(|p| p.needs_sight()).map(std::mem::discriminant)
+    }
+
+    fn dispatch_key(&mut self, k: KeyEvent) {
         if self.popup.is_some() {
             self.popup_key(k);
             return;
@@ -274,6 +379,15 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: &str) {
+        let now = self.frames.load(std::sync::atomic::Ordering::SeqCst);
+        self.on_paste_at(text, now);
+    }
+
+    /// `captured`：读终端事件的线程采集这段粘贴时已经完整显示的帧数（和按键一样）。
+    pub fn on_paste_at(&mut self, text: &str, captured: u64) {
+        if self.validate_popup() || captured < self.stale_before {
+            return; // 弹窗刚因项目变化关掉：这段粘贴是写给它的（或在它关掉之前采集的），不能落到背后的编辑器 / 终端
+        }
         if let Some(Popup::Commit(m)) = &mut self.popup {
             m.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
         } else if let Some(Popup::OpenProject(path)) = &mut self.popup {
@@ -306,7 +420,8 @@ impl App {
             };
         };
         if k.modifiers.contains(KeyModifiers::CONTROL) {
-            if c == ']' && self.terminal_running() {
+            // 前缀键连按两次：普通终端里第二个前缀被解成 Ctrl-5，不能只认 Ctrl-]
+            if keys::is_prefix(&k) && self.terminal_running() {
                 if let Some(t) = self.terms.active() {
                     t.send(&[0x1d]); // 前缀键连按两次：发送一个真正的 Ctrl-]
                 }
@@ -325,7 +440,7 @@ impl App {
             'N' => self.cycle_session(-1),
             'x' => self.close_session(),
             's' => self.popup = Some(Popup::Status),
-            'p' => self.popup = Some(Popup::Projects(self.wb.selected().unwrap_or(0))),
+            'p' => self.open_scoped(Popup::Projects(self.wb.selected().unwrap_or(0))),
             'E' => self.popup = Some(Popup::External(0)),
             'r' => {
                 self.wb.rescan();
@@ -339,10 +454,19 @@ impl App {
     }
 
     fn request_quit(&mut self) {
-        if self.busy() {
+        // 空闲检查与封闭创建入口是同一个原子动作：决定退出之后，同一批事件里后面的 `t`（新建会话）、
+        // 后台的接管都拿不到许可，不会刚建出来就被收尾结束掉
+        if self.busy() || !self.close_host_if_idle() {
             self.popup = Some(Popup::ConfirmQuit);
         } else {
             self.quit = true;
+        }
+    }
+
+    fn close_host_if_idle(&self) -> bool {
+        match &self.running {
+            None => true,
+            Some(r) => r.status().devices.is_empty() && r.state.mgr.close_if_idle(),
         }
     }
 
@@ -385,7 +509,9 @@ impl App {
 
     fn close_session(&mut self) {
         let (Some(host), Some(id)) = (self.running.as_ref().map(|r| r.state.clone()), self.terms.active_id()) else { return };
-        self.terms.close(id, &host);
+        if let Some(e) = self.terms.close(id, &host) {
+            self.message = Some(format!("{}：{e}", self.t("结束会话失败，记录已保留", "Failed to end the session; record kept")));
+        }
     }
 
     fn persist_projects(&mut self) {
@@ -399,12 +525,17 @@ impl App {
     }
 
     /// 项目在 TUI 里的未保存判断：当前编辑器缓冲里的改动还没同步进工作台时也要算上。
-    fn project_dirty(&self, id: &str) -> bool {
-        let editor_dirty = self.wb.active_project_id() == Some(id) && self.editor.as_ref().is_some_and(|e| e.dirty);
+    pub(crate) fn project_dirty(&self, id: &str) -> bool {
+        // 编辑缓冲的脏稿只算它自己所属的那个项目（不是“当前项目”）：缓冲和工作区分家之后不能算到别的项目头上
+        let editor_dirty = self.editing.as_ref().is_some_and(|(pid, _)| pid == id) && self.editor.as_ref().is_some_and(|e| e.dirty);
         editor_dirty || self.wb.project_has_unsaved(id)
     }
 
     fn open_project_path(&mut self, raw: &str) {
+        // 打开目录会换掉（或重建）编辑缓冲：有未保存的修改先要处理，不能没保存、没确认就丢
+        if !self.guard_unsaved() {
+            return;
+        }
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             self.message = Some(self.t("请输入项目目录路径", "Enter a folder path").into());
@@ -420,6 +551,7 @@ impl App {
             Ok(p) => {
                 self.persist_projects();
                 self.editor = None;
+                self.editing = None;
                 self.tree.select(Some(0));
                 self.popup = None;
                 self.message = Some(format!("{}：{}", self.t("已打开项目", "Opened project"), p.name));
@@ -431,10 +563,18 @@ impl App {
     }
 
     fn close_project_now(&mut self, id: &str) {
+        let was_active = self.wb.active_project_id() == Some(id);
+        let owns_editor = self.editing.as_ref().is_some_and(|(pid, _)| pid == id);
         if let Some(p) = self.wb.close_project(id) {
             self.persist_projects();
-            self.editor = None;
-            self.tree.select(Some(0));
+            if owns_editor {
+                // 只有关的是编辑缓冲所属的项目才丢缓冲（调用方已经为它确认过）；关别的项目不能把这份没保存的修改带走
+                self.editor = None;
+                self.editing = None;
+            }
+            if was_active {
+                self.tree.select(Some(0));
+            }
             self.popup = None;
             self.message = Some(format!("{}：{}", self.t("已关闭项目", "Closed project"), p.name));
         }
@@ -515,6 +655,11 @@ impl App {
                 return;
             }
             Some(Popup::ConfirmCloseProject { id, .. }) => {
+                // 打开这个确认的是 `d` / `x`：放弃用不重叠的 `y`，长按 `d` 的重复（普通终端里和第一次按键没有区别）不能放弃修改；
+                // Ctrl / Alt 组合不算（Ctrl-D 是“文件结束”，不是确认）
+                if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                    return;
+                }
                 match k.code {
                     KeyCode::Char('s' | 'S') => {
                         let id = id.clone();
@@ -523,18 +668,16 @@ impl App {
                         }
                         let failed = self.wb.save_project(&id);
                         if failed.is_empty() {
-                            self.editor = None;
-                            self.close_project_now(&id);
+                            self.close_project_now(&id); // 当前项目的编辑缓冲由它清理；关别的项目不碰当前缓冲
                         } else {
                             let detail = failed.into_iter().map(|(rel, e)| format!("{rel}: {e}")).collect::<Vec<_>>().join("; ");
                             self.message = Some(format!("{}：{detail}", self.t("保存失败，项目未关闭", "Save failed; project not closed")));
                             self.popup = None;
                         }
                     }
-                    KeyCode::Char('d' | 'D') => {
+                    KeyCode::Char('y' | 'Y') => {
                         let id = id.clone();
-                        self.editor = None;
-                        self.close_project_now(&id);
+                        self.close_project_now(&id); // 当前项目的编辑缓冲由它清理；关别的项目不碰当前缓冲
                     }
                     KeyCode::Esc | KeyCode::Char('n' | 'N' | 'c' | 'C') => self.popup = None,
                     _ => {}
@@ -552,6 +695,8 @@ impl App {
                         } else if self.wb.git_commit(m) {
                             self.popup = None;
                             self.message = None;
+                        } else if self.wb.commit_base_pending() {
+                            self.message = Some(self.t("正在读取暂存区，请再按一次 Enter", "Reading the index, press Enter again").into());
                         }
                     }
                     KeyCode::Backspace => {
@@ -566,7 +711,7 @@ impl App {
                 let can_push = matches!(self.wb.push_plan(), PlanState::Ready(p) if p.ahead > 0 || p.new_upstream);
                 let waiting = matches!(self.wb.push_plan(), PlanState::Loading) || can_push;
                 match k.code {
-                    KeyCode::Char('y' | 'Y') | KeyCode::Enter if can_push => {
+                    KeyCode::Char('y' | 'Y') if can_push => {
                         self.wb.confirm_push();
                         self.popup = None;
                     }
@@ -586,17 +731,21 @@ impl App {
             Some(Popup::Conflict) => {
                 match k.code {
                     KeyCode::Char('o' | 'O') => {
-                        self.sync_editor_text();
-                        match self.wb.save_edit(true) {
-                            SaveResult::Saved => self.after_saved(),
-                            SaveResult::Conflict => self.message = Some(self.t("仍然冲突，请重试", "Still conflicting, try again").into()),
-                            SaveResult::Error(e) => self.message = Some(e),
+                        // 弹窗开着时项目被别处关了：当前标签已经不是发生冲突的那个文件，覆盖会写进别的文件
+                        if self.editor_targets_active_tab() {
+                            self.sync_editor_text();
+                            match self.wb.save_edit(true) {
+                                SaveResult::Saved => self.after_saved(),
+                                SaveResult::Conflict => self.message = Some(self.t("仍然冲突，请重试", "Still conflicting, try again").into()),
+                                SaveResult::Error(e) => self.message = Some(e),
+                            }
+                        } else {
+                            self.message = Some(self.t("这份编辑所属的文件已不在当前工作区，没有覆盖任何文件（Esc 放弃）", "This edit's file is no longer in the workspace; nothing was overwritten (Esc discards)").into());
                         }
                         self.popup = None;
                     }
                     KeyCode::Char('r' | 'R') => {
-                        self.wb.discard_edit();
-                        self.editor = None;
+                        self.discard_editor_and_its_edit();
                         self.popup = None;
                     }
                     KeyCode::Esc | KeyCode::Char('c' | 'n') => self.popup = None,
@@ -606,8 +755,7 @@ impl App {
             }
             Some(Popup::ConfirmDiscard) => {
                 if matches!(k.code, KeyCode::Char('y' | 'Y')) {
-                    self.wb.discard_edit();
-                    self.editor = None;
+                    self.discard_editor_and_its_edit();
                 }
                 self.popup = None;
                 return;
@@ -653,12 +801,14 @@ impl App {
         let n_projects = self.wb.projects().len();
         match (&mut self.popup, k.code) {
             (Some(Popup::ConfirmQuit), KeyCode::Char('y' | 'Y')) => self.quit = true,
+            (Some(Popup::ConfirmQuit), _) => self.popup = None, // 提示写的是“其他键取消”，就真的取消
             (Some(Popup::Projects(i)), KeyCode::Up | KeyCode::Char('k')) => *i = i.saturating_sub(1),
             (Some(Popup::Projects(i)), KeyCode::Down | KeyCode::Char('j')) => *i = (*i + 1).min(n_projects.saturating_sub(1)),
             (Some(Popup::Projects(_)), KeyCode::Char('a' | 'A' | 'o' | 'O')) => {
                 self.open_project_browser();
             }
-            (Some(Popup::Projects(i)), KeyCode::Char('d' | 'D' | 'x')) => {
+            // 关闭项目：`d` / Delete。不再用 `x`——弹窗关掉之后，按住的 `x` 重复字节就是普通命令“结束当前会话”
+            (Some(Popup::Projects(i)), KeyCode::Char('d' | 'D') | KeyCode::Delete) => {
                 let i = *i;
                 if let Some(p) = self.wb.projects().get(i).cloned() {
                     let id = p.id.clone();
@@ -666,6 +816,7 @@ impl App {
                         self.popup = Some(Popup::ConfirmCloseProject { id, name: p.name });
                     } else {
                         self.close_project_now(&id);
+                        self.drop_queued_input();
                     }
                 }
             }
@@ -750,12 +901,13 @@ impl App {
                         if self.wb.change_groups().0.is_empty() {
                             self.message = Some(self.t("没有已暂存的更改：先用空格暂存", "Nothing staged: press Space on a file first").into());
                         } else {
-                            self.popup = Some(Popup::Commit(String::new()));
+                            self.wb.begin_commit(); // 记下此刻的暂存内容 / 分支 / HEAD：提交只作用在用户看到的这一份
+                            self.open_scoped(Popup::Commit(String::new()));
                         }
                     }
                     KeyCode::Char('P') => {
                         self.wb.request_push_plan();
-                        self.popup = Some(Popup::Push);
+                        self.open_scoped(Popup::Push);
                     }
                     _ => {}
                 }
@@ -809,6 +961,7 @@ impl App {
             Some(_) => {
                 self.wb.end_edit_if_clean();
                 self.editor = None;
+                self.editing = None;
                 true
             }
             None => true,
@@ -821,6 +974,7 @@ impl App {
                 let text = self.wb.active_tab().and_then(|t| t.edit.as_ref()).map(|e| e.text.clone()).unwrap_or_default();
                 let buf = TextBuffer::from_text(&text);
                 self.live_rev = buf.rev;
+                self.editing = self.wb.active_project_id().map(str::to_string).zip(self.wb.active_tab().map(|t| t.rel.clone()));
                 self.editor = Some(buf);
                 self.message = None;
             }
@@ -830,9 +984,72 @@ impl App {
 
     /// 把编辑缓冲写回工作台的编辑状态，保存要用。
     fn sync_editor_text(&mut self) {
+        if !self.editor_targets_active_tab() {
+            return;
+        }
         if let (Some(buf), Some(edit)) = (&self.editor, self.wb.active_tab_mut().and_then(|t| t.edit.as_mut())) {
             edit.text = buf.to_text();
         }
+    }
+
+    /// 工作台变了（别处关了项目、切了项目）之后校验编辑缓冲的归属：它的项目和文件已经不是当前的了，
+    /// 缓冲是干净的就退出；有未保存的内容就保留（不丢），提示它已经没有归属、不能保存，Esc 放弃。
+    pub fn validate_editor(&mut self) {
+        if self.editor.is_none() || self.editor_targets_active_tab() {
+            return;
+        }
+        if self.editor.as_ref().is_some_and(|e| e.dirty) {
+            if self.message.is_none() {
+                self.message = Some(self.t("这份编辑所属的文件已不在当前工作区：内容还留着，但不能保存，Esc 放弃", "This edit's file is no longer in the workspace: content is kept but cannot be saved; Esc discards").into());
+            }
+        } else {
+            self.editor = None;
+            self.editing = None;
+        }
+    }
+
+    /// 打开一个带项目范围的弹窗，并记下此刻的活动项目和项目列表。
+    pub(crate) fn open_scoped(&mut self, p: Popup) {
+        self.popup_scope = Some((self.wb.active_project_id().map(str::to_string), self.wb.projects().iter().map(|p| p.id.clone()).collect()));
+        self.popup = Some(p);
+    }
+
+    /// 提交说明、推送确认、项目列表只属于打开它们时的项目：活动项目变了（别处关了项目）就关掉并说明；
+    /// 项目列表还要看列表本身有没有变——它按下标选项目，列表一变，下标指向的就是别的项目。
+    /// 提交说明和推送确认不看列表变化：手机多开一个项目不该让正在写的提交说明丢掉。
+    /// 返回是否关掉了一个弹窗（调用方据此丢掉这次输入）。
+    pub fn validate_popup(&mut self) -> bool {
+        let list_matters = matches!(self.popup, Some(Popup::Projects(_)));
+        if !matches!(self.popup, Some(Popup::Commit(_) | Popup::Push | Popup::Projects(_))) {
+            return false;
+        }
+        let now_active = self.wb.active_project_id().map(str::to_string);
+        let ok = self.popup_scope.as_ref().is_some_and(|(pid, ids)| {
+            *pid == now_active && (!list_matters || ids.iter().eq(self.wb.projects().iter().map(|p| &p.id)))
+        });
+        if ok {
+            return false;
+        }
+        self.popup = None;
+        self.popup_scope = None;
+        self.drop_queued_input();
+        self.message = Some(self.t("项目已变化，这个弹窗已关闭", "The project changed; the popup was closed").into());
+        true
+    }
+
+    /// 放弃编辑缓冲。工作台里的编辑状态只在缓冲确实属于当前标签时才一起放弃：
+    /// 缓冲成了孤儿（所属项目被别处关了）时，当前标签是别的文件，它自己的未保存修改不能被连带丢掉。
+    fn discard_editor_and_its_edit(&mut self) {
+        if self.editor_targets_active_tab() {
+            self.wb.discard_edit();
+        }
+        self.editor = None;
+        self.editing = None;
+    }
+
+    /// 编辑缓冲是不是属于当前项目的当前文件。
+    fn editor_targets_active_tab(&self) -> bool {
+        self.editing.as_ref().is_some_and(|(id, rel)| self.wb.active_project_id() == Some(id.as_str()) && self.wb.active_tab().is_some_and(|t| &t.rel == rel))
     }
 
     fn after_saved(&mut self) {
@@ -846,6 +1063,10 @@ impl App {
         let page = self.rects.iter().find(|(p, _)| *p == Pane::Viewer).map_or(10, |(_, r)| r.height.saturating_sub(4) as usize).max(1);
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('s') {
+            if !self.editor_targets_active_tab() {
+                self.message = Some(self.t("这份编辑所属的文件已不在当前工作区，不能保存（Esc 放弃）", "This edit's file is no longer in the workspace; cannot save (Esc discards)").into());
+                return;
+            }
             self.sync_editor_text();
             match self.wb.save_edit(false) {
                 SaveResult::Saved => self.after_saved(),
@@ -860,6 +1081,7 @@ impl App {
             } else {
                 self.wb.end_edit_if_clean();
                 self.editor = None;
+                self.editing = None;
             }
             return;
         }
@@ -890,24 +1112,47 @@ impl App {
             return;
         }
         self.live_rev = buf.rev;
-        let lines = buf.lines.clone();
+        let (lines, text) = (buf.lines.clone(), buf.to_text());
+        if !self.editor_targets_active_tab() {
+            return;
+        }
         if let Some(edit) = self.wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
+            // 工作台的编辑状态是“有没有未保存修改”的唯一依据（保存、脏项目判断、远程关闭的保护都看它）：
+            // 每次改动都同步，不能只在保存时才写回——否则键盘输入和粘贴对它都是不可见的
+            edit.text = text;
             edit.live.on_change(lines);
         }
     }
 
     /// 每轮事件循环调用：git 操作出了结果就提示；失败时弹出 git 与钩子的原始输出。
     pub fn poll_results(&mut self) {
+        // 提交说明弹窗不在了（提交、Esc、项目变化关掉）：它记下的暂存状态作废，不能约束以后的提交
+        if !matches!(self.popup, Some(Popup::Commit(_))) {
+            self.wb.cancel_commit();
+        }
+        // 上一个结果因为当时有别的弹窗没能显示：弹窗关掉之后补上
+        if self.popup.is_none() {
+            if let Some(p) = self.deferred_output.take() {
+                self.popup = Some(p);
+            }
+        }
         let Some(r) = self.wb.last_op.take() else { return };
         if !r.ok || r.title == "push" {
-            self.popup = Some(Popup::Output(r.title, r.ok, r.output));
+            let shown = Popup::Output(r.title, r.ok, r.output);
+            // 用户正在输入提交说明、或面对一个确认框：结果不能把它顶掉（输入会丢、确认框会换成别的内容）。先记着，提示一句，弹窗关了再显示
+            if self.popup.is_none() || matches!(self.popup, Some(Popup::Output(..))) {
+                self.popup = Some(shown);
+            } else {
+                self.message = Some(self.t("后台操作有了结果，关闭当前弹窗后显示", "A background operation finished; the result shows once this popup is closed").into());
+                self.deferred_output = Some(shown);
+            }
         } else if r.title == "commit" {
             self.message = Some(self.t("✓ 已提交", "✓ Committed").into());
         }
     }
 
-    pub fn on_mouse(&mut self, m: MouseEvent) {
-        if self.popup.is_some() {
+    pub fn on_mouse_at(&mut self, m: MouseEvent, captured: u64) {
+        if self.validate_popup() || captured < self.stale_before || self.popup.is_some() {
             return;
         }
         let pos = Position::new(m.column, m.row);

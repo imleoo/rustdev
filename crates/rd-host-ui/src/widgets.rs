@@ -681,7 +681,18 @@ pub fn scrim(ctx: &egui::Context) -> bool {
 
 /// 用户按了 Esc（对话框用它当"取消"）。
 pub fn escape_pressed(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    ctx.input(|i| i.key_pressed(egui::Key::Escape)) || ctx.data(|d| d.get_temp::<bool>(modal_escape_id())).unwrap_or(false)
+}
+
+/// 终端里有一个多行粘贴在等确认时，终端每帧把它记在这里；应用把它当模态对话框（别的面板不得消费快捷键）。
+pub fn paste_pending_id() -> egui::Id {
+    egui::Id::new("rd-paste-pending")
+}
+
+/// 模态对话框开着时，应用在帧首把所有键盘事件（包括 Esc）从输入里拿掉，免得底下的终端 / 编辑器收到；
+/// 其中的 Esc 换成这个标记，对话框的“Esc 取消”照样读得到。
+pub fn modal_escape_id() -> egui::Id {
+    egui::Id::new("rd-modal-escape")
 }
 
 /// 对话框：居中的圆角卡片，上面是大标题，下面是 `body` 画的内容。`id` 要在整个程序里唯一。

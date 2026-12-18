@@ -87,6 +87,35 @@ async fn output_streams_and_term_env_is_set() {
     assert!(pump(&mut a, &mut t, 5, |t| t.text().contains("hello-xterm-256color")).await, "{}", t.text());
 }
 
+/// 程序不读输入、内核缓冲写满时，写输入也不能阻塞调用方（连接的消息循环）：队列满要明确报错，
+/// 压力开始之后程序才产生的输出仍然能收到，会话仍然能被结束。
+#[tokio::test]
+async fn input_to_a_program_that_never_reads_does_not_block_the_caller() {
+    let m = SessionManager::new();
+    let s = m.create("deaf", sh("stty raw -echo; sleep 1; echo late-output; exec sleep 60")).unwrap();
+    let mut a = s.attach(24, 80).unwrap();
+    let mut t = Term::from_attach(&a);
+    let started = std::time::Instant::now();
+    let chunk = vec![b'x'; 1024];
+    let mut full = 0;
+    for _ in 0..2000 {
+        if let Err(e) = s.write_input(&chunk) {
+            // 第一次是“队列满”；之后输入暂停（见 `refusal_gate`），报的是暂停的原因
+            assert!(format!("{e}").contains("queue full") || format!("{e}").contains("input is paused"), "{e}");
+            full += 1;
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(3), "写输入阻塞了调用方：{:?}", started.elapsed());
+    assert!(full > 0, "队列应当在写不出去时报满，而不是无限堆积");
+    // 压力已经施加完毕，程序此后才产生的输出仍然能收到
+    assert!(pump(&mut a, &mut t, 8, |t| t.text().contains("late-output")).await, "{}", t.text());
+    s.kill().unwrap();
+    assert!(wait_until(5, || !s.is_running()).await, "结束会话没有生效");
+    // 进程退出后输入被拒绝（写线程随之释放），而不是继续排队
+    let e = s.write_input(b"x").unwrap_err();
+    assert!(format!("{e}").contains("exited"), "{e}");
+}
+
 #[tokio::test]
 async fn input_reaches_the_process() {
     let m = SessionManager::new();

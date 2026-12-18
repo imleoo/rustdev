@@ -17,7 +17,8 @@ pub struct UiState {
     pub commit_msg: String,
     commits_seen: u64,
     confirm: Option<Confirm>,
-    conflict: bool,
+    /// 保存冲突：(发起时的项目 id, 文件相对路径)。“覆盖 / 重新载入”只对这个文件生效，不是“当前标签”。
+    conflict: Option<(Option<String>, String)>,
     /// 提示（内容，是否错误）
     pub msg: Option<(String, bool)>,
     /// 源代码管理里“暂存的更改 / 更改”两组是否折叠
@@ -61,6 +62,8 @@ pub struct TreeEdit {
     pub kind: TreeEditKind,
     pub rel: String,
     pub draft: String,
+    /// 发起编辑时的活动项目：`rel` 只在它里面有意义，提交时活动项目变了就不能再作用。
+    pub pid: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -77,15 +80,31 @@ impl UiState {
     }
 
     pub fn has_dialog(&self) -> bool {
-        self.confirm.is_some() || self.conflict
+        self.confirm.is_some() || self.conflict.is_some()
     }
 
     /// 切换到另一个项目后清掉只属于原项目的瞬态界面状态（不重置用户的编辑偏好）。
+    /// 测试用：把“删除文件”确认摆成某个项目发起的样子。
+    #[cfg(test)]
+    pub(crate) fn arm_delete_confirm(&mut self, rel: &str, pid: Option<&str>) {
+        self.confirm = Some(Confirm::DeleteEntry { rel: rel.into(), name: rel.into(), pid: pid.map(str::to_string), ident: None });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_conflict(&self) -> bool {
+        self.conflict.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_confirm(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     pub fn on_project_switch(&mut self) {
         self.commit_msg.clear();
         self.commits_seen = 0;
         self.confirm = None;
-        self.conflict = false;
+        self.conflict = None;
         self.msg = None;
         self.find_open = false;
         self.doc_views.clear();
@@ -98,10 +117,80 @@ impl UiState {
 
 #[derive(Clone)]
 enum Confirm {
-    CloseTab(usize),
-    ExitEdit,
-    /// 删除文件树里的文件/文件夹（rel，显示名）
-    DeleteEntry { rel: String, name: String },
+    /// 关闭标签：下标只在发起确认的那个项目里有意义，所以带上项目 id
+    CloseTab { rel: String, kind: TabKind, pid: Option<String> },
+    /// 删除文件树里的文件/文件夹（rel，显示名）；rel 同样只属于发起确认的项目。
+    /// `ident` 是打开确认时这个路径上的对象：执行时路径上已经是别的对象（改名走旧的、原位置新建同名的）就拒绝。
+    DeleteEntry { rel: String, name: String, pid: Option<String>, ident: Option<rd_host::files::EntryId> },
+}
+
+impl Confirm {
+    /// 这个确认是在哪个项目里发起的；None 表示与项目无关。
+    fn owner(&self) -> Option<&Option<String>> {
+        match self {
+            Confirm::CloseTab { pid, .. } | Confirm::DeleteEntry { pid, .. } => Some(pid),
+        }
+    }
+}
+
+/// 保存当前正在编辑的文件，并把结果交给用户：成功提示、冲突弹出对话框、失败给原因。
+/// 工具栏按钮和 ⌘S 快捷键都走这里，不能有一条路径把结果吞掉。
+pub fn save_active_edit(wb: &mut Workbench, st: &mut UiState) {
+    let target = (wb.active_project_id().map(str::to_string), wb.active_tab().map(|t| t.rel.clone()).unwrap_or_default());
+    match wb.save_edit(false) {
+        SaveResult::Saved => st.msg = Some((wb.t("已保存", "Saved").into(), false)),
+        SaveResult::Conflict => st.conflict = Some(target),
+        SaveResult::Error(e) => st.msg = Some((e, true)),
+    }
+}
+
+/// 冲突对话框的决定：1 重新载入、2 覆盖、0 取消。对话框开着时活动项目或活动标签被换走，
+/// 当前文件就不是发生冲突的那个了，覆盖或重载会落到别的文件上，一律取消并告诉用户。
+fn run_conflict_decision(wb: &mut Workbench, st: &mut UiState, target: &(Option<String>, String), decision: u8) {
+    let same = target.0.as_deref() == wb.active_project_id() && wb.active_tab().is_some_and(|t| t.rel == target.1 && t.kind == TabKind::File);
+    st.conflict = None;
+    match decision {
+        _ if decision != 0 && !same => {
+            st.msg = Some((wb.t("当前文件已不是发生冲突的那个，这次操作已取消", "The active file is no longer the conflicting one; the action was cancelled").to_string(), true));
+        }
+        1 => wb.discard_edit(),
+        2 => match wb.save_edit(true) {
+            SaveResult::Saved => st.msg = Some((wb.t("已覆盖保存", "Saved (overwrote the disk version)").into(), false)),
+            SaveResult::Conflict => st.msg = Some((wb.t("仍然冲突，请重试", "Still conflicting, try again").into(), true)),
+            SaveResult::Error(e) => st.msg = Some((e, true)),
+        },
+        _ => {}
+    }
+}
+
+/// 执行用户在确认框里点下的“确认”。确认是在某个项目里发起的，现在的活动项目不是它时（别处把项目关了、
+/// 活动项目被换走）下标和相对路径指向的已经是另一个项目的东西，一律不执行，只告诉用户。
+fn run_confirmed(wb: &mut Workbench, st: &mut UiState, c: Confirm) {
+    if let Some(pid) = c.owner() {
+        if pid.as_deref() != wb.active_project_id() {
+            st.msg = Some((wb.t("项目已切换，这次操作已取消", "The project changed; the action was cancelled").to_string(), true));
+            return;
+        }
+    }
+    match c {
+        Confirm::CloseTab { rel, kind, .. } => {
+            // 对话框开着的这段时间标签可能已经变了（下标挪位、被关掉）：按标签自己找，找不到就算了
+            match wb.tabs().iter().position(|t| t.rel == rel && t.kind == kind) {
+                Some(i) => wb.close_tab(i),
+                None => st.msg = Some((wb.t("这个标签已经不在了", "That tab is already gone").to_string(), true)),
+            }
+        }
+        Confirm::DeleteEntry { rel, ident, .. } => {
+            // 打开确认时读不到身份（或根本没记）就不删：宁可让用户重新点一次，也不对没确认过的东西动手
+            let result = match ident.as_ref() {
+                Some(id) => wb.delete_entry(&rel, Some(id)),
+                None => Err(wb.t("没能记下要删除的对象，请重新点删除", "Could not record what to delete; click Delete again").to_string()),
+            };
+            if let Err(e) = result {
+                st.msg = Some((e, true));
+            }
+        }
+    }
 }
 
 static DARK_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -272,7 +361,7 @@ pub fn explorer(wb: &mut Workbench, side: &mut Side, st: &mut UiState, ui: &mut 
         },
     );
     if let Some(kind) = new_entry {
-        st.tree_edit = Some(TreeEdit { kind, rel: String::new(), draft: String::new() });
+        st.tree_edit = Some(TreeEdit { kind, rel: String::new(), draft: String::new(), pid: wb.active_project_id().map(str::to_string) });
         st.tree_edit_focus = true;
     }
     if refresh {
@@ -384,7 +473,7 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             resp.context_menu(|ui| {
                 let parent = if r.is_dir { r.rel.clone() } else { r.rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default() };
                 if ui.button(wb.t("新建文件", "New File…")).clicked() {
-                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewFile, rel: parent.clone(), draft: String::new() });
+                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewFile, rel: parent.clone(), draft: String::new(), pid: wb.active_project_id().map(str::to_string) });
                     st.tree_edit_focus = true;
                     ui.close();
                 }
@@ -392,17 +481,17 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                     if r.is_dir && !r.expanded {
                         wb.toggle_dir(&r.rel);
                     }
-                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewDir, rel: parent.clone(), draft: String::new() });
+                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewDir, rel: parent.clone(), draft: String::new(), pid: wb.active_project_id().map(str::to_string) });
                     st.tree_edit_focus = true;
                     ui.close();
                 }
                 if ui.button(wb.t("重命名", "Rename…")).clicked() {
-                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::Rename, rel: r.rel.clone(), draft: r.name.clone() });
+                    st.tree_edit = Some(TreeEdit { kind: TreeEditKind::Rename, rel: r.rel.clone(), draft: r.name.clone(), pid: wb.active_project_id().map(str::to_string) });
                     st.tree_edit_focus = true;
                     ui.close();
                 }
                 if ui.button(RichText::new(wb.t("删除…", "Delete…")).color(tone_color(Tone::Conflict))).clicked() {
-                    st.confirm = Some(Confirm::DeleteEntry { rel: r.rel.clone(), name: r.name.clone() });
+                    st.confirm = Some(Confirm::DeleteEntry { rel: r.rel.clone(), name: r.name.clone(), pid: wb.active_project_id().map(str::to_string), ident: wb.entry_identity(&r.rel).ok() });
                     ui.close();
                 }
             });
@@ -455,7 +544,9 @@ fn render_tree_draft(st: &mut UiState, ui: &mut egui::Ui, depth: usize, commit: 
             resp.request_focus();
         }
         let pressed = |k| ui.input(|i| i.key_pressed(k));
-        if resp.has_focus() && pressed(egui::Key::Escape) {
+        // egui 在帧首处理 Esc 时会让输入框先失焦：这一帧 `has_focus` 已经是假、`lost_focus` 是真，
+        // 所以 Esc 要在“有焦点或刚失焦”时都算取消，不然会落进下面“失焦即提交”的分支
+        if (resp.has_focus() || resp.lost_focus()) && pressed(egui::Key::Escape) {
             *cancel = true;
         } else if (resp.has_focus() && pressed(egui::Key::Enter)) || (resp.lost_focus() && !*cancel) {
             *commit = Some(edit.draft.clone());
@@ -466,6 +557,11 @@ fn render_tree_draft(st: &mut UiState, ui: &mut egui::Ui, depth: usize, commit: 
 /// 提交树里的名字编辑；失败时保留草稿让用户改，错误走浮条提示。
 fn apply_tree_edit(wb: &mut Workbench, st: &mut UiState, name: String) {
     let Some(edit) = st.tree_edit.take() else { return };
+    if edit.pid.as_deref() != wb.active_project_id() {
+        // 输入名字时活动项目被换走（点了别的项目标签、手机关了这个项目）：rel 指向的是另一个项目的东西
+        st.msg = Some((wb.t("项目已切换，这次新建 / 重命名已取消", "The project changed; the create / rename was cancelled").to_string(), true));
+        return;
+    }
     let name = name.trim().to_string();
     if name.is_empty() {
         return; // 空名字等于取消
@@ -747,7 +843,8 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     }
     if let Some(i) = out.close {
         if wb.tabs()[i].edit.as_ref().is_some_and(|e| e.dirty()) {
-            st.confirm = Some(Confirm::CloseTab(i));
+            let (rel, kind) = (wb.tabs()[i].rel.clone(), wb.tabs()[i].kind);
+            st.confirm = Some(Confirm::CloseTab { rel, kind, pid: wb.active_project_id().map(str::to_string) });
         } else {
             wb.close_tab(i);
         }
@@ -877,11 +974,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             ui.add(egui::Label::new(RichText::new(wb.t("⚠ 文件在磁盘上已被改动（可能是 AI 正在写），保存时会提示冲突", "⚠ The file changed on disk (maybe the AI is writing it); saving will report a conflict")).small().color(tone_color(Tone::Modified))).wrap());
         }
         if save {
-            match wb.save_edit(false) {
-                SaveResult::Saved => st.msg = Some((wb.t("已保存", "Saved").into(), false)),
-                SaveResult::Conflict => st.conflict = true,
-                SaveResult::Error(e) => st.msg = Some((e, true)),
-            }
+            save_active_edit(wb, st);
         }
     }
 
@@ -1376,7 +1469,7 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
     }
 
     // 保存时文件在磁盘上已被改动
-    if st.conflict {
+    if let Some(target) = st.conflict.clone() {
         let mut decision = None;
         widgets::dialog(ctx, "file_conflict", wb.t("文件已被改动", "File changed on disk"), 460.0, |ui| {
             ui.label(wb.t("打开之后这个文件在磁盘上又变了（可能是 AI 在写）。覆盖会丢掉磁盘上的新内容；重新载入会丢掉你的修改。", "The file changed on disk since you opened it (maybe the AI wrote it). Overwriting loses the new disk content; reloading loses your edits."));
@@ -1392,28 +1485,15 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
                 }
             });
         });
-        match decision {
-            Some(1) => {
-                wb.discard_edit();
-                st.conflict = false;
-            }
-            Some(2) => {
-                match wb.save_edit(true) {
-                    SaveResult::Saved => st.msg = Some((wb.t("已覆盖保存", "Saved (overwrote the disk version)").into(), false)),
-                    SaveResult::Conflict => st.msg = Some((wb.t("仍然冲突，请重试", "Still conflicting, try again").into(), true)),
-                    SaveResult::Error(e) => st.msg = Some((e, true)),
-                }
-                st.conflict = false;
-            }
-            Some(_) => st.conflict = false,
-            None => {}
+        if let Some(d) = decision {
+            run_conflict_decision(wb, st, &target, d);
         }
     }
 
     // 丢弃未保存的修改 / 删除文件树条目
     if let Some(c) = st.confirm.clone() {
         let (title, body, action_label) = match &c {
-            Confirm::CloseTab(_) | Confirm::ExitEdit => (
+            Confirm::CloseTab { .. } => (
                 wb.t("放弃未保存的修改？", "Discard unsaved changes?"),
                 String::new(),
                 wb.t("放弃修改", "Discard"),
@@ -1443,15 +1523,7 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
         }
         match decision {
             Some(true) => {
-                match c {
-                    Confirm::CloseTab(i) => wb.close_tab(i),
-                    Confirm::ExitEdit => wb.discard_edit(),
-                    Confirm::DeleteEntry { rel, .. } => {
-                        if let Err(e) = wb.delete_entry(&rel) {
-                            st.msg = Some((e, true));
-                        }
-                    }
-                }
+                run_confirmed(wb, st, c);
                 st.confirm = None;
             }
             Some(false) => st.confirm = None,
@@ -1537,6 +1609,162 @@ mod tests {
         }
         assert!(wb.change_count() >= 2, "没有读到 git 改动");
         wb
+    }
+
+    /// 确认是在项目 A 里发起的，到点“确认”时活动项目已经是 B：相对路径、标签下标指向的是 B 的东西，不能执行。
+    #[test]
+    fn a_confirmation_raised_in_one_project_never_acts_on_another() {
+        let root = std::env::temp_dir().join(format!("rd-confirm-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b) = (root.join("a"), root.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join(".git")).unwrap();
+            std::fs::write(d.join("keep.txt"), "x").unwrap();
+        }
+        let mut wb = Workbench::with_dirs(vec![a.clone(), b.clone()], true, std::sync::Arc::new(|| {}));
+        let (id_a, id_b) = (wb.projects()[0].id.clone(), wb.projects()[1].id.clone());
+        assert_eq!(wb.active_project_id(), Some(id_a.as_str()));
+
+        // 在 A 里发起的删除，却在 B 是活动项目时被确认
+        wb.select(Some(1));
+        assert_eq!(wb.active_project_id(), Some(id_b.as_str()));
+        let mut st = UiState::default();
+        let ident = wb.entry_identity("keep.txt").ok();
+        run_confirmed(&mut wb, &mut st, Confirm::DeleteEntry { rel: "keep.txt".into(), name: "keep.txt".into(), pid: Some(id_a.clone()), ident });
+        assert!(b.join("keep.txt").exists(), "B 里的同名文件被误删了");
+        assert!(a.join("keep.txt").exists());
+        assert!(st.msg.as_ref().is_some_and(|m| m.1), "要告诉用户这次操作取消了：{:?}", st.msg);
+
+        // 对照：确认的项目就是活动项目，照常执行
+        let ident = wb.entry_identity("keep.txt").ok();
+        run_confirmed(&mut wb, &mut st, Confirm::DeleteEntry { rel: "keep.txt".into(), name: "keep.txt".into(), pid: Some(id_b.clone()), ident });
+        assert!(!b.join("keep.txt").exists(), "同一个项目里的确认应该照常执行");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 保存冲突的“覆盖 / 重新载入”只对发生冲突的那个文件生效；对话框开着时活动标签换了，不能落到别的文件上。
+    #[test]
+    fn a_conflict_decision_never_lands_on_a_different_file() {
+        let root = std::env::temp_dir().join(format!("rd-conflict-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("p");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("a.txt"), "disk-a").unwrap();
+        std::fs::write(repo.join("b.txt"), "disk-b").unwrap();
+        let mut wb = Workbench::with_dirs(vec![repo.clone()], true, std::sync::Arc::new(|| {}));
+        let pid = wb.active_project_id().map(str::to_string);
+        wb.open_file("b.txt");
+        wb.begin_edit().expect("进入编辑");
+        wb.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine-b".into();
+
+        // 冲突是在 a.txt 上发生的，但现在活动标签是 b.txt：覆盖、重载都不能动 b
+        for decision in [2u8, 1] {
+            let mut st = UiState::default();
+            st.conflict = Some((pid.clone(), "a.txt".into()));
+            run_conflict_decision(&mut wb, &mut st, &(pid.clone(), "a.txt".into()), decision);
+            assert_eq!(std::fs::read_to_string(repo.join("b.txt")).unwrap(), "disk-b", "决定 {decision} 覆盖了别的文件");
+            assert_eq!(wb.active_tab().and_then(|t| t.edit.as_ref()).map(|e| e.text.clone()).as_deref(), Some("mine-b"), "决定 {decision} 丢掉了别的文件的修改");
+            assert!(st.msg.as_ref().is_some_and(|m| m.1) && st.conflict.is_none());
+        }
+        // 同一路径的 Diff 标签在前面：它不是发生冲突的那个“文件标签”，也不能被当成同一个目标
+        wb.open_diff("b.txt", false);
+        assert!(matches!(wb.active_tab().map(|t| t.kind), Some(TabKind::Diff { .. })), "活动标签应是 Diff");
+        let mut st = UiState::default();
+        run_conflict_decision(&mut wb, &mut st, &(pid.clone(), "b.txt".into()), 2);
+        assert_eq!(std::fs::read_to_string(repo.join("b.txt")).unwrap(), "disk-b", "Diff 标签被当成了冲突的文件");
+        assert!(st.msg.as_ref().is_some_and(|m| m.0.contains("已取消") || m.0.contains("cancelled")), "要明确告诉用户是被取消的，而不是某个保存错误：{:?}", st.msg);
+        wb.close_tab(wb.active());
+        // 对照：对象一致，覆盖照常生效
+        let mut st = UiState::default();
+        run_conflict_decision(&mut wb, &mut st, &(pid.clone(), "b.txt".into()), 2);
+        assert_eq!(std::fs::read_to_string(repo.join("b.txt")).unwrap(), "mine-b");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 在文件树的内联输入框里按 Esc 是取消，不是提交。egui 在帧首按 Esc 会让输入框先失焦，
+    /// 只认“有焦点时的 Esc”就会落进“失焦即提交”的分支，把半成品名字落盘。
+    #[test]
+    fn escape_in_the_tree_name_box_cancels_instead_of_committing() {
+        let ctx = egui::Context::default();
+        let mut st = UiState::default();
+        st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewFile, rel: String::new(), draft: "half-typed".into(), pid: None });
+        st.tree_edit_focus = true;
+        let run = |ctx: &egui::Context, st: &mut UiState, events: Vec<egui::Event>| {
+            let mut commit = None;
+            let mut cancel = false;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| render_tree_draft(st, ui, 0, &mut commit, &mut cancel));
+            out.textures_delta.clear();
+            (commit, cancel)
+        };
+        run(&ctx, &mut st, vec![]);
+        st.tree_edit_focus = false;
+        run(&ctx, &mut st, vec![]);
+        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let (commit, cancel) = run(&ctx, &mut st, vec![esc]);
+        assert!(commit.is_none(), "Esc 把没写完的名字提交了：{commit:?}");
+        assert!(cancel, "Esc 要取消");
+    }
+
+    /// 文件树里输入新名字时活动项目被换走：没提交的新建 / 重命名不能落到新项目里。
+    #[test]
+    fn a_tree_edit_started_in_one_project_never_lands_in_another() {
+        let root = std::env::temp_dir().join(format!("rd-tree-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b) = (root.join("a"), root.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join(".git")).unwrap();
+            std::fs::write(d.join("README.md"), "x").unwrap();
+        }
+        let mut wb = Workbench::with_dirs(vec![a.clone(), b.clone()], true, std::sync::Arc::new(|| {}));
+        let id_a = wb.active_project_id().map(str::to_string);
+        let mut st = UiState::default();
+        // 在 A 里开始重命名 README.md，没按回车，就点了项目 B 的标签
+        st.tree_edit = Some(TreeEdit { kind: TreeEditKind::Rename, rel: "README.md".into(), draft: "RENAMED.md".into(), pid: id_a.clone() });
+        wb.select(Some(1));
+        apply_tree_edit(&mut wb, &mut st, "RENAMED.md".into());
+        assert!(b.join("README.md").exists() && !b.join("RENAMED.md").exists(), "B 里的同名文件被改名了");
+        assert!(a.join("README.md").exists());
+        assert!(st.msg.as_ref().is_some_and(|m| m.1) && st.tree_edit.is_none());
+        // 新建同理
+        st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewFile, rel: String::new(), draft: "new.txt".into(), pid: id_a });
+        apply_tree_edit(&mut wb, &mut st, "new.txt".into());
+        assert!(!b.join("new.txt").exists() && !a.join("new.txt").exists(), "新建落到了别的项目");
+        // 对照：项目一致，照常执行
+        st.tree_edit = Some(TreeEdit { kind: TreeEditKind::NewFile, rel: String::new(), draft: "ok.txt".into(), pid: wb.active_project_id().map(str::to_string) });
+        apply_tree_edit(&mut wb, &mut st, "ok.txt".into());
+        assert!(b.join("ok.txt").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 关标签的确认绑定标签自己，不是下标。对话框开着期间别的标签挪了位置，确认不能关错。
+    #[test]
+    fn closing_a_tab_is_confirmed_by_identity_not_by_position() {
+        let root = std::env::temp_dir().join(format!("rd-tab-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("p");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(repo.join(n), n).unwrap();
+        }
+        let mut wb = Workbench::with_dirs(vec![repo.clone()], true, std::sync::Arc::new(|| {}));
+        let pid = wb.active_project_id().map(str::to_string);
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            wb.open_file_at(n, 1, false);
+        }
+        let names = |wb: &Workbench| wb.tabs().iter().map(|t| t.rel.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&wb), ["a.txt", "b.txt", "c.txt"]);
+        // 要关 b（下标 1）的确认弹出后，a 被别的途径关掉：b 的下标变成 0，c 变成 1
+        let confirm = Confirm::CloseTab { rel: "b.txt".into(), kind: TabKind::File, pid: pid.clone() };
+        wb.close_tab(0);
+        let mut st = UiState::default();
+        run_confirmed(&mut wb, &mut st, confirm);
+        assert_eq!(names(&wb), ["c.txt"], "关错了标签：确认的是 b");
+        // 确认的标签已经不在了：什么都不关，告诉用户
+        run_confirmed(&mut wb, &mut st, Confirm::CloseTab { rel: "b.txt".into(), kind: TabKind::File, pid });
+        assert_eq!(names(&wb), ["c.txt"]);
+        assert!(st.msg.as_ref().is_some_and(|m| m.1));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

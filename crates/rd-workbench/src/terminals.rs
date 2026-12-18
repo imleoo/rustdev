@@ -94,8 +94,12 @@ pub struct Terminals {
     ext_rx: Option<Receiver<Vec<ExternalInfo>>>,
     ext_at: Option<Instant>,
     take_rx: Option<Receiver<Result<Arc<Session>, String>>>,
+    /// 发起接管时的活动会话：结果回来时用户已经切到别的会话，就不自动切过去
+    take_started_on: Option<Option<u64>>,
     /// 正在接管的工具名（接管要等原进程退出，最多十几秒）
     pub taking: Option<String>,
+    /// 关闭会话后台等它结束时报出的失败（信号发不出去、强杀后仍有成员…）；[`poll`](Self::poll) 收进 `error` 显示给用户。
+    failures: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Terminals {
@@ -112,7 +116,9 @@ impl Terminals {
             ext_rx: None,
             ext_at: None,
             take_rx: None,
+            take_started_on: None,
             taking: None,
+            failures: Arc::default(),
         }
     }
 
@@ -260,19 +266,27 @@ impl Terminals {
         }
     }
 
-    /// 结束并移除会话。
-    pub fn close(&mut self, id: u64, host: &HostState) {
+    /// 结束并移除会话：先发结束信号，**等它真的结束（含进程组清空）再移除管理记录**，
+    /// 这期间记录留着（列表里看得到、宿主机退出时 shutdown 也管得到）。发信号失败返回原因，记录保留，用户可以再处理。
+    pub fn close(&mut self, id: u64, host: &HostState) -> Option<String> {
         if self.active.as_ref().is_some_and(|t| t.session_id() == id) {
             self.active = None;
         }
         if self.shell_active.as_ref().is_some_and(|t| t.session_id() == id) {
             self.shell_active = None;
         }
-        self.meta.remove(&id);
+        // 名称等元数据不在这里清：记录真正移除后由 `sync` 清理；发信号失败时记录保留，名称也得还在。
         if let Some(s) = host.mgr.get(id) {
-            let _ = s.kill();
+            if let Err(e) = s.kill() {
+                return Some(format!("{e:#}"));
+            }
         }
-        host.mgr.remove(id);
+        let (failures, notify) = (self.failures.clone(), self.notify.clone());
+        host.mgr.remove_when_ended(id, move |why| {
+            failures.lock().unwrap().push(why);
+            notify(); // 界面静止时也要重绘，用户才看得到
+        });
+        None
     }
 
     /// 别的终端里正在运行的 AI 工具（不含宿主机自己会话里的）。
@@ -287,13 +301,22 @@ impl Terminals {
     }
 
     /// 每帧调用：收后台结果；`visible` 为真（右栏正在显示）时才定期刷新外部进程列表。
-    pub fn poll(&mut self, host: Option<&Arc<HostState>>, visible: bool) {
+    ///
+    /// 返回这一次新收到的后台失败原因（关闭会话时没能结束）：`error` 只在没有活动终端时才画得出来，
+    /// 界面要把返回值同时放进自己的消息栏，否则正在看别的会话的用户看不到。
+    pub fn poll(&mut self, host: Option<&Arc<HostState>>, visible: bool) -> Option<String> {
+        // 关闭会话时后台发现的失败：留着记录的同时让用户看到原因
+        let failed: Vec<String> = std::mem::take(&mut *self.failures.lock().unwrap());
+        let newly = (!failed.is_empty()).then(|| failed.join("；"));
+        if newly.is_some() {
+            self.error = newly.clone();
+        }
         let Some(host) = host else {
             self.externals.clear();
             self.ext_rx = None;
             self.take_rx = None;
             self.taking = None;
-            return;
+            return newly;
         };
         if let Some(rx) = &self.ext_rx {
             if let Ok(list) = rx.try_recv() {
@@ -320,11 +343,17 @@ impl Terminals {
                 self.taking = None;
                 self.ext_at = None; // 原进程没了，马上刷新列表
                 match res {
+                    // 等待期间用户已经主动切到别的会话（或关掉了当前的）：不替他切回来，输入目标不能被迟到的结果夺走
+                    Ok(s) if self.take_started_on.is_some_and(|started_on| started_on != self.active_id()) => {
+                        self.error = Some(format!("接管完成：新会话 #{} 已在列表里，没有自动切换（你已经切到别的会话）", rd_core::proto::short_session_id(s.id)));
+                    }
                     Ok(s) => self.attach(s.id, host),
                     Err(e) => self.error = Some(e),
                 }
+                self.take_started_on = None;
             }
         }
+        newly
     }
 
     /// 接管：结束原进程，在宿主机的 PTY 里 resume 同一个会话。`force` 由界面在用户看过风险并确认后才传真。
@@ -335,15 +364,21 @@ impl Terminals {
         }
         self.error = None;
         let (tx, rx) = channel();
+        // 用户确认时看到的恢复对象：宿主机重新发现之后对不上就拒绝，不去恢复另一个会话
+        let Some(expect) = rd_host::external::Expected::of(info) else {
+            self.error = Some("这个进程没有可恢复的会话，不能接管".into());
+            return;
+        };
         let (h, notify, (pid, started)) = (host.clone(), self.notify.clone(), (info.pid, info.started));
         std::thread::spawn(move || {
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                let _ = tx.send(rt.block_on(h.external.take_over(&h.mgr, &h.tools, pid, started, force, 30, 100)));
+                let _ = tx.send(rt.block_on(h.external.take_over_checked(&h.mgr, &h.tools, pid, started, Some(&expect), force, 30, 100)));
             }
             notify();
         });
         self.take_rx = Some(rx);
         self.taking = Some(info.tool.clone());
+        self.take_started_on = Some(self.active_id());
     }
 
     /// 宿主机停止、或当前会话被别处移除后，丢掉挂接。
@@ -463,6 +498,53 @@ mod tests {
         panic!("等待超时");
     }
 
+    /// 关闭会话时后台发现没能结束，`error` 只在没有活动终端时才画得出来；`poll` 把新收到的原因返回，
+    /// 由界面放进自己的消息栏。只返回新收到的那次（不重复）。
+    #[test]
+    fn a_background_close_failure_is_returned_once_by_poll() {
+        let mut t = Terminals::new(Arc::new(|| {}));
+        assert_eq!(t.poll(None, false), None);
+        t.failures.lock().unwrap().push("会话 #1 没能结束：x".into());
+        t.failures.lock().unwrap().push("会话 #2 等了 5 秒还没有结束".into());
+        let got = t.poll(None, false).expect("应当返回失败原因");
+        assert!(got.contains("#1") && got.contains("#2"), "{got}");
+        assert_eq!(t.error.as_deref(), Some(got.as_str()));
+        assert_eq!(t.poll(None, false), None, "同一批失败不重复返回");
+    }
+
+    /// 关闭会话要等它真的结束才移除管理记录；这期间会话还在列表里，自定义名称不能先丢
+    /// （发信号失败时记录保留、用户再处理，名字也得还在）。记录移除后，`sync` 才清掉这条元数据。
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_session_keeps_its_name_until_the_record_is_really_gone() {
+        let host = HostState::new(Arc::new(Identity::generate().unwrap()), Arc::new(ToolRegistry::from_tools([])), rd_host::projects::ProjectRegistry::new());
+        let ready = std::env::temp_dir().join(format!("rd-term-keepname-{}", std::process::id()));
+        let _ = std::fs::remove_file(&ready);
+        let spec = rd_host::session::SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("trap '' HUP; touch '{}'; while :; do sleep 1; done", ready.display())],
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+        };
+        let s = host.mgr.create("stubborn", spec).unwrap();
+        let id = s.id;
+        wait(|| ready.exists().then_some(())); // 先等它装好忽略 SIGHUP 的陷阱，否则 SIGHUP 可能直接把它结束
+        let mut t = Terminals::new(Arc::new(|| {}));
+        t.rename(id, "我的会话".into());
+        assert_eq!(t.close(id, &host), None);
+        assert!(host.mgr.get(id).is_some(), "忽略 SIGHUP 的会话在宽限期内记录还在");
+        assert_eq!(t.meta(id).and_then(|m| m.custom_name.as_deref()), Some("我的会话"), "记录还在，名称不能先被清掉");
+        wait(|| {
+            t.sync(Some(&host));
+            host.mgr.get(id).is_none().then_some(())
+        });
+        t.sync(Some(&host));
+        assert!(t.meta(id).is_none(), "记录移除后元数据随之清理");
+        let _ = std::fs::remove_file(&ready);
+    }
+
     #[cfg(unix)]
     #[test]
     fn external_tools_are_listed_in_the_background_and_taken_over_into_a_new_session() {
@@ -503,6 +585,76 @@ mod tests {
         // 宿主机停止后清空
         t.poll(None, true);
         assert!(t.externals().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 等接管结果的这段时间用户已经切到别的会话：迟到的结果不能夺走输入目标。
+    #[cfg(unix)]
+    #[test]
+    fn a_takeover_that_finishes_after_the_user_switched_does_not_steal_the_input_target() {
+        let dir = std::env::temp_dir().join(format!("rd-term-ext4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
+        let tool = Tool { program: "sh".into(), args: vec!["-c".into(), "echo RESUMED \"$@\"; exec cat".into(), "sh".into()], env: HashMap::new() };
+        let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), tool)]));
+        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(2)));
+        let mut t = Terminals::new(Arc::new(|| {}));
+        let list = wait(|| {
+            t.poll(Some(&host), true);
+            (!t.externals().is_empty()).then(|| t.externals().to_vec())
+        });
+        // 用户已经有一个会话在看
+        let other = host.mgr.create("other", rd_host::session::SpawnSpec { program: "sh".into(), args: vec!["-c".into(), "exec cat".into()], cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap();
+        t.attach(other.id, &host);
+        assert_eq!(t.active_id(), Some(other.id));
+        t.take_over(&host, &list[0], false);
+        // 用户在等待期间又切到了另一个会话（这里：脱离当前会话）
+        t.detach_in(TermSlot::Ai);
+        let switched_to = t.active_id();
+        wait(|| {
+            t.poll(Some(&host), true);
+            t.taking.is_none().then_some(())
+        });
+        assert_eq!(t.active_id(), switched_to, "迟到的接管结果夺走了输入目标");
+        assert_eq!(host.mgr.list().len(), 2, "接管本身是成功的，新会话在列表里");
+        assert!(t.error.as_deref().is_some_and(|e| e.contains("没有自动切换")), "{:?}", t.error);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 用户在界面里确认的是会话 A，宿主机执行时重新发现得到的是 B——本机接管同样要在发信号之前拒绝，原进程原样不动。
+    #[cfg(unix)]
+    #[test]
+    fn a_local_takeover_confirmed_for_another_session_leaves_the_process_alone() {
+        let dir = std::env::temp_dir().join(format!("rd-term-ext3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
+        let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), Tool { program: "sh".into(), args: vec![], env: HashMap::new() })]));
+        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(1)));
+        let mut t = Terminals::new(Arc::new(|| {}));
+        let mut list = wait(|| {
+            t.poll(Some(&host), true);
+            (!t.externals().is_empty()).then(|| t.externals().to_vec())
+        });
+        // 界面上显示、用户确认的是另一个会话
+        list[0].session_id = Some("99999999-aaaa-bbbb-cccc-dddddddddddd".into());
+        t.take_over(&host, &list[0], true);
+        let err = wait(|| {
+            t.poll(Some(&host), true);
+            t.error.clone()
+        });
+        assert!(err.starts_with("changed:"), "{err}");
+        assert_eq!(sys.0.lock().unwrap().len(), 1, "原进程没有被结束");
+        assert!(host.mgr.list().is_empty(), "没有启动恢复会话");
+        // 没有可恢复的会话：根本不提交后台任务，也不会拿一个空对象去比较
+        list[0].session_id = None;
+        t.error = None;
+        t.take_over(&host, &list[0], true);
+        assert!(t.taking.is_none() && t.error.as_deref().is_some_and(|e| e.contains("没有可恢复的会话")), "{:?}", t.error);
+        assert_eq!(sys.0.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

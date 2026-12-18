@@ -15,7 +15,7 @@
 
 use crate::{
     config::ToolRegistry,
-    handler::{can_create, create_session_with_args},
+    handler::{create_session_reserved, reserve_session},
     session::{Session, SessionManager},
 };
 use rd_core::proto::{ExternalInfo, ExternalStatus};
@@ -55,10 +55,29 @@ pub trait System: Send + Sync {
     fn process(&self, pid: u32) -> Option<ProcInfo>;
     /// 请求进程退出（SIGTERM）。发信号前会再确认 `pid` 对应的仍是启动时间为 `started` 的那个进程。
     fn terminate(&self, pid: u32, started: i64) -> std::io::Result<()>;
+    /// 原进程现在是不是还活着。**三态**：查不到（`ps` 起不来、输出解析不了）是 `Unknown`，不能当成“已退出”——
+    /// 接管在它之后会启动一个操作同一对话、同一工作目录的替代进程，错判“已退出”就会出现两个进程同时在写。
+    /// 默认实现按 `process` 判断（进程表里没有了就是已退出），真实系统另有更严格的实现。
+    fn liveness(&self, pid: u32, started: i64) -> Liveness {
+        match self.process(pid) {
+            Some(p) if p.started == started => Liveness::Alive,
+            _ => Liveness::Gone,
+        }
+    }
     /// 进程当前的工作目录；取不到就是 `None`。
     fn cwd(&self, _pid: u32) -> Option<PathBuf> {
         None
     }
+}
+
+/// 原进程的存活状态，见 [`System::liveness`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Liveness {
+    Alive,
+    /// 确认已经退出（或这个号码已经被别的进程占用）。
+    Gone,
+    /// 没能确认：继续等，等到期限仍是这个状态就放弃接管。
+    Unknown,
 }
 
 /// 不支持的平台：没有任何可接管的进程。
@@ -224,6 +243,22 @@ fn find_codex_session(root: &Path, cwd: &Path, started: i64) -> Option<String> {
     best_new.map(|(_, id)| id).or(newest)
 }
 
+/// 现在读到的 `cur` 还是接管要结束并恢复的那个对象 `want`（工具、目录、会话都没变），并且没有比确认时风险更高
+/// （未带 `force` 时必须仍是已确认的会话且空闲）。
+/// 用户确认接管时看到的恢复对象。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expected {
+    pub tool: String,
+    pub cwd: String,
+    pub session_id: String,
+}
+
+impl Expected {
+    pub fn of(info: &ExternalInfo) -> Option<Self> {
+        Some(Self { tool: info.tool.clone(), cwd: info.cwd.clone(), session_id: info.session_id.clone()? })
+    }
+}
+
 #[derive(Clone)]
 pub struct External {
     sys: Arc<dyn System>,
@@ -232,6 +267,20 @@ pub struct External {
     /// `~/.codex/sessions`（里面按 年/月/日 分目录）
     codex_sessions: Option<PathBuf>,
     grace: Duration,
+    /// 正在被接管的原进程 `(pid, 启动时间)`：同一个进程同一时刻只允许一个接管（见 [`External::take_over`]）。
+    taking: Arc<std::sync::Mutex<std::collections::HashSet<(u32, i64)>>>,
+}
+
+/// 接管的独占记录：构造时登记，析构（任何退出路径）时释放。
+struct TakeClaim {
+    set: Arc<std::sync::Mutex<std::collections::HashSet<(u32, i64)>>>,
+    key: (u32, i64),
+}
+
+impl Drop for TakeClaim {
+    fn drop(&mut self) {
+        self.set.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+    }
 }
 
 impl External {
@@ -249,11 +298,12 @@ impl External {
             codebuddy_sessions: dir("CODEBUDDY_CONFIG_DIR", ".codebuddy").map(|b| b.join("sessions")),
             codex_sessions: dir("CODEX_HOME", ".codex").map(|b| b.join("sessions")),
             grace: DEFAULT_GRACE,
+            taking: Arc::default(),
         }
     }
 
     pub fn new(sys: Arc<dyn System>, claude_sessions: Option<PathBuf>, grace: Duration) -> Self {
-        Self { sys, claude_sessions, codebuddy_sessions: None, codex_sessions: None, grace }
+        Self { sys, claude_sessions, codebuddy_sessions: None, codex_sessions: None, grace, taking: Arc::default() }
     }
 
     pub fn with_codebuddy(mut self, sessions: PathBuf) -> Self {
@@ -352,22 +402,50 @@ impl External {
 
     /// 重新发现并取出 `pid` 对应的那一项；进程不在了或已不是当时那个（pid 被复用）时报错。
     async fn find(&self, tools: &ToolRegistry, own_ttys: &[String], pid: u32, started: i64) -> Result<ExternalInfo, String> {
-        self.list_excluding(tools, own_ttys).await.into_iter().find(|i| i.pid == pid && i.started == started).ok_or_else(|| "not found: 进程已退出、已被替换，或不是可接管的工具".to_string())
+        // 不经过 `list_excluding`：它会把“用户确认时的恢复目录身份”覆盖成此刻的目录
+        let (me, names, own) = (self.clone(), tools.names(), own_ttys.to_vec());
+        let list = tokio::task::spawn_blocking(move || me.discover(&names, &own)).await.unwrap_or_default();
+        list.into_iter().find(|i| i.pid == pid && i.started == started).ok_or_else(|| "not found: 进程已退出、已被替换，或不是可接管的工具".to_string())
     }
 
     /// 接管：校验 → 预检能否建会话 → 结束原进程并确认已退出 → 在 host 的 PTY 里 resume。
+    /// 不核对用户确认的对象（旧客户端的 `Takeover` 走这里）；新客户端用 [`External::take_over_checked`]。
     #[allow(clippy::too_many_arguments)]
-    pub async fn take_over(
+    pub async fn take_over(&self, mgr: &SessionManager, tools: &ToolRegistry, pid: u32, started: i64, force: bool, rows: u16, cols: u16) -> Result<Arc<Session>, String> {
+        self.take_over_checked(mgr, tools, pid, started, None, force, rows, cols).await
+    }
+
+    /// 同 [`External::take_over`]，另带用户**确认时看到的**恢复对象：宿主机重新发现之后，工具、工作目录、会话 ID
+    /// 任何一项和确认时不一样（同目录另一个会话刚写过、被推测成了别的会话），就在发信号之前拒绝（错误以 `changed:` 开头），
+    /// 让用户重新确认——`force` 只授权已经看到的风险，不授权换一个恢复对象。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn take_over_checked(
         &self,
         mgr: &SessionManager,
         tools: &ToolRegistry,
         pid: u32,
         started: i64,
+        expect: Option<&Expected>,
         force: bool,
         rows: u16,
         cols: u16,
     ) -> Result<Arc<Session>, String> {
+        // 同一个原进程同一时刻只允许一个接管：两个客户端同时接管，两边都能通过检查、都发 SIGTERM，
+        // 原进程一退出就各自起一个恢复会话——同一段对话、同一个工作目录上有了两个进程。
+        // 在重新核对和结束之前登记，所有退出路径（成功、失败、放弃）都由 `TakeClaim` 释放。
+        let _claim = {
+            let mut set = self.taking.lock().unwrap_or_else(|e| e.into_inner());
+            if !set.insert((pid, started)) {
+                return Err("busy: 这个进程正在被另一个客户端接管".into());
+            }
+            TakeClaim { set: self.taking.clone(), key: (pid, started) }
+        };
         let info = self.find(tools, &mgr.ttys(), pid, started).await?;
+        if let Some(e) = expect {
+            if e.tool != info.tool || e.cwd != info.cwd || info.session_id.as_deref() != Some(e.session_id.as_str()) {
+                return Err(format!("changed: 这个进程现在对应的是 {} 在 {} 的会话 {}，和你确认的不一样；没有动原进程，请刷新列表后重新确认", info.tool, info.cwd, info.session_id.as_deref().unwrap_or("（无）")));
+            }
+        }
         let id = info.session_id.clone().ok_or("no session id: 无法确定要恢复的会话")?;
         let args = resume_args(&info.tool, &id).filter(|_| valid_session_id(&id)).ok_or("unsupported: 这个工具暂不支持接管")?;
         if !info.confirmed && !force {
@@ -381,30 +459,42 @@ impl External {
         if !cwd.is_dir() {
             return Err(format!("cwd missing: 原工作目录 {} 已不存在", info.cwd));
         }
-        // 先确认接得住，再去结束原进程；否则建不出会话，用户就白丢了一个进程
-        can_create(mgr, tools, &info.tool)?;
+        // 先拿到创建许可（工具已登记、宿主机没在关闭、没到上限），再去结束原进程；
+        // 拿不到就不动原进程，否则建不出会话，用户就白丢了一个进程
+        let reservation = reserve_session(mgr, tools, &info.tool)?;
+        // 结束原进程是不可恢复的：拿到许可之后宿主机才开始关闭的话，在这里再看一眼，赶得上就放弃
+        if mgr.is_closed() {
+            return Err("host is shutting down: 宿主机正在关闭，没有动原进程".into());
+        }
 
-        self.stop(pid, started).await?;
+        self.stop(info.pid, info.started).await?;
+        // 等原进程退出期间宿主机开始关闭：不再启动新会话
+        if mgr.is_closed() {
+            return Err(format!("host is shutting down: 原进程已结束，宿主机正在关闭所以没有启动新会话。可手动执行 `{} {}` 继续该对话", info.tool, args.join(" ")));
+        }
 
-        create_session_with_args(mgr, tools, &info.tool, &args, Some(cwd), rows, cols)
-            .map_err(|e| format!("原进程已结束，但重新启动失败：{e}。可在宿主机上手动执行 `{} --resume {id}` 继续该对话", info.tool))
+        create_session_reserved(mgr, reservation, tools, &info.tool, &args, Some(cwd), rows, cols)
+            .map_err(|e| format!("原进程已结束，但重新启动失败：{e}。可在宿主机上手动执行 `{} {}` 继续该对话", info.tool, args.join(" ")))
     }
 
     /// 结束进程并等它真的退出。超时返回错误，不会强杀。
     async fn stop(&self, pid: u32, started: i64) -> Result<(), String> {
         let sys = self.sys.clone();
-        tokio::task::spawn_blocking(move || sys.terminate(pid, started)).await.map_err(|e| e.to_string())?.map_err(|e| format!("无法结束原进程：{e}"))?;
+        let sent = tokio::task::spawn_blocking(move || sys.terminate(pid, started)).await.map_err(|e| e.to_string())?;
+        if let Err(e) = sent {
+            return Err(format!("无法结束原进程：{e}"));
+        }
         let deadline = tokio::time::Instant::now() + self.grace;
         loop {
             let sys = self.sys.clone();
-            let cur = tokio::task::spawn_blocking(move || sys.process(pid)).await.map_err(|e| e.to_string())?;
-            match cur {
-                None => return Ok(()),
-                Some(p) if p.started != started => return Ok(()), // pid 已被别的进程占用，原进程确实不在了
-                Some(_) => {}
+            let state = tokio::task::spawn_blocking(move || sys.liveness(pid, started)).await.map_err(|e| e.to_string())?;
+            // 只有确认退出才算退出；查不到（Unknown）和还活着一样继续等，到期限仍确认不了就放弃，不启动替代进程
+            if state == Liveness::Gone {
+                return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(format!("timeout: 原进程在 {} 秒内没有退出，未恢复会话，也没有强制结束它", self.grace.as_secs()));
+                let why = if state == Liveness::Unknown { "没能确认原进程是否已经退出" } else { "原进程没有退出" };
+                return Err(format!("timeout: {why}（{} 秒内），未恢复会话，也没有强制结束它", self.grace.as_secs()));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -436,6 +526,30 @@ mod unix {
             run_ps(&["-p", &pid.to_string(), "-o", COLUMNS]).into_iter().find(|p| p.pid == pid)
         }
 
+        fn liveness(&self, pid: u32, started: i64) -> Liveness {
+            if pid <= 1 || pid > i32::MAX as u32 {
+                return Liveness::Gone;
+            }
+            // SAFETY: 信号 0 只探测进程是否存在；pid 已限定在 2..=i32::MAX。
+            let probe = unsafe { libc::kill(pid as i32, 0) };
+            if probe != 0 && Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return Liveness::Gone;
+            }
+            // 还有这个号码的进程（含僵尸、含不属于我们的）：读它的启动时间与状态，不按“有控制终端”过滤——
+            // 原进程可能已经失去了控制终端，进程表的过滤视图里查不到它，但它仍在运行
+            match query_start_and_state(pid) {
+                Some(Some((s, zombie))) => {
+                    if s != started || zombie {
+                        Liveness::Gone // 号码被别的进程占用，或已经是没回收的僵尸（对话已经不在写了）
+                    } else {
+                        Liveness::Alive
+                    }
+                }
+                Some(None) => Liveness::Unknown, // kill 说还在，ps 却没有这一行
+                None => Liveness::Unknown,
+            }
+        }
+
         fn cwd(&self, pid: u32) -> Option<PathBuf> {
             if let Ok(p) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
                 return Some(p); // Linux
@@ -446,13 +560,12 @@ mod unix {
         }
 
         fn terminate(&self, pid: u32, started: i64) -> std::io::Result<()> {
-            // pid 0 与负数在 kill 里表示进程组，1 是 init：一律拒绝。u32 超过 i32::MAX 转成 i32 会变成负数
+            // pid 0 与负数在 kill 里表示进程组，1 是 init：一律拒绝
             if pid <= 1 || pid > i32::MAX as u32 {
                 return Err(Error::new(ErrorKind::InvalidInput, "invalid pid"));
             }
-            match self.process(pid) {
-                Some(p) if p.started == started => {}
-                _ => return Err(Error::new(ErrorKind::NotFound, "进程已不存在或已被替换")),
+            if !self.process(pid).is_some_and(|p| p.started == started) {
+                return Err(Error::new(ErrorKind::NotFound, "进程已不存在或已被替换"));
             }
             // SAFETY: pid 已限定在 2..=i32::MAX，不会触及进程组；发送 SIGTERM 无内存安全问题。
             if unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
@@ -464,6 +577,28 @@ mod unix {
     }
 
     const COLUMNS: &str = "pid=,uid=,tty=,lstart=,command=";
+
+    /// `ps` 读一个进程的启动时间与是否僵尸：`None` = `ps` 起不来或输出看不懂；`Some(None)` = 没有这一行；
+    /// `Some(Some((启动时间, 是否僵尸)))`。
+    fn query_start_and_state(pid: u32) -> Option<Option<(i64, bool)>> {
+        let o = Command::new("ps").env("LC_ALL", "C").args(["-p", &pid.to_string(), "-o", "lstart=,stat="]).output().ok()?;
+        let text = String::from_utf8_lossy(&o.stdout);
+        let line = text.lines().find(|l| !l.trim().is_empty());
+        let Some(line) = line else {
+            // 没有输出：进程不存在时 ps 退出码是 1；其他情况（起不来、被拒绝）看不出来
+            return if o.status.code() == Some(1) { Some(None) } else { None };
+        };
+        parse_lstart_and_stat(line).map(Some)
+    }
+
+    /// `Fri Dec 11 22:29:21 2026 Ss+` → (启动时间, 是否僵尸)。
+    pub fn parse_lstart_and_stat(line: &str) -> Option<(i64, bool)> {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        if t.len() < 6 {
+            return None;
+        }
+        Some((parse_lstart(&t[0..5].join(" "))?, t[5].starts_with('Z')))
+    }
 
     fn run_ps(args: &[&str]) -> Vec<ProcInfo> {
         // LC_ALL=C 让 lstart 的星期与月份固定为英文，才能稳定解析
@@ -506,6 +641,34 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// 真实系统的存活判断是三态，且不依赖“有控制终端”的过滤视图：活着是 Alive，没回收的僵尸与已退出的是 Gone，
+        /// 号码被别的进程占用（启动时间对不上）也是 Gone。
+        #[test]
+        fn real_liveness_distinguishes_alive_zombie_gone_and_reused() {
+            let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+            let pid = child.id();
+            let (started, zombie) = query_start_and_state(pid).expect("ps 要能用").expect("子进程在表里");
+            assert!(!zombie);
+            let sys = RealSystem;
+            assert_eq!(sys.liveness(pid, started), Liveness::Alive, "没有控制终端的进程也要认出它还活着");
+            assert_eq!(sys.liveness(pid, started + 100), Liveness::Gone, "启动时间对不上：号码已被别的进程占用");
+            child.kill().unwrap();
+            // 刚被杀、还没回收：僵尸，对话已经不在写了
+            let mut state = Liveness::Alive;
+            for _ in 0..100 {
+                state = sys.liveness(pid, started);
+                if state == Liveness::Gone {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(state, Liveness::Gone, "僵尸不算活着");
+            child.wait().unwrap();
+            assert_eq!(sys.liveness(pid, started), Liveness::Gone);
+            assert_eq!(sys.liveness(0, 0), Liveness::Gone);
+            assert_eq!(sys.liveness(1, 0), Liveness::Gone, "1 号进程永远不是接管对象");
+        }
 
         #[test]
         fn parses_a_ps_line_and_keeps_only_own_processes_with_a_tty() {
@@ -574,11 +737,13 @@ mod tests {
         /// 收到 SIGTERM 后进程是否真的退出。
         exits: bool,
         cwds: Mutex<HashMap<u32, PathBuf>>,
+        /// 结束进程时顺带执行（模拟“等原进程退出的这段时间里发生了别的事”）。
+        on_terminate: Mutex<Option<Box<dyn Fn() + Send>>>,
     }
 
     impl Fake {
         fn new(procs: Vec<ProcInfo>, exits: bool) -> Arc<Self> {
-            Arc::new(Self { procs: Mutex::new(procs), terminated: Mutex::new(vec![]), exits, cwds: Mutex::new(HashMap::new()) })
+            Arc::new(Self { procs: Mutex::new(procs), terminated: Mutex::new(vec![]), exits, cwds: Mutex::new(HashMap::new()), on_terminate: Mutex::new(None) })
         }
         fn terminated(&self) -> Vec<u32> {
             self.terminated.lock().unwrap().clone()
@@ -599,13 +764,15 @@ mod tests {
             self.cwds.lock().unwrap().get(&pid).cloned()
         }
         fn terminate(&self, pid: u32, started: i64) -> std::io::Result<()> {
-            let mut procs = self.procs.lock().unwrap();
-            if !procs.iter().any(|p| p.pid == pid && p.started == started) {
+            if !self.procs.lock().unwrap().iter().any(|p| p.pid == pid && p.started == started) {
                 return Err(Error::new(ErrorKind::NotFound, "gone"));
             }
             self.terminated.lock().unwrap().push(pid);
             if self.exits {
-                procs.retain(|p| p.pid != pid);
+                self.procs.lock().unwrap().retain(|p| p.pid != pid);
+            }
+            if let Some(f) = &*self.on_terminate.lock().unwrap() {
+                f();
             }
             Ok(())
         }
@@ -747,6 +914,33 @@ mod tests {
         assert!(s.is_running());
     }
 
+    /// 用户确认的是会话 A；宿主机重新发现时同目录的推测变成了 B（或目录、工具变了），
+    /// 不能结束原进程去恢复另一个对话——发信号之前就拒绝，什么都不动。
+    #[tokio::test]
+    async fn a_takeover_confirmed_for_one_session_never_resumes_another() {
+        let reg = registry();
+        let mgr = SessionManager::new();
+        let (ext, fake, dir) = setup("expect-changed", true, 500);
+        let confirmed = ext.list(&reg).await.remove(0);
+        let want = Expected::of(&confirmed).expect("有会话 ID");
+        assert_eq!(want.session_id, SID);
+        // 确认之后、执行之前：重新发现得到的会话变了
+        pid_file(&dir, 100, |v| v["sessionId"] = "99999999-aaaa-bbbb-cccc-dddddddddddd".into());
+        let e = ext.take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), true, 24, 80).await.err().expect("会话变了必须拒绝");
+        assert!(e.starts_with("changed:"), "{e}");
+        assert!(fake.terminated().is_empty(), "原进程不能被结束（force 也不行）");
+        assert!(mgr.list().is_empty(), "不能启动任何恢复会话");
+        // 工作目录变了同样拒绝
+        pid_file(&dir, 100, |v| v["cwd"] = std::env::temp_dir().to_string_lossy().to_string().into());
+        let e = ext.take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), true, 24, 80).await.err().expect("目录变了必须拒绝");
+        assert!(e.starts_with("changed:") && fake.terminated().is_empty() && mgr.list().is_empty(), "{e}");
+        // 对象没变：正常接管，恢复的正是确认的那个会话
+        pid_file(&dir, 100, |_| {});
+        let s = ext.take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), false, 24, 80).await.expect("没变就正常接管");
+        assert_eq!(fake.terminated(), vec![100]);
+        assert!(s.is_running());
+    }
+
     #[tokio::test]
     async fn a2_idle_takeover_resumes_the_same_session_in_the_same_directory() {
         let reg = registry();
@@ -794,6 +988,85 @@ mod tests {
         pid_file(&dir, 100, |v| v["sessionId"] = "--dangerously-skip-permissions".into());
         assert!(ext.take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80).await.is_err());
         assert!(fake.terminated().is_empty());
+    }
+
+    /// 等原进程退出的这段时间里宿主机开始关闭：不再启动新会话（建出来马上又要被结束），归还许可，
+    /// 错误里给出的手动恢复命令要和这个工具的真实参数一致（codex 是 `resume <id>`，不是 `--resume`）。
+    #[tokio::test]
+    async fn a_takeover_does_not_start_a_session_when_the_host_began_closing_while_the_original_exited() {
+        let reg = registry();
+        let mgr = Arc::new(SessionManager::new());
+        let (ext, fake, _d) = setup("closing", true, 500);
+        let closer = mgr.clone();
+        *fake.on_terminate.lock().unwrap() = Some(Box::new(move || {
+            // 许可被接管持有：shutdown 等不到它，到期放弃，但封闭已经生效
+            closer.shutdown_with(Duration::from_millis(50), Duration::from_millis(100));
+        }));
+        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        assert!(e.starts_with("host is shutting down:"), "{e}");
+        assert!(e.contains(&format!("claude --resume {SID}")), "手动恢复命令要和工具的真实参数一致：{e}");
+        assert_eq!(fake.terminated(), vec![100], "原进程这时已经结束（不可恢复），所以错误里要给手动恢复的办法");
+        assert!(mgr.list().is_empty(), "关闭中不能再登记新会话");
+    }
+
+    /// 查不到原进程是否退出（`ps` 起不来之类）不能当成“已退出”——否则替代进程会和还没退出的原进程同时操作同一段对话。
+    #[tokio::test]
+    async fn a_takeover_never_starts_a_replacement_when_it_cannot_tell_whether_the_original_exited() {
+        struct Blind(Arc<Fake>);
+        impl System for Blind {
+            fn processes(&self) -> Vec<ProcInfo> {
+                self.0.processes()
+            }
+            fn process(&self, pid: u32) -> Option<ProcInfo> {
+                self.0.process(pid)
+            }
+            fn terminate(&self, pid: u32, started: i64) -> std::io::Result<()> {
+                self.0.terminate(pid, started)
+            }
+            fn liveness(&self, _pid: u32, _started: i64) -> Liveness {
+                Liveness::Unknown
+            }
+        }
+        let reg = registry();
+        let mgr = SessionManager::new();
+        let dir = scratch("blind");
+        pid_file(&dir, 100, |_| {});
+        let fake = Fake::new(vec![proc(100, 1_000_000_000, "claude")], true); // 进程其实已经退出了——但这边看不出来
+        let ext = External::new(Arc::new(Blind(fake.clone())), Some(dir), Duration::from_millis(300));
+        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        assert!(e.starts_with("timeout:") && e.contains("没能确认"), "{e}");
+        assert_eq!(fake.terminated(), vec![100]);
+        assert!(mgr.list().is_empty(), "确认不了原进程退出，就不能启动替代进程");
+    }
+
+    /// 同一个原进程同一时刻只允许一个接管。两个客户端同时接管、原进程退得慢时，以前两边都通过检查、
+    /// 都发 SIGTERM，原进程一退出就各起一个恢复会话。
+    #[tokio::test]
+    async fn two_clients_taking_over_the_same_process_start_exactly_one_session() {
+        let reg = registry();
+        let mgr = SessionManager::new();
+        let (ext, fake, _d) = setup("race", true, 2000);
+        // 结束请求发出后，原进程要 400 毫秒才真正走完——这段时间里第二个客户端的请求到达
+        *fake.on_terminate.lock().unwrap() = Some(Box::new(|| std::thread::sleep(Duration::from_millis(400))));
+        let (a, b) = tokio::join!(
+            ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80),
+            ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80),
+        );
+        let (ok, err): (Vec<_>, Vec<_>) = [a, b].into_iter().partition(|r| r.is_ok());
+        assert_eq!(ok.len(), 1, "恰好一个接管成功");
+        let e = err.into_iter().next().unwrap().err().unwrap();
+        assert!(e.starts_with("busy:"), "{e}");
+        assert_eq!(fake.terminated(), vec![100], "原进程只被结束一次");
+        assert_eq!(mgr.list().len(), 1, "只有一个恢复会话");
+        // 占用记录在结束后释放：之后（原进程已经没了）再接管得到的是“找不到”，不是一直“正在被接管”
+        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        assert!(e.starts_with("not found"), "{e}");
+    }
+
+    #[test]
+    fn the_manual_resume_hint_matches_each_tools_own_arguments() {
+        assert_eq!(resume_args("codex", "abc").unwrap().join(" "), "resume abc");
+        assert_eq!(resume_args("claude", "abc").unwrap().join(" "), "--resume abc");
     }
 
     #[tokio::test]
@@ -1075,5 +1348,20 @@ mod tests {
         let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80).await.err().expect("must refuse");
         assert!(e.starts_with("not found"), "{e}");
         assert!(fake.terminated().is_empty());
+
+        // 会话结束后 PTY 已经放掉（历史画面还在管理器里），终端名随时会被别的终端复用——
+        // 它不能再排除，复用这个名字的外部工具要能被发现
+        own.kill().unwrap();
+        for _ in 0..250 {
+            if !own.is_running() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!own.is_running(), "会话应当已经结束");
+        assert_eq!(mgr.list().len(), 1, "历史会话还在管理器里");
+        assert!(mgr.ttys().is_empty(), "结束的会话不再占用终端名：{:?}", mgr.ttys());
+        let v = ext.list_excluding(&reg, &mgr.ttys()).await;
+        assert_eq!(v.iter().map(|i| i.pid).collect::<Vec<_>>(), vec![100, 101], "复用旧终端名的外部工具要能被发现");
     }
 }

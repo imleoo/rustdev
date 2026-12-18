@@ -158,7 +158,24 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         }
     }
 
+    // 输入被拒绝：之前的输入可能只写进去一部分，命令行是残缺的。这条提示占自己的一行（在终端正文之外，
+    // 不会盖住命令行），窄窗口里文字自动换行、按钮始终可点；确认之前输入暂停，Ctrl-C 清掉这一行也算处理。
+    if let Some(refusal) = term.input_refused() {
+        let (seq, msg) = (refusal.seq, refusal.why);
+        egui::Frame::new().fill(Color32::from_rgb(70, 45, 10)).inner_margin(4.0).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(Color32::from_rgb(255, 190, 90), format!("⚠ 输入被拒绝（{msg}），刚才的输入可能不完整，输入已暂停。按 Ctrl-C 清掉这一行，或"));
+                if ui.small_button("我已检查，继续").clicked() {
+                    term.ack_input_refused(seq);
+                }
+            });
+        });
+    }
+
     // 多行粘贴确认弹窗（当目标程序未启用括号粘贴时防止误执行多条命令）
+    if st.pending_paste.is_some() {
+        ui.ctx().data_mut(|d| d.insert_temp(crate::widgets::paste_pending_id(), true)); // 告诉应用：现在有个模态确认
+    }
     if let Some(paste_text) = st.pending_paste.clone() {
         let lines: Vec<&str> = paste_text.lines().collect();
         let preview: String = lines.iter().take(6).copied().collect::<Vec<_>>().join("\n");
@@ -180,6 +197,9 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
                 }
             });
         });
+        if decision.is_none() && crate::widgets::escape_pressed(ui.ctx()) {
+            decision = Some(false);
+        }
         match decision {
             Some(true) => {
                 term.paste(&paste_text);
@@ -339,6 +359,10 @@ fn handle_input(term: &mut TermCore, ui: &mut egui::Ui, st: &mut TermUiState) {
     let events = ui.input(|i| i.events.clone());
     let mac = cfg!(target_os = "macos");
     for ev in events {
+        // 多行粘贴正等着确认：这一批里排在后面的输入（文字、回车、快捷键）不能越过确认框直接进程序
+        if st.pending_paste.is_some() {
+            break;
+        }
         match ev {
             egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
                 st.preedit = text;
@@ -349,7 +373,9 @@ fn handle_input(term: &mut TermCore, ui: &mut egui::Ui, st: &mut TermUiState) {
                     term.send(text.as_bytes());
                 }
             }
-            egui::Event::Text(t) => term.send(t.as_bytes()),
+            egui::Event::Text(t) => {
+                term.send(t.as_bytes());
+            }
             egui::Event::Paste(t) => {
                 let multiline = t.contains('\n') || t.contains('\r');
                 if multiline && !term.bracketed_paste() {
@@ -368,7 +394,9 @@ fn handle_input(term: &mut TermCore, ui: &mut egui::Ui, st: &mut TermUiState) {
                     term.send(&[0x03]); // Windows/Linux 无选区时 Ctrl+C 才是中断
                 }
             }
-            egui::Event::Cut if !mac => term.send(&[0x18]),
+            egui::Event::Cut if !mac => {
+                term.send(&[0x18]);
+            }
             egui::Event::Key { key, pressed: true, modifiers, .. } if st.preedit.is_empty() => {
                 if let Some(b) = key_bytes(key, modifiers, term.application_cursor()) {
                     term.send(&b);
@@ -608,6 +636,59 @@ fn key_bytes(key: egui::Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec
 mod tests {
     use super::*;
     use egui::{Key, Modifiers};
+
+    /// 多行粘贴需要确认时，同一批里排在它后面的输入不能越过确认框进程序。真实 PTY：`cat` 把收到的都写进文件。
+    #[test]
+    fn input_after_a_multiline_paste_waits_behind_its_confirmation() {
+        use rd_host::session::{SessionManager, SpawnSpec};
+        let dir = std::env::temp_dir().join(format!("rd-paste-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("received.txt");
+        let m = SessionManager::new();
+        let script = format!("stty raw -echo; echo READY; cat > '{}'", out.display());
+        let s = m.create("cat", SpawnSpec { program: "sh".into(), args: vec!["-c".into(), script], cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap();
+        let mut term = TermCore::attach(s.clone(), std::sync::Arc::new(|| {})).unwrap();
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(14.0);
+        let mut t = 0.0;
+        let mut frame = |term: &mut TermCore, events: Vec<egui::Event>| {
+            t += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))), time: Some(t), events, ..Default::default() };
+            let mut o = ctx.run_ui(input, |ui| {
+                show(term, ui, &font, true);
+            });
+            o.textures_delta.clear();
+        };
+        // 等到程序进入 raw 模式
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !term.screen().contents().contains("READY") {
+            assert!(std::time::Instant::now() < end, "程序没有就绪");
+            term.pump();
+            frame(&mut term, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let received = || std::fs::read_to_string(&out).unwrap_or_default();
+        let wait_for = |want: &str| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < end {
+                if received().contains(want) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            false
+        };
+        // 对照：普通文字照常到达程序（否则下面的“没到”什么也证明不了）
+        frame(&mut term, vec![egui::Event::Text("ok-1\n".into())]);
+        assert!(wait_for("ok-1"), "对照失败：终端没有收到普通输入：{:?}", received());
+        // 多行粘贴 + 同一批里后面的文字：粘贴等确认，后面的文字也不能先到
+        frame(&mut term, vec![egui::Event::Paste("l1\nl2\n".into()), egui::Event::Text("LEAK\n".into())]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!received().contains("LEAK") && !received().contains("l1"), "确认之前输入就进了程序：{:?}", received());
+        let _ = s.kill_with_grace(std::time::Duration::from_millis(100));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn drag_beyond_the_edge_scrolls_faster_the_further_it_goes() {

@@ -6,13 +6,13 @@ use eframe::egui::{self, Color32, RichText};
 use rd_core::proto::{ExternalInfo, ExternalStatus};
 use rd_workbench::{
     highlight::{self, Run},
-    remote::{AccountView, ClientCfg, HostEntry, Login, Remote, RemoteHost, Status},
+    remote::{AccountView, ClientCfg, HostEntry, Load, Login, Remote, RemoteHost, Status},
     terminals::{assess, Assess, Caveat},
     workbench::Tone,
     Notify,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -41,6 +41,55 @@ struct EditBuf {
     text: String,
     rev: String,
     dirty: bool,
+    /// 已发出、还没收到回执的保存请求，按发送顺序排。
+    /// 回执里是宿主机写入后文件内容的 SHA-256，按它找到对应的那一次请求：
+    /// 超时、失败、迟到的回执都不会被错配到别的请求上；等待期间继续输入的内容仍是未保存。
+    in_flight: VecDeque<InFlight>,
+}
+
+struct InFlight {
+    text: String,
+    /// `text` 的 SHA-256（hex），和回执里的 rev 比对
+    rev: String,
+    at: Instant,
+}
+
+/// 同时记住的在途保存请求上限，更早的不再等它的回执。
+const MAX_IN_FLIGHT: usize = 8;
+/// 刚发出保存时不再发新的（连点、基础版本还是旧的必然冲突）；超过这么久没回执（多半被拒绝了，比如冲突）就允许再保存。
+/// 再慢的回执也不会错配：回执按内容哈希对应请求。
+const SAVE_RETRY_AFTER: Duration = Duration::from_secs(3);
+
+impl EditBuf {
+    /// 登记一次已发出的保存。
+    fn sent(&mut self, text: &str) {
+        let rev = rd_host::files::rev_of(text.as_bytes());
+        self.in_flight.retain(|f| f.rev != rev);
+        self.in_flight.push_back(InFlight { text: text.to_string(), rev, at: Instant::now() });
+        while self.in_flight.len() > MAX_IN_FLIGHT {
+            self.in_flight.pop_front();
+        }
+    }
+
+    /// 正在等某次保存的回执（刚发出不久）。
+    fn saving(&self) -> bool {
+        self.in_flight.back().is_some_and(|f| f.at.elapsed() < SAVE_RETRY_AFTER)
+    }
+
+    /// 收到一次保存回执 `rev`：磁盘上现在就是那一次发送的文本，只有编辑缓冲仍和它一致才算保存完。
+    /// 返回磁盘上的文本；回执对不上任何已登记的请求（已被忘掉的旧请求）时返回 `None`，
+    /// 这时只更新版本号，不动“未保存”状态。
+    fn on_saved(&mut self, rev: &str) -> Option<String> {
+        // 只有对上自己发出的那一次保存才能推进基础版本；对不上的回执（比如放弃编辑后又重新开始编辑，旧回执才到）
+        // 不能让新缓冲的基础版本变成它：否则下一次保存会越过冲突检查，静默覆盖那次保存写进去的内容
+        let i = self.in_flight.iter().position(|f| f.rev == rev)?;
+        let sent = self.in_flight.drain(..=i).next_back()?.text;
+        self.rev = rev.to_string();
+        if self.text == sent {
+            self.dirty = false;
+        }
+        Some(sent)
+    }
 }
 
 struct ViewCache {
@@ -81,6 +130,67 @@ struct Picker {
     pending_enter: Option<String>,
     /// 已发出打开请求，等对端回应
     opening: bool,
+    /// 新建目录后“自动进入”的那个目录：它的列表到达时保留“初始化 git”的意图，其余目录的列表到达都要清掉
+    entering: Option<String>,
+    /// 开始等对端回应（打开 / 创建 / 进入新目录）的时刻：对端报错或没有回应时没有别的东西会复位这些状态，按钮会一直卡着
+    waiting_since: Option<Instant>,
+}
+
+/// 等对端回应最长多久：超过就放弃这次等待，让用户可以重试。
+const PICKER_WAIT: Duration = Duration::from_secs(15);
+
+impl Picker {
+    /// 对端的目录列表换了目录：草稿（新文件夹名、初始化 git 的勾选）是针对**上一个**目录写的，不能带到这个目录里去创建 / 初始化。
+    /// 唯一的例外是刚新建、自动进入的那个目录。
+    fn on_listing_path(&mut self, path: &str) {
+        if self.synced == path {
+            return;
+        }
+        self.synced = path.to_string();
+        self.input = path.to_string();
+        self.new_name.clear();
+        if self.entering.as_deref() == Some(path) {
+            // 刚新建、自动进入的那个目录的列表到了：这时才默认勾上“初始化 git”（它多半是个新项目）
+            self.entering = None;
+            self.init_git = true;
+        } else {
+            self.init_git = false;
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        self.opening || self.pending_enter.is_some() || self.entering.is_some()
+    }
+
+    /// 每帧调用：等对端回应超过 [`PICKER_WAIT`] 就复位等待状态，返回“刚刚超时”。
+    /// 对端对打开 / 创建报错，或者根本没有回应时，`opening` / `pending_enter` / `entering` 不会被任何回执复位，
+    /// “打开此目录”按钮就永久灰着。
+    fn expire_stuck(&mut self, now: Instant) -> bool {
+        if !self.waiting() {
+            self.waiting_since = None;
+            return false;
+        }
+        let since = *self.waiting_since.get_or_insert(now);
+        if now.saturating_duration_since(since) < PICKER_WAIT {
+            return false;
+        }
+        self.opening = false;
+        self.pending_enter = None;
+        self.entering = None;
+        self.waiting_since = None;
+        true
+    }
+
+    /// 创建 / 进入新目录的请求还在途：当前显示的仍是旧目录，这时候“打开此目录”会把意图落到错误的目录上。
+    fn busy_switching(&self) -> bool {
+        self.entering.is_some() || self.pending_enter.is_some()
+    }
+}
+
+/// 对端回的“已打开”要不要在这个选择器里处理：只有这个选择器自己发过打开请求（`opening`）才认。
+/// 以前任何到达的回执都会被新打开的选择器吃掉——上一次请求迟到的回应把界面切到别的项目。
+fn accepts_opened(pk: &Picker) -> bool {
+    pk.opening
 }
 
 struct RemoteTab {
@@ -177,14 +287,14 @@ fn open_file(host: &RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bo
     host.read_file(pid, path);
 }
 
-fn open_diff(host: &RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, pid: &str, path: Option<&str>) {
+fn open_diff(host: &mut RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, pid: &str, path: Option<&str>) {
     if st.edit.as_ref().is_some_and(|e| e.dirty) {
         notices.push(("当前 Markdown 有未保存的修改：先保存或放弃".into(), true));
         return;
     }
     st.edit = None;
     st.open = Some(Open::Diff { project: pid.into(), path: path.map(str::to_string) });
-    host.read_diff(pid, path);
+    host.request_diff(pid, path);
 }
 
 fn caveat_text(c: Caveat, e: &ExternalInfo) -> String {
@@ -238,8 +348,20 @@ impl RemoteUi {
         self.active.is_some()
     }
 
+    /// 有没有远程标签里的 Markdown 还没保存（退出应用前要确认）。
+    pub fn has_unsaved(&self) -> bool {
+        self.tabs.iter().any(|t| t.st.edit.as_ref().is_some_and(|e| e.dirty))
+    }
+
+    /// 屏幕上**真的有**一个远程对话框：账号 / 连接面板，或当前显示的、已连接的远程标签里的目录选择 / 接管确认。
+    /// 别的标签、断线的标签、切回本机之后留着的 picker / takeover 不会被画出来，也就不是模态——
+    /// 把它们算进去，应用会因为一个看不见的对话框拿掉本机全部键盘输入，Esc 也解不开。
     pub fn has_dialog(&self) -> bool {
-        self.dialog.is_some() || self.tabs.iter().any(|t| t.st.takeover.is_some() || t.st.picker.is_some())
+        if self.dialog.is_some() {
+            return true;
+        }
+        let ready = matches!(self.host.as_ref().map(|h| &h.status), Some(Status::Ready));
+        ready && self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.st.takeover.is_some() || t.st.picker.is_some())
     }
 
     pub fn strip(&self) -> Vec<StripTab> {
@@ -408,7 +530,11 @@ impl RemoteUi {
                 }
                 Login::LoggedOut => {
                     widgets::dialog_hint(ui, "用和手机端相同的邮箱或手机号登录，登录后可以连接这个账号下的所有宿主机。");
-                    ui.add(egui::TextEdit::singleline(&mut dlg.target).hint_text("邮箱或手机号").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 7)));
+                    let target_box = ui.add(egui::TextEdit::singleline(&mut dlg.target).hint_text("邮箱或手机号").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 7)));
+                    // 模态对话框开着时键盘输入只给对话框里有焦点的控件：没有别的控件有焦点就让第一个输入框拿着，打开就能直接打字
+                    if ui.memory(|m| m.focused().is_none()) {
+                        target_box.request_focus();
+                    }
                     let wait = view.code_sent.as_ref().and_then(|(_, at)| at.checked_duration_since(Instant::now())).map(|d| d.as_secs() + 1);
                     ui.horizontal(|ui| {
                         let label = match wait {
@@ -504,7 +630,10 @@ impl RemoteUi {
                 self.notices.push(("已断开当前远程连接，点「连接」重新建立".into(), false));
             }
         }
-        if logout {
+        if logout && self.has_unsaved() {
+            // 注销会清空全部远程标签：有未保存的 Markdown 时拒绝，先保存或放弃
+            self.notices.push(("有远程 Markdown 未保存：先保存或放弃再退出登录".into(), true));
+        } else if logout {
             self.host = None;
             self.active = None;
             self.tabs.clear();
@@ -580,28 +709,40 @@ impl RemoteUi {
 
         // 项目：默认选第一个；选中的项目没了（对端改了配置）就重选
         if host.projects_loaded && st.project.as_ref().is_none_or(|p| !host.projects.iter().any(|x| &x.id == p)) {
+            if st.project.is_some() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
+                // 原来选中的项目已被关闭：它的文件视图一起收起
+                st.open = None;
+                st.edit = None;
+            }
             st.project = host.projects.first().map(|p| p.id.clone());
         }
         if !host.tools.contains(&st.tool) {
             st.tool = host.tools.iter().find(|t| rd_workbench::AI_TOOLS.contains(&t.as_str())).or(host.tools.first()).cloned().unwrap_or_default();
         }
         // 保存成功：编辑缓冲回到干净状态，视图里的文本同步
-        if let Some((p, path)) = host.last_written.take() {
+        for (p, path, rev) in std::mem::take(&mut host.written) {
             if let (Some(e), Some(f)) = (st.edit.as_mut().filter(|e| e.project == p && e.path == path), host.files.get_mut(&(p.clone(), path.clone()))) {
-                e.dirty = false;
-                e.rev = f.rev.clone();
-                f.text = e.text.clone();
+                if let Some(on_disk) = e.on_saved(&rev) {
+                    // 文本与版本号一起更新，缓存始终满足 版本号 == SHA256(文本)
+                    f.text = on_disk;
+                    f.rev = rev;
+                }
             }
         }
+        host.last_written = None;
         // 慢速轮询：会话列表、可接管进程；git 面板可见时顺带刷新状态
         if self.last_poll.elapsed() >= POLL {
             self.last_poll = Instant::now();
             host.send(rd_core::proto::ClientMsg::ListSessions);
             host.send(rd_core::proto::ClientMsg::ListExternal);
+            // 上一次请求还没回（或失败了）就不再自动发：慢仓库上否则请求越积越多，失败的由用户手动刷新
             if st.side == Side::Git {
-                if let Some(p) = &st.project {
-                    host.refresh_git(p);
+                if let Some(p) = st.project.clone() {
+                    host.poll_git(&p);
                 }
+            }
+            if let Some(Open::Diff { project, path }) = st.open.clone() {
+                host.poll_diff(&project, path.as_deref());
             }
         }
 
@@ -620,7 +761,7 @@ impl RemoteUi {
             center_pane(ui, host, st);
         });
 
-        picker_dialog(&ctx, host, st, &name);
+        picker_dialog(&ctx, host, st, &name, notices);
         // 接管确认
         if let Some(info) = st.takeover.clone() {
             let mut decision = None;
@@ -663,10 +804,10 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
                 if let Some(p) = &st.project {
                     host.refresh_git(p);
                 }
-                if let Some(Open::File { project, path }) = &st.open {
-                    if !st.edit.as_ref().is_some_and(|e| e.dirty) {
-                        host.read_file(project, path);
-                    }
+                match &st.open {
+                    Some(Open::File { project, path }) if !st.edit.as_ref().is_some_and(|e| e.dirty) => host.read_file(project, path),
+                    Some(Open::Diff { project, path }) => host.request_diff(project, path.as_deref()),
+                    _ => {}
                 }
             }
         },
@@ -725,12 +866,19 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
             }
         });
     });
+    // 重新选中当前项目：什么都不做（否则会把没保存的编辑缓冲清掉）
+    if picked.as_ref() == current.as_ref() {
+        picked = None;
+    }
+    if st.edit.as_ref().is_some_and(|e| e.dirty) && (close_project.is_some() || picked.is_some()) {
+        notices.push(("当前 Markdown 有未保存的修改：先保存或放弃，再切换或关闭项目".into(), true));
+        close_project = None;
+        picked = None;
+    }
     if let Some(id) = close_project {
+        // 只发请求：宿主机可能拒绝（本机有未保存的修改），等它的项目列表不再含这个项目时再收起视图
         host.close_project(&id);
-        st.project = None;
-        st.open = None;
-        st.edit = None;
-        notices.push(("已关闭项目（目录和文件都还在）".into(), false));
+        notices.push(("已请求关闭项目；宿主机确认后会收起（目录和文件都还在）".into(), false));
     }
     if let Some(p) = picked {
         st.project = Some(p.clone());
@@ -764,7 +912,8 @@ fn open_picker(host: &mut RemoteHost, st: &mut TabState) {
     host.browse = None;
     host.opened = None;
     host.browse_dir(&st.last_browse, false);
-    st.picker = Some(Picker { input: String::new(), synced: String::new(), hidden: false, new_name: String::new(), init_git: false, pending_enter: None, opening: false });
+    host.opened = None; // 之前请求迟到的回执不属于这个新选择器
+    st.picker = Some(Picker { input: String::new(), synced: String::new(), hidden: false, new_name: String::new(), init_git: false, pending_enter: None, opening: false, entering: None, waiting_since: None });
 }
 
 /// 在 `parent` 下新建 `pk.new_name`，并记下新建后要自动进入的路径。
@@ -781,12 +930,21 @@ fn start_open(host: &RemoteHost, pk: &mut Picker, path: &str, is_git: bool) {
     pk.opening = true;
 }
 
-fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, host_name: &str) {
+fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, host_name: &str, notices: &mut Vec<(String, bool)>) {
     if st.picker.is_none() {
         return;
     }
-    // 对端已经打开了：选中新项目，收起对话框
+    // 对端已经打开了：选中新项目，收起对话框。没发过打开请求的选择器收到的回执是别的请求留下的，丢掉
+    if !st.picker.as_ref().is_some_and(accepts_opened) {
+        host.opened = None;
+    }
     if let Some(id) = host.opened.take() {
+        if st.edit.as_ref().is_some_and(|e| e.dirty) {
+            // 对端已经打开了新项目，但这里有没保存的内容：不切换，留在原项目里
+            notices.push(("项目已在宿主机上打开；当前 Markdown 有未保存的修改，先保存或放弃再切换过去".into(), true));
+            st.picker = None;
+            return;
+        }
         st.project = Some(id.clone());
         st.open = None;
         st.edit = None;
@@ -797,12 +955,14 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
     }
     let listing = host.browse.clone();
     let pk = st.picker.as_mut().unwrap();
+    if pk.expire_stuck(Instant::now()) {
+        notices.push(("宿主机没有回应这次打开 / 新建，已取消等待，可以重试".into(), true));
+    }
     // 对端换了目录：把路径栏同步过去；新建目录后自动进入它
     let mut go: Option<String> = None;
     if let Some(l) = &listing {
         if pk.synced != l.path {
-            pk.synced = l.path.clone();
-            pk.input = l.path.clone();
+            pk.on_listing_path(&l.path);
             st.last_browse = l.path.clone();
         }
         if let Some(target) = pk.pending_enter.clone() {
@@ -811,7 +971,7 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
             let listed = t.parent().is_some_and(|p| p == std::path::Path::new(&l.path)) && t.file_name().is_some_and(|n| l.dirs.iter().any(|d| std::ffi::OsStr::new(&d.name) == n));
             if listed {
                 pk.pending_enter = None;
-                pk.init_git = true; // 刚新建的目录多半是个新项目
+                pk.entering = Some(target.clone()); // “初始化 git”要等这个目录自己的列表到达再默认勾上
                 go = Some(target);
             }
         }
@@ -831,6 +991,9 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
                 go = listing.as_ref().map(|l| l.home.clone());
             }
             let r = ui.add(egui::TextEdit::singleline(&mut pk.input).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6)).hint_text("/绝对/路径"));
+            if ui.memory(|m| m.focused().is_none()) {
+                r.request_focus(); // 同上：打开就能直接输入路径
+            }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = Some(pk.input.trim().to_string());
             }
@@ -900,7 +1063,7 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
             }
         }
         widgets::dialog_actions(ui, |ui| {
-            let ok = listing.is_some() && !pk.opening;
+            let ok = listing.is_some() && !pk.opening && !pk.busy_switching();
             let label = if pk.opening { "正在打开…" } else { "打开此目录" };
             if ui.add_enabled(ok, egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(widgets::ACCENT).min_size(egui::vec2(104.0, 32.0))).clicked() {
                 open = true;
@@ -994,12 +1157,27 @@ fn file_tree(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
 
 fn git_list(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, pid: &str, changes: &[(char, String)]) {
     if !host.git_status.contains_key(pid) {
-        host.refresh_git(pid);
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new("正在读取 git 状态…").small().color(panes::weak_color()));
-        });
+        // 每帧都会走到这里：只在第一次发请求，之后等应答；宿主机回了失败就显示原因，由用户点 ⟳ 重试
+        match host.ensure_git(pid) {
+            Load::Failed(e) => {
+                ui.label(RichText::new(format!("读取 git 状态失败：{e}")).small().color(panes::warn_color()));
+                ui.label(RichText::new("这个项目可能不是 git 仓库，或宿主机正忙。点上方 ⟳ 重试").small().color(panes::weak_color()));
+            }
+            _ => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("正在读取 git 状态…").small().color(panes::weak_color()));
+                });
+                // 第一次请求就卡住：没有内容时也要说明，不能只有一个一直转的圈
+                if let Some(note) = host.git_note(pid) {
+                    ui.label(RichText::new(note).small().color(panes::warn_color()));
+                }
+            }
+        }
         return;
+    }
+    if let Some(note) = host.git_note(pid) {
+        ui.label(RichText::new(format!("{note}；点上方 ⟳ 重试")).small().color(panes::warn_color()));
     }
     if changes.is_empty() {
         ui.label(RichText::new("没有未提交的改动").color(panes::weak_color()));
@@ -1037,6 +1215,14 @@ fn git_list(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notices
 
 // ───────────── 中栏 ─────────────
 
+/// 缓存键里用：长度相同、内容不同的两次 diff（`true` 改成 `null`）也要能区分。
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
 fn rebuild_cache(cache: &mut Option<ViewCache>, key: String, text: &str, rel: Option<&str>, diff: bool) {
     if cache.as_ref().is_some_and(|c| c.key == key) {
         return;
@@ -1060,20 +1246,36 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             let title = path.clone().unwrap_or_else(|| "全部改动".into());
             widgets::breadcrumb(ui, &title);
             let Some(d) = host.diffs.get(&(project.clone(), path.clone())).cloned() else {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("正在读取 diff…");
-                });
+                match host.diff_load(&project, path.as_deref()) {
+                    Load::Failed(e) => {
+                        ui.label(RichText::new(format!("读取 diff 失败：{e}")).color(panes::warn_color()));
+                        ui.label(RichText::new("点左边的文件重试，或点 ⟳ 刷新").small().color(panes::weak_color()));
+                    }
+                    _ => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("正在读取 diff…");
+                        });
+                        if let Some(note) = host.diff_note(&project, path.as_deref()) {
+                            ui.label(RichText::new(note).small().color(panes::warn_color()));
+                        }
+                    }
+                }
                 return;
             };
+            if let Some(note) = host.diff_note(&project, path.as_deref()) {
+                ui.label(RichText::new(format!("{note}；点 ⟳ 重试")).small().color(panes::warn_color()));
+            }
             if d.text.trim().is_empty() {
-                ui.label(RichText::new("没有改动").color(panes::weak_color()));
+                // 被截断时空文本不代表没有改动：改动路径太多，宿主机没有给出正文
+                let (msg, color) = if d.truncated { ("改动的文件太多，宿主机没有给出 diff 正文；请在宿主机上查看，或缩小到单个文件", panes::warn_color()) } else { ("没有改动", panes::weak_color()) };
+                ui.label(RichText::new(msg).color(color));
                 return;
             }
             if d.truncated {
                 ui.label(RichText::new("diff 过大，只显示了前面一部分").small().color(panes::warn_color()));
             }
-            rebuild_cache(&mut st.cache, format!("diff\0{project}\0{title}\0{}", d.text.len()), &d.text, path.as_deref(), true);
+            rebuild_cache(&mut st.cache, format!("diff\0{project}\0{title}\0{}\0{}", d.text.len(), text_hash(&d.text)), &d.text, path.as_deref(), true);
             let c = st.cache.as_ref().unwrap();
             panes::lines_view(ui, ("remote_diff", &project, &title), &c.lines, &c.hl, true);
         }
@@ -1102,6 +1304,8 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                         }
                     } else if can_edit && ui.button("编辑").clicked() {
                         start_edit = true;
+                    } else if !can_edit && is_markdown(&path) && file.as_ref().is_some_and(|f| !f.binary && !f.truncated && f.rev.is_empty()) {
+                        ui.label(RichText::new("不是 UTF-8 编码，只读").small().color(panes::warn_color())).on_hover_text("在这里保存会把无法识别的字节永久替换成乱码，所以不提供编辑");
                     }
                 },
             );
@@ -1113,7 +1317,7 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 return;
             };
             if start_edit {
-                st.edit = Some(EditBuf { project: project.clone(), path: path.clone(), text: f.text.clone(), rev: f.rev.clone(), dirty: false });
+                st.edit = Some(EditBuf { project: project.clone(), path: path.clone(), text: f.text.clone(), rev: f.rev.clone(), dirty: false, in_flight: VecDeque::new() });
             }
             if discard {
                 st.edit = None;
@@ -1122,8 +1326,10 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
                     save = true;
                 }
-                if save && e.dirty {
+                if save && e.dirty && !e.saving() {
                     host.write_file(&e.project, &e.path, &e.text, &e.rev);
+                    let text = e.text.clone();
+                    e.sent(&text);
                 }
                 egui::ScrollArea::vertical().auto_shrink(false).id_salt("remote_edit").show(ui, |ui| {
                     let r = ui.add_sized(ui.available_size(), egui::TextEdit::multiline(&mut e.text).code_editor().lock_focus(true));
@@ -1234,7 +1440,7 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     }
     if let Some(id) = st.kill_confirm {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("结束会话 {id}？正在运行的程序会被终止。")).small().color(red()));
+            ui.label(RichText::new(format!("结束会话 #{}？正在运行的程序会被终止。", rd_core::proto::short_session_id(id))).small().color(red()));
             if ui.small_button("结束").clicked() {
                 host.kill_session(id);
                 st.kill_confirm = None;
@@ -1308,6 +1514,99 @@ fn takeover_dialog(ctx: &egui::Context, info: &ExternalInfo, decision: &mut Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 别的标签 / 断线的标签 / 切回本机之后残留的 picker、takeover 不是屏幕上的对话框，不能让应用拿掉本机键盘。
+    #[test]
+    fn a_hidden_remote_dialog_is_not_a_modal() {
+        let mut ui = RemoteUi::new(std::sync::Arc::new(|| {}));
+        let mut st = TabState::default();
+        st.picker = Some(Picker { input: String::new(), synced: String::new(), hidden: false, new_name: String::new(), init_git: false, pending_enter: None, opening: false, entering: None, waiting_since: None });
+        ui.tabs.push(RemoteTab { entry: HostEntry { id: vec![1], name: "h".into(), online: true, fingerprint: String::new() }, st });
+        // 本机视图（没有显示任何远程标签）：残留的 picker 不算
+        assert!(!ui.has_dialog(), "切回本机之后残留的目录选择不该让本机键盘被拿掉");
+        // 显示着这个标签、但没有连上（断线 / 连接中）：对话框没有被画出来，同样不算
+        ui.active = Some(0);
+        assert!(!ui.has_dialog(), "断线的标签里残留的对话框没有被画出来，不算模态");
+        // 账号 / 连接面板是实实在在画出来的
+        ui.dialog = Some(Dialog::default());
+        assert!(ui.has_dialog());
+    }
+
+    fn picker() -> Picker {
+        Picker { input: String::new(), synced: String::new(), hidden: false, new_name: String::new(), init_git: false, pending_enter: None, opening: false, entering: None, waiting_since: None }
+    }
+
+    /// 目录选择器里为上一个目录写的草稿（新文件夹名、“初始化 git”勾选）不能带到别的目录里去创建 / 初始化。
+    #[test]
+    fn a_picker_draft_belongs_to_the_directory_it_was_written_in() {
+        let mut pk = picker();
+        pk.on_listing_path("/work/a");
+        pk.new_name = "draft".into();
+        pk.init_git = true;
+        // 请求进入 b 的回应到达：原来的草稿作废
+        pk.on_listing_path("/work/b");
+        assert!(pk.new_name.is_empty() && !pk.init_git, "草稿带进了别的目录：{:?} {}", pk.new_name, pk.init_git);
+        assert_eq!(pk.input, "/work/b");
+        // 例外：刚新建、自动进入的目录，它自己的列表到达时才默认勾上“初始化 git”，只此一次
+        pk.entering = Some("/work/b/new-project".into());
+        assert!(pk.busy_switching() && !pk.init_git, "进入新目录的请求还在途：不能先勾上，也不能打开");
+        pk.on_listing_path("/work/b/new-project");
+        assert!(pk.init_git && pk.entering.is_none() && !pk.busy_switching());
+        pk.on_listing_path("/work/c");
+        assert!(!pk.init_git, "意图只属于那个新目录");
+    }
+
+    /// 对端报错或没有回应时，“打开此目录”不能永久灰着。
+    #[test]
+    fn a_picker_stuck_waiting_for_the_host_gives_up_after_a_while() {
+        let mut pk = picker();
+        let t0 = Instant::now();
+        pk.opening = true;
+        pk.entering = Some("/work/new".into());
+        assert!(!pk.expire_stuck(t0) && pk.waiting(), "刚开始等，不能超时");
+        assert!(!pk.expire_stuck(t0 + Duration::from_secs(5)) && pk.waiting());
+        assert!(pk.expire_stuck(t0 + Duration::from_secs(16)), "等了太久要放弃");
+        assert!(!pk.waiting() && !pk.busy_switching(), "放弃之后按钮要能再用");
+        // 没在等的时候不会误报
+        assert!(!pk.expire_stuck(t0 + Duration::from_secs(60)));
+    }
+
+    /// 只有自己发过打开请求的选择器才认“已打开”回执。
+    #[test]
+    fn a_stale_opened_receipt_is_not_accepted_by_a_picker_that_never_asked() {
+        let mut pk = picker();
+        assert!(!accepts_opened(&pk), "没发过打开请求，回执是别的请求留下的");
+        pk.opening = true;
+        assert!(accepts_opened(&pk));
+    }
+
+    #[test]
+    fn save_ack_only_confirms_the_text_that_was_sent() {
+        let mut e = EditBuf { project: "p".into(), path: "a.md".into(), text: "A".into(), rev: "r0".into(), dirty: true, in_flight: VecDeque::new() };
+        // 发送 A，等待回执期间继续输入成 AB
+        let rev = |t: &str| rd_host::files::rev_of(t.as_bytes());
+        e.sent("A");
+        e.text = "AB".into();
+        assert!(e.saving());
+        assert_eq!(e.on_saved(&rev("A")).as_deref(), Some("A"));
+        assert!(e.dirty, "AB 还没写到磁盘，不能标成已保存");
+        assert_eq!(e.rev, rev("A"), "版本号要跟上磁盘，否则下一次保存会被判冲突");
+        // 再保存 AB，回执到达后才算干净
+        e.sent("AB");
+        assert_eq!(e.on_saved(&rev("AB")).as_deref(), Some("AB"));
+        assert!(!e.dirty);
+        // 对不上任何请求的回执（被忘掉的旧请求迟到）：不能清脏标记，也不能把别的请求当成它
+        e.text = "AB!".into();
+        e.dirty = true;
+        e.sent("AB!");
+        let base = e.rev.clone();
+        assert_eq!(e.on_saved(&rev("old")), None);
+        assert_eq!(e.rev, base, "对不上的回执不能推进基础版本，否则下一次保存会越过冲突检查");
+        assert!(e.dirty, "旧回执不能清除 AB! 的未保存状态");
+        assert!(e.saving(), "AB! 仍在等它自己的回执");
+        assert_eq!(e.on_saved(&rev("AB!")).as_deref(), Some("AB!"));
+        assert!(!e.dirty);
+    }
 
     #[test]
     fn status_lines_parse_letters_and_paths() {

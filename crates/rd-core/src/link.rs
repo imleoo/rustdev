@@ -12,6 +12,10 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const CHANNEL_DEPTH: usize = 256;
 /// 心跳间隔，需明显小于 server 的空闲超时（默认 75 秒）。
 pub const HEARTBEAT: Duration = Duration::from_secs(25);
+/// 超过这么久一帧都没收到（server 每次心跳都会回 Ping）就当链路已死：手机切换网络后常见的半开连接不会自己报错。
+const IDLE_TIMEOUT: Duration = Duration::from_secs(70);
+/// 单次写入的上限；对端不再读时发送会一直阻塞。
+const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone)]
 pub struct LinkTx(mpsc::Sender<Frame>);
@@ -73,7 +77,7 @@ impl Link {
                 tokio::select! {
                     f = out_rx.recv() => match f {
                         Some(f) => {
-                            if sink.send(Message::Binary(f.encode().into())).await.is_err() {
+                            if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(f.encode().into()))).await, Ok(Ok(()))) {
                                 break;
                             }
                         }
@@ -81,7 +85,7 @@ impl Link {
                     },
                     _ = beat.tick() => {
                         let ping = Frame::new(FrameType::Ping, 0, vec![]);
-                        if sink.send(Message::Binary(ping.encode().into())).await.is_err() {
+                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(ping.encode().into()))).await, Ok(Ok(()))) {
                             break;
                         }
                     }
@@ -89,15 +93,21 @@ impl Link {
             }
             let _ = sink.close().await;
         });
-        tokio::spawn(async move {
-            while let Ok(f) = next_frame(&mut stream).await {
-                if in_tx.send(f).await.is_err() {
-                    break;
-                }
-            }
-        });
+        tokio::spawn(pump_frames(stream, IDLE_TIMEOUT, in_tx));
 
         Ok(Link { tx: LinkTx(out_tx), rx: in_rx, server_key })
+    }
+}
+
+/// 把收到的帧转给上层；超过 `idle` 没有任何帧、读出错或上层不再接收时结束，上层会看到通道关闭并重连。
+async fn pump_frames<S>(mut stream: S, idle: Duration, in_tx: mpsc::Sender<Frame>)
+where
+    S: futures_util::Stream<Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    while let Ok(Ok(f)) = tokio::time::timeout(idle, next_frame(&mut stream)).await {
+        if in_tx.send(f).await.is_err() {
+            break;
+        }
     }
 }
 
@@ -124,4 +134,18 @@ where
 #[allow(deprecated)]
 fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn silent_half_open_connection_is_detected_by_the_idle_deadline() {
+        let (tx, mut rx) = mpsc::channel::<Frame>(4);
+        // 永远没有数据的流：模拟链路单向中断，连错误都不会有
+        let silent = futures_util::stream::pending::<std::result::Result<Message, tokio_tungstenite::tungstenite::Error>>();
+        tokio::time::timeout(Duration::from_secs(5), pump_frames(silent, Duration::from_millis(50), tx)).await.expect("应在空闲期限后自行结束");
+        assert!(rx.recv().await.is_none(), "上层要看到通道关闭才会重连");
+    }
 }

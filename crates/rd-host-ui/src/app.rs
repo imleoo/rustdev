@@ -24,6 +24,8 @@ enum Confirm {
     Quit,
     Leave,
     Restart,
+    /// 宿主机离线时点“重试”：重试要重启整个宿主机，会结束正在运行的会话
+    Retry,
     KillSession { id: u64, name: String, other_attached: usize },
     CloseProject { id: String, name: String },
     /// 启用 agy 额度显示：会改 agy 的 settings.json，先说明再动
@@ -51,6 +53,29 @@ fn reset_panel_on_dblclick(ui: &egui::Ui, edge_x: f32, rect: &egui::Rect, id_sal
         let outer = egui::Rect::from_min_size(st.outer_rect.min, egui::vec2(default_w, st.outer_rect.height()));
         ui.ctx().data_mut(|d| d.insert_persisted(panel_id, egui::PanelState { outer_rect: outer }));
     }
+}
+
+/// 模态对话框开着、键盘焦点不在对话框里时要拿掉的输入：文字、粘贴、输入法、复制剪切、所有按键（含 Esc、Tab）。
+/// Esc 另外记成标记交给对话框（见 `widgets::modal_escape_id`）；Tab 在对话框内的焦点移动由 egui 在帧首自己处理，不依赖这里的事件。
+fn is_background_input(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Key { .. })
+}
+
+/// 对话框里的输入框有焦点时，仍要拦掉的按键：带 ⌘ / Ctrl 的、且不是文本编辑用的（全选、复制粘贴剪切、撤销重做、按词移动 / 删除）。
+/// 这些是底层面板的业务快捷键（⌘S 保存、⌘F 查找、⌘W 关标签、⌘P 快速打开……），对话框开着时不该有人响应。
+fn is_background_shortcut(e: &egui::Event) -> bool {
+    match e {
+        egui::Event::Key { key, modifiers, .. } if modifiers.command || modifiers.ctrl || modifiers.mac_cmd => {
+            use egui::Key::*;
+            !matches!(key, A | C | V | X | Z | Y | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End | Backspace | Delete)
+        }
+        _ => false,
+    }
+}
+
+/// 键盘焦点是不是落在某个对话框（前景层）里的控件上：是的话，输入是给它的，不拦。
+fn focus_is_in_a_dialog(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|r| r.layer_id.order == egui::Order::Foreground)
 }
 
 /// 桌面端键盘焦点区域（独立于 Linux 控制台的 `rd_workbench::layout::Pane`）。
@@ -156,6 +181,8 @@ pub struct App {
     projects: Arc<ProjectRegistry>,
     /// 旧配置迁移状态
     legacy_import: Option<LegacyImport>,
+    /// 终端里有多行粘贴在等确认（上一帧终端报告的）
+    paste_pending: bool,
     running: Option<Running>,
     cjk: bool,
     /// (内容, 是否错误)
@@ -279,6 +306,7 @@ impl App {
             root_input: String::new(),
             projects: registry,
             legacy_import: None,
+            paste_pending: false,
             running: None,
             cjk,
             message: None,
@@ -382,15 +410,62 @@ impl App {
         }
     }
 
-    fn stop(&mut self) {
-        if let Some(r) = self.running.take() {
-            r.stop();
+    /// 停止宿主机。有会话没能结束时返回告警（同时放进 `message`）：停止之后常常紧跟着重启
+    /// （重试、保存并重启），重启成功会清掉 `message`，调用方要用 [`App::start_keeping`] 把告警留下。
+    fn stop(&mut self) -> Option<(String, bool)> {
+        let left = self.running.take()?.stop();
+        let warning = self.leftover_warning(left);
+        if let Some(w) = &warning {
+            // 窗口关闭时界面不会再绘制：留一条能在终端里看到的记录
+            eprintln!("warning: {} session(s) could not be ended and may still be running; check and end them by hand", left);
+            self.message = Some(w.clone());
+        }
+        warning
+    }
+
+    /// 界面已经丢掉了宿主机：没能结束的会话的进程可能还留在系统里，必须让用户知道。
+    fn leftover_warning(&self, left: usize) -> Option<(String, bool)> {
+        (left > 0).then(|| (format!("{} {left} {}", self.t("宿主机已停止，但有", "Host stopped, but"), self.t("个会话没能结束，进程可能还在运行：请在系统里检查并手动结束", "session(s) could not be ended and may still be running: check and end them by hand")), true))
+    }
+
+    /// 启动，并保住前面停止时留下的告警：启动成功会清掉消息；启动失败则两条都显示。
+    fn start_keeping(&mut self, ctx: &egui::Context, warning: Option<(String, bool)>) {
+        self.start(ctx);
+        if let Some(w) = warning {
+            self.message = Some(match self.message.take() {
+                Some(err) if err.1 => (format!("{}\n{}", w.0, err.0), true),
+                _ => w,
+            });
         }
     }
 
     /// 停止会影响正在用的人：有客户端连着或会话在跑。
+    /// “重试”（宿主机连不上服务器时）：重试靠重启整个宿主机，会结束所有本地会话——
+    /// 用户只是想恢复网络，正在跑的任务不能不经确认就被结束。有会话在跑或有设备连着就先确认。
+    fn request_retry(&mut self, ctx: &egui::Context) {
+        if self.close_host_if_idle() {
+            self.retry_now(ctx);
+        } else {
+            self.confirm = Some(Confirm::Retry);
+        }
+    }
+
+    /// 宿主机里没有任何东西会被打断才**原子地**封闭创建入口并返回 `true`（没有宿主机在运行也返回 `true`）。
+    /// 先检查再关闭有空档：这之间新的创建、接管能取得许可，用户没确认任务就被打断了。设备连着也算在用。
+    fn close_host_if_idle(&mut self) -> bool {
+        match &self.running {
+            None => true,
+            Some(r) => r.status().devices.is_empty() && r.state.mgr.close_if_idle(),
+        }
+    }
+
+    fn retry_now(&mut self, ctx: &egui::Context) {
+        let warning = self.stop();
+        self.start_keeping(ctx, warning);
+    }
+
     fn busy(&self) -> bool {
-        self.wb.has_unsaved() || self.running.as_ref().is_some_and(|r| r.running_sessions() > 0 || !r.status().devices.is_empty())
+        self.wb.has_unsaved() || self.remote_ui.has_unsaved() || self.running.as_ref().is_some_and(|r| r.running_sessions() > 0 || !r.status().devices.is_empty())
     }
 
     fn ago(&self, at: u64) -> String {
@@ -519,8 +594,7 @@ impl App {
         }
         if do_retry {
             let ctx = ui.ctx().clone();
-            self.stop();
-            self.start(&ctx);
+            self.request_retry(&ctx);
         }
         if toggle_r {
             self.pref_right_open = !self.pref_right_open;
@@ -726,7 +800,7 @@ impl App {
                             if self.running.is_some() && self.busy() {
                                 self.confirm = Some(Confirm::Restart);
                             } else {
-                                self.apply_draft(ui.ctx());
+                                self.apply_draft(ui.ctx(), false);
                             }
                         }
                     }
@@ -739,8 +813,10 @@ impl App {
         });
     }
 
-    /// 校验并保存草稿；正在运行就按新配置重启。
-    fn apply_draft(&mut self, ctx: &egui::Context) {
+    /// 校验并保存草稿；正在运行就按新配置重启。`confirmed`：用户已经在确认框里同意结束正在运行的任务。
+    /// 没确认时，要在**保存成功之后、真正停止之前**原子地确认空闲并封闭创建入口——保存要写磁盘，耗时没有上界，
+    /// 开始时的“空闲”检查到这里早就过期了；保存失败则一直没有封闭，宿主机照常可用。
+    fn apply_draft(&mut self, ctx: &egui::Context, confirmed: bool) {
         let mut d = self.draft.clone();
         if let Err(e) = d.validate() {
             self.message = Some((format!("{e:#}"), true));
@@ -748,6 +824,11 @@ impl App {
         }
         if let Err(e) = d.save(&self.dir) {
             self.message = Some((format!("{e:#}"), true));
+            return;
+        }
+        if self.running.is_some() && !confirmed && !self.close_host_if_idle() {
+            // 保存期间有新的创建、接管：配置已经写好，重启要用户确认之后才做（确认后会再保存一次，内容相同）
+            self.confirm = Some(Confirm::Restart);
             return;
         }
         // 开机自启键：保存后同步写入 / 删除；失败只提示，不阻断配置保存
@@ -764,11 +845,11 @@ impl App {
         }
         let was_running = self.running.is_some();
         self.projects.set_discovery_roots(d.effective_scan_roots());
-        self.stop();
+        let warning = self.stop();
         self.draft = d.clone();
         self.saved = d;
         if was_running {
-            self.start(ctx);
+            self.start_keeping(ctx, warning);
         }
         if self.message.as_ref().is_none_or(|m| !m.1) {
             self.message = Some((self.t("已保存", "Saved").to_string(), false));
@@ -786,7 +867,7 @@ impl App {
     /// 托盘菜单「退出宿主机」：有人用时（或有未保存的修改）先亮窗，复用现有确认框。
     #[cfg(windows)]
     fn quit_from_tray(&mut self, ctx: &egui::Context) {
-        if self.busy() {
+        if self.busy() || !self.close_host_if_idle() {
             self.show_window(ctx);
             self.confirm = Some(Confirm::Quit);
         } else {
@@ -800,10 +881,11 @@ impl App {
         let Some(c) = self.confirm.clone() else { return };
         let (title, body): (&str, String) = match &c {
             Confirm::Stop => (self.t("停止宿主机？", "Stop the host?"), self.t("有设备连着或会话在运行，停止会结束它们。", "Devices are connected or sessions are running; stopping ends them.").into()),
+            Confirm::Retry => (self.t("重试并重启宿主机？", "Retry and restart the host?"), self.t("重试要重启宿主机，会结束正在运行的会话，已连接的设备需要重新连接。", "Retrying restarts the host: running sessions end and connected devices must reconnect.").into()),
             Confirm::Restart => (self.t("保存并重启？", "Save and restart?"), self.t("重启会结束正在运行的会话，已连接的设备需要重新连接。", "Restarting ends running sessions; connected devices must reconnect.").into()),
             Confirm::Quit => (
                 self.t("退出并停止宿主机？", "Quit and stop the host?"),
-                if self.wb.has_unsaved() {
+                if self.wb.has_unsaved() || self.remote_ui.has_unsaved() {
                     self.t("关闭窗口会停止宿主机、结束所有会话，并丢掉未保存的修改。", "Closing the window stops the host, ends all sessions and loses unsaved edits.").into()
                 } else {
                     self.t("关闭窗口会停止宿主机，并结束所有会话。", "Closing the window stops the host and ends all sessions.").into()
@@ -884,8 +966,11 @@ impl App {
             Some(1) => {
                 self.confirm = None;
                 match c {
-                    Confirm::Stop => self.stop(),
-                    Confirm::Restart => self.apply_draft(ctx),
+                    Confirm::Stop => {
+                        self.stop();
+                    }
+                    Confirm::Restart => self.apply_draft(ctx, true),
+                    Confirm::Retry => self.retry_now(ctx),
                     Confirm::Quit => {
                         self.stop();
                         self.allow_close = true;
@@ -898,7 +983,9 @@ impl App {
                     }
                     Confirm::KillSession { id, .. } => {
                         if let Some(host) = self.running.as_ref().map(|r| r.state.clone()) {
-                            self.terms.close(id, &host);
+                            if let Some(e) = self.terms.close(id, &host) {
+                                self.message = Some((format!("结束会话失败，记录已保留：{e}"), true));
+                            }
                         }
                     }
                     Confirm::CloseProject { id, .. } => self.do_close_project(&id),
@@ -983,17 +1070,63 @@ impl App {
         }
     }
 
+    /// 模态对话框开着时的输入路由（见 `is_background_input`）：键盘焦点不在对话框的控件上就整体拿掉；
+    /// 在（对话框里的输入框）就只拿掉**业务快捷键**（⌘S 保存、⌘F 查找、⌘W 关标签……），输入框要用的编辑键保留。
+    /// 否则底层的编辑器、远程 Markdown、终端会自己读这些快捷键：对话框开着，底下的文件被保存。
+    fn route_modal_input(&self, ctx: &egui::Context) {
+        if !self.any_modal_open() {
+            return;
+        }
+        let in_dialog = focus_is_in_a_dialog(ctx);
+        let mut escape = false;
+        ctx.input_mut(|i| {
+            if in_dialog {
+                i.events.retain(|e| !is_background_shortcut(e));
+            } else {
+                escape = i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+                i.events.retain(|e| !is_background_input(e));
+            }
+        });
+        if escape {
+            ctx.data_mut(|d| d.insert_temp(widgets::modal_escape_id(), true));
+        }
+    }
+
+    /// 有没有任何模态对话框开着（应用级、面板级、推送确认、旧目录导入、远程连接 / 登录 / 接管 / 目录选择）。
+    /// **这是“什么算模态”的唯一定义**：输入过滤（`route_modal_input`）和快捷键分派（`handle_shortcuts`）都只问它；
+    /// 新增对话框只需要在这里登记，并在测试 `no_business_shortcut_reaches_the_workbench_under_any_modal` 的清单里加一行。
+    fn any_modal_open(&self) -> bool {
+        self.paste_pending
+            || self.confirm.is_some()
+            || self.takeover.is_some()
+            || self.rename_session.is_some()
+            || self.quick_open
+            || self.project_search_open
+            || self.ui_state.has_dialog()
+            || !matches!(self.wb.push_plan(), rd_workbench::workbench::PlanState::Idle)
+            || matches!(self.legacy_import, Some(LegacyImport::Ready(_)))
+            || self.remote_ui.has_dialog()
+    }
+
     /// 桌面端统一键盘分派：浮层/弹窗 → 焦点保护 → 工作台快捷键。
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let has_modal = self.confirm.is_some() || self.takeover.is_some() || self.rename_session.is_some() || self.quick_open || self.project_search_open;
         if has_modal {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            // Esc 可能被帧首的模态过滤换成了标记；一次 Esc 只取消一层，处理完把标记清掉，免得面板里的对话框也跟着关
+            let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) || ctx.data(|d| d.get_temp::<bool>(widgets::modal_escape_id())).unwrap_or(false);
+            if esc {
+                ctx.data_mut(|d| d.insert_temp(widgets::modal_escape_id(), false));
                 self.quick_open = false;
                 self.project_search_open = false;
                 self.rename_session = None;
                 self.takeover = None;
                 self.confirm = None;
             }
+            return;
+        }
+        // 面板里的对话框（放弃修改、保存冲突、推送确认）开着：快捷键不能作用到它底下的标签（⌘W 会让对话框里的下标指向别的标签）。
+        // Esc 不在这里消费，对话框自己处理。
+        if self.any_modal_open() {
             return;
         }
 
@@ -1061,7 +1194,10 @@ impl App {
 
         // 7. ⌘S / Ctrl+S：保存当前编辑文件
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-            let _ = self.wb.save_edit(false);
+            // 只有当前标签在编辑时才保存；结果（冲突对话框 / 失败原因）和工具栏的保存按钮走同一条路
+            if self.wb.active_tab().is_some_and(|t| t.edit.is_some()) {
+                panes::save_active_edit(&mut self.wb, &mut self.ui_state);
+            }
             return;
         }
 
@@ -1615,6 +1751,16 @@ impl App {
     }
 
     /// 切换或关闭项目后清掉只属于原项目的瞬态状态。
+    /// 活动项目和上次看到的不一样就做切换善后，并记下新的。`tick` 之后、点项目标签之后、帧末都调一次，
+    /// 这样同一帧里后画的面板不会带着旧项目的草稿、确认框作用到新项目上。
+    fn note_project_switch(&mut self, seen: &mut Option<String>) {
+        let now = self.wb.active_project_id().map(str::to_string);
+        if *seen != now {
+            *seen = now;
+            self.on_project_switched();
+        }
+    }
+
     fn on_project_switched(&mut self) {
         self.follow_project_in_ai_pane();
         self.ui_state.on_project_switch();
@@ -2198,7 +2344,8 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let danger = if ui.visuals().dark_mode { Color32::from_rgb(255, 148, 142) } else { Color32::from_rgb(180, 52, 52) };
                         if ui.button(RichText::new(self.t("停止宿主机", "Stop host")).color(danger)).clicked() {
-                            if self.busy() {
+                            // 先看未保存的修改，再原子地“确认空闲并封闭创建入口”（不能先检查、再关）
+                            if self.busy() || !self.close_host_if_idle() {
                                 self.confirm = Some(Confirm::Stop);
                             } else {
                                 self.stop();
@@ -2229,8 +2376,8 @@ impl App {
             }
             #[cfg(not(windows))]
             {
-                // 关窗口会停掉宿主机；有人在用时先确认
-                if self.busy() {
+                // 关窗口会停掉宿主机；有人在用时先确认（空闲检查与封闭创建入口是同一个原子动作）
+                if self.busy() || !self.close_host_if_idle() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     self.confirm = Some(Confirm::Quit);
                 } else {
@@ -2241,12 +2388,16 @@ impl App {
         // 倒计时、会话数没有事件通知，每秒刷新一次
         // 编辑缓冲的高亮还在重算时刷新得快一点，颜色尽快出现
         ctx.request_repaint_after(if self.wb.wants_fast_tick() || self.web_preview.wants_fast_tick() { Duration::from_millis(150) } else { Duration::from_secs(1) });
+        // 活动项目要在 tick 之前取：tick 会把别处（手机）关掉的活动项目换成另一个，
+        // 取在后面就看不出这次切换，“切换项目要清掉的状态”（确认框、查找、预览请求…）就留到新项目上了
+        let mut active_seen = self.wb.active_project_id().map(str::to_string);
         self.wb.tick();
         // 手机或别的桌面端在这台宿主机上打开 / 关闭了项目：写回配置，重启后还在
         self.persist_projects();
         self.poll_legacy_import();
-        let active_before = self.wb.active_project_id().map(str::to_string);
         self.terms.sync(self.running.as_ref().map(|r| &*r.state));
+        // 远程关了活动项目、tick 里换了项目：下面整帧都不能再带着旧项目的瞬态状态
+        self.note_project_switch(&mut active_seen);
 
         let status = self.running.as_ref().map(|r| r.status());
         // 托盘与单实例唤醒（仅 Windows）
@@ -2295,9 +2446,18 @@ impl App {
             self.message = Some(n);
         }
         let remote_on = self.remote_ui.is_active();
+        // 任何模态对话框开着、而键盘焦点不在对话框里的控件上：键盘输入在任何面板读到之前就整体拿掉（Esc 换成标记）。
+        // 否则终端会在“没有焦点控件”时自己抢焦点，敲的字、回车、Tab、Esc、粘贴、输入法提交都进了对话框底下的会话或编辑器。
+        // 带输入框的对话框（打开时输入框拿到焦点）不受影响。
+        ctx.data_mut(|d| d.insert_temp(widgets::modal_escape_id(), false));
+        // 终端上一帧报告“有多行粘贴在等确认”：它和别的对话框一样是模态
+        self.paste_pending = ctx.data_mut(|d| d.remove_temp::<bool>(widgets::paste_pending_id())).unwrap_or(false);
+        self.route_modal_input(&ctx);
         // 远程视图里本机的编辑器、文件树快捷键没有对象可作用，不处理
         if !remote_on {
             self.handle_shortcuts(&ctx);
+            // 刚由这一帧的快捷键打开的对话框，对同一帧里剩下的输入也要生效
+            self.route_modal_input(&ctx);
         }
         let rect = ctx.content_rect();
         let (width, height) = (rect.width(), rect.height());
@@ -2306,6 +2466,8 @@ impl App {
         egui::Panel::top("project_tabs").frame(egui::Frame::NONE.fill(widgets::project_strip_fill(ui.visuals()))).show(ui, |ui| {
             panes::project_tabs(&mut self.wb, &mut self.ui_state, &mut self.remote_ui, ui);
         });
+        // 点项目标签切换发生在这里：马上清掉旧项目的瞬态状态，下面的文件树、编辑器整帧都不能再带着它
+        self.note_project_switch(&mut active_seen);
         egui::Panel::top("top").frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).inner_margin(egui::Margin::symmetric(12, 3))).show(ui, |ui| {
             self.header(ui, status.as_ref());
             if eff.compact {
@@ -2320,7 +2482,9 @@ impl App {
         });
         let host_arc = self.running.as_ref().map(|r| r.state.clone());
         let right_visible = eff.show_right || (eff.compact && self.focus == DesktopFocus::RightAi);
-        self.terms.poll(host_arc.as_ref(), right_visible);
+        if let Some(why) = self.terms.poll(host_arc.as_ref(), right_visible) {
+            self.message = Some((why, true));
+        }
         self.explorer_tabs_inline = eff.compact && !eff.show_left;
 
         // 底部状态栏（高 22 点，固定中性背景色，不随连接状态变色）
@@ -2431,9 +2595,7 @@ impl App {
         });
         }
 
-        if active_before != self.wb.active_project_id().map(str::to_string) {
-            self.on_project_switched();
-        }
+        self.note_project_switch(&mut active_seen);
         if self.ui_state.open_folder_requested {
             self.ui_state.open_folder_requested = false;
             self.open_folder_dialog();
@@ -2502,6 +2664,13 @@ mod tests {
         out.textures_delta.clear(); // 没有真正的渲染器，纹理增量不会被应用
     }
 
+    fn frame_with_keys(ctx: &egui::Context, app: &mut App, keys: &[(egui::Key, egui::Modifiers)]) {
+        let events = keys.iter().map(|(key, modifiers)| egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: *modifiers }).collect();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
+        out.textures_delta.clear();
+    }
+
     fn app_with_a_project(tag: &str) -> (egui::Context, App) {
         let root = std::env::temp_dir().join(format!("rd-gui-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -2523,6 +2692,340 @@ mod tests {
         }
         assert!(app.wb.selected().is_some(), "没有打开项目");
         (ctx, app)
+    }
+
+    /// ⌘S 以前在快捷键分派里被消费、结果被丢掉：磁盘上的文件被改过时没有冲突对话框，也没有任何提示。
+    #[test]
+    fn the_save_shortcut_reports_conflicts_and_is_blocked_by_open_dialogs() {
+        let (ctx, mut app) = app_with_a_project("save-key");
+        let file = "a-file-with-a-rather-long-name-to-widen-the-tree.rs";
+        app.wb.open_file(file);
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        app.wb.begin_edit().expect("进入编辑");
+        app.wb.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "fn mine() {}\n".into();
+        // 编辑期间磁盘上的文件被别人（AI）改了
+        let path = app.wb.project_dir().unwrap().join(file);
+        std::fs::write(&path, "fn theirs_and_longer() { /* changed on disk */ }\n").unwrap();
+        frame_with_keys(&ctx, &mut app, &[(egui::Key::S, egui::Modifiers::COMMAND)]);
+        assert!(app.ui_state.has_conflict(), "⌘S 遇到磁盘冲突要弹出冲突对话框，不能静默吞掉");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn theirs_and_longer() { /* changed on disk */ }\n", "冲突时不能覆盖磁盘上的内容");
+
+        app.stop();
+    }
+
+    /// 对话框开着时，文字、粘贴、输入法、按键不能穿到底层；Esc 仍能取消。
+    #[test]
+    fn keyboard_input_does_not_reach_what_is_under_a_dialog() {
+        let (ctx, mut app) = app_with_a_project("modal-input");
+        let events = || {
+            vec![
+                egui::Event::Text("typed".into()),
+                egui::Event::Paste("pasted".into()),
+                egui::Event::Ime(egui::ImeEvent::Commit("ime".into())),
+                egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+                egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            ]
+        };
+        // 看面板读到的时候还剩哪些事件
+        let remaining = |ctx: &egui::Context, app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events: events(), ..Default::default() };
+            let mut seen = vec![];
+            let mut out = ctx.run_ui(input, |ui| {
+                app.layout(ui, None);
+                seen = ui.input(|i| i.events.clone());
+            });
+            out.textures_delta.clear();
+            seen
+        };
+        // 对照：没有对话框，事件原样留给面板
+        assert_eq!(remaining(&ctx, &mut app).len(), 6, "没有对话框时不该拦任何事件");
+        // 有对话框：一个都不剩（Tab、Esc 也一样：终端会把它们发成 0x09 / 0x1b，编辑器会当缩进）
+        app.ui_state.arm_delete_confirm("x", app.wb.active_project_id());
+        let left = remaining(&ctx, &mut app);
+        assert!(left.is_empty(), "对话框开着，键盘输入穿到了底下：{left:?}");
+        assert!(app.ui_state.has_dialog(), "对话框不能被这些输入关掉");
+        // Esc 照样能取消
+        frame_with_keys(&ctx, &mut app, &[(egui::Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!app.ui_state.has_dialog(), "Esc 要能取消对话框");
+        app.stop();
+    }
+
+    /// 真实接收端。编辑器拿到焦点、能收字；有对话框时同样的输入（含 Tab、Esc、粘贴、输入法）不改编辑缓冲，Esc 仍取消对话框。
+    #[test]
+    fn a_focused_editor_under_a_dialog_receives_nothing() {
+        let (ctx, mut app) = app_with_a_project("editor-receiver");
+        let file = "a-file-with-a-rather-long-name-to-widen-the-tree.rs";
+        app.wb.open_file(file);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        app.wb.begin_edit().expect("进入编辑");
+        for _ in 0..4 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        let text = |app: &App| app.wb.active_tab().unwrap().edit.as_ref().unwrap().text.clone();
+        let send = |ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
+            out.textures_delta.clear();
+        };
+        // 点一下编辑区让它拿到焦点（编辑区在中栏）
+        let click = egui::Pos2::new(700.0, 400.0);
+        send(&ctx, &mut app, vec![egui::Event::PointerMoved(click), egui::Event::PointerButton { pos: click, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }, egui::Event::PointerButton { pos: click, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        for _ in 0..2 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        let before = text(&app);
+        // 对照：没有对话框，敲字进编辑器（否则下面的“没收到”什么也证明不了）
+        send(&ctx, &mut app, vec![egui::Event::Text("QQ".into())]);
+        assert_ne!(text(&app), before, "对照失败：编辑器没拿到焦点，没法证明对话框拦住了输入");
+        let typed = text(&app);
+
+        app.ui_state.arm_delete_confirm("x", app.wb.active_project_id());
+        for _ in 0..2 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        let k = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        send(&ctx, &mut app, vec![egui::Event::Text("ZZ".into()), egui::Event::Paste("PP".into()), egui::Event::Ime(egui::ImeEvent::Commit("II".into())), k(egui::Key::Tab), k(egui::Key::Enter), k(egui::Key::Backspace)]);
+        assert_eq!(text(&app), typed, "对话框开着，编辑缓冲不能变");
+        assert!(app.ui_state.has_dialog());
+        // Esc 取消对话框，且这个 Esc 不进编辑器
+        send(&ctx, &mut app, vec![k(egui::Key::Escape)]);
+        assert!(!app.ui_state.has_dialog(), "Esc 要能取消对话框");
+        assert_eq!(text(&app), typed);
+        app.stop();
+    }
+
+    /// 带输入框的对话框有焦点时，底层业务快捷键（⌘S）不响应，输入框编辑键保留。
+    #[test]
+    fn business_shortcuts_do_not_reach_the_editor_while_a_text_dialog_has_the_focus() {
+        let (ctx, mut app) = app_with_a_project("text-dialog-keys");
+        let file = "a-file-with-a-rather-long-name-to-widen-the-tree.rs";
+        app.wb.open_file(file);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        app.wb.begin_edit().expect("进入编辑");
+        app.wb.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "fn dirty() {}\n".into();
+        let path = app.wb.project_dir().unwrap().join(file);
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        // 快速打开（带输入框的对话框）：输入框拿到焦点
+        app.quick_open = true;
+        for _ in 0..4 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        assert!(focus_is_in_a_dialog(&ctx), "快速打开的输入框要拿着焦点：{:?}", ctx.memory(|m| m.focused()));
+        let keys = |list: Vec<(egui::Key, egui::Modifiers)>| list.into_iter().map(|(key, modifiers)| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }).collect::<Vec<_>>();
+        let remaining = |ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+            let mut seen = vec![];
+            let mut out = ctx.run_ui(input, |ui| {
+                app.layout(ui, None);
+                seen = ui.input(|i| i.events.clone());
+            });
+            out.textures_delta.clear();
+            seen
+        };
+        let cmd = egui::Modifiers::COMMAND;
+        let left = remaining(&ctx, &mut app, keys(vec![(egui::Key::S, cmd), (egui::Key::W, cmd), (egui::Key::F, cmd), (egui::Key::P, cmd)]));
+        assert!(left.is_empty(), "业务快捷键穿到了底下：{left:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), on_disk, "⌘S 在对话框开着时把底层文件保存了");
+        // 输入框要用的编辑键 / 普通按键保留
+        let kept = remaining(&ctx, &mut app, keys(vec![(egui::Key::A, cmd), (egui::Key::Z, cmd), (egui::Key::Backspace, cmd), (egui::Key::A, egui::Modifiers::NONE)]));
+        assert_eq!(kept.len(), 4, "输入框的编辑键被误拦了：{kept:?}");
+        app.stop();
+    }
+
+    /// 全矩阵：每一种模态 × 每一个业务快捷键 / 文本输入，底下的工作台（磁盘文件、标签、面板开关、焦点、命令面板）一律不变。
+    /// 以前每轮评审点一个入口、我补一个入口；这个测试把“什么算模态”和“什么算业务输入”都列全，新增一种对话框必须在 `modals` 里加一行。
+    #[test]
+    fn no_business_shortcut_reaches_the_workbench_under_any_modal() {
+        let file = "a-file-with-a-rather-long-name-to-widen-the-tree.rs";
+        type Setup = fn(&egui::Context, &mut App);
+        let modals: Vec<(&str, Setup)> = vec![
+            ("应用确认框", |_, a| a.confirm = Some(Confirm::Stop)),
+            ("重命名会话", |_, a| a.rename_session = Some((1, "x".into()))),
+            ("快速打开", |_, a| a.quick_open = true),
+            ("全局搜索", |_, a| a.project_search_open = true),
+            ("粘贴确认", |_, _| {}), // 每帧由下面的循环置位
+            ("面板里的放弃修改确认", |_, a| a.ui_state.arm_delete_confirm("x", a.wb.active_project_id())),
+            (
+                "接管确认",
+                |_, a| {
+                    a.takeover = Some(rd_core::proto::ExternalInfo {
+                        pid: 1,
+                        started: 1,
+                        tool: "claude".into(),
+                        cwd: "/".into(),
+                        session_id: Some("s".into()),
+                        confirmed: true,
+                        status: rd_core::proto::ExternalStatus::Idle,
+                        tty: "ttys001".into(),
+                    })
+                },
+            ),
+            (
+                "远程目录选择器",
+                |_, a| {
+                    a.remote_ui.set_cfg(a.remote_cfg());
+                    a.remote_ui.open_picker();
+                },
+            ),
+        ];
+        let cmd = egui::Modifiers::COMMAND;
+        let cmd_shift = egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE };
+        let ctrl = egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE };
+        let cmd_alt = egui::Modifiers { command: true, alt: true, ..egui::Modifiers::NONE };
+        let key = |k: egui::Key, m: egui::Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m };
+        let inputs: Vec<(&str, Vec<egui::Event>)> = vec![
+            ("⌘S", vec![key(egui::Key::S, cmd)]),
+            ("⌘W", vec![key(egui::Key::W, cmd)]),
+            ("⌘B", vec![key(egui::Key::B, cmd)]),
+            ("⌘P", vec![key(egui::Key::P, cmd)]),
+            ("⇧⌘P", vec![key(egui::Key::P, cmd_shift)]),
+            ("⇧⌘F", vec![key(egui::Key::F, cmd_shift)]),
+            ("F1", vec![key(egui::Key::F1, egui::Modifiers::NONE)]),
+            ("Ctrl+`", vec![key(egui::Key::Backtick, ctrl)]),
+            ("⌘⌥I", vec![key(egui::Key::I, cmd_alt)]),
+            ("文字", vec![egui::Event::Text("zz".into())]),
+            ("粘贴", vec![egui::Event::Paste("pp".into())]),
+            ("输入法", vec![egui::Event::Ime(egui::ImeEvent::Commit("ii".into()))]),
+            ("回车", vec![key(egui::Key::Enter, egui::Modifiers::NONE)]),
+        ];
+        let setup_app = |tag: &str| {
+            let (ctx, mut app) = app_with_a_project(tag);
+            app.wb.open_file(file);
+            for _ in 0..3 {
+                frame(&ctx, &mut app, 1400.0, 900.0);
+            }
+            app.wb.begin_edit().expect("进入编辑");
+            app.wb.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "fn dirty() {}\n".into();
+            (ctx, app)
+        };
+        let run = |ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>, paste_flag: bool| {
+            if paste_flag {
+                ctx.data_mut(|d| d.insert_temp(widgets::paste_pending_id(), true));
+            }
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
+            out.textures_delta.clear();
+        };
+        let snapshot = |app: &App| {
+            let disk = std::fs::read_to_string(app.wb.project_dir().unwrap().join(file)).unwrap();
+            let edit = app.wb.active_tab().and_then(|t| t.edit.as_ref().map(|e| e.text.clone()));
+            format!("磁盘={disk:?} 编辑缓冲={edit:?} 标签数={} 左栏={} 右栏={} 底栏={} 焦点={:?} 快速打开={} 查询={:?} 全局搜索={}", app.wb.tabs().len(), app.pref_left_open, app.pref_right_open, app.pref_bottom_open, app.focus, app.quick_open, app.quick_query, app.project_search_open)
+        };
+
+        // 对照：没有模态时，这批输入确实会改变工作台（否则下面的“没变”什么也证明不了）
+        let (ctx, mut app) = setup_app("matrix-control");
+        let mut changed = vec![];
+        for (name, events) in &inputs {
+            let before = snapshot(&app);
+            run(&ctx, &mut app, events.clone(), false);
+            if snapshot(&app) != before {
+                changed.push(*name);
+            }
+        }
+        assert!(changed.contains(&"⌘S") && changed.contains(&"⌘B") && changed.contains(&"⌘P"), "对照失败：没有模态时这些输入应当生效，实际只有 {changed:?}");
+        app.stop();
+
+        for (i, (modal, setup)) in modals.iter().enumerate() {
+            let (ctx, mut app) = setup_app(&format!("matrix-{i}"));
+            let paste = *modal == "粘贴确认";
+            setup(&ctx, &mut app);
+            for _ in 0..4 {
+                run(&ctx, &mut app, vec![], paste);
+            }
+            assert!(app.any_modal_open(), "{modal}：没有被算作模态");
+            let before = snapshot(&app);
+            // 带输入框的对话框自己要用文字、粘贴、输入法和回车：那是它的输入，不算穿透
+            let own_input = ["快速打开", "全局搜索", "重命名会话", "远程目录选择器"].contains(modal);
+            for (name, events) in &inputs {
+                if own_input && ["文字", "粘贴", "输入法", "回车"].contains(name) {
+                    continue;
+                }
+                run(&ctx, &mut app, events.clone(), paste);
+                assert_eq!(snapshot(&app), before, "{modal} 开着时，{name} 穿到了底下的工作台");
+            }
+            app.stop();
+        }
+    }
+
+    /// R29-02 的实测：按钮型对话框开着时，点在遮罩下面的项目标签上不能切换项目。
+    #[test]
+    fn a_click_on_a_project_tab_under_a_dialog_does_not_switch_projects() {
+        let (ctx, mut app) = app_with_a_project("click-through");
+        let other = std::env::temp_dir().join(format!("rd-gui-{}-click-through-other", std::process::id()));
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        app.wb.registry().open(&other).expect("再开一个项目");
+        for _ in 0..10 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        let first = app.wb.active_project_id().map(str::to_string);
+        let _ = crate::widgets::probe::take();
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        let rows = crate::widgets::probe::take();
+        assert!(rows.len() >= 2, "应画出两个项目标签：{rows:?}");
+        let target = rows[1].center();
+        app.ui_state.arm_delete_confirm("x", first.as_deref());
+        for _ in 0..3 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+        input.events.push(egui::Event::PointerMoved(target));
+        for pressed in [true, false] {
+            input.events.push(egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
+        out.textures_delta.clear();
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        assert_eq!(app.wb.active_project_id().map(str::to_string), first, "对话框开着，点遮罩下面的项目标签不该切换项目");
+        // 对照：同一个点击在没有对话框时确实能切换（否则上面的断言什么也证明不了）
+        app.ui_state.on_project_switch();
+        assert!(!app.ui_state.has_dialog());
+        for _ in 0..3 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+        input.events.push(egui::Event::PointerMoved(target));
+        for pressed in [true, false] {
+            input.events.push(egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
+        out.textures_delta.clear();
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        assert_ne!(app.wb.active_project_id().map(str::to_string), first, "对照失败：没有对话框时这个点击应当切换项目");
+        app.stop();
+        let _ = std::fs::remove_dir_all(other);
+    }
+
+    /// 手机把桌面端的活动项目关掉，换项目发生在 `tick()` 里。以前“切换前的项目”在 tick 之后才取，
+    /// 看不出这次切换，旧项目的确认框留到了新项目上。
+    #[test]
+    fn a_project_closed_from_elsewhere_clears_the_state_that_belonged_to_it() {
+        let (ctx, mut app) = app_with_a_project("remote-close");
+        let first = app.wb.active_project_id().map(str::to_string).expect("活动项目");
+        let other = std::env::temp_dir().join(format!("rd-gui-{}-remote-close-other", std::process::id()));
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        std::fs::write(other.join("same-name.txt"), "x").unwrap();
+        let reg = app.wb.registry();
+        reg.open(&other).expect("再开一个项目");
+        for _ in 0..20 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        assert_eq!(app.wb.active_project_id(), Some(first.as_str()), "仍停在第一个项目");
+
+        app.ui_state.arm_delete_confirm("same-name.txt", Some(&first));
+        assert!(app.ui_state.has_confirm());
+        // 手机远程关掉当前活动项目：tick 里换成剩下的项目
+        reg.try_remove(&first).expect("远程关闭");
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        assert_ne!(app.wb.active_project_id(), Some(first.as_str()), "活动项目应该已经换走");
+        assert!(!app.ui_state.has_confirm(), "旧项目的确认框留到了新项目上");
+        assert!(other.join("same-name.txt").exists());
+        app.stop();
+        let _ = std::fs::remove_dir_all(other);
     }
 
     #[test]
@@ -2643,6 +3146,124 @@ mod tests {
             assert!(app.panel_widths.0 <= 340.0, "{side:?}：来回缩放后左栏宽度 {}", app.panel_widths.0);
         }
         app.stop();
+    }
+
+    /// “保存并重启”也要用原子封闭：保存要写磁盘，耗时没有上界，开始时的空闲检查到停止时早已过期。
+    /// 保存之后发现有新的创建许可就要确认；保存失败时宿主机一直没有被封闭，照常可用。
+    #[test]
+    fn save_and_restart_asks_when_a_task_appeared_and_leaves_the_host_usable_when_saving_fails() {
+        let (ctx, mut app) = app_with_a_project("save-restart");
+        app.start(&ctx);
+        let host = app.running.as_ref().unwrap().state.clone();
+
+        // 保存期间有新的创建（持有许可）：保存成功之后、停止之前要确认，宿主机没被封闭
+        let permit = host.mgr.reserve(16).expect("许可");
+        app.apply_draft(&ctx, false);
+        assert!(matches!(app.confirm, Some(Confirm::Restart)), "保存之后发现有在途创建：要先确认");
+        assert!(!host.mgr.is_closed(), "要确认的时候不能已经封闭");
+        app.confirm = None;
+        drop(permit);
+
+        // 保存失败：宿主机一直没有被封闭
+        let not_a_dir = std::env::temp_dir().join(format!("rd-gui-{}-not-a-dir", std::process::id()));
+        std::fs::write(&not_a_dir, "x").unwrap();
+        let real_dir = std::mem::replace(&mut app.dir, not_a_dir.clone());
+        app.apply_draft(&ctx, false);
+        assert!(app.message.as_ref().is_some_and(|m| m.1), "保存失败要报错：{:?}", app.message);
+        assert!(!host.mgr.is_closed() && host.mgr.reserve(16).is_ok(), "保存失败之后宿主机仍然可用");
+        app.dir = real_dir;
+        let _ = std::fs::remove_file(&not_a_dir);
+
+        // 空闲且保存成功：直接重启，不问
+        app.apply_draft(&ctx, false);
+        assert!(app.confirm.is_none() && app.running.is_some(), "{:?}", app.message);
+        app.stop();
+    }
+
+    /// 非 Windows 的关窗口走同一个原子封闭（Windows 是“隐藏到后台”）；托盘退出同理。这里验证共用的判断。
+    #[test]
+    fn closing_asks_instead_of_stopping_when_a_task_holds_a_permit() {
+        let (ctx, mut app) = app_with_a_project("close-window");
+        app.start(&ctx);
+        let host = app.running.as_ref().unwrap().state.clone();
+        let permit = host.mgr.reserve(16).expect("许可");
+        assert!(!app.close_host_if_idle(), "有在途创建：不能封闭");
+        assert!(!host.mgr.is_closed());
+        drop(permit);
+        assert!(app.close_host_if_idle(), "空闲：封闭");
+        assert!(host.mgr.is_closed());
+        app.stop();
+        let _ = ctx;
+    }
+
+    /// 宿主机连不上服务器时的“重试”靠重启整个宿主机，会结束本机所有会话。
+    /// 有会话在跑就必须先确认，确认之前宿主机和它的会话原样不动；没有会话则直接重试。
+    #[test]
+    fn retry_does_not_end_running_sessions_without_asking() {
+        let (ctx, mut app) = app_with_a_project("retry-confirm");
+        app.start(&ctx);
+        assert!(app.running.is_some(), "{:?}", app.message);
+        // 没有会话、没有设备：直接重试，不弹确认
+        app.request_retry(&ctx);
+        assert!(app.confirm.is_none() && app.running.is_some());
+        assert!(!app.running.as_ref().unwrap().state.mgr.is_closed(), "重试之后是一个全新的宿主机");
+
+        // 已经拿到创建许可、还没建成的会话（接管结束了原进程、新会话还没登记）也算在用，重试要先确认
+        let host0 = app.running.as_ref().unwrap().state.clone();
+        let permit = host0.mgr.reserve(16).expect("许可");
+        app.request_retry(&ctx);
+        assert!(matches!(app.confirm, Some(Confirm::Retry)), "有在途的创建（接管）时重试必须先确认");
+        assert!(!host0.mgr.is_closed(), "要确认的时候不能已经把创建入口关掉");
+        app.confirm = None;
+        drop(permit);
+
+        let host = app.running.as_ref().unwrap().state.clone();
+        let spec = rd_host::session::SpawnSpec { program: "sh".into(), args: vec!["-c".into(), "exec cat".into()], cwd: None, env: vec![], rows: 24, cols: 80 };
+        let session = host.mgr.create("cat", spec).unwrap();
+        let id = session.id;
+        app.request_retry(&ctx);
+        assert!(matches!(app.confirm, Some(Confirm::Retry)), "有会话在运行：先确认");
+        assert!(session.is_running() && app.running.is_some(), "确认之前什么都不能被结束");
+        assert!(app.running.as_ref().unwrap().state.mgr.get(id).is_some());
+
+        // 确认之后才真的重启：旧会话被结束
+        app.retry_now(&ctx);
+        assert!(app.running.is_some(), "{:?}", app.message);
+        for _ in 0..200 {
+            if !session.is_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(!session.is_running(), "确认重试之后旧会话要被结束");
+        app.stop();
+    }
+
+    /// 停止之后紧跟着重启（重试、保存并重启）时，“有会话没能结束”的告警不能被重启成功清掉的消息吞掉。
+    #[test]
+    fn a_warning_about_unfinished_sessions_survives_the_restart_that_follows() {
+        let (ctx, mut app) = app_with_a_project("keepwarn");
+        assert!(app.leftover_warning(0).is_none(), "全部结束就没有告警");
+        let warning = app.leftover_warning(2).expect("有 2 个没能结束就要告警");
+        assert!(warning.1 && warning.0.contains('2'), "{warning:?}");
+
+        app.start_keeping(&ctx, Some(warning.clone()));
+        assert!(app.running.is_some(), "{:?}", app.message);
+        assert_eq!(app.message, Some(warning.clone()), "重启成功后告警还在");
+
+        // 没有告警时，重启成功照常清掉旧消息
+        app.stop();
+        app.message = Some(("旧消息".into(), true));
+        app.start_keeping(&ctx, None);
+        assert!(app.running.is_some() && app.message.is_none(), "{:?}", app.message);
+
+        // 重启失败：告警和失败原因都要看到
+        app.stop();
+        app.saved.server = String::new();
+        app.start_keeping(&ctx, Some(warning.clone()));
+        assert!(app.running.is_none());
+        let shown = app.message.clone().expect("应当有消息").0;
+        assert!(shown.contains(&warning.0) && shown.lines().count() >= 2, "{shown}");
     }
 
     #[test]

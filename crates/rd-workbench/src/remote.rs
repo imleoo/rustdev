@@ -8,6 +8,8 @@
 //! 约束（见 docs/Host-UI-Remote-Hosts.md §3）：server 上同一设备密钥只保留一条连接，
 //! 所以账号请求与宿主机连接互相顶掉。本模块用与内嵌宿主机**不同**的密钥，并且一次只保持一条宿主机连接。
 
+use crate::git_sync::{GitKey, GitSync};
+pub use crate::git_sync::Load;
 use crate::{
     term::{RemoteIo, TermCore},
     Notify,
@@ -33,7 +35,8 @@ use std::{
 use tokio::{runtime::Runtime, sync::mpsc::UnboundedSender, task::JoinHandle};
 
 const CTL_TIMEOUT: Duration = Duration::from_secs(20);
-
+/// 换会话的请求在途多久后允许再发一个（宿主机一直不应答时不能永远卡住）。
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(10);
 // ───────────────────────────── 账号 ─────────────────────────────
 
 /// 连接所需的配置：用哪个 server、钉扎哪把公钥、客户端密钥存哪、以什么名字登记。
@@ -366,11 +369,11 @@ struct ConnIo {
 }
 
 impl RemoteIo for ConnIo {
-    fn write_input(&self, bytes: &[u8]) {
-        let _ = self.tx.send(ClientMsg::Input(bytes.to_vec()));
+    fn write_input(&self, bytes: &[u8]) -> bool {
+        self.tx.send(ClientMsg::InputTo { session: self.session, data: bytes.to_vec() }).is_ok()
     }
     fn resize(&self, rows: u16, cols: u16) {
-        let _ = self.tx.send(ClientMsg::Resize { rows, cols });
+        let _ = self.tx.send(ClientMsg::ResizeTo { session: self.session, rows, cols });
     }
     fn kill(&self) {
         let _ = self.tx.send(ClientMsg::Kill { session: self.session });
@@ -392,15 +395,25 @@ pub struct RemoteHost {
     pub files: HashMap<(String, String), RemoteFile>,
     pub git_status: HashMap<String, String>,
     pub diffs: HashMap<(String, Option<String>), RemoteDiff>,
+    /// git 状态与 diff 的请求记账（请求编号、在途、失败、补发），见 [`GitSync`]。
+    git: GitSync,
     /// 当前挂接的会话与它的终端
     pub term: Option<TermCore>,
     /// 等快照的会话：`Attached` 先到，整屏快照紧随其后
     pending_attach: Option<(u64, u16, u16)>,
+    /// 在途的换会话请求：发出时刻与期望挂接的会话（新建、接管时未知）。
+    switching: Option<(Instant, Option<u64>)>,
+    /// 忽略下一份快照（对应一个被忽略的迟到 Attached）。
+    skip_snapshot: bool,
+    /// 连接已作废（换会话超时）：之后到达的消息一律忽略，等用户重新连接。
+    dead: bool,
     term_tx: Option<Sender<SessionEvent>>,
     /// 待界面显示的提示 `(内容, 是否错误)`，`take_notices` 取走
     notices: Vec<(String, bool)>,
     /// 最近一次成功写入的 `(项目, 路径)`，界面据此刷新编辑状态
     pub last_written: Option<(String, String)>,
+    /// 收到的保存回执（项目，路径，宿主机写入后文件内容的 SHA-256）；界面每帧取走，逐条核对是哪一次保存。
+    pub written: Vec<(String, String, String)>,
     /// 最近一次目录浏览（选项目目录用）的结果
     pub browse: Option<BrowseListing>,
     /// 刚在对端打开的项目 ID，界面取走后选中它
@@ -422,12 +435,17 @@ impl RemoteHost {
             dirs: HashMap::new(),
             files: HashMap::new(),
             git_status: HashMap::new(),
+            git: GitSync::default(),
             diffs: HashMap::new(),
             term: None,
             pending_attach: None,
+            switching: None,
+            skip_snapshot: false,
+            dead: false,
             term_tx: None,
             notices: vec![],
             last_written: None,
+            written: Vec::new(),
             browse: None,
             opened: None,
         }
@@ -456,12 +474,73 @@ impl RemoteHost {
         self.send(ClientMsg::ReadFile { project: project.into(), path: path.into() });
     }
 
-    pub fn refresh_git(&self, project: &str) {
-        self.send(ClientMsg::GitStatus { project: project.into() });
+    fn send_git(&self, out: Option<(u64, rd_core::proto::GitRequest)>) {
+        if let Some((id, req)) = out {
+            self.send(ClientMsg::GitReq { id, req });
+        }
     }
 
-    pub fn read_diff(&self, project: &str, path: Option<&str>) {
-        self.send(ClientMsg::GitDiff { project: project.into(), path: path.map(str::to_string) });
+    /// 用户要求刷新 git 状态。已有请求在途：不叠发，记一次“回来后再补发”；没有在途请求才发；
+    /// 在途的请求卡死（超过 [`crate::git_sync::STUCK`]）才直接发新的取代它，旧请求的应答作废。
+    pub fn refresh_git(&mut self, project: &str) {
+        let out = self.git.request(&GitKey::Status(project.to_string()));
+        self.send_git(out);
+    }
+
+    /// 每帧都可以调用：没有缓存时查看状态；第一次才发请求，之后等应答；失败后不自动重发（等用户手动刷新）。
+    pub fn ensure_git(&mut self, project: &str) -> Load {
+        let (load, out) = self.git.ensure(&GitKey::Status(project.to_string()), self.git_status.contains_key(project));
+        self.send_git(out);
+        load
+    }
+
+    /// 后台轮询：只有在没有请求在途、上次也没有失败时才发；失败的状态保持到用户手动刷新。
+    pub fn poll_git(&mut self, project: &str) {
+        let out = self.git.poll(&GitKey::Status(project.to_string()));
+        self.send_git(out);
+    }
+
+    /// 已有缓存时对它的说明：刷新失败、或刷新很久没有应答，缓存可能已经过期；`None` 表示可以放心当作最新。
+    pub fn git_note(&self, project: &str) -> Option<String> {
+        self.git.note(&GitKey::Status(project.to_string()))
+    }
+
+    fn diff_key(project: &str, path: Option<&str>) -> GitKey {
+        GitKey::Diff(project.to_string(), path.map(str::to_string))
+    }
+
+    /// 读某个 diff（用户点击或手动刷新）：没有请求在途时丢掉旧缓存重读，读不到时就不会把旧正文当最新结果；
+    /// 有请求在途时保留缓存、排队补发一次。
+    pub fn request_diff(&mut self, project: &str, path: Option<&str>) {
+        if self.git.is_idle(&Self::diff_key(project, path)) {
+            self.diffs.remove(&(project.to_string(), path.map(str::to_string)));
+        }
+        self.read_diff(project, path);
+    }
+
+    /// 发 diff 请求（规则同 [`Self::refresh_git`]），不动缓存。
+    pub fn read_diff(&mut self, project: &str, path: Option<&str>) {
+        let out = self.git.request(&Self::diff_key(project, path));
+        self.send_git(out);
+    }
+
+    /// 后台轮询正在看的 diff：没有请求在途、上次也没失败才发（保留旧缓存，新结果到了再替换）。
+    pub fn poll_diff(&mut self, project: &str, path: Option<&str>) {
+        let out = self.git.poll(&Self::diff_key(project, path));
+        self.send_git(out);
+    }
+
+    /// 某个 diff 当前的加载状态（没有缓存时用来决定显示转圈还是失败提示）。
+    pub fn diff_load(&self, project: &str, path: Option<&str>) -> Load {
+        if self.diffs.contains_key(&(project.to_string(), path.map(str::to_string))) {
+            return Load::Ready;
+        }
+        self.git.load(&Self::diff_key(project, path))
+    }
+
+    /// 已有缓存的 diff 的说明，同 [`Self::git_note`]。
+    pub fn diff_note(&self, project: &str, path: Option<&str>) -> Option<String> {
+        self.git.note(&Self::diff_key(project, path))
     }
 
     pub fn write_file(&self, project: &str, path: &str, text: &str, base_rev: &str) {
@@ -469,7 +548,10 @@ impl RemoteHost {
     }
 
     /// 在项目里启动工具并自动挂接；`project` 为空则用宿主机默认目录。
-    pub fn new_session(&self, tool: &str, project: Option<&str>, rows: u16, cols: u16) {
+    pub fn new_session(&mut self, tool: &str, project: Option<&str>, rows: u16, cols: u16) {
+        if !self.begin_switch(None) {
+            return;
+        }
         match project {
             Some(p) => self.send(ClientMsg::NewSessionInProject { tool: tool.into(), project: p.into(), rows, cols }),
             None => self.send(ClientMsg::NewSession { tool: tool.into(), cwd: None, rows, cols }),
@@ -495,12 +577,61 @@ impl RemoteHost {
         self.send(ClientMsg::CloseProject { project: project.into() });
     }
 
-    pub fn attach(&self, session: u64, rows: u16, cols: u16) {
+    pub fn attach(&mut self, session: u64, rows: u16, cols: u16) {
+        if !self.begin_switch(Some(session)) {
+            return;
+        }
         self.send(ClientMsg::Attach { session, rows, cols });
     }
 
-    pub fn take_over(&self, info: &ExternalInfo, force: bool, rows: u16, cols: u16) {
-        self.send(ClientMsg::Takeover { pid: info.pid, started: info.started, force, rows, cols });
+    /// 发出换会话的请求后立刻丢掉旧终端：`Input` 不带会话号，宿主机一旦切到新会话，
+    /// 用户对着旧画面敲的字就会写进新会话。丢掉旧终端后没有可输入的画面，直到新会话的快照到达。
+    fn freeze_terminal(&mut self) {
+        self.term = None;
+        self.term_tx = None;
+    }
+
+    /// 开始换会话。上一次换会话还在途时拒绝（返回 `false`）：同时有两个请求在途，
+    /// 先到的快照会让终端重新可输入，而宿主机此时可能已经挂在后一个会话上。
+    fn begin_switch(&mut self, expect: Option<u64>) -> bool {
+        if self.dead {
+            return false;
+        }
+        if let Some((at, _)) = self.switching {
+            if at.elapsed() < SWITCH_TIMEOUT {
+                self.notices.push(("正在切换会话，请稍候再试".into(), true));
+                return false;
+            }
+            // 上一次切换超时没有回执：这条连接上之后的回执（Attached、Snapshot、SwitchFailed）没法再归给哪个请求。
+            // 不在同一条连接上叠第二个请求，而是整条连接作废，让用户重新连接
+            self.dead = true;
+            self.conn.task.abort(); // 旧连接立刻断掉，不等用户点“重新连接”
+            self.freeze_terminal();
+            self.pending_attach = None;
+            self.switching = None;
+            self.skip_snapshot = false;
+            self.status = Status::Closed("换会话没有应答，请重新连接".into());
+            self.notices.push(("换会话没有应答，这条连接已作废，请重新连接".into(), true));
+            return false;
+        }
+        self.freeze_terminal();
+        self.pending_attach = None; // 上一次的 Attached 已到、快照还没到：它迟到的快照不能再恢复旧终端
+        self.switching = Some((Instant::now(), expect));
+        self.skip_snapshot = false;
+        true
+    }
+
+    pub fn take_over(&mut self, info: &ExternalInfo, force: bool, rows: u16, cols: u16) {
+        // 没有可恢复的会话就没有“用户确认的对象”：根本不发（协议 6 的宿主机也不再接受不带对象的旧消息）
+        let Some(expect) = rd_host::external::Expected::of(info) else {
+            self.notices.push(("这个进程没有可恢复的会话，不能接管".into(), true));
+            return;
+        };
+        if !self.begin_switch(None) {
+            return;
+        }
+        // 带上用户确认时看到的恢复对象：宿主机重新发现后对不上就拒绝，不会结束原进程去恢复另一个会话
+        self.send(ClientMsg::TakeoverChecked { pid: info.pid, started: info.started, force, rows, cols, tool: expect.tool, cwd: expect.cwd, session_id: expect.session_id });
     }
 
     pub fn kill_session(&self, session: u64) {
@@ -515,6 +646,7 @@ impl RemoteHost {
     pub fn pump(&mut self) {
         while let Ok(ev) = self.conn.rx.try_recv() {
             match ev {
+                _ if self.dead => {} // 连接已作废：Ready、Closed 也不能再改状态（比如把“换会话没有应答”的原因覆盖掉）
                 ConnEvent::Ready => {
                     self.status = Status::Ready;
                     self.refresh_all();
@@ -524,6 +656,8 @@ impl RemoteHost {
                     // 终端的事件通道随之断开：丢掉发送端，界面上显示为已断开
                     self.term_tx = None;
                     self.pending_attach = None;
+                    self.switching = None;
+                    self.skip_snapshot = false;
                 }
                 ConnEvent::Msg(m) => self.apply(*m),
             }
@@ -539,6 +673,21 @@ impl RemoteHost {
             HostMsg::Tools(t) => self.tools = crate::order_tools(t),
             HostMsg::Sessions(s) => self.sessions = s,
             HostMsg::Projects(p) => {
+                // 已经不在列表里的项目（被关闭）：它名下的 git 状态、diff 缓存和请求记账一并清掉，
+                // 迟到的应答找不到对应的请求编号，被忽略，也不会触发补发
+                let gone: Vec<String> = self
+                    .projects
+                    .iter()
+                    .filter(|old| self.projects_loaded && !p.iter().any(|n| n.id == old.id))
+                    .map(|old| old.id.clone())
+                    .collect();
+                for id in gone {
+                    self.git.forget_project(&id);
+                    self.git_status.remove(&id);
+                    self.diffs.retain(|(project, _), _| project != &id);
+                    self.dirs.retain(|(project, _), _| project != &id);
+                    self.files.retain(|(project, _), _| project != &id);
+                }
                 self.projects = p;
                 self.projects_loaded = true;
             }
@@ -547,20 +696,46 @@ impl RemoteHost {
                 self.dirs.insert((project, path), entries);
             }
             HostMsg::File { project, path, size, truncated, binary, data, rev } => {
-                let text = if binary { String::new() } else { String::from_utf8_lossy(&data).into_owned() };
+                let (text, valid_utf8) = decode_file_text(binary, &data);
+                // 不是合法 UTF-8 的文件只能看：有损解码后再写回会把原始字节永久换成 U+FFFD，所以不给版本号，界面据此禁用编辑。
+                let rev = if valid_utf8 { rev } else { String::new() };
                 self.files.insert((project, path), RemoteFile { size, truncated, binary, text, rev });
             }
-            HostMsg::GitStatus { project, text } => {
-                self.git_status.insert(project, text);
-            }
-            HostMsg::GitDiff { project, path, text, truncated } => {
-                self.diffs.insert((project, path), RemoteDiff { text, truncated });
-            }
-            HostMsg::Written { project, path, size, rev } => {
-                if let Some(f) = self.files.get_mut(&(project.clone(), path.clone())) {
-                    f.rev = rev;
-                    f.size = size;
+            HostMsg::GitReply { id, result } => {
+                use rd_core::proto::GitResult;
+                // 应答的种类要和请求对得上（状态请求回 Status，diff 请求回 Diff）：对不上说明对端出了问题，
+                // 按失败处理（用户可以重试），不能白白消耗掉这个编号、让真正的应答之后被当成重复
+                let mismatch = match (self.git.key_of(id), &result) {
+                    (Some(GitKey::Status(_)), GitResult::Diff { .. }) | (Some(GitKey::Diff(..)), GitResult::Status(_)) => Some("protocol error: reply does not match the request".to_string()),
+                    _ => None,
+                };
+                let failed = mismatch.or(match &result {
+                    GitResult::Failed(e) => Some(e.clone()),
+                    _ => None,
+                });
+                // 只有当前在途的那个请求的应答有效；被取代的、重复的、项目已关闭的一律忽略
+                let Some(settled) = self.git.on_reply(id, failed) else { return };
+                match (result, &settled.key) {
+                    _ if settled.failed => {} // 失败（含种类对不上）：状态已经记在 GitSync 里，不写缓存
+                    (GitResult::Status(text), GitKey::Status(project)) => {
+                        self.git_status.insert(project.clone(), text);
+                    }
+                    (GitResult::Diff { text, truncated }, GitKey::Diff(project, path)) => {
+                        self.diffs.insert((project.clone(), path.clone()), RemoteDiff { text, truncated });
+                    }
+                    _ => {} // 失败：状态已经记在 GitSync 里；种类对不上的应答不当作结果
                 }
+                self.send_git(settled.follow_up);
+            }
+            // 无编号的 git 应答只发给没有用编号请求的客户端（手机端、协议 4、5）；桌面端不会收到，收到也不当作结果
+            HostMsg::GitStatus { .. } | HostMsg::GitDiff { .. } => {}
+            HostMsg::GitFailed { message, .. } => self.notices.push((message, true)),
+            HostMsg::Written { project, path, size, rev } => {
+                // 缓存里的文本和版本号必须成对：这里只登记回执，不单独改版本号。
+                // 界面核对出是自己哪一次保存后会一起更新文本与版本；对不上（比如保存后立刻放弃了编辑）就重新读一遍。
+                let _ = size;
+                self.written.push((project.clone(), path.clone(), rev));
+                self.read_file(&project, &path);
                 self.notices.push((format!("已保存 {path}"), false));
                 self.last_written = Some((project, path));
             }
@@ -568,15 +743,35 @@ impl RemoteHost {
                 // 换了会话：旧终端丢掉（不结束会话），等紧随其后的快照
                 self.term = None;
                 self.term_tx = None;
-                self.pending_attach = Some((session, rows, cols));
+                if self.switching.is_some_and(|(_, expect)| expect.is_some_and(|e| e != session)) {
+                    // 不是现在要的那个会话（上一次超时的请求迟到了）：连同它的快照一起忽略
+                    self.skip_snapshot = true;
+                } else {
+                    self.pending_attach = Some((session, rows, cols));
+                }
             }
             HostMsg::Snapshot(bytes) => {
+                if std::mem::take(&mut self.skip_snapshot) {
+                    return;
+                }
                 if let Some((id, rows, cols)) = self.pending_attach.take() {
+                    self.switching = None;
                     let (tx, rx) = mpsc::channel();
                     let io = Arc::new(ConnIo { tx: self.conn.tx.clone(), session: id });
                     self.term = Some(TermCore::remote(id, rows, cols, &bytes, io, rx, self.notify.clone()));
                     self.term_tx = Some(tx);
                     self.send(ClientMsg::ListSessions);
+                } else if self.switching.is_none() {
+                    // 没有在途的挂接却来了快照：宿主机因为本连接消费太慢丢弃了订阅，重新挂接后单独下发的整屏快照
+                    // （协议上它不带 Attached）。不应用的话，之后的增量输出叠在一个已经缺了内容的画面上，用户对着错误的画面操作。
+                    // 用新快照重建终端：尺寸沿用当前的，之后的输出走新的通道。
+                    if let Some(old) = &self.term {
+                        let (id, (rows, cols)) = (old.session_id(), old.size());
+                        let (tx, rx) = mpsc::channel();
+                        let io = Arc::new(ConnIo { tx: self.conn.tx.clone(), session: id });
+                        self.term = Some(TermCore::remote(id, rows, cols, &bytes, io, rx, self.notify.clone()));
+                        self.term_tx = Some(tx);
+                    }
                 }
             }
             HostMsg::Output(b) => {
@@ -599,13 +794,272 @@ impl RemoteHost {
             HostMsg::Browse(l) => self.browse = Some(l),
             HostMsg::Opened { project } => self.opened = Some(project),
             HostMsg::Error(e) => self.notices.push((e, true)),
+            HostMsg::SwitchFailed(e) => {
+                // 只有换会话自己的失败才解除“在途”：别的请求（读文件、git…）的错误不会让门控提前放开
+                self.switching = None;
+                self.notices.push((e, true));
+            }
         }
+    }
+}
+
+/// 把对端发来的文件字节转成显示用文本；第二个值表示字节是不是合法 UTF-8（二进制文件按合法处理，本来就不可编辑）。
+fn decode_file_text(binary: bool, data: &[u8]) -> (String, bool) {
+    if binary {
+        return (String::new(), true);
+    }
+    match std::str::from_utf8(data) {
+        Ok(s) => (s.to_string(), true),
+        Err(_) => (String::from_utf8_lossy(data).into_owned(), false),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_utf8_file_is_shown_but_flagged_so_it_cannot_be_written_back() {
+        assert_eq!(decode_file_text(false, "你好\n".as_bytes()), ("你好\n".into(), true));
+        let (text, ok) = decode_file_text(false, b"ok \xff\xfe bytes");
+        assert!(!ok);
+        assert!(text.contains('\u{FFFD}'));
+    }
+
+    /// 一台没有网络的 RemoteHost：发出的请求进 `sent`，应答由测试用 `apply` 灌进去（可以任意乱序、重复）。
+    struct Fake {
+        h: RemoteHost,
+        sent: tokio::sync::mpsc::UnboundedReceiver<ClientMsg>,
+        _rt: Runtime,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+            let (_ev_tx, ev_rx) = mpsc::channel();
+            let task = rt.spawn(async {});
+            let entry = HostEntry { id: vec![1], name: "fake".into(), online: true, fingerprint: String::new() };
+            let h = RemoteHost::new(entry, Conn { tx, rx: ev_rx, task }, Arc::new(|| {}));
+            Fake { h, sent, _rt: rt }
+        }
+        /// 到目前为止发出的 git 请求：`(编号, 内容)`。
+        fn requests(&mut self) -> Vec<(u64, rd_core::proto::GitRequest)> {
+            let mut out = vec![];
+            while let Ok(m) = self.sent.try_recv() {
+                match m {
+                    ClientMsg::GitReq { id, req } => out.push((id, req)),
+                    ClientMsg::GitStatus { .. } | ClientMsg::GitDiff { .. } => panic!("桌面端必须用带编号的请求"),
+                    _ => {}
+                }
+            }
+            out
+        }
+        /// 恰好发出一个请求，返回它的编号。
+        fn one(&mut self) -> u64 {
+            let r = self.requests();
+            assert_eq!(r.len(), 1, "{r:?}");
+            r[0].0
+        }
+        fn status_ok(&mut self, id: u64, text: &str) {
+            self.h.apply(HostMsg::GitReply { id, result: rd_core::proto::GitResult::Status(text.into()) });
+        }
+        fn diff_ok(&mut self, id: u64, text: &str) {
+            self.h.apply(HostMsg::GitReply { id, result: rd_core::proto::GitResult::Diff { text: text.into(), truncated: false } });
+        }
+        fn failed(&mut self, id: u64, why: &str) {
+            self.h.apply(HostMsg::GitReply { id, result: rd_core::proto::GitResult::Failed(why.into()) });
+        }
+    }
+
+    /// 宿主机因为本连接消费太慢丢弃订阅、重新挂接后，会单独下发一份整屏快照（不带 Attached）。
+    /// 以前只在“有在途挂接”时才应用快照，这份被忽略，之后的增量输出叠在缺了内容的画面上。
+    #[test]
+    fn a_resync_snapshot_without_an_attach_replaces_the_stale_screen() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached { session: 7, rows: 5, cols: 20 });
+        f.h.apply(HostMsg::Snapshot(b"first".to_vec()));
+        f.h.apply(HostMsg::Output(b" more".to_vec()));
+        f.h.term.as_mut().unwrap().pump();
+        assert!(f.h.term.as_ref().unwrap().screen().contents().contains("first more"));
+
+        // 本连接来不及消费、被宿主机丢弃订阅：错过了一些输出，随后收到重同步的整屏快照
+        f.h.apply(HostMsg::Snapshot(b"\x1b[2J\x1b[Hresynced screen".to_vec()));
+        let t = f.h.term.as_mut().unwrap();
+        t.pump();
+        let text = t.screen().contents();
+        assert!(text.contains("resynced screen") && !text.contains("first"), "旧画面要被快照替换：{text:?}");
+        assert_eq!((t.session_id(), t.size()), (7, (5, 20)), "会话与尺寸沿用");
+        // 之后的增量输出接在新画面后面
+        f.h.apply(HostMsg::Output(b"!".to_vec()));
+        let t = f.h.term.as_mut().unwrap();
+        t.pump();
+        assert!(t.screen().contents().contains("resynced screen!"), "{:?}", t.screen().contents());
+    }
+
+    /// 远程接管必须带上用户确认时看到的恢复对象（工具、目录、会话 ID），宿主机据此在发信号之前核对；
+    /// 没有会话可恢复的才退回旧消息（宿主机会以“没有会话 ID”拒绝）。
+    #[test]
+    fn a_remote_takeover_carries_the_session_the_user_confirmed() {
+        use rd_core::proto::{ExternalInfo, ExternalStatus};
+        let mut f = Fake::new();
+        let info = ExternalInfo { pid: 7, started: 8, tool: "codex".into(), cwd: "/work/p".into(), session_id: Some("sess-A".into()), confirmed: false, status: ExternalStatus::Idle, tty: "t".into() };
+        f.h.take_over(&info, true, 30, 100);
+        match f.sent.try_recv().expect("应当发出接管请求") {
+            ClientMsg::TakeoverChecked { pid, started, force, rows, cols, tool, cwd, session_id } => {
+                assert_eq!((pid, started, force, rows, cols), (7, 8, true, 30, 100));
+                assert_eq!((tool.as_str(), cwd.as_str(), session_id.as_str()), ("codex", "/work/p", "sess-A"));
+            }
+            other => panic!("必须带上确认时的恢复对象：{other:?}"),
+        }
+        // 没有会话可恢复：不发任何接管消息（不退回旧消息），也不进入“切换中”
+        let mut none = info.clone();
+        none.session_id = None;
+        let mut g = Fake::new();
+        g.h.take_over(&none, true, 30, 100);
+        assert!(g.sent.try_recv().is_err(), "不带恢复对象的接管不能发出");
+        assert!(g.h.switching.is_none(), "没发请求就不能进入切换中");
+    }
+
+    /// 换会话期间（`switching`）来的快照仍然不能乱套：不属于任何挂接的快照在这时被忽略（新会话自己的快照稍后到）。
+    #[test]
+    fn a_snapshot_during_a_switch_is_still_ignored() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached { session: 7, rows: 5, cols: 20 });
+        f.h.apply(HostMsg::Snapshot(b"first".to_vec()));
+        f.h.switching = Some((Instant::now(), Some(9)));
+        f.h.apply(HostMsg::Snapshot(b"stray".to_vec()));
+        f.h.term.as_mut().unwrap().pump();
+        assert!(f.h.term.as_ref().unwrap().screen().contents().contains("first"));
+    }
+
+    #[test]
+    fn the_desktop_asks_with_numbered_requests_once_per_frame_loop() {
+        let mut f = Fake::new();
+        for _ in 0..500 {
+            assert_eq!(f.h.ensure_git("p"), Load::Loading);
+        }
+        let id = f.one();
+        f.failed(id, "not a git repository");
+        for _ in 0..500 {
+            assert_eq!(f.h.ensure_git("p"), Load::Failed("not a git repository".into()));
+            f.h.poll_git("p");
+        }
+        assert!(f.requests().is_empty(), "失败后不自动重发");
+        f.h.refresh_git("p");
+        let id = f.one();
+        f.status_ok(id, " M a.rs\n");
+        assert_eq!(f.h.ensure_git("p"), Load::Ready);
+        assert_eq!(f.h.git_note("p"), None);
+        assert_eq!(f.h.git_status.get("p").map(String::as_str), Some(" M a.rs\n"));
+    }
+
+    /// R15-01 的完整时序，经过真正的 `apply`：A 卡住 30 秒以上，用户手动刷新发出 B，B 因队满立刻失败，A 随后才成功。
+    /// 缓存里不能出现 A 的内容、状态要保持 B 的失败、后台轮询不能恢复。
+    #[test]
+    fn a_stuck_request_answering_after_its_replacement_failed_changes_nothing() {
+        let mut f = Fake::new();
+        f.h.poll_git("p");
+        let a = f.one();
+        f.h.git.age(&GitKey::Status("p".into()), crate::git_sync::STUCK + Duration::from_secs(1));
+        f.h.refresh_git("p");
+        let b = f.one();
+        assert_ne!(a, b);
+        f.failed(b, "too many pending requests");
+        f.status_ok(a, "A-STALE-BODY");
+        assert!(!f.h.git_status.contains_key("p"), "被取代的请求的内容不能进缓存");
+        assert!(matches!(f.h.ensure_git("p"), Load::Failed(e) if e.contains("too many pending")));
+        for _ in 0..50 {
+            f.h.poll_git("p");
+        }
+        assert!(f.requests().is_empty(), "失败状态下轮询不能恢复");
+    }
+
+    #[test]
+    fn a_follow_up_refresh_replaces_the_cache_and_a_failed_one_flags_it_stale() {
+        let mut f = Fake::new();
+        f.h.poll_git("p");
+        let a = f.one();
+        f.h.refresh_git("p"); // 在途：记补发
+        assert!(f.requests().is_empty());
+        f.status_ok(a, "first");
+        let b = f.one(); // A 回来后补发 B
+        assert_eq!(f.h.git_status.get("p").map(String::as_str), Some("first"));
+        f.failed(b, "boom");
+        assert_eq!(f.h.ensure_git("p"), Load::Ready, "有旧内容仍显示它");
+        assert!(f.h.git_note("p").is_some_and(|n| n.contains("刷新失败") && n.contains("boom")), "旧内容必须标明可能已过期");
+        f.h.poll_git("p");
+        assert!(f.requests().is_empty());
+    }
+
+    /// 种类对不上的应答：按失败处理（可重试），不能写进缓存，也不能白白消耗编号让之后真正的应答被当成重复。
+    #[test]
+    fn a_reply_of_the_wrong_kind_fails_the_request_instead_of_hanging_it() {
+        let mut f = Fake::new();
+        f.h.poll_git("p");
+        let a = f.one();
+        f.diff_ok(a, "a diff answering a status request");
+        assert!(!f.h.git_status.contains_key("p"), "种类对不上的应答不能当作状态");
+        // 明确的失败状态，用户可以重试；不是永远转圈
+        assert!(matches!(f.h.ensure_git("p"), Load::Failed(e) if e.contains("does not match")));
+        f.h.refresh_git("p");
+        let b = f.one();
+        f.status_ok(b, "real");
+        assert_eq!(f.h.git_status.get("p").map(String::as_str), Some("real"));
+        // 不认识的编号：忽略
+        f.status_ok(9999, "from nowhere");
+        assert_eq!(f.h.git_status.get("p").map(String::as_str), Some("real"));
+    }
+
+    #[test]
+    fn clicking_a_diff_drops_the_old_body_unless_a_request_is_in_flight() {
+        let mut f = Fake::new();
+        f.h.request_diff("p", Some("a.rs"));
+        let a = f.one();
+        f.diff_ok(a, "OLD BODY");
+        assert_eq!(f.h.diff_load("p", Some("a.rs")), Load::Ready);
+        // 没有请求在途：点击丢掉旧正文，失败后显示失败原因，不是旧正文
+        f.h.request_diff("p", Some("a.rs"));
+        let b = f.one();
+        assert_eq!(f.h.diff_load("p", Some("a.rs")), Load::Loading);
+        f.failed(b, "diff failed");
+        assert_eq!(f.h.diff_load("p", Some("a.rs")), Load::Failed("diff failed".into()));
+        for _ in 0..50 {
+            f.h.poll_diff("p", Some("a.rs"));
+        }
+        assert!(f.requests().is_empty());
+        // 有请求在途（后台轮询）时点击：保留旧正文不闪空白，回来后补发
+        f.h.request_diff("p", Some("a.rs"));
+        let c = f.one();
+        f.diff_ok(c, "BODY");
+        f.h.poll_diff("p", Some("a.rs"));
+        let d = f.one();
+        f.h.request_diff("p", Some("a.rs"));
+        assert_eq!(f.h.diff_load("p", Some("a.rs")), Load::Ready, "在途时保留旧正文");
+        f.diff_ok(d, "BODY2");
+        let e = f.one();
+        f.failed(e, "boom");
+        assert!(f.h.diff_note("p", Some("a.rs")).is_some_and(|n| n.contains("boom")));
+    }
+
+    /// 项目被关闭：它的缓存和请求记账一并清掉，迟到的应答被忽略，也不会触发补发。
+    #[test]
+    fn closing_a_project_forgets_its_git_state_and_ignores_late_answers() {
+        let mut f = Fake::new();
+        let info = |id: &str| rd_core::proto::ProjectInfo { id: id.into(), name: id.into(), rel_path: id.into(), branch: None, dirty: false, last_commit: None, last_commit_time: None };
+        f.h.apply(HostMsg::Projects(vec![info("p"), info("q")]));
+        f.h.poll_git("p");
+        f.h.poll_git("q");
+        let reqs = f.requests();
+        let (p_id, q_id) = (reqs[0].0, reqs[1].0);
+        f.status_ok(q_id, "q-status");
+        f.h.refresh_git("p"); // p 在途时又要求刷新：记了补发
+        f.h.apply(HostMsg::Projects(vec![info("q")])); // p 被关闭
+        f.status_ok(p_id, "late p");
+        assert!(!f.h.git_status.contains_key("p"), "已关闭项目的迟到应答不能再写进缓存");
+        assert!(f.requests().is_empty(), "已关闭项目不能再触发补发");
+        assert_eq!(f.h.git_status.get("q").map(String::as_str), Some("q-status"), "别的项目不受影响");
+    }
 
     #[test]
     fn client_device_name_is_distinct_and_within_the_limit() {

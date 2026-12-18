@@ -174,6 +174,13 @@ pub struct OpResult {
     pub output: String,
 }
 
+enum CommitBaseState {
+    Reading(Receiver<Option<git_write::CommitBase>>),
+    Ready(git_write::CommitBase),
+    /// 读不出来：不绑定
+    Unbound,
+}
+
 pub enum PlanState {
     Idle,
     Loading,
@@ -487,6 +494,12 @@ struct WorkspaceState {
 }
 
 pub struct Workbench {
+    /// 最近一次保存冲突时的（项目, 文件, 磁盘版本）：随后的覆盖保存以它为基准。
+    /// 带项目：另一个项目里同路径的文件保存成功，不能把这个项目的冲突依据清掉。
+    conflict_seen: Option<(Option<String>, String, String)>,
+    /// 正在跑自动保存（不是用户点的保存）：它遇到冲突不能更新 `conflict_seen`，
+    /// 否则冲突框开着时磁盘又变了，下一轮自动保存就把用户没见过的新版本记成“看到的”
+    autosaving: bool,
     notify: Notify,
     /// 与宿主机进程共享的项目注册表；打开/关闭目录后两边同时看到变化。
     registry: Arc<ProjectRegistry>,
@@ -506,6 +519,8 @@ pub struct Workbench {
     pub commits_made: u64,
     plan: PlanState,
     plan_rx: Option<Receiver<Result<PushPlan, String>>>,
+    /// 用户打开“写提交说明”时看到的仓库状态（属于哪个项目、读出来没有）；提交只作用在它上面，见 `begin_commit`
+    commit_base: Option<(Option<String>, CommitBaseState)>,
     /// 当前项目每个文件的（光标区间，滚动偏移）；切项目时随工作区保存
     views: HashMap<String, (Option<(usize, usize)>, f32)>,
     /// 当前项目异步扫描出的可见文件列表（用于快速打开与项目搜索）
@@ -559,6 +574,8 @@ impl Workbench {
         let projects = registry.list();
         let mut w = Self {
             notify,
+            conflict_seen: None,
+            autosaving: false,
             registry,
             projects,
             selected: None,
@@ -574,6 +591,7 @@ impl Workbench {
             commits_made: 0,
             plan: PlanState::Idle,
             plan_rx: None,
+            commit_base: None,
             views: HashMap::new(),
             recent: Vec::new(),
             file_index: vec![],
@@ -608,7 +626,12 @@ impl Workbench {
     }
 
     pub fn sync_projects(&mut self) {
-        let list = self.registry.list();
+        // 别处（手机、另一台桌面）可以随时关掉项目，而本机有未保存修改的项目不能因此丢工作区。
+        // `tick` 里登记的保护只覆盖上一帧的状态，用户刚输入的第一处修改要靠这里兜住：
+        // 把所有有未保存修改的项目一并交给注册表，在同一把锁里补回缺的并取列表，
+        // 读列表之后再有项目被关掉也不会让这份列表缺项。
+        let dirty: Vec<Project> = self.projects.iter().filter(|p| self.project_has_unsaved(&p.id)).cloned().collect();
+        let list = if dirty.is_empty() { self.registry.list() } else { self.registry.restore_and_list(dirty) };
         if list == self.projects {
             if self.active_id.is_none() && !self.projects.is_empty() {
                 self.select(Some(0));
@@ -655,6 +678,11 @@ impl Workbench {
     /// 关闭项目工作区（不结束会话）。调用方先处理未保存确认。
     pub fn close_project(&mut self, id: &str) -> Option<Project> {
         let p = self.registry.remove(id)?;
+        // 本机主动关闭（调用方已经确认过未保存的修改）：丢掉工作区，免得 sync_projects 把有脏内容的项目当成“被别处关掉”而放回去
+        self.inactive.remove(id);
+        if self.active_id.as_deref() == Some(id) {
+            self.clear_active();
+        }
         self.sync_projects();
         Some(p)
     }
@@ -781,6 +809,15 @@ impl Workbench {
                 }
             }
         }
+    }
+
+    /// 项目里有没有打开着的编辑（哪怕还没改）。远程关闭项目要看它：编辑器开着的项目被别处关掉，
+    /// 界面上的编辑缓冲就没有归属了（TUI 的缓冲不在工作台里，工作台自己看不出来）。
+    pub fn project_is_editing(&self, id: &str) -> bool {
+        if self.active_id.as_deref() == Some(id) {
+            return self.tabs.iter().any(|t| t.edit.is_some());
+        }
+        self.inactive.get(id).is_some_and(|ws| ws.tabs.iter().any(|t| t.edit.is_some()))
     }
 
     /// 当前项目（或指定项目）有没有未保存修改。
@@ -913,6 +950,9 @@ impl Workbench {
     /// 非活动项目的完整状态保留在 `inactive`，不在这里高频轮询。
     pub fn tick(&mut self) {
         self.sync_projects();
+        // 受保护：有未保存的修改、或者编辑器还开着（没改也算）——别处的关闭不能把它的工作区抽走
+        let dirty: HashSet<String> = self.projects.iter().filter(|p| self.project_has_unsaved(&p.id) || self.project_is_editing(&p.id)).map(|p| p.id.clone()).collect();
+        self.registry.set_protected(dirty);
         if let Some((dir, rx)) = &self.index_rx {
             if let Ok(list) = rx.try_recv() {
                 if self.project_dir().as_ref() == Some(dir) {
@@ -1221,16 +1261,25 @@ impl Workbench {
             Err(e) => return SaveResult::Error(format!("{e:#}")),
         };
         let out = if edit.crlf { edit.text.replace('\n', "\r\n") } else { edit.text.clone() };
+        // 用户看到的冲突是“磁盘上是版本 B”。点覆盖时以 B 为基准：之后磁盘又变成 C，覆盖就再次冲突、不动 C，
+        // 而不是重新读到 C、把它当基准写下去（用户从没看到过 C）
+        // 只有覆盖保存才取走它；普通保存 / 自动保存不动（自动保存遇到冲突也不更新，见 `autosaving`）
+        // 匹配才取：别的项目 / 别的文件的记录不能被这次保存顺手消耗掉
+        let mine = self.conflict_seen.as_ref().is_some_and(|(pid, rel, _)| *pid == self.active_id && *rel == tab.rel);
+        let confirmed = if force && mine { self.conflict_seen.take().map(|(_, _, rev)| rev) } else { None };
         let base = if force {
-            match files::read_file(&path, files::MAX_READ) {
-                Ok(f) if !f.binary && !f.truncated => f.rev,
-                Ok(_) => return SaveResult::Error("磁盘上的文件已变成二进制或过大，不能覆盖".into()),
-                Err(e) => return SaveResult::Error(format!("{e:#}")),
+            match confirmed {
+                Some(rev) => rev,
+                None => match files::read_file(&path, files::MAX_READ) {
+                    Ok(f) if !f.binary && !f.truncated => f.rev,
+                    Ok(_) => return SaveResult::Error("磁盘上的文件已变成二进制或过大，不能覆盖".into()),
+                    Err(e) => return SaveResult::Error(format!("{e:#}")),
+                },
             }
         } else {
             edit.base_rev.clone()
         };
-        match files::write_local(&path, out.as_bytes(), &base) {
+        match files::save_local(&dir, &tab.rel, out.as_bytes(), &base) {
             Ok((_, rev)) => {
                 edit.orig = edit.text.clone();
                 edit.base_rev = rev.clone();
@@ -1241,11 +1290,22 @@ impl Workbench {
                 tab.set_lines(lines);
                 tab.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 self.git.last_poll = None; // 马上刷新 Git 改动列表
+                if self.conflict_seen.as_ref().is_some_and(|(pid, rel, _)| *pid == self.active_id && *rel == tab.rel) {
+                    self.conflict_seen = None; // 冲突已经解决
+                }
                 SaveResult::Saved
             }
             Err(e) => {
                 let m = format!("{e:#}");
                 if m.contains("conflict") {
+                    // 记下用户此刻看到的磁盘版本，随后的“覆盖”以它为基准
+                    if !self.autosaving {
+                        if let Ok(f) = files::read_file(&path, files::MAX_READ) {
+                            if !f.binary && !f.truncated {
+                                self.conflict_seen = Some((self.active_id.clone(), tab.rel.clone(), f.rev));
+                            }
+                        }
+                    }
                     SaveResult::Conflict
                 } else {
                     SaveResult::Error(m)
@@ -1282,7 +1342,9 @@ impl Workbench {
                 let prev = self.active;
                 self.active = i;
                 let rel = self.tabs[i].rel.clone();
+                self.autosaving = true;
                 let res = self.save_edit(false);
+                self.autosaving = false;
                 self.active = prev;
                 match res {
                     SaveResult::Saved => {}
@@ -1329,30 +1391,31 @@ impl Workbench {
     /// 否则报冲突。成功后当前标签改指向新文件，撤销记录清空（另存为是一条新的编辑起点）。
     pub fn save_edit_as(&mut self, rel: &str) -> SaveResult {
         let Some(dir) = self.project_dir() else { return SaveResult::Error("没有项目".into()) };
-        let target = match files::safe_join(&dir, rel) {
-            Ok(p) => p,
-            Err(e) => return SaveResult::Error(format!("{e:#}")),
-        };
-        let (out, base) = {
+        let out = {
             let Some(tab) = self.tabs.get(self.active) else { return SaveResult::Error("没有打开的文件".into()) };
             let Some(edit) = tab.edit.as_ref() else { return SaveResult::Error("没有在编辑".into()) };
-            let out = if edit.crlf { edit.text.replace('\n', "\r\n") } else { edit.text.clone() };
-            // 已存在的目标按磁盘现状校验（不覆盖别人的改动）；新建目标以空内容为基准
-            let base = if target.exists() {
-                match files::read_file(&target, files::MAX_READ) {
-                    Ok(f) if !f.binary && !f.truncated => f.rev,
-                    Ok(_) => return SaveResult::Error("目标文件是二进制或过大，不能覆盖".into()),
-                    Err(e) => return SaveResult::Error(format!("{e:#}")),
-                }
-            } else {
-                match files::create_file(&dir, rel) {
-                    Ok(_) => files::rev_of(b""),
-                    Err(e) => return SaveResult::Error(format!("{e:#}")),
-                }
-            };
-            (out, base)
+            if edit.crlf { edit.text.replace('\n', "\r\n") } else { edit.text.clone() }
         };
-        let write_res = files::write_local(&target, out.as_bytes(), &base);
+        // 目标文件如果已经在另一个标签里打开：那个标签有没保存的修改就不能被顶掉；干净的保存之后就没用了，一并关掉。
+        // 同一个文件不能同时有两个标签（关标签的确认靠“路径 + 种类”认标签）。
+        let rel_clean = rel.trim_start_matches("./");
+        let others: Vec<usize> = self.tabs.iter().enumerate().filter(|(i, t)| *i != self.active && t.kind == TabKind::File && t.rel == rel_clean).map(|(i, _)| i).collect();
+        if others.iter().any(|&i| self.tabs[i].edit.as_ref().is_some_and(EditState::dirty)) {
+            return SaveResult::Error("目标文件在另一个标签里有未保存的修改，先保存或关闭那个标签".into());
+        }
+        // 已存在的目标按磁盘现状校验（不覆盖别人的改动）；不存在的是新文件：先建出来，以空内容为基准
+        let base = match files::safe_join(&dir, rel) {
+            Ok(target) => match files::read_file(&target, files::MAX_READ) {
+                Ok(f) if !f.binary && !f.truncated => f.rev,
+                Ok(_) => return SaveResult::Error("目标文件是二进制或过大，不能覆盖".into()),
+                Err(e) => return SaveResult::Error(format!("{e:#}")),
+            },
+            Err(_) => match files::create_file(&dir, rel) {
+                Ok(_) => files::rev_of(b""),
+                Err(e) => return SaveResult::Error(format!("{e:#}")),
+            },
+        };
+        let write_res = files::save_local(&dir, rel, out.as_bytes(), &base);
         match write_res {
             Ok((_, rev)) => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -1364,11 +1427,18 @@ impl Workbench {
                     }
                     tab.rev = rev;
                     tab.source = Some(out);
-                    tab.mtime = std::fs::metadata(&target).and_then(|m| m.modified()).ok();
+                    tab.mtime = files::safe_join(&dir, rel).ok().and_then(|t| std::fs::metadata(t).ok()).and_then(|m| m.modified().ok());
                     if let Some(edit) = tab.edit.as_mut() {
                         edit.undo.clear();
                         edit.redo.clear();
                         edit.last_record = None;
+                    }
+                }
+                // 目标原来的标签（干净的）已经被这次保存取代：关掉，活动下标跟着挪
+                for &i in others.iter().rev() {
+                    self.tabs.remove(i);
+                    if i < self.active {
+                        self.active -= 1;
                     }
                 }
                 self.git.last_poll = None;
@@ -1427,8 +1497,42 @@ impl Workbench {
         self.start_op("unstage", |d| async move { git_write::unstage_all(&d).await })
     }
 
+    /// 用户打开“写提交说明”：记下此刻的暂存内容、分支、HEAD。之后的 [`git_commit`](Self::git_commit) 只提交这份内容。
+    pub fn begin_commit(&mut self) {
+        let Some(dir) = self.project_dir() else { return };
+        let rx = background(&self.notify, async move { git_write::commit_base(&dir).await.ok() });
+        self.commit_base = Some((self.active_project_id().map(str::to_string), CommitBaseState::Reading(rx)));
+    }
+
+    /// 放弃这次提交说明（弹窗关了）。
+    pub fn cancel_commit(&mut self) {
+        self.commit_base = None;
+    }
+
+    /// 绑定的暂存状态还在读取：这时提交会等一下（返回 `false`）。
+    pub fn commit_base_pending(&self) -> bool {
+        matches!(&self.commit_base, Some((_, CommitBaseState::Reading(_))))
+    }
+
+    /// 提交。打开说明时记过状态（[`begin_commit`](Self::begin_commit)）就只提交那份；没记过（桌面端实时显示暂存列表的提交按钮）按当前暂存区提交。
     pub fn git_commit(&mut self, message: String) -> bool {
-        self.start_op("commit", |d| async move { git_write::commit(&d, &message).await })
+        if self.commit_base_pending() {
+            return false;
+        }
+        let active = self.active_project_id().map(str::to_string);
+        // 记录属于别的项目：不能拿来约束这个项目的提交（也不能被这次提交消耗）
+        let expect = match self.commit_base.take() {
+            Some((pid, CommitBaseState::Ready(b))) if pid == active => Some(b),
+            Some((pid, state)) if pid != active => {
+                self.commit_base = Some((pid, state));
+                None
+            }
+            _ => None,
+        };
+        match expect {
+            Some(base) => self.start_op("commit", |d| async move { git_write::commit_expecting(&d, &message, &base).await }),
+            None => self.start_op("commit", |d| async move { git_write::commit(&d, &message).await }),
+        }
     }
 
     /// 查出推送计划（推哪个分支、到哪、多少个提交）；结果出来后由界面显示并让用户确认。
@@ -1469,6 +1573,13 @@ impl Workbench {
                 }
                 self.last_op = Some(r);
                 self.git.last_poll = None;
+            }
+        }
+        if let Some((pid, CommitBaseState::Reading(rx))) = &self.commit_base {
+            if let Ok(r) = rx.try_recv() {
+                let pid = pid.clone();
+                // 读不出来（不是仓库、有未合并的条目）：不绑定，由 git 自己拒绝
+                self.commit_base = Some((pid, r.map_or(CommitBaseState::Unbound, CommitBaseState::Ready)));
             }
         }
         if let Some(rx) = &self.plan_rx {
@@ -1533,15 +1644,35 @@ impl Workbench {
     /// 重命名文件或文件夹；返回新的相对路径。打开的标签、展开目录与列表缓存同步更新。
     pub fn rename_entry(&mut self, rel: &str, new_name: &str) -> Result<String, String> {
         let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
-        files::rename_entry(&dir, rel, new_name).map_err(|e| format!("{e:#}"))?;
         let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         let new_rel = if parent.is_empty() { new_name.to_string() } else { format!("{parent}/{new_name}") };
+        // 目标路径上已经有标签（磁盘上的文件被外部删掉后，标签还留着）：有没保存的修改就不能顶掉；干净的改名之后就没用了。
+        // 同一个路径不能同时有两个标签（关标签的确认靠“路径 + 种类”认标签）。
+        let new_prefix = format!("{new_rel}/");
+        let at_target = |t: &Tab| t.rel == new_rel || t.rel.starts_with(&new_prefix);
+        if self.tabs.iter().any(|t| at_target(t) && t.edit.as_ref().is_some_and(EditState::dirty)) {
+            return Err(format!("{new_rel} 在另一个标签里有未保存的修改，先保存或关闭那个标签"));
+        }
+        files::rename_entry(&dir, rel, new_name).map_err(|e| format!("{e:#}"))?;
+        for i in (0..self.tabs.len()).rev() {
+            if at_target(&self.tabs[i]) {
+                self.tabs.remove(i);
+                if i < self.active {
+                    self.active -= 1;
+                }
+            }
+        }
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        // 标签按路径前缀改名：改的是目录时，里面所有打开的文件标签都要跟着走（以前只改了路径完全相等的那个，
+        // 目录里的脏标签还指着旧路径，保存会写回旧目录）
+        let old_prefix = format!("{rel}/");
         for t in &mut self.tabs {
             if t.rel == rel {
                 t.rel = new_rel.clone();
+            } else if let Some(rest) = t.rel.strip_prefix(&old_prefix) {
+                t.rel = format!("{new_rel}/{rest}");
             }
         }
-        let old_prefix = format!("{rel}/");
         let moved: Vec<String> = self.expanded.iter().filter(|k| k.starts_with(&old_prefix)).cloned().collect();
         for k in moved {
             self.expanded.remove(&k);
@@ -1556,13 +1687,24 @@ impl Workbench {
 
     /// 删除文件或整个文件夹。有未保存修改的标签会被打开时先拒绝（界面层负责确认）；
     /// 受影响的标签与展开目录一并清理。
-    pub fn delete_entry(&mut self, rel: &str) -> Result<(), String> {
+    /// 打开删除确认时调用：记下要删的这个条目现在是哪一个对象，执行时靠它核对。
+    pub fn entry_identity(&self, rel: &str) -> Result<files::EntryId, String> {
+        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        files::entry_identity(&dir, rel).map_err(|e| format!("{e:#}"))
+    }
+
+    /// 删除。`expect` 是确认时记下的对象：现在这个路径上已经是别的对象就拒绝（`None` 表示没有确认环节，不核对）。
+    pub fn delete_entry(&mut self, rel: &str, expect: Option<&files::EntryId>) -> Result<(), String> {
         let under = |r: &str| r == rel || r.starts_with(&format!("{rel}/"));
         if self.tabs.iter().any(|t| under(&t.rel) && t.edit.as_ref().is_some_and(EditState::dirty)) {
             return Err("有未保存的修改，先保存或关闭再删除".into());
         }
         let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
-        files::delete_entry(&dir, rel).map_err(|e| format!("{e:#}"))?;
+        match expect {
+            Some(e) => files::delete_entry_expecting(&dir, rel, e),
+            None => files::delete_entry(&dir, rel),
+        }
+        .map_err(|e| format!("{e:#}"))?;
         self.tabs.retain(|t| !under(&t.rel));
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         self.expanded.retain(|k| !under(k));
@@ -1625,6 +1767,197 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
+    }
+
+    /// 另存为以前直接改当前标签的路径，能造出两个同路径标签；关其中一个的确认按路径找，会关错、丢另一份脏稿。
+    /// 另存为一个不存在的新名字也走不通（解析要求目标已存在）。
+    #[test]
+    fn save_as_never_leaves_two_tabs_for_one_file_and_can_create_a_new_file() {
+        let repo = tmp("save-as");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        let names = |w: &Workbench| w.tabs().iter().map(|t| t.rel.clone()).collect::<Vec<_>>();
+        let set_text = |w: &mut Workbench, t: &str| w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = t.into();
+
+        // a.txt 有未保存的修改；b.txt 里另存为 a.txt：被拒绝，谁也不丢
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        set_text(&mut w, "dirty-A\n");
+        w.open_file("b.txt");
+        w.begin_edit().unwrap();
+        set_text(&mut w, "from-B\n");
+        assert!(matches!(w.save_edit_as("a.txt"), SaveResult::Error(m) if m.contains("未保存")), "目标在另一个标签里有未保存修改，必须拒绝");
+        assert_eq!(names(&w), ["a.txt", "b.txt"]);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n", "什么都没写");
+        assert!(w.tabs()[0].edit.as_ref().unwrap().dirty(), "A 的脏稿还在");
+
+        // a.txt 的标签是干净的：另存为之后只剩一个 a.txt 标签（就是当前这个）
+        w.close_tab(0);
+        w.open_file("a.txt");
+        w.set_active(1);
+        assert_eq!(names(&w), ["b.txt", "a.txt"]);
+        w.set_active(0);
+        assert!(matches!(w.save_edit_as("a.txt"), SaveResult::Saved));
+        assert_eq!(names(&w), ["a.txt"], "同一个文件只能有一个标签");
+        assert_eq!(w.active(), 0);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "from-B\n");
+
+        // 另存为一个还不存在的新文件名
+        assert!(matches!(w.save_edit_as("sub-new.txt"), SaveResult::Saved), "新文件名也要能另存为");
+        assert_eq!(std::fs::read_to_string(repo.join("sub-new.txt")).unwrap(), "from-B\n");
+        assert_eq!(names(&w), ["sub-new.txt"]);
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    /// 打开提交说明之后别处改了暂存区，提交被拒绝、不产生提交；重新打开说明（看到新状态）才能提交；
+    /// 没打开过说明的提交（桌面端实时显示暂存列表的提交按钮）不受旧记录约束。
+    #[test]
+    fn a_commit_is_refused_when_the_index_changed_while_the_message_was_being_written() {
+        let repo = tmp("commit-bound");
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        git(&["add", "a.txt"]);
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+
+        w.begin_commit();
+        wait(&mut w, |w| !w.commit_base_pending());
+        git(&["add", "b.txt"]); // 说明写到一半，另一个终端又暂存了 b.txt
+        assert!(w.git_commit("msg".into()));
+        wait(&mut w, |w| w.last_op.is_some());
+        let r = w.last_op.take().unwrap();
+        assert!(!r.ok && r.output.contains("暂存区"), "应当拒绝：{r:?}");
+        assert!(std::process::Command::new("git").args(["rev-parse", "-q", "--verify", "HEAD"]).current_dir(&repo).output().unwrap().stdout.is_empty(), "不能产生提交");
+
+        // 重新打开说明 = 看到了新状态，才能提交；这一次 a、b 都在里面
+        w.begin_commit();
+        wait(&mut w, |w| !w.commit_base_pending());
+        assert!(w.git_commit("msg".into()));
+        wait(&mut w, |w| w.last_op.is_some());
+        assert!(w.last_op.take().unwrap().ok);
+        assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]), "a.txt\nb.txt");
+
+        // 对照：没打开过说明的提交不被旧记录约束（上一次的记录已经被消耗）
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        git(&["add", "c.txt"]);
+        assert!(w.git_commit("plain".into()));
+        wait(&mut w, |w| w.last_op.is_some());
+        assert!(w.last_op.take().unwrap().ok);
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    /// 覆盖保存绑定的是用户看到冲突时的磁盘版本。冲突框开着时磁盘又变了（C），点覆盖不能把 C 当基准直接写下去。
+    #[test]
+    fn overwrite_is_bound_to_the_disk_version_the_user_saw_in_the_conflict() {
+        let repo = tmp("conflict-version");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("a.txt"), "v0").unwrap();
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine".into();
+        std::fs::write(repo.join("a.txt"), "disk B - longer").unwrap(); // 别人改成了 B
+        assert!(matches!(w.save_edit(false), SaveResult::Conflict));
+        std::fs::write(repo.join("a.txt"), "disk C - changed again!!").unwrap(); // 冲突框开着时又变成 C
+        // 冲突框开着期间自动保存照常每几秒跑一轮：它遇到冲突不能把 C 记成“用户看到的”
+        assert!(!w.save_all_active().is_empty(), "自动保存遇到冲突，只是失败、不打断");
+        assert!(matches!(w.save_edit(true), SaveResult::Conflict), "覆盖的是用户没看到过的版本 C，必须再次冲突");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "disk C - changed again!!", "C 被覆盖了");
+        // 对照：冲突之后磁盘没再变，覆盖照常
+        assert!(matches!(w.save_edit(false), SaveResult::Conflict));
+        assert!(matches!(w.save_edit(true), SaveResult::Saved));
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    /// 覆盖依据绑定项目：另一个项目里同路径的文件保存成功，不能把这个项目的冲突依据清掉。
+    #[test]
+    fn a_save_in_another_project_does_not_clear_this_projects_conflict_basis() {
+        let root = tmp("conflict-two-projects");
+        let (a, b) = (root.join("a"), root.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join(".git")).unwrap();
+            std::fs::write(d.join("same.txt"), "v0").unwrap();
+        }
+        let mut w = Workbench::with_dirs(vec![a.clone(), b.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        // 项目 A：冲突，看到的是磁盘版本 B
+        w.open_file("same.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine-in-a".into();
+        std::fs::write(a.join("same.txt"), "disk B in A").unwrap();
+        assert!(matches!(w.save_edit(false), SaveResult::Conflict));
+        // 切到项目 B：同路径的文件正常保存成功
+        w.select(Some(1));
+        w.open_file("same.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine-in-b".into();
+        assert!(matches!(w.save_edit(false), SaveResult::Saved));
+        // B 里自己的覆盖保存：不能取走 A 的冲突依据、也不能拿它当基准（B 没有冲突，应当照常保存）
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine-in-b again".into();
+        assert!(matches!(w.save_edit(true), SaveResult::Saved), "B 的覆盖保存拿了 A 的冲突依据");
+                // 回到 A：冲突框还开着时 A 的磁盘又变成 C，覆盖不能把 C 当基准
+        w.select(Some(0));
+        std::fs::write(a.join("same.txt"), "disk C in A - again").unwrap();
+        assert!(matches!(w.save_edit(true), SaveResult::Conflict), "B 项目里的保存把 A 的冲突依据清掉了");
+        assert_eq!(std::fs::read_to_string(a.join("same.txt")).unwrap(), "disk C in A - again");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 重命名也不能造出两个同路径标签，改目录名时里面打开的标签要跟着走。
+    #[test]
+    fn renaming_keeps_tab_paths_unique_and_follows_directories() {
+        let repo = tmp("rename-tabs");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        for n in ["a.txt", "b.txt", "src/x.rs"] {
+            std::fs::write(repo.join(n), n).unwrap();
+        }
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        let names = |w: &Workbench| w.tabs().iter().map(|t| t.rel.clone()).collect::<Vec<_>>();
+        let edit = |w: &mut Workbench, rel: &str, text: &str| {
+            w.open_file(rel);
+            w.begin_edit().unwrap();
+            w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = text.into();
+        };
+        // 目标路径上有一个脏标签（磁盘上的 b.txt 已经被删）：改名被拒绝，谁也不丢
+        edit(&mut w, "a.txt", "dirty-a");
+        edit(&mut w, "b.txt", "dirty-b");
+        std::fs::remove_file(repo.join("b.txt")).unwrap();
+        let err = w.rename_entry("a.txt", "b.txt").unwrap_err();
+        assert!(err.contains("未保存"), "{err}");
+        assert!(repo.join("a.txt").exists(), "被拒绝时磁盘上的文件没动");
+        assert_eq!(names(&w), ["a.txt", "b.txt"]);
+        // 目标路径上的标签是干净的：改名之后只剩一个
+        w.close_tab(1);
+        w.open_file("b.txt");
+        std::fs::write(repo.join("b.txt"), "back").unwrap();
+        std::fs::remove_file(repo.join("b.txt")).unwrap();
+        assert!(w.rename_entry("a.txt", "b.txt").is_ok());
+        assert_eq!(names(&w).iter().filter(|n| *n == "b.txt").count(), 1, "同一个路径只能有一个标签：{:?}", names(&w));
+        // 改目录名：里面打开的脏标签跟着走，保存写进新目录
+        w.close_tab(0);
+        edit(&mut w, "src/x.rs", "edited");
+        assert!(w.rename_entry("src", "lib").is_ok());
+        assert!(names(&w).contains(&"lib/x.rs".to_string()) && !names(&w).iter().any(|n| n.starts_with("src/")), "{:?}", names(&w));
+        assert!(matches!(w.save_edit(false), SaveResult::Saved));
+        assert_eq!(std::fs::read_to_string(repo.join("lib/x.rs")).unwrap(), "edited");
+        assert!(!repo.join("src").exists(), "旧目录不能被写回来");
+        let _ = std::fs::remove_dir_all(repo);
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
@@ -1765,10 +2098,10 @@ mod tests {
         // 删除：脏标签拒绝；保存后放行并关闭受影响标签
         w.begin_edit().unwrap();
         w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "x\n".into();
-        assert!(w.delete_entry("renamed.rs").is_err(), "有未保存修改时拒绝删除");
+        assert!(w.delete_entry("renamed.rs", None).is_err(), "有未保存修改时拒绝删除");
         assert_eq!(w.save_edit(false), SaveResult::Saved);
         w.discard_edit();
-        assert!(w.delete_entry("renamed.rs").is_ok());
+        assert!(w.delete_entry("renamed.rs", None).is_ok());
         assert!(w.tabs().is_empty(), "受影响标签被关闭");
         assert!(!repo.join("renamed.rs").exists());
 
@@ -1777,7 +2110,7 @@ mod tests {
         w.create_file("docs/guide", "d.md").unwrap();
         w.open_file("keep.txt");
         w.open_file("docs/guide/d.md");
-        w.delete_entry("docs").unwrap();
+        w.delete_entry("docs", None).unwrap();
         assert!(!repo.join("docs").exists());
         let rels: Vec<&str> = w.tabs().iter().map(|t| t.rel.as_str()).collect();
         assert_eq!(rels, ["keep.txt"], "子树标签被关闭，其他保留");
@@ -2105,6 +2438,77 @@ mod tests {
         assert_eq!(unstaged.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["real.txt"]);
         assert!(!w.tree_rows().iter().any(|r| r.name.contains(".rd-write-")));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn remote_close_is_refused_while_the_host_has_unsaved_edits_in_that_project() {
+        let root = tmp("remote_close");
+        let p1 = root.join("p1");
+        std::fs::create_dir_all(&p1).unwrap();
+        git(&p1, &["init", "-q", "-b", "main"]);
+        std::fs::write(p1.join("a.txt"), "one\n").unwrap();
+        let mut w = Workbench::with_dirs(vec![p1.clone()], false, Arc::new(|| {}));
+        let id = w.projects()[0].id.clone();
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "ONE\n".into();
+        w.tick();
+        let reg = w.registry();
+        assert!(reg.try_remove(&id).is_err(), "有未保存修改时远程不能关闭");
+        assert_eq!(w.projects().len(), 1);
+        assert!(w.project_has_unsaved(&id), "编辑内容仍在");
+
+        w.active_tab_mut().unwrap().edit = None;
+        w.tick();
+        assert!(reg.try_remove(&id).is_ok(), "没有未保存修改后可以关闭");
+    }
+
+    #[test]
+    fn a_remote_close_racing_the_first_edit_does_not_drop_the_workspace() {
+        let root = tmp("remote_close_race");
+        let p1 = root.join("p1");
+        std::fs::create_dir_all(&p1).unwrap();
+        git(&p1, &["init", "-q", "-b", "main"]);
+        std::fs::write(p1.join("a.txt"), "one\n").unwrap();
+        let mut w = Workbench::with_dirs(vec![p1.clone()], false, Arc::new(|| {}));
+        let id = w.projects()[0].id.clone();
+        w.tick(); // 此时还没有脏编辑，保护名单是空的
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "ONE\n".into();
+        // 在下一次 tick 登记保护之前，远程关闭到达并成功
+        assert!(w.registry().try_remove(&id).is_ok());
+        w.tick();
+        assert_eq!(w.projects().len(), 1, "有未保存修改的项目被放回");
+        assert!(w.project_has_unsaved(&id), "编辑内容原样保留");
+        assert_eq!(w.active_project_id(), Some(id.as_str()));
+    }
+
+    #[test]
+    fn two_dirty_projects_closed_remotely_are_both_kept() {
+        let root = tmp("two_dirty");
+        let (p1, p2) = (root.join("p1"), root.join("p2"));
+        for (d, f) in [(&p1, "a.txt"), (&p2, "b.txt")] {
+            std::fs::create_dir_all(d).unwrap();
+            git(d, &["init", "-q", "-b", "main"]);
+            std::fs::write(d.join(f), "one\n").unwrap();
+        }
+        let mut w = Workbench::with_dirs(vec![p1.clone(), p2.clone()], false, Arc::new(|| {}));
+        let (id1, id2) = (w.projects()[0].id.clone(), w.projects()[1].id.clone());
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "ONE\n".into();
+        w.select(Some(1));
+        w.open_file("b.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "TWO\n".into();
+        // 保护名单还没来得及登记，两个项目先后被远程关掉
+        let reg = w.registry();
+        assert!(reg.try_remove(&id1).is_ok() && reg.try_remove(&id2).is_ok());
+        w.tick();
+        assert_eq!(w.projects().len(), 2, "两个有未保存修改的项目都放回");
+        assert!(w.project_has_unsaved(&id1) && w.project_has_unsaved(&id2), "两份编辑内容都在");
+        let _ = w;
     }
 
     #[test]

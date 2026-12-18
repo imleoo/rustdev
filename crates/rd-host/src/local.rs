@@ -254,7 +254,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
     match msg {
         ClientMsg::Hello { .. } => conn.send(&err("duplicate Hello")).await?,
         ClientMsg::ListTools => conn.send(&HostMsg::Tools(tools.names())).await?,
-        ClientMsg::ListSessions => conn.send(&HostMsg::Sessions(mgr.list().into_iter().map(to_wire).collect())).await?,
+        ClientMsg::ListSessions => conn.send(&HostMsg::Sessions(mgr.list_for_clients().into_iter().map(to_wire).collect())).await?,
         ClientMsg::NewSession { tool, cwd, rows, cols } => {
             let cwd = match cwd {
                 None => None,
@@ -286,6 +286,21 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
             }
             None => conn.send(&err("not attached")).await?,
         },
+        ClientMsg::InputTo { session, data } => {
+            if let Some(c) = cur.as_ref().filter(|c| c.session.id == session) {
+                if let Err(e) = c.session.write_input(&data) {
+                    conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
+                }
+            }
+        }
+        ClientMsg::ResizeTo { session, rows, cols } => {
+            if let Some(c) = cur.as_mut().filter(|c| c.session.id == session) {
+                match c.session.resize(rows, cols) {
+                    Ok(()) => c.size = (rows.max(1), cols.max(1)),
+                    Err(e) => conn.send(&HostMsg::Error(format!("{e:#}"))).await?,
+                }
+            }
+        }
         ClientMsg::Resize { rows, cols } => {
             if let Some(c) = cur {
                 match c.session.resize(rows, cols) {
@@ -309,9 +324,11 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         | ClientMsg::WriteFile { .. }
         | ClientMsg::GitStatus { .. }
         | ClientMsg::GitDiff { .. }
+        | ClientMsg::GitReq { .. }
         | ClientMsg::NewSessionInProject { .. }
         | ClientMsg::ListExternal
         | ClientMsg::Takeover { .. }
+        | ClientMsg::TakeoverChecked { .. }
         | ClientMsg::BrowseDir { .. }
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }

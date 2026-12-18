@@ -10,6 +10,8 @@ pub mod local;
 pub mod local_client;
 pub mod ipc;
 pub mod projects;
+#[cfg(unix)]
+mod ptyio;
 pub mod session;
 pub mod status;
 
@@ -428,6 +430,22 @@ pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostSt
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
+}
+
+/// 运行宿主机直到 `stop` 完成（收到终止信号），然后**结束全部会话再返回**：先拒绝新的创建，
+/// 等在途创建完成，再结束所有会话（含忽略 SIGHUP 的程序）。独立的 `rd-host` 与界面（桌面、TUI）的退出流程用同一个 [`SessionManager::shutdown`]，
+/// 宿主机正常停止不会留下孤儿进程。返回没能结束的会话数。
+pub async fn run_until(server: String, pin: Option<Vec<u8>>, state: Arc<HostState>, stop: impl std::future::Future<Output = ()>) -> usize {
+    tokio::select! {
+        _ = run_forever(server, pin, state.clone()) => {}
+        _ = stop => {}
+    }
+    let mgr = state.mgr.clone();
+    let left = tokio::task::spawn_blocking(move || mgr.shutdown(Duration::from_secs(1))).await.unwrap_or(0);
+    if left > 0 && state.console_output {
+        eprintln!("warning: {left} session(s) could not be ended on shutdown");
+    }
+    left
 }
 
 /// 宿主机加入账号：申请设备码并等待已登录的手机认领。

@@ -43,9 +43,11 @@ impl Running {
         self.state.status()
     }
 
-    /// 还在运行的会话数。
+    /// 正在占用宿主机的会话数：停止、重启会打断的东西。不只是首进程还在跑的会话——首进程已退出而组里还有后代的、
+    /// 以及已经拿到创建许可还没建成的（接管结束了原进程、新会话还没登记）都算，否则这时点“重试”不经确认就关掉宿主机，
+    /// 原进程没了、新会话也没启动起来。
     pub fn running_sessions(&self) -> usize {
-        self.state.mgr.list().iter().filter(|s| s.running).count()
+        self.state.mgr.active_count()
     }
 
     /// 全部会话（含手机创建的、已退出的），供界面显示。
@@ -70,14 +72,12 @@ impl Running {
         });
     }
 
-    /// 结束所有会话并关闭运行时。
-    pub fn stop(self) {
-        for info in self.state.mgr.list() {
-            if let Some(s) = self.state.mgr.get(info.id) {
-                let _ = s.kill();
-            }
-            self.state.mgr.remove(info.id);
-        }
+    /// 结束所有会话并关闭运行时。返回**没能结束**的会话数（信号发不出去、强杀后进程组仍有成员、
+    /// 在途创建等不到）——调用方要告诉用户：界面马上就丢掉宿主机，这些进程可能还留在系统里。
+    pub fn stop(self) -> usize {
+        // 一起发结束信号并等它们退出；忽略 SIGHUP 的程序由超时后的强制结束兜底，不会留下孤儿进程
+        let left = self.state.mgr.shutdown(std::time::Duration::from_secs(1));
         self.rt.shutdown_background();
+        left
     }
 }

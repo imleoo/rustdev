@@ -23,7 +23,8 @@ pub type Selection = Option<((i32, u16), (i32, u16))>;
 
 /// 远程会话的输出口：输入、改尺寸、结束都发给远程连接，由它转成协议消息。
 pub trait RemoteIo: Send + Sync {
-    fn write_input(&self, bytes: &[u8]);
+    /// 把输入交给远程连接；连接已经没了（通道关闭）返回 `false`，调用方据此知道这次输入没有送出去。
+    fn write_input(&self, bytes: &[u8]) -> bool;
     fn resize(&self, rows: u16, cols: u16);
     fn kill(&self);
 }
@@ -199,21 +200,36 @@ impl TermCore {
         self.last_fit
     }
 
-    /// 输入：先回到最新内容、清掉选区，再写给程序。
-    pub fn send(&mut self, bytes: &[u8]) {
+    /// 输入：先回到最新内容、清掉选区，再写给程序。返回是否交给了程序（被拦下或被拒绝为 `false`）。
+    pub fn send(&mut self, bytes: &[u8]) -> bool {
         self.parser.screen_mut().set_scrollback(0);
         self.unseen_output = false;
         self.sel = None;
         match &self.backend {
-            Backend::Local { session, .. } => {
-                let _ = session.write_input(bytes);
-            }
+            // 提交门控在宿主机的 Session 里（所有客户端共用）：被拦下或被拒绝都返回 false，原因记在会话上
+            Backend::Local { session, .. } => session.write_input(bytes).is_ok(),
             Backend::Remote { io, .. } => io.write_input(bytes),
         }
     }
 
     pub fn bracketed_paste(&self) -> bool {
         self.parser.screen().bracketed_paste()
+    }
+
+    /// 本机会话拒绝过输入（程序长时间不读输入、队列满）且还没确认：之前的输入可能只写进去一部分，
+    /// 命令行里是残缺的。状态记在会话上，重新挂接、换界面都还在。在确认之前回车会被拦下（见 [`Self::send`]）。
+    pub fn input_refused(&self) -> Option<rd_host::session::Refusal> {
+        match &self.backend {
+            Backend::Local { session, .. } => session.input_refusal(),
+            Backend::Remote { .. } => None, // 远程会话的拒绝由宿主机的 Error 通知
+        }
+    }
+
+    /// 确认 `seq` 那一次拒绝（界面显示的那一次）；之后又发生的新拒绝不受影响。
+    pub fn ack_input_refused(&self, seq: u64) {
+        if let Backend::Local { session, .. } = &self.backend {
+            session.ack_input_refusal(seq);
+        }
     }
 
     pub fn unseen_output(&self) -> bool {
@@ -343,8 +359,9 @@ impl TermCore {
 
     /// 在当前可用历史与实时屏幕中搜索关键字（大小写不敏感），返回命中的 `(逻辑行, 起始列, 长度)`。
     pub fn search_history(&mut self, query: &str) -> Vec<(i32, u16, u16)> {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
+        // 搜索词和正文都逐字符转小写：整串转换会按上下文改写（如词尾 Σ 变 ς），和逐字符转换的正文对不上
+        let q_chars: Vec<char> = query.trim().chars().flat_map(char::to_lowercase).collect();
+        if q_chars.is_empty() {
             return vec![];
         }
         let orig_sb = self.scrollback();
@@ -364,14 +381,8 @@ impl TermCore {
                 continue;
             }
             let line = self.parser.screen().contents_between(vr as u16, 0, vr as u16, cols);
-            let lower = line.to_lowercase();
-            let mut offset = 0;
-            while let Some(pos) = lower[offset..].find(&q) {
-                let byte_idx = offset + pos;
-                let col = line[..byte_idx].chars().count() as u16;
-                let len = q.chars().count() as u16;
+            for (col, len) in find_in_line(&line, &q_chars) {
                 hits.push((lr, col, len));
-                offset = byte_idx + q.len().max(1);
                 if hits.len() >= 500 {
                     break;
                 }
@@ -415,9 +426,74 @@ impl Drop for TermCore {
     }
 }
 
+/// 在一行里大小写不敏感地找 `q`（已转小写的字符序列），返回命中的（起始列, 占用列数），**列是终端格子的列号**：
+/// 中文等全角字符占两格，所以按字符宽度累加，绘制高亮时才不会错位。
+/// 转小写可能改变字符数（如 `İ` 变成两个字符），所以逐字符转换并记下每个小写字符对应的原文位置，
+/// 不能拿转换后字符串的字节偏移去切原文。
+fn find_in_line(line: &str, q: &[char]) -> Vec<(u16, u16)> {
+    use unicode_width::UnicodeWidthChar;
+    if q.is_empty() {
+        return vec![];
+    }
+    let mut lower: Vec<char> = vec![];
+    let mut origin: Vec<usize> = vec![];
+    // 每个原文字符起点所在的格子列，以及它占的格数（组合字符占 0 格，不改变后面的列）
+    let mut cell_start: Vec<u16> = vec![];
+    let mut cell_width: Vec<u16> = vec![];
+    let mut col = 0u16;
+    for (i, ch) in line.chars().enumerate() {
+        let w = ch.width().unwrap_or(0) as u16;
+        cell_start.push(col);
+        cell_width.push(w);
+        col = col.saturating_add(w);
+        for lc in ch.to_lowercase() {
+            lower.push(lc);
+            origin.push(i);
+        }
+    }
+    let mut out = vec![];
+    let mut at = 0;
+    while at + q.len() <= lower.len() {
+        if lower[at..at + q.len()] == *q {
+            let (first, last) = (origin[at], origin[at + q.len() - 1]);
+            let start = cell_start[first];
+            let end = cell_start[last] + cell_width[last].max(1); // 至少占一格，免得高亮消失
+            out.push((start, end - start));
+            at += q.len();
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_survives_case_conversion_that_changes_length() {
+        let q: Vec<char> = "中".to_lowercase().chars().collect();
+        // `İ` 转小写是两个字符（i + 组合点），转换后的字节偏移和原文对不上：不能 panic；
+        // 列是终端格子：`İ` 占 1 格，所以“中”从第 1 格开始、占 2 格
+        assert_eq!(find_in_line("İ中", &q), vec![(1, 2)]);
+        let q: Vec<char> = "abc".chars().collect();
+        assert_eq!(find_in_line("xABCabc", &q), vec![(1, 3), (4, 3)]);
+        // 搜索词本身含会变长的字符
+        let q: Vec<char> = "İ".to_lowercase().chars().collect();
+        assert_eq!(find_in_line("a İ b", &q), vec![(2, 1)]);
+        assert!(find_in_line("abc", &[]).is_empty());
+        // 全角字符占两格：前面有中文时，后面的命中要按格子算，高亮才不会错位
+        let q: Vec<char> = "abc".chars().collect();
+        assert_eq!(find_in_line("中abc", &q), vec![(2, 3)]);
+        assert_eq!(find_in_line("中文中abc", &q), vec![(6, 3)]);
+        // 希腊文词尾 Σ：整串转小写会变成 ς，逐字符转换保持 σ，两边用同一种转换才能互相命中
+        let q: Vec<char> = "ΣΑΣ".chars().flat_map(char::to_lowercase).collect();
+        assert_eq!(find_in_line("ΣΑΣ", &q), vec![(0, 3)]);
+        // 命中全角字符本身占两格
+        let q: Vec<char> = "文中".chars().collect();
+        assert_eq!(find_in_line("中文中abc", &q), vec![(2, 4)]);
+    }
     use rd_host::session::{SessionManager, SpawnSpec};
 
     fn idle_spec() -> SpawnSpec {
@@ -498,6 +574,60 @@ mod tests {
         let _ = session.kill();
     }
 
+    /// 本机会话拒绝输入的状态记在会话上：新建一个终端面板（重新挂接、换界面）仍然看得到，确认后才消失。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refusal_outlives_the_terminal_pane_and_blocks_enter_until_acknowledged() {
+        let mgr = SessionManager::new();
+        let spec = SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "stty raw -echo; echo RAW-READY; sleep 30".into()],
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+        };
+        let session = mgr.create("deaf", spec).unwrap();
+        let notify: Notify = Arc::new(|| {});
+        let mut pane = TermCore::attach(session.clone(), notify.clone()).unwrap();
+        for _ in 0..200 {
+            pane.pump();
+            if pane.screen().contents().contains("RAW-READY") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(pane.screen().contents().contains("RAW-READY"));
+        assert_eq!(pane.input_refused(), None);
+
+        // 程序不读输入：灌到队列满，之后的输入被拒绝
+        let chunk = vec![b'x'; 1024];
+        let mut refused = false;
+        for _ in 0..3000 {
+            if !pane.send(&chunk) {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "队列一直没有报满");
+        assert!(pane.input_refused().is_some_and(|r| r.why.contains("not accepting input")));
+
+        // 回车和带换行的粘贴被拦下，不会把残缺的命令提交出去
+        assert!(!pane.send(b"\r"));
+        assert!(!pane.send(b"echo a\recho b\r"));
+
+        // 面板被重新创建（自动重挂、换界面）：状态还在，回车仍被拦
+        let mut again = TermCore::attach(session.clone(), notify).unwrap();
+        assert!(again.input_refused().is_some(), "重新挂接后拒绝状态不能丢");
+        assert!(!again.send(b"\r"));
+
+        // 用户确认之后恢复（这里队列仍是满的，所以输入本身还会再被拒绝，但回车不再被“拦下”）
+        let seq = again.input_refused().unwrap().seq;
+        again.ack_input_refused(seq);
+        assert_eq!(pane.input_refused(), None, "确认记在会话上，两个面板同时生效");
+        let _ = session.kill_with_grace(std::time::Duration::from_millis(100));
+    }
+
     #[tokio::test]
     async fn copied_text_joins_soft_wrapped_rows_without_extra_newline() {
         let mgr = SessionManager::new();
@@ -519,6 +649,29 @@ mod tests {
         let picked = pane.selected_text().unwrap();
         assert_eq!(picked, "bbbccc", "got: {picked:?}");
 
+        let _ = session.kill();
+    }
+
+    /// 从真正的入口 `search_history` 搜索：希腊词尾 Σ、全角字符前面的列号、大小写不敏感，返回的是终端格子列号。
+    #[tokio::test]
+    async fn search_history_returns_terminal_cell_columns_for_mixed_scripts() {
+        let mgr = SessionManager::new();
+        let session = mgr.create("search", idle_spec()).unwrap();
+        let notify: Notify = Arc::new(|| {});
+        let mut pane = TermCore::attach(session.clone(), notify).unwrap();
+        pane.fit(5, 40);
+        pane.parser.process("ΣΑΣ 中abc\r\nHello WORLD\r\n".as_bytes());
+        let only_row = |hits: Vec<(i32, u16, u16)>| -> (u16, u16) {
+            assert_eq!(hits.len(), 1, "{hits:?}");
+            (hits[0].1, hits[0].2)
+        };
+        assert_eq!(only_row(pane.search_history("ΣΑΣ")), (0, 3), "词尾 Σ：查询与正文用同一种转换");
+        assert_eq!(only_row(pane.search_history("σασ")), (0, 3), "大小写不敏感");
+        assert_eq!(only_row(pane.search_history("abc")), (6, 3), "中文占两格：abc 从第 6 格开始");
+        assert_eq!(only_row(pane.search_history("中")), (4, 2), "全角字符本身占两格");
+        assert_eq!(only_row(pane.search_history("world")), (6, 5));
+        assert!(pane.search_history("不存在").is_empty());
+        assert!(pane.search_history("   ").is_empty(), "只有空白不搜");
         let _ = session.kill();
     }
 

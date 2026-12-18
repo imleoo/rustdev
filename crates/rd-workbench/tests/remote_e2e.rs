@@ -83,6 +83,18 @@ fn login_lists_hosts_and_a_session_runs_on_the_other_machine() {
     });
     assert!(text.contains("demo"), "会话应在项目目录里启动：{text}");
 
+    // 连续切换：第一次换会话还在途时，第二次被拒绝；旧终端从发出请求起就不可输入
+    h.new_session("sh", Some(&pid), 24, 80);
+    h.new_session("sh", Some(&pid), 24, 80);
+    assert!(h.term.is_none(), "换会话的请求发出后，旧终端不能再接收输入");
+    assert!(h.take_notices().iter().any(|(m, err)| *err && m.contains("正在切换")), "第二次切换应被拒绝并提示");
+    pump_until(&mut h, "新会话挂接", |h| h.term.is_some().then_some(()));
+    let sid2 = h.attached_id().unwrap();
+    assert_ne!(sid2, sid);
+    h.attach(sid, 24, 80);
+    pump_until(&mut h, "切回原会话", |h| (h.term.is_some() && h.attached_id() == Some(sid)).then_some(()));
+    assert!(screen_text(&mut h).contains("rd-remote-42"), "切回后看到的是原会话的屏幕");
+
     // 改尺寸：本端窗口变化后，对端会话的尺寸跟着变
     h.term.as_mut().unwrap().fit(30, 100);
     h.send(rd_core::proto::ClientMsg::ListSessions);

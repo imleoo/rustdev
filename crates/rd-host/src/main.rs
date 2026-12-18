@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use rd_core::link::Link;
-use rd_host::{config::ToolRegistry, run_forever, HostState};
+use rd_host::{config::ToolRegistry, run_until, HostState};
 use std::{path::PathBuf, sync::Arc};
 
 const USAGE: &str = "usage: rd-host --server URL [--key FILE] [--pin HEX] [--tools FILE] [--root DIR]... [--no-root] [--project DIR]... [--device-name NAME]
@@ -215,6 +215,26 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     rd_host::local::spawn_default(state.mgr.clone(), state.tools.clone());
 
-    run_forever(cfg.server.clone(), cfg.pin.clone(), state).await;
+    run_until(cfg.server.clone(), cfg.pin.clone(), state, termination_signal()).await;
     Ok(())
+}
+
+/// 等 Ctrl-C 或 SIGTERM（服务管理器停服务用它）。
+async fn termination_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

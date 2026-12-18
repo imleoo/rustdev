@@ -43,6 +43,11 @@ fn registry() -> ToolRegistry {
             tool("sh", &["-c", "i=0; while [ $i -lt 480 ]; do printf '%0290d\\n' $i; i=$((i+1)); done; sleep 60"], &[]),
         ),
         (
+            // 忽略 SIGHUP、进入 raw 模式后永远不读输入：最坏的对手
+            "deaf".to_string(),
+            tool("sh", &["-c", "trap '' HUP; stty raw -echo; echo RAW-READY; sleep 2; echo LATE-OUTPUT; while :; do sleep 1; done"], &[]),
+        ),
+        (
             "flood".to_string(),
             tool("sh", &["-c", "yes abcdefghij | head -c 6000000; echo; echo END-MARK; sleep 60"], &[]),
         ),
@@ -110,7 +115,7 @@ async fn session_survives_client_disconnect_and_can_be_reattached() {
     a.send(&ClientMsg::NewSession { tool: "sh".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
     let session = expect_attached(&mut a).await;
     let mut sa = Screen::new(24, 80);
-    a.send(&ClientMsg::Input(b"echo hi-$((6*7))\n".to_vec())).await.unwrap();
+    a.send(&ClientMsg::InputTo { session, data: b"echo hi-$((6*7))\n".to_vec() }).await.unwrap();
     assert!(read_until(&mut a, &mut sa, 10, |s| s.text().contains("hi-42")).await.unwrap(), "{}", sa.text());
 
     // 不发 Detach，直接断开（模拟手机锁屏或掉线）
@@ -132,8 +137,32 @@ async fn session_survives_client_disconnect_and_can_be_reattached() {
     let mut sb = Screen::new(24, 80);
     assert!(read_until(&mut b, &mut sb, 10, |s| s.text().contains("hi-42")).await.unwrap(), "快照应还原先前输出：{}", sb.text());
 
-    b.send(&ClientMsg::Input(b"echo again-$((1+1))\n".to_vec())).await.unwrap();
+    b.send(&ClientMsg::InputTo { session, data: b"echo again-$((1+1))\n".to_vec() }).await.unwrap();
     assert!(read_until(&mut b, &mut sb, 10, |s| s.text().contains("again-2")).await.unwrap(), "{}", sb.text());
+}
+
+#[tokio::test]
+async fn input_addressed_to_a_session_we_left_never_reaches_the_new_one() {
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    m.send(&ClientMsg::NewSession { tool: "sh".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
+    let a = expect_attached(&mut m).await;
+    let mut screen = Screen::new(24, 80);
+    // 切到第二个会话 B
+    m.send(&ClientMsg::NewSession { tool: "sh".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
+    let b = loop {
+        // 第一个会话的快照、输出还在路上，跳过它们直到第二个会话的 Attached
+        if let HostMsg::Attached { session, .. } = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+            break session;
+        }
+    };
+    assert_ne!(a, b);
+    // 还对着 A 敲的字（切换前发出、迟到到达）：目标是 A，宿主机当前挂的是 B，必须丢弃
+    m.send(&ClientMsg::InputTo { session: a, data: b"echo STALE-$((6*7))\n".to_vec() }).await.unwrap();
+    m.send(&ClientMsg::InputTo { session: b, data: b"echo FRESH-$((6*7))\n".to_vec() }).await.unwrap();
+    assert!(read_until(&mut m, &mut screen, 10, |s| s.text().contains("FRESH-42")).await.unwrap(), "{}", screen.text());
+    assert!(!screen.text().contains("STALE-42"), "给旧会话的输入不能写进新会话：{}", screen.text());
 }
 
 #[tokio::test]
@@ -152,18 +181,20 @@ async fn bad_requests_get_errors_not_crashes() {
     let mut m = connect(&stack, &client).await.unwrap();
 
     m.send(&ClientMsg::NewSession { tool: "rm-rf".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
-    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error("unknown tool".into()));
+    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::SwitchFailed("unknown tool".into()));
 
     m.send(&ClientMsg::NewSession { tool: "sh".into(), cwd: Some("/definitely/not/here".into()), rows: 24, cols: 80 })
         .await
         .unwrap();
-    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error("cwd is not an existing directory".into()));
+    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::SwitchFailed("cwd is not an existing directory".into()));
 
+    // 没挂接会话时的输入：带目标的被静默丢弃（不回错误，免得迟到的输入把别的请求的状态清掉），不带目标的在协议 6 被拒绝
     m.send(&ClientMsg::Input(b"x".to_vec())).await.unwrap();
-    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error("not attached".into()));
+    assert!(matches!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error(e) if e.contains("InputTo")));
+    m.send(&ClientMsg::InputTo { session: 1, data: b"x".to_vec() }).await.unwrap();
 
     m.send(&ClientMsg::Attach { session: 999, rows: 24, cols: 80 }).await.unwrap();
-    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error("no such session".into()));
+    assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::SwitchFailed("no such session".into()));
 
     m.send(&ClientMsg::Hello { version: PROTO_VERSION }).await.unwrap();
     assert_eq!(m.recv::<HostMsg>().await.unwrap(), HostMsg::Error("duplicate Hello".into()));
@@ -178,6 +209,16 @@ async fn bad_requests_get_errors_not_crashes() {
 /// 手机端还停在版本 4：宿主机照常接受，并按对方的版本回应（对方只认自己编译进去的版本号）。
 #[tokio::test]
 async fn a_version_4_client_is_still_accepted_and_gets_its_own_version_back() {
+    older_client_is_accepted_and_still_gets_plain_errors(rd_core::proto::MIN_PROTO_VERSION).await;
+}
+
+/// 协议 5 的客户端（桌面端的上一版）同样照常可用：按它的版本回应，git 失败仍然是它认识的 `Error`。
+#[tokio::test]
+async fn a_version_5_client_is_still_accepted_and_gets_its_own_version_back() {
+    older_client_is_accepted_and_still_gets_plain_errors(5).await;
+}
+
+async fn older_client_is_accepted_and_still_gets_plain_errors(version: u16) {
     let client = Identity::generate().unwrap();
     let stack = start(&[&client]).await;
     let mut link = Link::connect(&stack.url, &client, None).await.unwrap();
@@ -190,10 +231,18 @@ async fn a_version_4_client_is_still_accepted_and_gets_its_own_version_back() {
     };
     let conn = Conn::opened(opened, link.tx.clone(), link.rx).unwrap();
     let mut m = MsgConn::new(e2e::initiate(conn, &client, &stack.host_pub).await.unwrap());
-    m.send(&ClientMsg::Hello { version: rd_core::proto::MIN_PROTO_VERSION }).await.unwrap();
-    assert_eq!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Hello { version: rd_core::proto::MIN_PROTO_VERSION });
+    m.send(&ClientMsg::Hello { version }).await.unwrap();
+    assert_eq!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Hello { version });
     m.send(&ClientMsg::ListTools).await.unwrap();
     assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Tools(_)));
+    // 老客户端不认识 GitFailed（postcard 按序号解码，收到会直接断线）：git 失败仍然发 Error
+    m.send(&ClientMsg::GitStatus { project: "0:not-a-repo".into() }).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Error(_)));
+    m.send(&ClientMsg::GitDiff { project: "0:not-a-repo".into(), path: None }).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Error(_)));
+    // 旧的 `Takeover` 只给协议 4、5 保留：进入正常的发现流程（这里 pid 不存在，得到 not found，而不是“请改用新消息”）
+    m.send(&ClientMsg::Takeover { pid: u32::MAX - 1, started: 1, force: false, rows: 24, cols: 80 }).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Error(e) if e.starts_with("not found")));
 }
 
 #[tokio::test]
@@ -238,16 +287,203 @@ async fn kill_is_reported_as_exit() {
     assert_eq!(got, session);
 }
 
+/// 最坏的对手：程序忽略 SIGHUP 且不读输入（内核缓冲写满，写线程卡在 write_all 上）。
+/// 这时同一条连接上仍要能：收到输出、回答别的请求、让 Kill 生效并收到退出事件；退出后再输入有明确的错误。
+#[tokio::test]
+async fn a_program_that_ignores_hangup_and_never_reads_cannot_wedge_the_connection() {
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    m.send(&ClientMsg::NewSession { tool: "deaf".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
+    let session = expect_attached(&mut m).await;
+    let mut screen = Screen::new(24, 80);
+    assert!(read_until(&mut m, &mut screen, 10, |s| s.text().contains("RAW-READY")).await.unwrap(), "{}", screen.text());
+
+    // 往不读输入的程序里灌：缓冲写满后，宿主机要回“不接受输入”而不是卡住
+    let chunk = vec![b'x'; 8192];
+    for _ in 0..600 {
+        m.send(&ClientMsg::InputTo { session, data: chunk.clone() }).await.unwrap();
+    }
+    // 压力之下连接仍然在响应：别的请求照常得到回答
+    m.send(&ClientMsg::ListSessions).await.unwrap();
+    let mut refused = 0;
+    let answered = timeout(Duration::from_secs(10), async {
+        loop {
+            match m.recv::<HostMsg>().await.unwrap() {
+                HostMsg::Sessions(list) => return list,
+                HostMsg::Error(e) if e.contains("not accepting input") => refused += 1,
+                // 这段时间里到达的输出也要收进屏幕（后面断言“输入堵塞期间输出照常送到”要看得到它）
+                HostMsg::Output(b) | HostMsg::Snapshot(b) => screen.0.process(&b),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("输入积压时连接没有响应别的请求");
+    assert!(answered.iter().any(|i| i.id == session && i.running), "{answered:?}");
+    // 输入还堵着的时候，程序之后才产生的输出照样送到（输出通道不受输入堵塞影响）
+    assert!(
+        read_until(&mut m, &mut screen, 15, |s| s.text().contains("LATE-OUTPUT")).await.unwrap(),
+        "输入堵塞期间收不到新的输出：{}",
+        screen.text()
+    );
+
+    // Kill：SIGHUP 被忽略，宿主机要在宽限期后强制结束，并把退出事件送到
+    m.send(&ClientMsg::Kill { session }).await.unwrap();
+    let exited = timeout(Duration::from_secs(15), async {
+        loop {
+            match m.recv::<HostMsg>().await.unwrap() {
+                HostMsg::Exited { session: s, .. } => return s,
+                HostMsg::Error(e) if e.contains("not accepting input") => refused += 1,
+                HostMsg::Output(b) | HostMsg::Snapshot(b) => screen.0.process(&b),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("忽略 SIGHUP 的程序没有被结束");
+    assert_eq!(exited, session);
+    assert!(refused > 0, "缓冲写满后，宿主机应当明确拒绝输入，而不是无限排队");
+
+    // 退出之后：列表里是已结束；再给它的输入被丢弃（宿主机已不再挂着它），连接照常可用
+    m.send(&ClientMsg::InputTo { session, data: b"x".to_vec() }).await.unwrap();
+    m.send(&ClientMsg::ListSessions).await.unwrap();
+    let listed = timeout(Duration::from_secs(10), async {
+        loop {
+            if let HostMsg::Sessions(list) = m.recv::<HostMsg>().await.unwrap() {
+                return list;
+            }
+        }
+    })
+    .await
+    .expect("退出后连接没有响应");
+    assert!(listed.iter().any(|i| i.id == session && !i.running), "{listed:?}");
+}
+
+/// 带编号的 git 请求：每个编号恰好一条应答（成功或失败，队列满被拒收时也是），应答带回同一个编号，
+/// 内容种类与请求一致。客户端靠编号把应答对上请求，不再假设“按序到达”。
+#[tokio::test]
+async fn every_numbered_git_request_gets_exactly_one_answer_even_when_the_queue_is_full() {
+    use rd_core::proto::{GitRequest, GitResult};
+    let root = std::env::temp_dir().join(format!("rd-e2e-gitq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    let client = Identity::generate().unwrap();
+    let (stack, _state) = start_full(&[&client], vec![root.clone()]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!() };
+    let id = list[0].id.clone();
+
+    // 一口气发 200 个（编号 1..=200，状态与 diff 交替）：队列只有 32 格，多出来的会被拒收，
+    // 但每个编号都要有且只有一条应答
+    let total: u64 = 200;
+    let mut sent: HashMap<u64, bool> = HashMap::new(); // 编号 → 是不是 diff
+    for i in 1..=total {
+        let diff = i % 2 == 0;
+        sent.insert(i, diff);
+        let req = if diff { GitRequest::Diff { project: id.clone(), path: Some("a.txt".into()) } } else { GitRequest::Status { project: id.clone() } };
+        m.send(&ClientMsg::GitReq { id: i, req }).await.unwrap();
+    }
+    let mut answered: HashMap<u64, GitResult> = HashMap::new();
+    let all = timeout(Duration::from_secs(60), async {
+        while (answered.len() as u64) < total {
+            match m.recv::<HostMsg>().await.unwrap() {
+                HostMsg::GitReply { id, result } => {
+                    assert!(answered.insert(id, result).is_none(), "编号 {id} 被应答了两次");
+                }
+                HostMsg::Error(e) => panic!("git 请求被拒收也必须用带编号的应答，不能是无法对号的 Error：{e}"),
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(all.is_ok(), "应答数不够：{} / {total}", answered.len());
+    let (mut ok, mut refused) = (0, 0);
+    for (i, diff) in &sent {
+        match &answered[i] {
+            GitResult::Status(t) => {
+                assert!(!diff, "编号 {i} 请求的是 diff，却收到状态");
+                assert!(t.contains("a.txt"), "{t}");
+                ok += 1;
+            }
+            GitResult::Diff { text, .. } => {
+                assert!(*diff, "编号 {i} 请求的是状态，却收到 diff");
+                assert!(text.contains("a.txt"), "{text}");
+                ok += 1;
+            }
+            GitResult::Failed(e) => {
+                assert!(e.contains("too many pending"), "{e}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 0, "队列应当满过，否则没有测到拒收路径");
+    assert!(ok > 0, "至少要有一部分被正常处理");
+    // 不会多出应答
+    assert!(timeout(Duration::from_millis(500), async {
+        loop {
+            if matches!(m.recv::<HostMsg>().await.unwrap(), HostMsg::GitReply { .. }) {
+                return;
+            }
+        }
+    })
+    .await
+    .is_err(), "出现了多余的 git 应答");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// 带编号的请求失败（项目不存在、路径越界）：应答是同一个编号的 `Failed`，原因里不泄露宿主机的绝对路径。
+#[tokio::test]
+async fn numbered_git_requests_that_fail_say_so_under_their_own_id() {
+    use rd_core::proto::{GitRequest, GitResult};
+    let root = std::env::temp_dir().join(format!("rd-e2e-gitf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    let client = Identity::generate().unwrap();
+    let (stack, _state) = start_full(&[&client], vec![root.clone()]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else { panic!() };
+    let id = list[0].id.clone();
+    let root_s = root.display().to_string();
+    let bad = [
+        (11, GitRequest::Status { project: "0:not-a-repo".into() }),
+        (12, GitRequest::Diff { project: "no-such".into(), path: None }),
+        (13, GitRequest::Diff { project: id.clone(), path: Some("../outside.txt".into()) }),
+        (14, GitRequest::Diff { project: id.clone(), path: Some(".env".into()) }),
+    ];
+    for (n, req) in bad {
+        m.send(&ClientMsg::GitReq { id: n, req }).await.unwrap();
+        loop {
+            match timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+                HostMsg::GitReply { id: got, result } => {
+                    assert_eq!(got, n);
+                    match result {
+                        GitResult::Failed(e) => assert!(!e.contains(&root_s), "错误信息泄露了绝对路径：{e}"),
+                        other => panic!("请求 {n} 应当失败：{other:?}"),
+                    }
+                    break;
+                }
+                HostMsg::Error(e) => panic!("{n} 号请求失败必须是带编号的 GitReply：{e}"),
+                _ => {}
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn resize_reaches_the_remote_program() {
     let client = Identity::generate().unwrap();
     let stack = start(&[&client]).await;
     let mut m = connect(&stack, &client).await.unwrap();
     m.send(&ClientMsg::NewSession { tool: "sh".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
-    expect_attached(&mut m).await;
+    let session = expect_attached(&mut m).await;
     let mut s = Screen::new(24, 80);
-    m.send(&ClientMsg::Resize { rows: 33, cols: 111 }).await.unwrap();
-    m.send(&ClientMsg::Input(b"stty size\n".to_vec())).await.unwrap();
+    m.send(&ClientMsg::ResizeTo { session, rows: 33, cols: 111 }).await.unwrap();
+    m.send(&ClientMsg::InputTo { session, data: b"stty size\n".to_vec() }).await.unwrap();
     assert!(read_until(&mut m, &mut s, 10, |s| s.text().contains("33 111")).await.unwrap(), "{}", s.text());
 }
 
@@ -377,9 +613,9 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
 
     // 在项目目录里启动会话
     m.send(&ClientMsg::NewSessionInProject { tool: "sh".into(), project: id.clone(), rows: 24, cols: 120 }).await.unwrap();
-    expect_attached(&mut m).await;
+    let session = expect_attached(&mut m).await;
     let mut screen = Screen::new(24, 120);
-    m.send(&ClientMsg::Input(b"pwd\n".to_vec())).await.unwrap();
+    m.send(&ClientMsg::InputTo { session, data: b"pwd\n".to_vec() }).await.unwrap();
     let want = proj.canonicalize().unwrap().display().to_string();
     assert!(read_until(&mut m, &mut screen, 10, |s| s.text().contains(&want)).await.unwrap(), "{}", screen.text());
     m.send(&ClientMsg::Detach).await.unwrap();
@@ -411,9 +647,21 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
         ClientMsg::NewSessionInProject { tool: "sh".into(), project: "0:..".into(), rows: 24, cols: 80 },
     ];
     for q in hostile {
-        match ask(&mut m, q.clone()).await {
-            HostMsg::Error(e) => assert!(!e.contains(&root_s), "错误信息泄露了绝对路径：{e}（请求 {q:?}）"),
-            other => panic!("恶意请求必须被拒绝：{q:?} -> {other:?}"),
+        match (ask(&mut m, q.clone()).await, &q) {
+            // git 请求的失败有自己的应答，并且带着请求的项目与路径，客户端据此对上号
+            (HostMsg::GitFailed { project, path, diff, message }, ClientMsg::GitStatus { project: p, .. }) => {
+                assert_eq!((&project, path, diff), (p, None, false), "{q:?}");
+                assert!(!message.contains(&root_s), "错误信息泄露了绝对路径：{message}（请求 {q:?}）");
+            }
+            (HostMsg::GitFailed { project, path, diff, message }, ClientMsg::GitDiff { project: p, path: want }) => {
+                assert_eq!((&project, &path, diff), (p, want, true), "{q:?}");
+                assert!(!message.contains(&root_s), "错误信息泄露了绝对路径：{message}（请求 {q:?}）");
+            }
+            (HostMsg::Error(e) | HostMsg::SwitchFailed(e), ClientMsg::GitStatus { .. } | ClientMsg::GitDiff { .. }) => {
+                panic!("git 请求失败必须用 GitFailed 应答：{q:?} -> {e}")
+            }
+            (HostMsg::Error(e) | HostMsg::SwitchFailed(e), _) => assert!(!e.contains(&root_s), "错误信息泄露了绝对路径：{e}（请求 {q:?}）"),
+            (other, _) => panic!("恶意请求必须被拒绝：{q:?} -> {other:?}"),
         }
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -482,9 +730,9 @@ async fn mobile_can_list_and_run_discovered_git_projects_without_host_opening_th
     assert_eq!(data, b"discovered\n");
 
     m.send(&ClientMsg::NewSessionInProject { tool: "sh".into(), project: id, rows: 24, cols: 120 }).await.unwrap();
-    expect_attached(&mut m).await;
+    let session = expect_attached(&mut m).await;
     let mut screen = Screen::new(24, 120);
-    m.send(&ClientMsg::Input(b"pwd\n".to_vec())).await.unwrap();
+    m.send(&ClientMsg::InputTo { session, data: b"pwd\n".to_vec() }).await.unwrap();
     let want = repo_dir.canonicalize().unwrap().display().to_string();
     assert!(read_until(&mut m, &mut screen, 10, |s| s.text().contains(&want)).await.unwrap(), "{}", screen.text());
     let _ = std::fs::remove_dir_all(root);
@@ -636,13 +884,23 @@ async fn takeover_a_real_process_over_the_full_stack() {
     assert!(!info.tty.is_empty() && info.tty != "??");
     assert!((wall_before - 2..=wall_after + 2).contains(&info.started), "ps 的启动时间应落在墙上时钟范围内：{} 不在 {wall_before}..{wall_after}", info.started);
 
+    // 协议 6 的客户端用旧的 `Takeover`（没有恢复对象的核对）：进程发现之前就拒绝，即使 pid、启动时间都对、带 force，也零信号
+    m.send(&ClientMsg::Takeover { pid, started: info.started, force: true, rows: 24, cols: 80 }).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::SwitchFailed(e) if e.starts_with("outdated")));
+    assert!(child.try_wait().unwrap().is_none(), "旧接管消息不能动原进程");
+
     // 带着错误的启动时间（模拟 pid 被复用）：拒绝，且原进程不受影响
-    m.send(&ClientMsg::Takeover { pid, started: info.started - 3600, force: false, rows: 24, cols: 80 }).await.unwrap();
-    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::Error(e) if e.starts_with("not found")));
+    m.send(&ClientMsg::TakeoverChecked { pid, started: info.started - 3600, force: false, rows: 24, cols: 80, tool: info.tool.clone(), cwd: info.cwd.clone(), session_id: sid.into() }).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::SwitchFailed(e) if e.starts_with("not found")));
     assert!(child.try_wait().unwrap().is_none(), "被拒绝的接管不能动原进程");
 
-    // 接管
-    m.send(&ClientMsg::Takeover { pid, started: info.started, force: false, rows: 24, cols: 80 }).await.unwrap();
+    // 确认的是另一个会话（宿主机重新发现得到的和用户确认时看到的不一样）：在结束原进程之前拒绝
+    m.send(&ClientMsg::TakeoverChecked { pid, started: info.started, force: true, rows: 24, cols: 80, tool: info.tool.clone(), cwd: info.cwd.clone(), session_id: "ffffffff-0000-0000-0000-000000000000".into() }).await.unwrap();
+    assert!(matches!(timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(), HostMsg::SwitchFailed(e) if e.starts_with("changed")));
+    assert!(child.try_wait().unwrap().is_none(), "对象对不上的接管不能动原进程");
+
+    // 接管：带上用户确认时看到的对象
+    m.send(&ClientMsg::TakeoverChecked { pid, started: info.started, force: false, rows: 24, cols: 80, tool: info.tool.clone(), cwd: info.cwd.clone(), session_id: sid.into() }).await.unwrap();
     expect_attached(&mut m).await;
     let mut screen = Screen::new(24, 80);
     let want = format!("RESUMED --resume {sid}");
@@ -664,9 +922,9 @@ async fn takeover_a_real_process_over_the_full_stack() {
             break;
         }
     }
-    m.send(&ClientMsg::Takeover { pid, started: info.started, force: false, rows: 24, cols: 80 }).await.unwrap();
+    m.send(&ClientMsg::TakeoverChecked { pid, started: info.started, force: false, rows: 24, cols: 80, tool: info.tool.clone(), cwd: info.cwd.clone(), session_id: sid.into() }).await.unwrap();
     loop {
-        if let HostMsg::Error(e) = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+        if let HostMsg::SwitchFailed(e) = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
             assert!(e.starts_with("not found"), "{e}");
             break;
         }

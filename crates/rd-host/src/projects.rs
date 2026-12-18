@@ -77,6 +77,8 @@ pub struct ProjectRegistry {
     inner: RwLock<Vec<Project>>,
     /// 手机端可见的自动发现根目录：扫描其中的 git 项目（桌面侧栏只显示显式打开的项目）。
     discovery_roots: RwLock<Vec<PathBuf>>,
+    /// 宿主机本机有未保存修改的项目 ID。别的客户端（手机、另一台桌面）不能把它们关掉。
+    protected: RwLock<std::collections::HashSet<String>>,
 }
 
 impl ProjectRegistry {
@@ -98,7 +100,11 @@ impl ProjectRegistry {
             }
             list.push(Project { id: s.id.clone(), name: name_of(&dir), rel: ".".into(), dir });
         }
-        Arc::new(Self { inner: RwLock::new(list), discovery_roots: RwLock::new(Vec::new()) })
+        Arc::new(Self {
+            inner: RwLock::new(list),
+            discovery_roots: RwLock::new(Vec::new()),
+            protected: Default::default(),
+        })
     }
 
     /// 每个目录作为一个已打开项目（用于命令行 `--project` 与测试）。
@@ -166,6 +172,35 @@ impl ProjectRegistry {
         Ok(project)
     }
 
+    /// 界面每帧登记哪些项目有未保存的修改；见 [`try_remove`](Self::try_remove)。
+    pub fn set_protected(&self, ids: std::collections::HashSet<String>) {
+        if let Ok(mut g) = self.protected.write() {
+            if *g != ids {
+                *g = ids;
+            }
+        }
+    }
+
+    /// 给远程客户端用的关闭：项目在宿主机上有未保存的修改时拒绝，避免别处的操作冲掉本机正在编辑的内容。
+    pub fn try_remove(&self, id: &str) -> Result<Project> {
+        if self.protected.read().is_ok_and(|g| g.contains(id)) {
+            bail!("这个项目在宿主机上有未保存的修改，请先在宿主机上保存或放弃");
+        }
+        self.remove(id).ok_or_else(|| anyhow!("unknown project"))
+    }
+
+    /// 把被关掉的项目放回去（本机还有未保存的修改，不能让别处的关闭把工作区冲掉），并在同一把锁里返回放回后的完整列表：
+    /// 放回与读取之间没有空隙，别处的再次关闭不会让调用方拿到一份缺项目的列表。已经在列表里的不重复放。
+    pub fn restore_and_list(&self, ps: Vec<Project>) -> Vec<Project> {
+        let Ok(mut g) = self.inner.write() else { return Vec::new() };
+        for p in ps {
+            if !g.iter().any(|x| x.id == p.id) {
+                g.push(p);
+            }
+        }
+        g.clone()
+    }
+
     pub fn remove(&self, id: &str) -> Option<Project> {
         let mut guard = self.inner.write().ok()?;
         let i = guard.iter().position(|p| p.id == id)?;
@@ -198,7 +233,7 @@ impl ProjectRegistry {
         if !p.dir.is_dir() {
             bail!("unknown project");
         }
-        Ok(p.dir.canonicalize().unwrap_or(p.dir))
+        Ok(p.dir)
     }
 }
 

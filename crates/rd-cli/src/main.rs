@@ -85,7 +85,9 @@ async fn smoke(a: &Args, id: &Identity) -> Result<()> {
                 screen.extend(b);
                 // 提示符出现后再发命令；终端里会回显命令本身，所以要等"算出的结果"而非命令文本
                 if !sent && !screen.is_empty() {
-                    m.send(&ClientMsg::Input(b"echo rd-smoke-$((6*7))\n".to_vec())).await?;
+                    if let Some(session) = session {
+                        m.send(&ClientMsg::InputTo { session, data: b"echo rd-smoke-$((6*7))\n".to_vec() }).await?;
+                    }
                     sent = true;
                 }
                 let text = String::from_utf8_lossy(&screen);
@@ -94,7 +96,7 @@ async fn smoke(a: &Args, id: &Identity) -> Result<()> {
                     break;
                 }
             }
-            HostMsg::Error(e) => bail!("host: {e}"),
+            HostMsg::Error(e) | HostMsg::SwitchFailed(e) => bail!("host: {e}"),
             HostMsg::Exited { code, .. } => bail!("session exited early ({code:?})"),
             _ => {}
         }

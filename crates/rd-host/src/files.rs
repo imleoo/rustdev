@@ -68,6 +68,29 @@ pub fn is_sensitive_for(name: &str, windows: bool) -> bool {
         || n == "credentials.json"
 }
 
+/// 只做字面校验的相对路径：不查磁盘，所以已删除的文件也能用（看它的 git diff）。
+/// 拒绝与 [`safe_join`] 相同的字面问题（绝对路径、`..`、NUL、敏感名称）；返回 `/` 分隔的规范路径。
+pub fn clean_rel(rel: &str) -> Result<String> {
+    if rel.contains('\0') {
+        bail!("invalid path");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(n) => {
+                let n = n.to_string_lossy();
+                if is_sensitive(&n) {
+                    bail!("access to this path is not allowed");
+                }
+                parts.push(n.into_owned());
+            }
+            Component::CurDir => {}
+            _ => bail!("path must be relative and stay inside the project"),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
 /// 把客户端给的相对路径解析为项目内的真实路径。
 ///
 /// 拒绝：绝对路径、`..`、NUL、敏感名称；并在 canonicalize 之后确认仍在项目目录内，
@@ -176,17 +199,30 @@ pub fn is_writable_name(path: &Path) -> bool {
 /// 只改已有文件，不新建、不改名、不删除；内容必须是 UTF-8 且不超过 [`MAX_READ`]；
 /// `base_rev` 必须等于文件当前内容的 rev，否则报 `conflict`。先写同目录的临时文件再 rename，
 /// 中途失败不会留下写了一半的文件；保留原文件的权限。
-/// 从校验 rev 到 rename 之间不加锁，这段窗口内别处的写入会被覆盖，窗口是毫秒级。
-pub fn write_text(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+/// 本进程内的写入互斥（校验 rev 与 rename 在同一把锁内）；进程外的编辑器没有这层保护，窗口是毫秒级，窗口内它的写入会被覆盖。
+fn write_text(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
     if !is_writable_name(path) {
         bail!("only .md / .markdown files can be written");
     }
     write_checked(path, data, base_rev)
 }
 
-/// 本机界面保存任意文本文件：检查与 [`write_text`] 完全相同（已存在、UTF-8、不超限、rev 一致、原子替换），
-/// 只是不限制扩展名。**不能**接到手机协议的处理函数上：手机只允许写 Markdown。调用方要先用 [`safe_join`] 校验路径。
-pub fn write_local(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+/// 手机协议的写入入口：**路径在这里校验**（项目根身份 + 相对路径 + 不跟随链接逃出项目），再写 Markdown。
+/// 不接受调用方事先算好的路径：以前调用方要记得先 `safe_join`，忘了就是任意路径写入。
+pub fn save_markdown(project_dir: &Path, rel: &str, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+    let real = safe_join(project_dir, rel)?;
+    write_text(&real, data, base_rev)
+}
+
+/// 本机界面的写入入口（不限扩展名）：同样在这里校验路径。**不能**接到手机协议上。
+pub fn save_local(project_dir: &Path, rel: &str, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+    let real = safe_join(project_dir, rel)?;
+    write_checked(&real, data, base_rev)
+}
+
+/// 本机界面保存任意文本文件：检查与 [`write_text`] 完全相同（已存在、UTF-8、不超限、rev 一致、原子替换），只是不限制扩展名。
+#[cfg(test)]
+fn write_local(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
     write_checked(path, data, base_rev)
 }
 
@@ -230,7 +266,22 @@ fn join_new_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     if !joined.starts_with(&root) {
         bail!("path escapes the project");
     }
-    Ok(joined)
+    // 只看词法路径不够：`link/new.md` 的 `link` 若是指向项目外的链接，文件就建到项目外去了。
+    // 目标还不存在，所以找到**已经存在的最深祖先**，解析它的真实路径，必须仍在项目内、且不经过敏感名称。
+    let mut ancestor = joined.as_path();
+    while ancestor.symlink_metadata().is_err() {
+        ancestor = ancestor.parent().ok_or_else(|| anyhow!("path escapes the project"))?;
+    }
+    let real = ancestor.canonicalize().map_err(|_| anyhow!("no such file or directory"))?;
+    if !real.starts_with(&root) {
+        bail!("path escapes the project");
+    }
+    if real.strip_prefix(&root).ok().is_some_and(|r| r.components().any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))) {
+        bail!("access to this path is not allowed");
+    }
+    // 目标自己若已存在，沿真实祖先重建路径（让后面的“已存在”检查看到真实情况）
+    let rest = joined.strip_prefix(ancestor).unwrap_or(Path::new(""));
+    Ok(if rest.as_os_str().is_empty() { real } else { real.join(rest) })
 }
 
 /// 在项目内新建空文件。父目录必须已存在，目标已存在（或是指向任何东西的链接）时拒绝。
@@ -238,10 +289,8 @@ pub fn create_file(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     let path = join_new_path(project_dir, rel)?;
     let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("invalid name"))?;
     check_new_name(name, cfg!(windows))?;
-    if path.symlink_metadata().is_ok() {
-        bail!("already exists: {rel}");
-    }
-    std::fs::write(&path, b"").context("create file")?;
+    // `create_new`：检查和创建之间别处冒出同名文件时失败，而不是把它截断
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { anyhow!("already exists: {rel}") } else { anyhow::Error::new(e).context("create file") })?;
     Ok(path)
 }
 
@@ -257,9 +306,47 @@ pub fn create_dir(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// 同目录内重命名。目标名字过 [`check_new_name`]，已存在时拒绝；不跟随链接（来源经 [`safe_join`] 校验）。
+/// 解析要**改动目录项本身**（重命名、删除）的路径：不跟随最后一级链接。
+///
+/// [`safe_join`] 会把符号链接解析成真实目标，读文件需要这样；但删除、重命名作用在目录项上——
+/// 对一个链接，改动的应该是链接本身，不能是它指向的东西（一个指向项目根的链接，删除就会清空整个项目）。
+/// 所以：父目录要解析并确认在项目内（路径中间的链接照样不能带出项目），最后一级只看目录项本身，
+/// 项目根自己不是一个可以被删除或重命名的条目。
+pub fn entry_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    if rel.contains('\0') {
+        bail!("invalid path");
+    }
+    let mut names: Vec<String> = Vec::new();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(n) => {
+                let n = n.to_string_lossy();
+                if is_sensitive(&n) {
+                    bail!("access to this path is not allowed");
+                }
+                names.push(n.into_owned());
+            }
+            Component::CurDir => {}
+            _ => bail!("path must be relative and stay inside the project"),
+        }
+    }
+    let Some(last) = names.pop() else { bail!("the project root cannot be changed") };
+    let root = project_dir.canonicalize().context("project directory")?;
+    let parent = names.iter().fold(root.clone(), |p, n| p.join(n)).canonicalize().map_err(|_| anyhow!("no such file or directory"))?;
+    if !parent.starts_with(&root) {
+        bail!("path escapes the project");
+    }
+    if parent.strip_prefix(&root).ok().is_some_and(|r| r.components().any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))) {
+        bail!("access to this path is not allowed");
+    }
+    let entry = parent.join(last);
+    entry.symlink_metadata().map_err(|_| anyhow!("no such file or directory"))?;
+    Ok(entry)
+}
+
+/// 同目录内重命名。目标名字过 [`check_new_name`]，已存在时拒绝；对链接改的是链接本身（来源经 [`entry_path`] 校验）。
 pub fn rename_entry(project_dir: &Path, rel: &str, new_name: &str) -> Result<PathBuf> {
-    let old = safe_join(project_dir, rel)?;
+    let old = entry_path(project_dir, rel)?;
     check_new_name(new_name, cfg!(windows))?;
     let parent = old.parent().ok_or_else(|| anyhow!("no parent directory"))?;
     let target = parent.join(new_name);
@@ -270,15 +357,56 @@ pub fn rename_entry(project_dir: &Path, rel: &str, new_name: &str) -> Result<Pat
     Ok(target)
 }
 
-/// 删除文件或整个目录。路径与 [`safe_join`] 同规则：项目内、非敏感、不穿链接；敏感内容（如 `.git`）永远删不到。
+/// 一个目录项的身份：种类 + 文件系统标识（Unix 上是 设备号 / inode）。
+/// 确认框打开时记下，执行前核对：项目根和路径字符串都没变，但同一路径上的东西可能已经被换成另一个
+/// （改名走旧的、原位置再建一个同名的），不核对就会递归删除用户从来没确认过的那一个。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryId {
+    kind: u8,
+    id: (u64, u64),
+}
+
+/// 读一个目录项的身份（不跟随最后一级链接）。
+pub fn entry_identity(project_dir: &Path, rel: &str) -> Result<EntryId> {
+    let path = entry_path(project_dir, rel)?;
+    let meta = path.symlink_metadata().context("stat")?;
+    let kind = if meta.file_type().is_symlink() { 2 } else if meta.is_dir() { 1 } else { 0 };
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let id = (0, 0);
+    Ok(EntryId { kind, id })
+}
+
+/// 同 [`delete_entry`]，但先核对这个条目还是确认时看到的那一个，不是就拒绝，什么都不动。
+pub fn delete_entry_expecting(project_dir: &Path, rel: &str, expect: &EntryId) -> Result<()> {
+    if &entry_identity(project_dir, rel)? != expect {
+        bail!("{rel} 在你确认之后被换成了另一个对象，没有删除；请重新确认");
+    }
+    delete_entry(project_dir, rel)
+}
+
+/// 删除文件或整个目录。路径经 [`entry_path`] 校验：项目内、非敏感、不是项目根；**条目本身**不能是敏感名称。
+/// 删除一个普通目录是递归的，里面的敏感子项（`.git`、`.env`）会一起被删——这是“删除文件夹”的本来含义，确认框里写的是文件夹名。
+/// 对链接删的是链接本身，它指向的东西原样保留。
 pub fn delete_entry(project_dir: &Path, rel: &str) -> Result<()> {
-    let path = safe_join(project_dir, rel)?;
-    if path.is_dir() {
+    let path = entry_path(project_dir, rel)?;
+    let meta = path.symlink_metadata().context("stat")?;
+    if meta.file_type().is_symlink() {
+        // Unix 的符号链接用 remove_file；Windows 的目录链接 / 连接点要用 remove_dir（都只删链接本身）
+        return std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path)).context("delete link");
+    }
+    if meta.is_dir() {
         std::fs::remove_dir_all(&path).context("delete directory")
     } else {
         std::fs::remove_file(&path).context("delete file")
     }
 }
+
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn write_checked(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
     use std::io::Write;
@@ -291,6 +419,9 @@ fn write_checked(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, Strin
     if base_rev.is_empty() {
         bail!("conflict: the file was opened without a revision, reload it first");
     }
+    // 同一进程内所有写入（手机的多个连接、本机界面）串行：校验 rev 与 rename 在同一把锁里完成，
+    // 否则两端拿同一个基础版本并发保存时都能通过校验，后一次会静默覆盖前一次
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let md = std::fs::metadata(path).context("stat")?;
     if !md.is_file() {
         bail!("not a regular file");
@@ -366,6 +497,28 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_saves_from_the_same_base_revision_let_only_one_win() {
+        let (_t, p) = project();
+        let md = p.join("README.md");
+        for round in 0..20 {
+            std::fs::write(&md, format!("round {round}\n")).unwrap();
+            let base = read_file(&md, MAX_READ).unwrap().rev;
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let hs: Vec<_> = (0..4)
+                .map(|i| {
+                    let (md, base, gate) = (md.clone(), base.clone(), gate.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        write_text(&md, format!("writer {i}\n").as_bytes(), &base).is_ok()
+                    })
+                })
+                .collect();
+            let wins = hs.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+            assert_eq!(wins, 1, "同一基础版本并发写入，只能有一个成功（第 {round} 轮）");
+        }
+    }
+
+    #[test]
     fn phone_entry_still_only_writes_markdown_while_the_local_entry_writes_any_text_file() {
         let (_t, p) = project();
         let rs = p.join("src/main.rs");
@@ -394,6 +547,195 @@ mod tests {
         for bad in ["..", "../outside.txt", "src/../../outside.txt", "/etc/passwd", "src/../..", "a\0b", "src/main.rs/../../../outside.txt"] {
             assert!(safe_join(&p, bad).is_err(), "应拒绝：{bad:?}");
         }
+    }
+
+    /// R29-01（P0）：删除、重命名作用在目录项上。一个指向项目内目录（甚至项目根）的链接，
+    /// 以前会被解析成真实目标——删链接等于 `remove_dir_all` 目标，指向 `.` 的链接能清空整个项目。
+    #[cfg(unix)]
+    #[test]
+    fn deleting_or_renaming_a_link_touches_the_link_and_never_its_target() {
+        let (_t, p) = project();
+        std::fs::create_dir_all(p.join("keep/inner")).unwrap();
+        std::fs::write(p.join("keep/inner/data.txt"), "precious").unwrap();
+        symlink(p.join("keep"), p.join("link-to-dir")).unwrap();
+        symlink(&p, p.join("link-to-root")).unwrap();
+        symlink(p.join("README.md"), p.join("link-to-file")).unwrap();
+
+        // 重命名：改的是链接的名字，目标原来的名字还在
+        let moved = rename_entry(&p, "link-to-dir", "renamed-link").unwrap();
+        assert!(moved.symlink_metadata().unwrap().file_type().is_symlink(), "改名之后它还是链接");
+        assert!(p.join("keep/inner/data.txt").exists() && !p.join("link-to-dir").exists(), "目标被改名了，或链接还在原处");
+
+        // 删除：只删链接
+        delete_entry(&p, "renamed-link").unwrap();
+        assert!(p.join("keep/inner/data.txt").exists(), "链接指向的目录被删了");
+        delete_entry(&p, "link-to-file").unwrap();
+        assert!(p.join("README.md").exists(), "链接指向的文件被删了");
+        delete_entry(&p, "link-to-root").unwrap();
+        assert!(p.join("README.md").exists() && p.join("keep").exists(), "指向项目根的链接清空了整个项目");
+
+        // 项目根自己、路径中间的外部链接都不是可以改动的条目
+        for bad in ["", ".", "./"] {
+            assert!(delete_entry(&p, bad).is_err() && rename_entry(&p, bad, "x").is_err(), "项目根不能被改动：{bad:?}");
+        }
+        assert!(p.join("README.md").exists());
+    }
+
+    /// R30-01（P0）：项目根在登记之后被外部工具改名、原位置换成指向别处的链接。确认框里留着的相对路径
+    /// 全矩阵：每一个会改磁盘的入口 × 每一种“让路径指向项目之外”的办法，项目外面的东西一个字节都不能变。
+    /// 新增会改磁盘的公开函数必须加进 `mutate`（否则测试里看不到它）。
+    #[cfg(unix)]
+    #[test]
+    fn no_mutation_entry_point_reaches_outside_the_project() {
+        fn snapshot(dir: &Path) -> Vec<String> {
+            fn walk(d: &Path, prefix: &str, out: &mut Vec<String>) {
+                let mut names: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()).collect();
+                names.sort();
+                for n in names {
+                    let p = d.join(&n);
+                    let label = format!("{prefix}/{}", n.to_string_lossy());
+                    let md = std::fs::symlink_metadata(&p).unwrap();
+                    if md.file_type().is_symlink() {
+                        out.push(format!("{label} -> {}", std::fs::read_link(&p).unwrap().display()));
+                    } else if md.is_dir() {
+                        out.push(format!("{label}/"));
+                        walk(&p, &label, out);
+                    } else {
+                        out.push(format!("{label} = {:?}", std::fs::read_to_string(&p).unwrap_or_default()));
+                    }
+                }
+            }
+            let mut out = vec![];
+            walk(dir, "", &mut out);
+            out
+        }
+        // 每个会改磁盘的入口都在这里：对同一个 rel 全部试一遍
+        let mutate = |p: &Path, rel: &str| {
+            // 最坏情况：调用方带着**正确的** rev（直接读真实文件算出，不经任何校验），拦不拦得住只看入口自己的路径校验
+            let rev = |r: &str| std::fs::read(p.join(r)).map(|d| rev_of(&d)).unwrap_or_default();
+            let _ = save_markdown(p, rel, b"PWNED\n", &rev(rel));
+            let _ = save_local(p, rel, b"PWNED\n", &rev(rel));
+            let _ = create_file(p, rel);
+            let _ = create_dir(p, rel);
+            let _ = rename_entry(p, rel, "renamed.md");
+            if let Ok(id) = entry_identity(p, rel) {
+                let _ = delete_entry_expecting(p, rel, &id);
+            }
+            let _ = delete_entry(p, rel);
+        };
+
+        // 场景 1–5：项目内的东西指向外面（目录链接、文件链接）、`..`、绝对路径
+        let (t, proj) = project();
+        let outside = t.0.join("outside-dir");
+        std::fs::create_dir_all(outside.join("deep")).unwrap();
+        std::fs::write(outside.join("f.md"), "outside f\n").unwrap();
+        std::fs::write(outside.join("deep/g.md"), "outside g\n").unwrap();
+        symlink(&outside, proj.join("dirlink")).unwrap();
+        symlink(outside.join("f.md"), proj.join("filelink.md")).unwrap();
+        symlink(outside.join("deep"), proj.join("src/deeplink")).unwrap();
+        let abs = outside.join("f.md").display().to_string();
+        let before = snapshot(&outside);
+        let outside_file = std::fs::read_to_string(t.0.join("outside.txt")).unwrap();
+        for rel in [
+            "dirlink/f.md",
+            "dirlink/deep/g.md",
+            "dirlink/new.md",
+            "dirlink/newdir/x.md",
+            "filelink.md/x",
+            "src/deeplink/g.md",
+            "src/deeplink/new.md",
+            "../outside-dir/f.md",
+            "../outside.txt",
+            "src/../../outside-dir/f.md",
+            abs.as_str(),
+        ] {
+            mutate(&proj, rel);
+            assert_eq!(snapshot(&outside), before, "rel={rel:?}：项目外的目录被改了");
+            assert_eq!(std::fs::read_to_string(t.0.join("outside.txt")).unwrap(), outside_file, "rel={rel:?}：项目外的文件被改了");
+        }
+        // 链接本身是项目里的东西：改名 / 删除只动链接，不动目标
+        for rel in ["dirlink", "filelink.md", "src/deeplink"] {
+            mutate(&proj, rel);
+            assert!(!outside.join("f.md").is_symlink() && std::fs::read_to_string(outside.join("f.md")).unwrap() == "outside f\n", "rel={rel:?}：目标被动了");
+            assert!(std::fs::read_to_string(outside.join("deep/g.md")).unwrap() == "outside g\n");
+        }
+    }
+
+    /// R31-01（P0）：删除确认只存了路径。项目根、路径字符串都没变，同一路径上的东西却可以被换成另一个
+    /// （原来的改名走、原位置新建一个同名的）：旧确认不能删到用户从没确认过的那个。四类替换，两边内容都要完整。
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_confirmed_for_one_object_never_removes_a_different_one_at_the_same_path() {
+        let (t, p) = project();
+        let put = |rel: &str, body: &str| {
+            let f = p.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        };
+        // 对照：确认之后什么都没变，照常删除
+        put("same/inner.txt", "x");
+        let id = entry_identity(&p, "same").unwrap();
+        assert!(delete_entry_expecting(&p, "same", &id).is_ok() && !p.join("same").exists());
+
+        // 1. 文件 → 另一个文件
+        put("f.txt", "old file");
+        let id = entry_identity(&p, "f.txt").unwrap();
+        std::fs::rename(p.join("f.txt"), p.join("f-old.txt")).unwrap();
+        put("f.txt", "new file");
+        assert!(delete_entry_expecting(&p, "f.txt", &id).is_err());
+        assert_eq!(std::fs::read_to_string(p.join("f.txt")).unwrap(), "new file");
+        assert_eq!(std::fs::read_to_string(p.join("f-old.txt")).unwrap(), "old file");
+
+        // 2. 文件 → 非空目录
+        put("g.txt", "old");
+        let id = entry_identity(&p, "g.txt").unwrap();
+        std::fs::rename(p.join("g.txt"), p.join("g-old.txt")).unwrap();
+        put("g.txt/child.txt", "child");
+        assert!(delete_entry_expecting(&p, "g.txt", &id).is_err());
+        assert!(p.join("g.txt/child.txt").exists() && p.join("g-old.txt").exists());
+
+        // 3. 目录 → 另一棵非空目录
+        put("build/a/x.txt", "old tree");
+        let id = entry_identity(&p, "build").unwrap();
+        std::fs::rename(p.join("build"), p.join("build-old")).unwrap();
+        put("build/b/y.txt", "new tree");
+        assert!(delete_entry_expecting(&p, "build", &id).is_err());
+        assert!(p.join("build/b/y.txt").exists() && p.join("build-old/a/x.txt").exists());
+
+        // 4. 父目录 → 指向项目内另一个目录的链接
+        put("d/build/z.txt", "under d");
+        put("other/build/w.txt", "under other");
+        let id = entry_identity(&p, "d/build").unwrap();
+        std::fs::rename(p.join("d"), p.join("d-old")).unwrap();
+        symlink(p.join("other"), p.join("d")).unwrap();
+        assert!(delete_entry_expecting(&p, "d/build", &id).is_err());
+        assert!(p.join("other/build/w.txt").exists() && p.join("d-old/build/z.txt").exists());
+        let _ = t;
+    }
+
+    /// 新建文件 / 目录经父目录里的链接建到项目外；另外“检查不存在再写”之间冒出同名文件会被截断。
+    #[cfg(unix)]
+    #[test]
+    fn creating_through_a_linked_parent_never_leaves_the_project() {
+        let (t, p) = project();
+        let outside = t.0.join("outside-dir");
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, p.join("link")).unwrap();
+        assert!(create_file(&p, "link/new.md").is_err(), "文件建到了项目外");
+        assert!(create_dir(&p, "link/sub").is_err(), "目录建到了项目外");
+        assert!(create_dir(&p, "link/sub/deeper").is_err());
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "项目外的目录里多了东西");
+        // 指向项目内部的链接：落点仍在项目里，允许
+        std::fs::create_dir_all(p.join("real")).unwrap();
+        symlink(p.join("real"), p.join("alias")).unwrap();
+        assert!(create_file(&p, "alias/ok.md").is_ok() && p.join("real/ok.md").exists());
+        // 正常的多级新建照常
+        assert!(create_dir(&p, "a/b/c").is_ok() && p.join("a/b/c").is_dir());
+        // 已存在的文件不被截断
+        std::fs::write(p.join("keep.txt"), "precious").unwrap();
+        let e = create_file(&p, "keep.txt").unwrap_err().to_string();
+        assert!(e.contains("already exists"), "{e}");
+        assert_eq!(std::fs::read_to_string(p.join("keep.txt")).unwrap(), "precious");
     }
 
     #[cfg(unix)]

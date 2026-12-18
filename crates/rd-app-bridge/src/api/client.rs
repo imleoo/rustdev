@@ -110,6 +110,8 @@ pub enum HostEvent {
     Exited { session: i64, code: Option<i32> },
     Detached,
     Error { message: String },
+    /// 挂接、新建、接管会话失败。与 `Error` 分开，让界面确定是自己的切换请求失败了。
+    SwitchFailed { message: String },
     Projects { list: Vec<ProjectInfo> },
     Dir { project: String, path: String, entries: Vec<DirEntry> },
     /// 二进制文件只有大小，`data` 为空；过大的文件被截断
@@ -132,7 +134,8 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::Output(data) => HostEvent::Output { data },
         HostMsg::Exited { session, code } => HostEvent::Exited { session: session as i64, code },
         HostMsg::Detached => HostEvent::Detached,
-        HostMsg::Error(message) => HostEvent::Error { message },
+        HostMsg::Error(message) | HostMsg::GitFailed { message, .. } => HostEvent::Error { message },
+        HostMsg::SwitchFailed(message) => HostEvent::SwitchFailed { message },
         HostMsg::Projects(l) => HostEvent::Projects { list: l.into_iter().map(Into::into).collect() },
         HostMsg::Dir { project, path, entries } => HostEvent::Dir {
             project,
@@ -144,7 +147,7 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::GitStatus { project, text } => HostEvent::GitStatus { project, text },
         HostMsg::GitDiff { project, path, text, truncated } => HostEvent::GitDiff { project, path, text, truncated },
         // 接管本机进程的界面在 App 侧尚未实现（docs/Session-Takeover.md M4），先不转给 Dart
-        HostMsg::External(_) | HostMsg::Browse(_) | HostMsg::Opened { .. } => return None,
+        HostMsg::External(_) | HostMsg::Browse(_) | HostMsg::Opened { .. } | HostMsg::GitReply { .. } => return None,
     })
 }
 
@@ -222,14 +225,16 @@ impl RdClient {
         self.send(ClientMsg::Detach)
     }
 
+    /// 写入输入。`session` 是产生这次输入时界面上显示的会话：宿主机当前挂的不是它（刚切走）就丢弃，不会写进新会话。
+    /// 目标必须由 Dart 在产生输入时给出：在 Rust 侧出队时再绑定，会把旧画面上敲的字标成新会话的。
     #[frb(sync)]
-    pub fn input(&self, data: Vec<u8>) -> Result<()> {
-        self.send(ClientMsg::Input(data))
+    pub fn input(&self, session: i64, data: Vec<u8>) -> Result<()> {
+        self.send(ClientMsg::InputTo { session: session as u64, data })
     }
 
     #[frb(sync)]
-    pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
-        self.send(ClientMsg::Resize { rows, cols })
+    pub fn resize(&self, session: i64, rows: u16, cols: u16) -> Result<()> {
+        self.send(ClientMsg::ResizeTo { session: session as u64, rows, cols })
     }
 
     #[frb(sync)]
@@ -280,6 +285,13 @@ impl RdClient {
     #[frb(sync)]
     pub fn close(&self) {
         let _ = self.tx.send(Cmd::Close);
+        // 还没人取事件流（`events()` 没调过）时没有任务在消费 `Cmd::Close`：已握手的连接要在这里关掉，
+        // 否则它会一直占着 server 和宿主机的连接，直到被回收
+        if let Some((conn, _)) = self.pending.lock().unwrap().take() {
+            rt().spawn(async move {
+                conn.close().await;
+            });
+        }
     }
 }
 
@@ -309,4 +321,25 @@ async fn run(mut conn: MsgConn, mut cmds: UnboundedReceiver<Cmd>, events: Stream
     };
     let _ = events.add(HostEvent::Closed { reason });
     conn.close().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 手机端的 Dart 只认识 `Error`：宿主机对 git 请求失败的 `GitFailed` 要原样转成带原因的 `Error`，
+    /// 不能被丢掉（丢掉的话 `_ask` 会一直等到 15 秒超时才报“宿主机没有应答”）。
+    #[test]
+    fn a_failed_git_request_reaches_dart_as_an_error_with_its_reason() {
+        let m = HostMsg::GitFailed { project: "p".into(), path: Some("a.rs".into()), diff: true, message: "git timed out".into() };
+        assert!(matches!(to_event(m), Some(HostEvent::Error { message }) if message == "git timed out"));
+        let m = HostMsg::GitFailed { project: "p".into(), path: None, diff: false, message: "not a repo".into() };
+        assert!(matches!(to_event(m), Some(HostEvent::Error { message }) if message == "not a repo"));
+    }
+
+    #[test]
+    fn switch_failures_stay_distinct_from_ordinary_errors() {
+        assert!(matches!(to_event(HostMsg::SwitchFailed("no such session".into())), Some(HostEvent::SwitchFailed { .. })));
+        assert!(matches!(to_event(HostMsg::Error("x".into())), Some(HostEvent::Error { .. })));
+    }
 }
