@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 /// 一个目录最多列多少个子目录。
 const MAX_ENTRIES: usize = 3000;
@@ -87,13 +89,14 @@ pub fn create_dir(parent: &str, name: &str) -> Result<BrowseListing> {
 pub fn open_project(registry: &ProjectRegistry, path: &str, init_git: bool) -> Result<Project> {
     let dir = resolve(path)?;
     if init_git && !is_git(&dir) {
-        let out = Command::new("git")
-            .args(["init", "-q"])
+        let mut cmd = Command::new("git");
+        cmd.args(["init", "-q"])
             .current_dir(&dir)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .output()
-            .context("无法运行 git")?;
+            .stdin(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let out = cmd.output().context("无法运行 git")?;
         if !out.status.success() {
             bail!("git init 失败：{}", String::from_utf8_lossy(&out.stderr).trim());
         }

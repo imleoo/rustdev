@@ -32,6 +32,9 @@ pub async fn run(dir: &Path, args: &[&str], cap: usize) -> Result<Out> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    // GUI 进程里起控制台程序时默认会新建可见控制台窗口，轮询 git 状态会不停闪窗
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn().context("spawn git")?;
     let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
 

@@ -61,8 +61,13 @@ impl Default for Settings {
 }
 
 fn default_device_name() -> String {
-    std::process::Command::new("hostname")
-        .output()
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("hostname");
+    // GUI 子系统没有控制台，起控制台程序会新建可见黑窗口
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().trim_end_matches(".local").to_string())

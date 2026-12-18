@@ -20,7 +20,11 @@ pub struct Out {
 }
 
 async fn config(dir: &Path, key: &str) -> Option<String> {
-    let o = Command::new("git").args(["config", "--get", key]).current_dir(dir).stdin(Stdio::null()).output().await.ok()?;
+    let mut cmd = Command::new("git");
+    cmd.args(["config", "--get", key]).current_dir(dir).stdin(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let o = cmd.output().await.ok()?;
     let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
     (o.status.success() && !v.is_empty()).then_some(v)
 }
@@ -32,6 +36,8 @@ pub async fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Out> 
     if std::env::var_os("GIT_SSH_COMMAND").is_none() && config(dir, "core.sshCommand").await.is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn().context("spawn git")?;
     if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
         si.write_all(text.as_bytes()).await.context("write stdin")?;
@@ -157,7 +163,11 @@ pub struct PushPlan {
 
 /// `git remote get-url --push --all <remote>`：真正会推送到的地址列表。
 async fn push_urls(dir: &Path, remote: &str) -> Result<Vec<String>> {
-    let o = Command::new("git").args(["remote", "get-url", "--push", "--all", remote]).current_dir(dir).stdin(Stdio::null()).output().await.context("spawn git")?;
+    let mut cmd = Command::new("git");
+    cmd.args(["remote", "get-url", "--push", "--all", remote]).current_dir(dir).stdin(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let o = cmd.output().await.context("spawn git")?;
     if !o.status.success() {
         bail!("远端 {remote} 不存在");
     }
