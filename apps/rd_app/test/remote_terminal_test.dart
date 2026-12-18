@@ -1,0 +1,365 @@
+// RemoteTerminal 的连接生命周期、会话切换与输入绑定：用假连接驱动真实的状态机，不需要原生库和网络。
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rd_app/remote_terminal.dart';
+import 'package:rd_app/src/rust/api/client.dart';
+
+/// 假的宿主机连接：记录发出的请求，宿主机事件由测试经 [emit] 灌进去。
+class FakeClient implements RdClient {
+  final events$ = StreamController<HostEvent>();
+  final calls = <String>[];
+  final inputs = <(int, List<int>)>[];
+  final resizes = <(int, int, int)>[];
+  bool closed = false;
+  bool failOnListTools = false;
+
+  void emit(HostEvent e) => events$.add(e);
+
+  @override
+  Stream<HostEvent> events() => events$.stream;
+  @override
+  void listTools() {
+    if (failOnListTools) throw StateError('boom');
+    calls.add('listTools');
+  }
+
+  @override
+  void listSessions() => calls.add('listSessions');
+  @override
+  void attach({required int session, required int rows, required int cols}) => calls.add('attach:$session');
+  @override
+  void newSession({required String tool, String? cwd, required int rows, required int cols}) => calls.add('new:$tool');
+  @override
+  void detach() => calls.add('detach');
+  @override
+  void readFile({required String project, required String path}) => calls.add('readFile:$path');
+  @override
+  void writeFile({required String project, required String path, required List<int> data, required String baseRev}) => calls.add('writeFile:$path');
+  @override
+  void input({required int session, required List<int> data}) => inputs.add((session, data));
+  @override
+  void resize({required int session, required int rows, required int cols}) => resizes.add((session, rows, cols));
+  @override
+  void close() {
+    closed = true;
+    calls.add('close');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
+}
+
+const params = ConnectParams(serverUrl: '', hostPublicHex: '', keyPath: '');
+
+/// 一台“能计数”的假网络：每次建连都造出一个 [FakeClient]，也可以让建连失败或悬挂。
+class FakeNet {
+  final clients = <FakeClient>[];
+  int attempts = 0;
+  int failNext = 0;
+  Completer<void>? hold; // 非空时建连一直等到它完成
+
+  Future<RdClient> connect(ConnectParams p) async {
+    attempts++;
+    if (hold != null) await hold!.future;
+    if (failNext > 0) {
+      failNext--;
+      throw StateError('connection refused');
+    }
+    final c = FakeClient();
+    clients.add(c);
+    return c;
+  }
+
+  FakeClient get current => clients.last;
+}
+
+HostEvent attached(int s) => HostEvent.attached(session: s, rows: 24, cols: 80);
+HostEvent snapshot() => HostEvent.snapshot(data: Uint8List.fromList('screen'.codeUnits));
+
+void main() {
+  late FakeNet net;
+  late RemoteTerminal r;
+
+  setUp(() {
+    net = FakeNet();
+    r = RemoteTerminal(params: params, connector: net.connect);
+  });
+
+  /// 每个用例结束前关掉连接：flutter_test 在用例体结束时就检查有没有残留的定时器。
+  void rtest(String name, Future<void> Function(WidgetTester) body) => testWidgets(name, (t) async {
+        try {
+          await body(t);
+        } finally {
+          r.close();
+        }
+        await t.pump();
+      });
+
+  /// 连上并挂接到会话 [s]，等到快照到达、输入放开。
+  Future<void> connectAndAttach(WidgetTester t, int s) async {
+    await r.connect();
+    r.attach(s);
+    await t.pump();
+    net.current.emit(attached(s));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    expect(r.inputReady, isTrue);
+  }
+
+  void type(String ch) => r.terminal.onOutput!(ch);
+
+  rtest('键盘输入带着界面上显示的会话号；没挂接上时丢弃并计数', (t) async {
+    await r.connect();
+    type('x');
+    expect(net.current.inputs, isEmpty, reason: '还没挂接，不能发');
+    expect(r.inputDropped.value, 1);
+    r.attach(7);
+    await t.pump();
+    type('y');
+    expect(net.current.inputs, isEmpty, reason: '挂接了但快照还没到，仍不放开');
+    net.current.emit(attached(7));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    type('z');
+    expect(net.current.inputs.single.$1, 7);
+    expect(net.current.inputs.single.$2, [0x7a]);
+    expect(r.inputDropped.value, 2);
+  });
+
+  rtest('粘滞 Ctrl：A 会话点亮后退出，B 会话的第一个字母是原样字母（R11-03）', (t) async {
+    await connectAndAttach(t, 1);
+    r.toggleCtrl();
+    expect(r.ctrlArmed.value, isTrue);
+    r.detach();
+    await t.pump();
+    net.current.emit(const HostEvent.detached());
+    await t.pump();
+    expect(r.ctrlArmed.value, isFalse, reason: '离开会话就清掉');
+    r.attach(2);
+    await t.pump();
+    net.current.emit(attached(2));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    type('d');
+    expect(net.current.inputs.last.$1, 2);
+    expect(net.current.inputs.last.$2, [0x64], reason: '不能变成 Ctrl+D (0x04)');
+  });
+
+  rtest('粘滞 Ctrl：同一会话里点亮后输入的下一个字母变成控制字符，且只管一次', (t) async {
+    await connectAndAttach(t, 1);
+    r.toggleCtrl();
+    type('c');
+    expect(net.current.inputs.last.$2, [0x03]);
+    expect(r.ctrlArmed.value, isFalse);
+    type('c');
+    expect(net.current.inputs.last.$2, [0x63]);
+    // 再点亮后，会话里的普通输出不会把它清掉
+    r.toggleCtrl();
+    net.current.emit(HostEvent.output(data: Uint8List.fromList('hello'.codeUnits)));
+    await t.pump();
+    expect(r.ctrlArmed.value, isTrue);
+  });
+
+  rtest('粘滞 Ctrl：断线、会话退出都会清掉', (t) async {
+    await connectAndAttach(t, 1);
+    r.toggleCtrl();
+    net.current.emit(const HostEvent.closed(reason: 'gone'));
+    await t.pump();
+    expect(r.ctrlArmed.value, isFalse, reason: '断线清掉');
+    await t.pump(const Duration(seconds: 2)); // 重连
+    r.toggleCtrl();
+    net.current.emit(const HostEvent.exited(session: 1, code: 0));
+    await t.pump();
+    // 重连成功后 want 仍是 1，退出后不再 live
+    expect(r.inputReady, isFalse);
+    expect(r.ctrlArmed.value, isFalse, reason: '会话退出清掉');
+  });
+
+  rtest('断线后恰好重连一次；重复的 Closed 不会同时建出两条连接', (t) async {
+    await r.connect();
+    expect(net.attempts, 1);
+    final old = net.current;
+    old.emit(const HostEvent.closed(reason: 'a'));
+    old.emit(const HostEvent.closed(reason: 'b')); // 同一条连接上的重复事件
+    await t.pump();
+    expect(r.state.value, LinkState.reconnecting);
+    await t.pump(const Duration(milliseconds: 500));
+    expect(net.attempts, 1, reason: '退避期间不建连');
+    await t.pump(const Duration(seconds: 1));
+    expect(net.attempts, 2, reason: '只重连一次');
+    expect(r.state.value, LinkState.connected);
+    // 旧连接此后的事件一律忽略
+    old.emit(const HostEvent.closed(reason: 'late'));
+    await t.pump();
+    expect(r.state.value, LinkState.connected, reason: '旧连接迟到的 Closed 不能把新连接拖垮');
+    await t.pump(const Duration(seconds: 5));
+    expect(net.attempts, 2);
+  });
+
+  rtest('断线通知从多处同时到来：只排一次重连，建连进行中不再起第二个（R8-01）', (t) async {
+    await r.connect();
+    expect(net.attempts, 1);
+    // 同一时刻 3 处都认为连接断了
+    r.debugConnectionLost('a');
+    r.debugConnectionLost('b');
+    r.debugConnectionLost('c');
+    await t.pump(const Duration(milliseconds: 1100));
+    expect(net.attempts, 2, reason: '三次通知只触发一次重连');
+    // 建连很慢（悬挂）期间，又来断线通知：不能再起第二条连接
+    net.hold = Completer<void>();
+    r.debugConnectionLost('d'); // 此时 _client 是新连接
+    await t.pump(const Duration(seconds: 1100 ~/ 1000 + 1));
+    expect(net.attempts, 3, reason: '退避到期后开始一次建连');
+    r.debugConnectionLost('e');
+    r.debugConnectionLost('f');
+    await t.pump(const Duration(seconds: 30));
+    expect(net.attempts, 3, reason: '上一次建连还没完成，不能叠第二次');
+    net.hold!.complete();
+    await t.pump();
+    await t.pump(const Duration(seconds: 30));
+    expect(r.state.value, LinkState.connected);
+    expect(net.clients.length, net.attempts, reason: '每次建连成功恰好留下一条连接');
+    // 真正要保证的是“只有一条有效订阅”：被丢弃的旧连接的事件流都已经取消订阅
+    expect(net.clients.where((c) => c.events$.hasListener).length, 1, reason: '同一时刻只有一条连接还在被监听');
+  });
+
+  rtest('重连失败按退避继续，成功后不再重试', (t) async {
+    await r.connect();
+    net.failNext = 2;
+    net.current.emit(const HostEvent.closed(reason: 'x'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1)); // 第 1 次重连：失败
+    expect(net.attempts, 2);
+    await t.pump(const Duration(seconds: 2)); // 退避翻倍：第 2 次：失败
+    expect(net.attempts, 3);
+    expect(r.state.value, LinkState.reconnecting);
+    await t.pump(const Duration(seconds: 4)); // 第 3 次：成功
+    expect(net.attempts, 4);
+    expect(r.state.value, LinkState.connected);
+    await t.pump(const Duration(seconds: 60));
+    expect(net.attempts, 4, reason: '连上之后不再有多余的重连');
+  });
+
+  rtest('初始化失败（listTools 抛异常）清理这条连接并交给重连，不留两条连接', (t) async {
+    net.failNext = 0;
+    final broken = FakeClient()..failOnListTools = true;
+    final good = FakeClient();
+    var n = 0;
+    r = RemoteTerminal(params: params, connector: (p) async => n++ == 0 ? broken : good);
+    // 真实异步：失败路径里 `await sub.cancel()` 在 fake async 下不会自己继续（flutter_test 的已知限制）
+    final err = await t.runAsync(() async {
+      try {
+        await r.connect();
+      } catch (e) {
+        return e;
+      }
+      return null;
+    });
+    expect(err, isA<StateError>(), reason: '首次连接失败直接抛给调用方');
+    expect(broken.closed, isTrue, reason: '半初始化的连接要关掉');
+    // 首次连接失败直接抛给调用方，不进入自动重连
+    await t.pump(const Duration(seconds: 10));
+    expect(n, 1);
+  });
+
+  rtest('用户退出时还在建连：迟到的连接立刻关掉，不复活、不留订阅', (t) async {
+    net.hold = Completer<void>();
+    final pending = r.connect();
+    await t.pump();
+    r.close();
+    net.hold!.complete();
+    await pending;
+    await t.pump();
+    expect(net.clients.single.closed, isTrue);
+    expect(r.state.value, LinkState.closed);
+    await t.pump(const Duration(seconds: 60));
+    expect(net.attempts, 1, reason: '关闭后不能再重连');
+  });
+
+  rtest('宿主机拒绝换会话（SwitchFailed）：按请求编号认领，别的错误不会误伤', (t) async {
+    await connectAndAttach(t, 1);
+    r.attach(99);
+    await t.pump();
+    final op = r.lastEnterId;
+    expect(r.failureFor(op), isNull);
+    // 普通 Error（比如读文件失败）不是换会话失败
+    net.current.emit(const HostEvent.error(message: '读文件失败'));
+    await t.pump();
+    expect(r.failureFor(op), isNull);
+    expect(r.flowFailures.value, 0);
+    net.current.emit(const HostEvent.switchFailed(message: 'no such session'));
+    await t.pump();
+    expect(r.failureFor(op), 'no such session');
+    expect(r.flowFailures.value, 1);
+  });
+
+  rtest('连续两次相同的错误都会通知界面（队列满提示不能只弹一次）', (t) async {
+    await r.connect();
+    final seen = <String?>[];
+    r.lastError.addListener(() => seen.add(r.lastError.value));
+    net.current.emit(const HostEvent.error(message: 'terminal is not accepting input'));
+    await t.pump();
+    net.current.emit(const HostEvent.error(message: 'terminal is not accepting input'));
+    await t.pump();
+    expect(seen.where((e) => e == 'terminal is not accepting input').length, 2);
+  });
+
+  rtest('重连回到原会话：快照到达前输入不放开，到达后继续用同一个会话号', (t) async {
+    await connectAndAttach(t, 5);
+    net.current.emit(const HostEvent.closed(reason: 'wifi'));
+    await t.pump();
+    expect(r.inputReady, isFalse);
+    type('a');
+    expect(r.inputDropped.value, 1, reason: '断线期间的输入丢弃并提示，绝不缓存后补发');
+    await t.pump(const Duration(seconds: 2));
+    expect(net.current.calls, contains('attach:5'), reason: '重连后自动回到原会话');
+    expect(r.inputReady, isFalse, reason: '快照还没到');
+    net.current.emit(attached(5));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    type('b');
+    expect(net.current.inputs.single.$1, 5);
+    expect(net.current.inputs.single.$2, [0x62]);
+  });
+
+  rtest('排在请求队列里的写入：调用方已经放弃就不发出去；已经在途的不受影响（R16-09）', (t) async {
+    await r.connect();
+    final c = net.current;
+    // 前一个请求（读文件）一直没有应答，卡住队列
+    final first = r.readFile('p', 'a.md');
+    await t.pump();
+    expect(c.calls, contains('readFile:a.md'));
+    var abandoned = false;
+    final write = r.writeFile('p', 'a.md', [1, 2, 3], 'rev1', cancelled: () => abandoned);
+    var cancelledWrite = false;
+    write.then((_) {}, onError: (Object e) {
+      cancelledWrite = e is CancelledRequest;
+    });
+    await t.pump();
+    expect(c.calls.where((x) => x.startsWith('writeFile')), isEmpty, reason: '前一个请求还没应答，写入还在排队');
+    abandoned = true; // 用户确认放弃修改并退出页面
+    // 前一个请求现在才应答：轮到写入，但它已经被取消，不能发出
+    c.emit(HostEvent.file(project: 'p', path: 'a.md', size: BigInt.zero, truncated: false, binary: false, data: Uint8List(0), rev: 'r'));
+    await first;
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(c.calls.where((x) => x.startsWith('writeFile')), isEmpty, reason: '放弃之后，排队中的写入不能发给宿主机');
+    expect(cancelledWrite, isTrue, reason: '调用方应当收到“已取消”');
+  });
+
+  rtest('没有被取消的写入照常发出（取消只对放弃的那一个生效）', (t) async {
+    await r.connect();
+    final c = net.current;
+    final write = r.writeFile('p', 'a.md', [9], 'rev1', cancelled: () => false);
+    await t.pump();
+    expect(c.calls, contains('writeFile:a.md'));
+    c.emit(HostEvent.written(project: 'p', path: 'a.md', size: BigInt.one, rev: 'rev2'));
+    expect((await write).rev, 'rev2');
+  });
+}

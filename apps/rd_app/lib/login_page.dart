@@ -9,9 +9,11 @@ import 'src/rust/api/account.dart';
 
 /// 手机号或邮箱 + 验证码登录；新号码自动注册。
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key, required this.env});
+  const LoginPage({super.key, required this.env, this.serverProblem});
   final AppEnv env;
 
+  /// 从启动页带来的服务地址问题（发布版遇到明文地址）：显示出来，并把“高级”里的地址栏展开，方便直接改。
+  final String? serverProblem;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -43,10 +45,21 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
-  Future<void> _applyServer() async {
+  /// 先按用户填的地址与公钥试一下：只改内存里的配置，**连接成功之后才写进本机设置**，
+  /// 失败就还原。拼错的地址、错误的公钥不会被存下来——否则重启之后只会反复连不上，没有机会再改。
+  Future<T> _tryServer<T>(Future<T> Function() connect) async {
+    final (oldServer, oldPin) = (env.server, env.pin);
     env.server = _server.text.trim();
     env.pin = _pin.text.trim();
-    await env.save();
+    try {
+      final r = await connect();
+      await env.save();
+      return r;
+    } catch (_) {
+      env.server = oldServer;
+      env.pin = oldPin;
+      rethrow;
+    }
   }
 
   void _startCountdown(int secs) {
@@ -65,8 +78,7 @@ class _LoginPageState extends State<LoginPage> {
       _error = null;
     });
     try {
-      await _applyServer();
-      final secs = await accountSendCode(params: env.account, target: _target.text.trim());
+      final secs = await _tryServer(() => accountSendCode(params: env.account, target: _target.text.trim()));
       if (!mounted) return;
       setState(() => _codeSent = true);
       _startCountdown(secs);
@@ -141,7 +153,10 @@ class _LoginPageState extends State<LoginPage> {
           if (_busy) const Padding(padding: EdgeInsets.only(top: 12), child: LinearProgressIndicator()),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
           const SizedBox(height: 24),
+          if (widget.serverProblem != null)
+            Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(widget.env.insecureReason != null ? '${widget.serverProblem}\n请把服务地址改成 wss:// 开头的地址。' : '${widget.serverProblem}\n检查下面的服务地址和公钥是否正确。', style: TextStyle(color: Theme.of(context).colorScheme.error))),
           ExpansionTile(
+            initiallyExpanded: widget.serverProblem != null,
             title: const Text('高级'),
             tilePadding: EdgeInsets.zero,
             children: [

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:xterm/xterm.dart';
 
+import 'session_flow.dart';
 import 'src/rust/api/client.dart';
 
 enum LinkState { idle, connecting, connected, reconnecting, closed }
@@ -21,8 +22,13 @@ String shortError(Object e) {
 /// 一个到宿主机的远程终端：把宿主机事件喂给 xterm 的 [Terminal]，把键盘输入与尺寸变化回传，
 /// 连接意外断开后自动重连并重新挂接到原会话（宿主机上的进程一直在运行）。
 class RemoteTerminal {
-  RemoteTerminal({required this.params, int maxScrollback = 2000})
-      : terminal = Terminal(maxLines: maxScrollback) {
+  RemoteTerminal({
+    required this.params,
+    int maxScrollback = 2000,
+    /// 建立到宿主机的连接。默认走 Rust 桥；测试注入假连接，不需要原生库和网络。
+    @visibleForTesting Future<RdClient> Function(ConnectParams)? connector,
+  })  : terminal = Terminal(maxLines: maxScrollback),
+        _connector = connector ?? ((p) => RdClient.connect(params: p)) {
     terminal.onOutput = (data) {
       var out = data;
       // 粘滞 Ctrl：点一下 Ctrl，再输入的下一个字母变成控制字符（手机键盘没有 Ctrl 键）
@@ -34,19 +40,25 @@ class RemoteTerminal {
           if (up >= 0x40 && up <= 0x5f) out = String.fromCharCode(up & 0x1f);
         }
       }
-      _client?.input(data: utf8.encode(out));
+      // 断线重连期间、或还没重新挂接到会话时，输入没有可信的去处：丢弃并提示，绝不缓存后补发
+      // （补发会把残缺的命令送进重新挂接上的会话）
+      _sendInput(utf8.encode(out));
     };
     terminal.onResize = (w, h, pw, ph) {
       _rows = h;
       _cols = w;
+      // 带上界面显示的会话号：宿主机已经切到别的会话时，这次改尺寸会被丢弃，不会改到别人的终端
+      final shown = _flow.shown;
+      if (shown == null || !_flow.live) return;
       try {
-        _client?.resize(rows: h, cols: w);
+        _client?.resize(session: shown, rows: h, cols: w);
       } catch (_) {}
     };
   }
 
   final ConnectParams params;
   final Terminal terminal;
+  final Future<RdClient> Function(ConnectParams) _connector;
 
   final ValueNotifier<LinkState> state = ValueNotifier(LinkState.idle);
   final ValueNotifier<List<SessionInfo>> sessions = ValueNotifier(const []);
@@ -58,6 +70,8 @@ class RemoteTerminal {
   final ValueNotifier<String?> lastError = ValueNotifier(null);
   final ValueNotifier<int?> exitCode = ValueNotifier(null);
   final ValueNotifier<bool> ctrlArmed = ValueNotifier(false);
+  /// 因为没有挂接上会话而被丢弃的输入次数；终端页据此提示“这次输入没有发送”。
+  final ValueNotifier<int> inputDropped = ValueNotifier(0);
   final ValueNotifier<List<ProjectInfo>> projects = ValueNotifier(const []);
   /// 正在向宿主机读取项目列表。宿主机要扫描目录，家目录大时要几秒；界面据此显示“读取中”，而不是误报“没有项目”。
   final ValueNotifier<bool> projectsLoading = ValueNotifier(false);
@@ -74,8 +88,11 @@ class RemoteTerminal {
   bool _userClosed = false;
   int _rows = 24;
   int _cols = 80;
-  int? _wantSession; // 断线重连后要重新挂接的会话
-  int? _shownSession; // 终端当前显示的会话
+  /// 挂接哪个会话、输入何时可以放开：见 [SessionFlow]
+  late final SessionFlow _flow = SessionFlow(reattach: (s) => FlowOp.attach(s, send: () => _sendAttach(s)));
+  Timer? _flowTimer;
+  /// 换会话失败的次数与最近一次原因；终端页据此提示并回到列表
+  final ValueNotifier<int> flowFailures = ValueNotifier(0);
   Duration _backoff = const Duration(seconds: 1);
 
   /// 解码器按字节流持续解码，避免一个多字节字符被分片截断时出现乱码。
@@ -89,21 +106,102 @@ class RemoteTerminal {
     await _open();
   }
 
+  /// 连接代次：每建立一条新连接、每断开一次都加一。事件回调带着自己所属的代次，
+  /// 过期的（旧连接上迟到的回执、迟到的 Closed）一律忽略，碰不到当前连接的状态。
+  int _gen = 0;
+  Timer? _reconnectTimer;
+  bool _opening = false;
+
   Future<void> _open() async {
-    final client = await RdClient.connect(params: params);
+    final client = await _connector(params);
+    if (_userClosed) {
+      // 等建连的时候用户已经退出了：这条迟到的连接不能复活，也不留订阅和定时器
+      try {
+        client.close();
+      } catch (_) {}
+      return;
+    }
+    final gen = ++_gen;
+    StreamSubscription<HostEvent>? sub;
+    try {
+      sub = client.events().listen(
+            (e) {
+              if (gen == _gen) _onEvent(e);
+            },
+            onError: (Object e) {
+              if (gen == _gen) _onClosed(shortError(e));
+            },
+            onDone: () {},
+          );
+      client.listTools();
+      client.listSessions();
+    } catch (_) {
+      // 初始化失败：这条连接没有发布出去，清理干净后交给重连调度（只有那里一处会重试）
+      _gen++;
+      await sub?.cancel();
+      try {
+        client.close();
+      } catch (_) {}
+      rethrow;
+    }
     _client = client;
-    _sub = client.events().listen(_onEvent, onError: (Object e) => _onClosed(shortError(e)), onDone: () {});
+    _sub = sub;
     state.value = LinkState.connected;
     _backoff = const Duration(seconds: 1);
     lastError.value = null;
-    client.listTools();
-    client.listSessions();
-    // 重连：回到原会话，宿主机会下发整屏快照
-    final want = _wantSession;
-    if (want != null) {
-      client.attach(session: want, rows: _rows, cols: _cols);
+    // 重连：回到原会话，宿主机会下发整屏快照；用户在断线期间排下的请求接着做
+    _flow.onReconnected();
+    _publishFlow();
+    _flowTimer ??= Timer.periodic(const Duration(seconds: 5), (_) {
+      // 在途的换会话请求超时：这条连接上之后的回执不能再信，断开重连，旧连接上迟到的回执随之消失
+      if (_flow.checkTimeout()) {
+        _publishFlow();
+        _dropConnection('宿主机没有应答，重新连接');
+      }
+    });
+  }
+
+  bool _sendAttach(int session) {
+    final c = _client;
+    if (c == null) return false;
+    c.attach(session: session, rows: _rows, cols: _cols);
+    return true;
+  }
+
+  /// 主动断开当前连接并走重连流程。
+  void _dropConnection(String reason) {
+    final c = _client;
+    if (c == null) return;
+    try {
+      c.close();
+    } catch (_) {}
+    _onClosed(reason);
+  }
+
+  int _publishedFailures = 0;
+  String _ctrlKey = '';
+
+  /// 把状态机的结果同步给界面：当前挂着的会话、切换失败。
+  void _publishFlow() {
+    // 粘滞 Ctrl 只属于点亮它的那个会话：换了会话、退出会话或连接断开都要清掉，
+    // 否则 A 里点亮的 Ctrl 会把 B 里的第一个字母变成控制字符
+    final ctrlKey = '${_flow.want}/${_flow.shown}/${_flow.live}';
+    if (ctrlKey != _ctrlKey) {
+      _ctrlKey = ctrlKey;
+      ctrlArmed.value = false;
+    }
+    if (attachedSession.value != _flow.want) attachedSession.value = _flow.want;
+    if (_flow.failures.length != _publishedFailures) {
+      _publishedFailures = _flow.failures.length;
+      flowFailures.value++;
     }
   }
+
+  /// 最近一次“进入会话”（挂接/新建）请求的编号。终端页创建时记下它，之后只认领自己这一次的失败。
+  int get lastEnterId => _flow.lastEnterId;
+
+  /// 编号为 [id] 的请求失败的原因；没失败为 `null`。
+  String? failureFor(int id) => _flow.failures[id];
 
   void _onEvent(HostEvent e) {
     switch (e) {
@@ -114,31 +212,40 @@ class RemoteTerminal {
         toolsLoaded.value = true;
         tools.value = names;
       case HostEvent_Attached(:final session):
-        if (_shownSession != session) {
-          // 切到另一个会话：清掉上一个会话遗留的屏幕与滚动历史（重连回同一会话则保留）
-          terminal.mainBuffer.clear();
-          terminal.altBuffer.clear();
-          _shownSession = session;
+        final before = _flow.shown;
+        if (_flow.onAttached(session)) {
+          if (before != session) {
+            // 切到另一个会话：清掉上一个会话遗留的屏幕与滚动历史（重连回同一会话则保留）
+            terminal.mainBuffer.clear();
+            terminal.altBuffer.clear();
+          }
+          exitCode.value = null;
         }
-        attachedSession.value = session;
-        _wantSession = session;
-        exitCode.value = null;
+        _publishFlow();
       case HostEvent_Snapshot(:final data):
-        _utf8.close();
-        _utf8 = _newDecoder(); // 快照是一个全新的起点，丢弃残留的半个字符
-        _utf8.add(data);
+        if (_flow.onSnapshot()) {
+          _utf8.close();
+          _utf8 = _newDecoder(); // 快照是一个全新的起点，丢弃残留的半个字符
+          _utf8.add(data);
+          // 挂接期间终端布局可能已经变了（首次布局、键盘、旋转），那时的改尺寸因为没有目标被丢弃；这里按最新尺寸补发一次
+          final shown = _flow.shown;
+          if (_flow.live && shown != null) {
+            try {
+              _client?.resize(session: shown, rows: _rows, cols: _cols);
+            } catch (_) {}
+          }
+        }
+        _publishFlow();
       case HostEvent_Output(:final data):
         _utf8.add(data);
       case HostEvent_Exited(:final session, :final code):
-        if (session == _wantSession) {
-          exitCode.value = code ?? -1;
-          _wantSession = null;
-          attachedSession.value = null;
-        }
+        if (session == _flow.want) exitCode.value = code ?? -1;
+        _flow.onExited(session);
+        _publishFlow();
         _client?.listSessions();
       case HostEvent_Detached():
-        attachedSession.value = null;
-        _wantSession = null;
+        _flow.onDetached();
+        _publishFlow();
       case HostEvent_Projects(:final list):
         _projectsTimer?.cancel();
         projectsLoading.value = false;
@@ -148,20 +255,29 @@ class RemoteTerminal {
         _browse.add(e);
       case HostEvent_Error(:final message):
         _errors.add(message);
+        // 先置空再赋值：ValueNotifier 对相同的值不再通知，连续两次相同的错误（如输入队列满）第二次就没有提示了
+        lastError.value = null;
         lastError.value = message;
         // 正在读取项目时收到错误，多半就是这次读取失败了
         if (projectsLoading.value) _projectsFailed(message);
-        // 重连时会话已不存在：放弃重新挂接，回到列表
-        if (message == 'no such session') {
-          _wantSession = null;
-          attachedSession.value = null;
-        }
+
+      case HostEvent_SwitchFailed(:final message):
+        // 挂接、新建、接管失败（会话不存在、数量达到上限…）：状态机放弃这个请求，对应的终端页提示并回到列表
+        _flow.onSwitchFailed(message);
+        _publishFlow();
       case HostEvent_Closed(:final reason):
         _onClosed(reason);
     }
   }
 
+  /// 测试用：模拟“连接断了”的通知从多处同时到来（Closed 事件、初始化失败、超时断开都会走到 [_onClosed]）。
+  @visibleForTesting
+  void debugConnectionLost(String reason) => _onClosed(reason);
+
   void _onClosed(String reason) {
+    _gen++; // 这条连接此后的一切回调都是过期的
+    _flow.onConnectionLost();
+    _publishFlow();
     _sub?.cancel();
     _sub = null;
     _client = null;
@@ -179,35 +295,62 @@ class RemoteTerminal {
     _scheduleReconnect();
   }
 
+  /// 安排一次重连。同一时刻最多一个待执行的重连和一个进行中的建连：
+  /// 初始化异常和 Closed 事件可能先后触发两次调度，没有这道限制就会同时建出两条连接。
   void _scheduleReconnect() {
+    if (_userClosed || _reconnectTimer != null || _opening) return;
     final delay = _backoff;
     _backoff = Duration(seconds: (_backoff.inSeconds * 2).clamp(1, 30));
-    Timer(delay, () async {
-      if (_userClosed) return;
+    _reconnectTimer = Timer(delay, () async {
+      _reconnectTimer = null;
+      if (_userClosed || _opening) return;
+      _opening = true;
       try {
         await _open();
       } catch (e) {
         lastError.value = shortError(e);
-        if (!_userClosed) _scheduleReconnect();
+        _opening = false;
+        _scheduleReconnect();
+        return;
       }
+      _opening = false;
+      // 建连期间连接又断了（Closed 在 _opening 为真时被 _scheduleReconnect 挡掉）：这里补一次，不会卡在“重连中”
+      if (_client == null && !_userClosed) _scheduleReconnect();
     });
   }
 
   // ---- 对 UI 暴露的操作 ----
 
-  void newSession(String tool, {String? cwd}) {
-    _client?.newSession(tool: tool, cwd: cwd, rows: _rows, cols: _cols);
+  /// 返回 `false` 表示连接已断开，请求没有发出（调用方应提示，不要进入终端页）。
+  bool newSession(String tool, {String? cwd}) {
+    if (_client == null) return false;
+    _flow.request(FlowOp.create(send: () {
+      final c = _client;
+      if (c == null) return false;
+      c.newSession(tool: tool, cwd: cwd, rows: _rows, cols: _cols);
+      return true;
+    }));
+    _publishFlow();
+    return true;
   }
 
   void attach(int session) {
-    _wantSession = session;
-    _client?.attach(session: session, rows: _rows, cols: _cols);
+    _flow.request(FlowOp.attach(session, send: () => _sendAttach(session)));
+    _publishFlow();
   }
 
   void detach() {
-    _wantSession = null;
-    _client?.detach();
+    _flow.request(FlowOp.detach(send: () {
+      final c = _client;
+      if (c == null) return false;
+      c.detach();
+      return true;
+    }));
+    _publishFlow();
   }
+
+  /// 当前连接已经挂接上会话且屏幕是它的最新快照：此时键盘输入才会发出去。
+  bool get inputReady => _flow.live;
 
   void refreshSessions() => _client?.listSessions();
 
@@ -237,8 +380,41 @@ class RemoteTerminal {
     projectsError.value = message;
   }
 
+  /// 键盘、快捷键栏的输入统一从这里发出；没有挂接上会话时丢弃并提示。
+  void _sendInput(List<int> bytes) {
+    final client = _client;
+    final shown = _flow.shown;
+    if (client == null || !_flow.live || shown == null) {
+      inputDropped.value++;
+      return;
+    }
+    // 目标会话在这里（输入产生的时刻）定下来：宿主机当前挂接的不是它就丢弃这次输入
+    client.input(session: shown, data: bytes);
+  }
+
+  /// 队尾：下一个请求等它结束再发。第一个请求没有前驱，在调用时才创建已完成的 Future（而不是在字段初始化时——
+  /// 那时可能处在别的 Zone 里，之后在 fake async 之类的 Zone 里等它就要等到真实事件循环）。
+  Future<void>? _askTail;
+
   /// 发出请求并等待匹配的应答；宿主机返回错误或 15 秒无应答则抛出。
-  Future<T> _ask<T extends HostEvent>(void Function(RdClient c) send, bool Function(T) match) async {
+  /// 请求逐个进行：错误应答不带请求编号，同时只有一个在等时才能确定这个错误是谁的。
+  ///
+  /// [cancelled] 在请求真正**发出之前**再看一眼（排队等前一个请求期间，调用方可能已经放弃）：
+  /// 已经取消就不发，抛出 [CancelledRequest]。已经发出的请求撤不回来，由调用方自己判断。
+  Future<T> _ask<T extends HostEvent>(void Function(RdClient c) send, bool Function(T) match, {bool Function()? cancelled}) async {
+    final prev = _askTail ?? Future<void>.value();
+    final gate = Completer<void>();
+    _askTail = gate.future;
+    try {
+      await prev;
+      if (cancelled?.call() ?? false) throw const CancelledRequest();
+      return await _askNow<T>(send, match);
+    } finally {
+      gate.complete();
+    }
+  }
+
+  Future<T> _askNow<T extends HostEvent>(void Function(RdClient c) send, bool Function(T) match) async {
     final c = _client;
     if (c == null) throw StateError('未连接');
     final done = Completer<T>();
@@ -268,8 +444,10 @@ class RemoteTerminal {
 
   /// 覆盖保存已存在的 Markdown 文件。[baseRev] 是读取时拿到的版本号；宿主机上的文件之后被改过，
   /// 会抛出以 `conflict` 开头的错误。
-  Future<HostEvent_Written> writeFile(String project, String path, List<int> data, String baseRev) =>
-      _ask<HostEvent_Written>((c) => c.writeFile(project: project, path: path, data: Uint8List.fromList(data), baseRev: baseRev), (e) => e.project == project && e.path == path);
+  ///
+  /// [cancelled]：排队等待期间调用方放弃了（用户确认放弃修改并退出页面）就不发这次写入。
+  Future<HostEvent_Written> writeFile(String project, String path, List<int> data, String baseRev, {bool Function()? cancelled}) =>
+      _ask<HostEvent_Written>((c) => c.writeFile(project: project, path: path, data: Uint8List.fromList(data), baseRev: baseRev), (e) => e.project == project && e.path == path, cancelled: cancelled);
 
   Future<String> gitStatus(String project) async =>
       (await _ask<HostEvent_GitStatus>((c) => c.gitStatus(project: project), (e) => e.project == project)).text;
@@ -277,12 +455,21 @@ class RemoteTerminal {
   Future<HostEvent_GitDiff> gitDiff(String project, {String? path}) =>
       _ask<HostEvent_GitDiff>((c) => c.gitDiff(project: project, path: path), (e) => e.project == project && e.path == path);
 
-  void newSessionInProject(String tool, String project) {
-    _client?.newSessionInProject(tool: tool, project: project, rows: _rows, cols: _cols);
+  /// 返回 `false` 表示连接已断开，请求没有发出。
+  bool newSessionInProject(String tool, String project) {
+    if (_client == null) return false;
+    _flow.request(FlowOp.create(send: () {
+      final c = _client;
+      if (c == null) return false;
+      c.newSessionInProject(tool: tool, project: project, rows: _rows, cols: _cols);
+      return true;
+    }));
+    _publishFlow();
+    return true;
   }
 
   /// 发送原始字节（快捷键栏用）。
-  void sendBytes(List<int> data) => _client?.input(data: data);
+  void sendBytes(List<int> data) => _sendInput(data);
 
   void sendText(String s) => sendBytes(utf8.encode(s));
 
@@ -294,11 +481,23 @@ class RemoteTerminal {
   /// 主动关闭：会话在宿主机上继续运行，不会自动重连。
   void close() {
     _userClosed = true;
+    _gen++;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _flowTimer?.cancel();
+    _flowTimer = null;
     _client?.close();
     _sub?.cancel();
     _client = null;
     state.value = LinkState.closed;
   }
+}
+
+/// 请求在发出之前被调用方取消了（见 [RemoteTerminal.writeFile]）。
+class CancelledRequest {
+  const CancelledRequest();
+  @override
+  String toString() => '请求已取消';
 }
 
 class _TermSink implements Sink<String> {

@@ -44,7 +44,7 @@ void main() {
       await a.connect();
       await waitFor(() => a.tools.value.contains('sh'), '工具列表包含 sh');
       a.newSession('sh');
-      await waitFor(() => a.attachedSession.value != null, '会话已挂接');
+      await waitFor(() => a.attachedSession.value != null && a.inputReady, '会话已挂接且快照到位');
       final session = a.attachedSession.value!;
       a.sendText('echo hi-\$((6*7))\n');
       await waitFor(() => a.terminal.buffer.getText().contains('hi-42'), '终端出现 hi-42');

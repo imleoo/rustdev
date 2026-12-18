@@ -28,7 +28,10 @@ class RustDevApp extends StatelessWidget {
 
 /// 启动：已登录就进“我的宿主机”，否则进登录页。网络不通时给出重试。
 class BootPage extends StatefulWidget {
-  const BootPage({super.key});
+  const BootPage({super.key, @visibleForTesting this.env});
+
+  /// 测试注入的环境；正常运行从本机设置加载。
+  final AppEnv? env;
 
   @override
   State<BootPage> createState() => _BootPageState();
@@ -37,6 +40,8 @@ class BootPage extends StatefulWidget {
 class _BootPageState extends State<BootPage> {
   AppEnv? _env;
   String? _error;
+  /// 错误是“服务地址不安全”：重试没有用，要让用户去改地址。
+  bool _insecureAddress = false;
 
   @override
   void initState() {
@@ -45,12 +50,26 @@ class _BootPageState extends State<BootPage> {
   }
 
   Future<void> _start() async {
-    setState(() => _error = null);
-    final env = _env ?? await AppEnv.load();
+    setState(() {
+      _error = null;
+      _insecureAddress = false;
+    });
+    await Future<void>.value(); // 不要在 initState 的同一次构建里就改路由
+    if (!mounted) return;
+    final env = _env ?? widget.env ?? await AppEnv.load();
     _env = env;
     if (!mounted) return;
     if (!env.configured) {
       Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => LoginPage(env: env)));
+      return;
+    }
+    final insecure = env.insecureReason;
+    if (insecure != null) {
+      // 旧版本留下的明文地址：发布版不会连，但也不能把用户困在这里，要给出修改地址的入口
+      setState(() {
+        _error = insecure;
+        _insecureAddress = true;
+      });
       return;
     }
     try {
@@ -65,6 +84,8 @@ class _BootPageState extends State<BootPage> {
     }
   }
 
+  void _editServer() => Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => LoginPage(env: _env!, serverProblem: _error)));
+
   @override
   Widget build(BuildContext context) => Scaffold(
         body: Center(
@@ -77,7 +98,13 @@ class _BootPageState extends State<BootPage> {
                     const SizedBox(height: 12),
                     Text(_error!, textAlign: TextAlign.center),
                     const SizedBox(height: 16),
-                    FilledButton(onPressed: _start, child: const Text('重试')),
+                    // 明文地址：重试没有用，只给修改入口。其他连不上的原因（地址拼错、公钥不对、服务暂时不可用）：
+                    // 重试和修改都给——地址是用户自己填的，就必须能改，不能因为存下了一个连不上的配置就被困在这里
+                    if (!_insecureAddress) FilledButton(onPressed: _start, child: const Text('重试')),
+                    if (_insecureAddress || (_env?.serverEditable ?? false)) ...[
+                      if (!_insecureAddress) const SizedBox(height: 8),
+                      _insecureAddress ? FilledButton(onPressed: _editServer, child: const Text('修改服务地址')) : OutlinedButton(onPressed: _editServer, child: const Text('修改服务地址')),
+                    ],
                   ]),
                 ),
         ),

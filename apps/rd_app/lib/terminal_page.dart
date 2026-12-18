@@ -88,6 +88,57 @@ class _TerminalPageState extends State<TerminalPage> {
   void initState() {
     super.initState();
     _loadFontSize();
+    widget.remote.inputDropped.addListener(_onInputDropped);
+    // 这一页是为最近一次“进入会话”的请求打开的；只认领它自己的失败，别的页面、已经放弃的请求的失败与它无关
+    _myOp = widget.remote.lastEnterId;
+    widget.remote.flowFailures.addListener(_onFlowFailure);
+    // 失败可能在页面建好之前就发生了（比如连接刚好断开）：先看一眼
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onFlowFailure());
+  }
+
+  int _myOp = 0;
+  bool _failureHandled = false;
+
+  /// 挂接或新建会话失败（会话已不存在、数量达到上限、连接中断时新建结果未知…）：页面没有可输入的会话，
+  /// 说明原因并回到列表，不停留在一个不断丢弃输入的终端页。
+  void _onFlowFailure() {
+    if (!mounted || _failureHandled) return;
+    final failure = widget.remote.failureFor(_myOp);
+    if (failure == null) return;
+    _failureHandled = true;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text('无法进入会话：$failure'), duration: const Duration(seconds: 5)));
+    _needExit = true;
+    _exitIfOnTop();
+  }
+
+  bool _needExit = false;
+
+  /// 只有这一页在最上层才退出：上面还压着文件页之类时，弹的是别人，不能误关；
+  /// 等上面的页面关掉、这一页重新成为最上层时（build 会再来调用一次）补做。
+  void _exitIfOnTop() {
+    if (!_needExit || !mounted) return;
+    if (ModalRoute.of(context)?.isCurrent ?? false) {
+      _needExit = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        // 调度到这一帧之间用户可能已经自己返回、或又打开了别的页面：再确认一次这一页仍在最上层，否则会误弹别人
+        final route = ModalRoute.of(context);
+        if (route?.isCurrent ?? false) {
+          Navigator.of(context).maybePop();
+        } else if (route?.isActive ?? false) {
+          _needExit = true; // 还没退出，等重新成为最上层时再做
+        }
+      });
+    }
+  }
+
+  void _onInputDropped() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('连接中断，这次输入没有发送'), duration: Duration(seconds: 2)));
   }
 
   Future<void> _loadFontSize() async {
@@ -108,6 +159,8 @@ class _TerminalPageState extends State<TerminalPage> {
 
   @override
   void dispose() {
+    widget.remote.inputDropped.removeListener(_onInputDropped);
+    widget.remote.flowFailures.removeListener(_onFlowFailure);
     _controller.dispose();
     _focus.dispose();
     super.dispose();
@@ -121,6 +174,7 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   Widget build(BuildContext context) {
     final r = widget.remote;
+    _exitIfOnTop(); // ModalRoute.of 会在这一页重新成为最上层时触发重建
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _leave();

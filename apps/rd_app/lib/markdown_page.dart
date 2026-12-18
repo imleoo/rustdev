@@ -33,11 +33,18 @@ class _MarkdownPageState extends State<MarkdownPage> {
   String _rev = '';
   bool _loading = true;
   bool _saving = false;
+  /// 用户已经确认放弃修改并退出：从这一刻起不再发起任何写入——退出动画期间页面还 mounted，
+  /// 读回完成、或写请求在请求队列里排着时，不能靠 mounted 判断。
+  bool _abandoned = false;
+  /// 上一次保存超时、结果未知时发出的文本。迟到的回执会被丢弃，所以重试前要先读一遍宿主机上的内容再决定。
+  String? _unknownText;
   String? _loadError;
   /// 只读的原因：被截断、不是 UTF-8 等。为空表示可编辑。
   String? _readOnlyReason;
 
-  bool get _dirty => _text.text != _saved;
+  /// 上次保存结果未知时也算有未保存的内容：此时即使改回了原文，也要留住保存按钮与退出提示。
+  /// 保存还在途中同样算：此时把文字改回原文，迟到的写入仍会把已撤销的内容写到宿主机，不能当作干净而直接退出。
+  bool get _dirty => _text.text != _saved || _unknownText != null || _saving;
   String get _name => widget.path.split('/').last;
 
   @override
@@ -49,6 +56,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
 
   @override
   void dispose() {
+    _abandoned = true;
     _debounce?.cancel();
     _text.dispose();
     super.dispose();
@@ -64,6 +72,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
   }
 
   Future<void> _load() async {
+    _unknownText = null; // 重新载入就以宿主机上的内容为准
     setState(() {
       _loading = true;
       _loadError = null;
@@ -112,32 +121,72 @@ class _MarkdownPageState extends State<MarkdownPage> {
     final text = _text.text;
     setState(() => _saving = true);
     var conflict = false;
+    var verified = false; // 本次已经严格读回并校验过宿主机上的内容，base 就是它的版本
     try {
       var base = _rev;
-      if (overwrite) {
-        // 明确选择覆盖：先取宿主机当前版本号，再带着它写入
-        base = (await widget.remote.readFile(widget.project, widget.path)).rev;
+      final unknown = _unknownText;
+      if (unknown != null) {
+        // 上次保存没等到回执：宿主机上可能已经写入了。先读回来对照，再决定基础版本
+        final r = await widget.remote.readFile(widget.project, widget.path);
+        // 读回期间用户可能已经放弃修改并退出了：不能再发起写入，否则会把用户明确放弃的内容写到宿主机
+        if (!mounted || _abandoned) return;
+        if (r.binary || r.truncated || r.rev.isEmpty) throw '无法确认保存结果：宿主机上的文件现在不是完整的文本';
+        final String remote;
+        try {
+          remote = utf8.decode(r.data); // 严格解码：有损解码会把不同内容看成相同
+        } on FormatException {
+          throw '无法确认保存结果：宿主机上的文件不是有效的 UTF-8';
+        }
+        if (remote == unknown) {
+          // 上次其实成功了
+          _rev = r.rev;
+          _saved = remote;
+        } else if (remote != _saved && !overwrite) {
+          throw 'conflict: 宿主机上的文件在保存期间被改过';
+        }
+        base = r.rev;
+        verified = true;
+        if (remote == text) {
+          // 宿主机上已经就是要保存的内容（读回的结果为准，不是本地记录）
+          _unknownText = null;
+          _rev = r.rev;
+          _saved = text;
+          if (!mounted) return;
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已保存'), duration: Duration(seconds: 2)));
+          return;
+        }
       }
-      final w = await widget.remote.writeFile(widget.project, widget.path, utf8.encode(text), base);
+      if (overwrite && !verified) {
+        // 明确选择覆盖：先取宿主机当前版本号，再带着它写入
+        final cur = await widget.remote.readFile(widget.project, widget.path);
+        if (!mounted || _abandoned) return; // 同上：读回期间用户已经放弃，不再写
+        base = cur.rev;
+      }
+      final w = await widget.remote.writeFile(widget.project, widget.path, utf8.encode(text), base, cancelled: () => _abandoned || !mounted);
       if (!mounted) return;
       setState(() {
+        _unknownText = null; // 真的写进去了，“结果未知”到此为止；写入失败时它保留，退出仍会提示
         _rev = w.rev;
         _saved = text;
       });
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已保存（${w.size} 字节）'), duration: const Duration(seconds: 2)));
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || e is CancelledRequest) return; // 用户已经放弃：写入根本没有发出，没有失败可以报告
       final msg = '$e';
       if (msg.startsWith('conflict')) {
         // 不能在这里弹对话框：此时 _saving 还是 true，用户选“覆盖保存”后再调 _save 会被开头的检查直接挡回去
         conflict = true;
       } else {
+        // 已经处于“结果未知”时，读回超时不能把记录改成这次还没发出的文本
+        // 读回本身超时（还没验证过）时保持原记录；读回之后的写入超时，未知的就是这次发出的文本
+        if (msg.contains('没有应答') && (_unknownText == null || verified)) _unknownText = text;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存失败：$msg'), duration: const Duration(seconds: 6)));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
-    if (conflict && mounted) await _onConflict();
+    if (conflict && mounted && !_abandoned) await _onConflict();
   }
 
   Future<void> _onConflict() async {
@@ -240,7 +289,10 @@ class _MarkdownPageState extends State<MarkdownPage> {
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        if (await _confirmDiscard() && context.mounted) Navigator.of(context).pop();
+        if (await _confirmDiscard() && context.mounted) {
+          _abandoned = true; // 用户明确放弃：此刻起写入作废（包括正在读回、正在排队的）
+          Navigator.of(context).pop();
+        }
       },
       child: LayoutBuilder(builder: (context, c) {
         final wide = c.maxWidth >= 840;

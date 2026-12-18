@@ -1,0 +1,132 @@
+// 终端页与会话切换状态机的衔接：失败只认领自己的、被别的页面压住时不误弹、输入丢弃要提示。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rd_app/remote_terminal.dart';
+import 'package:rd_app/terminal_page.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'remote_terminal_test.dart' show FakeNet, attached, params, snapshot;
+import 'package:rd_app/src/rust/api/client.dart';
+
+void main() {
+  late FakeNet net;
+  late RemoteTerminal r;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    net = FakeNet();
+    r = RemoteTerminal(params: params, connector: net.connect);
+  });
+
+  /// 首页（相当于会话列表）；点“进入”后像真实流程一样先发起挂接，再打开终端页。
+  Future<void> openFrom(WidgetTester t, {required int attach}) async {
+    await r.connect();
+    await t.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (ctx) => Scaffold(
+          body: TextButton(
+            onPressed: () {
+              r.attach(attach);
+              Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => TerminalPage(remote: r, title: 'shell')));
+            },
+            child: const Text('进入'),
+          ),
+        ),
+      ),
+    ));
+    await t.tap(find.text('进入'));
+    await t.pump(); // 页面建好
+    await t.pump(const Duration(milliseconds: 400));
+  }
+
+  /// 终端页还在不在页面栈里（比按首页按钮能不能点更可靠：提示条可能盖住按钮）。
+  bool onHome(WidgetTester t) => find.byType(TerminalPage, skipOffstage: false).evaluate().isEmpty;
+
+  Future<void> finish(WidgetTester t) async {
+    r.close();
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('宿主机拒绝挂接：提示原因并回到列表', (t) async {
+    await openFrom(t, attach: 9);
+    expect(onHome(t), isFalse);
+    net.current.emit(const HostEvent.switchFailed(message: 'no such session'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('无法进入会话：no such session'), findsOneWidget);
+    expect(onHome(t), isTrue, reason: '没有可输入的会话，不停留在终端页');
+    await finish(t);
+  });
+
+  testWidgets('挂接成功：页面留着，输入带着会话号发出去', (t) async {
+    await openFrom(t, attach: 3);
+    net.current.emit(attached(3));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    r.terminal.onOutput!('a');
+    expect(net.current.inputs.single.$1, 3);
+    expect(onHome(t), isFalse);
+    await finish(t);
+  });
+
+  testWidgets('失败发生时终端页上面还压着别的页面：不误关别的页面，等回到最上层再退出（R8-03）', (t) async {
+    await openFrom(t, attach: 9);
+    // 终端页上面再压一个页面（相当于点开了项目文件）
+    final nav = t.state<NavigatorState>(find.byType(Navigator).first);
+    nav.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('文件页'))));
+    await t.pumpAndSettle();
+    expect(find.text('文件页'), findsOneWidget);
+    net.current.emit(const HostEvent.switchFailed(message: 'no such session'));
+    await t.pumpAndSettle();
+    expect(find.text('文件页'), findsOneWidget, reason: '压在上面的页面不能被误关');
+    expect(find.byType(TerminalPage, skipOffstage: false), findsOneWidget, reason: '终端页暂时还在（被压在下面）');
+    nav.pop(); // 关掉文件页，终端页重新成为最上层
+    await t.pumpAndSettle();
+    expect(onHome(t), isTrue, reason: '回到最上层后补做退出');
+    await finish(t);
+  });
+
+  testWidgets('不属于这一页的失败：不会把一个新打开的终端页关掉', (t) async {
+    await r.connect();
+    // 先有一次失败的挂接（op1），之后才为新的请求打开终端页
+    r.attach(1);
+    await t.pump();
+    net.current.emit(const HostEvent.switchFailed(message: 'old failure'));
+    await t.pump();
+    expect(r.flowFailures.value, 1);
+    await t.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (ctx) => Scaffold(
+          body: TextButton(
+            onPressed: () {
+              r.attach(2);
+              Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => TerminalPage(remote: r, title: 'shell')));
+            },
+            child: const Text('进入'),
+          ),
+        ),
+      ),
+    ));
+    await t.tap(find.text('进入'));
+    await t.pumpAndSettle();
+    expect(onHome(t), isFalse, reason: '旧请求的失败不属于这一页');
+    expect(find.textContaining('old failure'), findsNothing);
+    await finish(t);
+  });
+
+  testWidgets('没挂接上时敲键盘：提示这次输入没有发送，不缓存后补发', (t) async {
+    await openFrom(t, attach: 4);
+    r.terminal.onOutput!('x');
+    await t.pump();
+    expect(r.inputDropped.value, 1);
+    expect(find.text('连接中断，这次输入没有发送'), findsWidgets, reason: '提示出现（路由切换期间新旧 Scaffold 可能各显示一份）');
+    expect(net.current.inputs, isEmpty);
+    // 之后挂接成功，之前丢弃的输入不会补发
+    net.current.emit(attached(4));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    expect(net.current.inputs, isEmpty);
+    await finish(t);
+  });
+}

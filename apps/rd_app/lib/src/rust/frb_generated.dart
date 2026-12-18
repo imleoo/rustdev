@@ -109,6 +109,7 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiClientRdClientInput({
     required RdClient that,
+    required PlatformInt64 session,
     required List<int> data,
   });
 
@@ -153,6 +154,7 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiClientRdClientResize({
     required RdClient that,
+    required PlatformInt64 session,
     required int rows,
     required int cols,
   });
@@ -456,6 +458,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   void crateApiClientRdClientInput({
     required RdClient that,
+    required PlatformInt64 session,
     required List<int> data,
   }) {
     return handler.executeSync(
@@ -466,6 +469,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
+          sse_encode_i_64(session, serializer);
           sse_encode_list_prim_u_8_loose(data, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
         },
@@ -474,7 +478,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiClientRdClientInputConstMeta,
-        argValues: [that, data],
+        argValues: [that, session, data],
         apiImpl: this,
       ),
     );
@@ -483,7 +487,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientRdClientInputConstMeta =>
       const TaskConstMeta(
         debugName: "RdClient_input",
-        argNames: ["that", "data"],
+        argNames: ["that", "session", "data"],
       );
 
   @override
@@ -753,6 +757,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   void crateApiClientRdClientResize({
     required RdClient that,
+    required PlatformInt64 session,
     required int rows,
     required int cols,
   }) {
@@ -764,6 +769,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
+          sse_encode_i_64(session, serializer);
           sse_encode_u_16(rows, serializer);
           sse_encode_u_16(cols, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
@@ -773,7 +779,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiClientRdClientResizeConstMeta,
-        argValues: [that, rows, cols],
+        argValues: [that, session, rows, cols],
         apiImpl: this,
       ),
     );
@@ -782,7 +788,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientRdClientResizeConstMeta =>
       const TaskConstMeta(
         debugName: "RdClient_resize",
-        argNames: ["that", "rows", "cols"],
+        argNames: ["that", "session", "rows", "cols"],
       );
 
   @override
@@ -1375,14 +1381,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 7:
         return HostEvent_Error(message: dco_decode_String(raw[1]));
       case 8:
-        return HostEvent_Projects(list: dco_decode_list_project_info(raw[1]));
+        return HostEvent_SwitchFailed(message: dco_decode_String(raw[1]));
       case 9:
+        return HostEvent_Projects(list: dco_decode_list_project_info(raw[1]));
+      case 10:
         return HostEvent_Dir(
           project: dco_decode_String(raw[1]),
           path: dco_decode_String(raw[2]),
           entries: dco_decode_list_dir_entry(raw[3]),
         );
-      case 10:
+      case 11:
         return HostEvent_File(
           project: dco_decode_String(raw[1]),
           path: dco_decode_String(raw[2]),
@@ -1392,26 +1400,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           data: dco_decode_list_prim_u_8_strict(raw[6]),
           rev: dco_decode_String(raw[7]),
         );
-      case 11:
+      case 12:
         return HostEvent_Written(
           project: dco_decode_String(raw[1]),
           path: dco_decode_String(raw[2]),
           size: dco_decode_u_64(raw[3]),
           rev: dco_decode_String(raw[4]),
         );
-      case 12:
+      case 13:
         return HostEvent_GitStatus(
           project: dco_decode_String(raw[1]),
           text: dco_decode_String(raw[2]),
         );
-      case 13:
+      case 14:
         return HostEvent_GitDiff(
           project: dco_decode_String(raw[1]),
           path: dco_decode_opt_String(raw[2]),
           text: dco_decode_String(raw[3]),
           truncated: dco_decode_bool(raw[4]),
         );
-      case 14:
+      case 15:
         return HostEvent_Closed(reason: dco_decode_String(raw[1]));
       default:
         throw Exception("unreachable");
@@ -1783,9 +1791,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_message = sse_decode_String(deserializer);
         return HostEvent_Error(message: var_message);
       case 8:
+        var var_message = sse_decode_String(deserializer);
+        return HostEvent_SwitchFailed(message: var_message);
+      case 9:
         var var_list = sse_decode_list_project_info(deserializer);
         return HostEvent_Projects(list: var_list);
-      case 9:
+      case 10:
         var var_project = sse_decode_String(deserializer);
         var var_path = sse_decode_String(deserializer);
         var var_entries = sse_decode_list_dir_entry(deserializer);
@@ -1794,7 +1805,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           path: var_path,
           entries: var_entries,
         );
-      case 10:
+      case 11:
         var var_project = sse_decode_String(deserializer);
         var var_path = sse_decode_String(deserializer);
         var var_size = sse_decode_u_64(deserializer);
@@ -1811,7 +1822,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           data: var_data,
           rev: var_rev,
         );
-      case 11:
+      case 12:
         var var_project = sse_decode_String(deserializer);
         var var_path = sse_decode_String(deserializer);
         var var_size = sse_decode_u_64(deserializer);
@@ -1822,11 +1833,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           size: var_size,
           rev: var_rev,
         );
-      case 12:
+      case 13:
         var var_project = sse_decode_String(deserializer);
         var var_text = sse_decode_String(deserializer);
         return HostEvent_GitStatus(project: var_project, text: var_text);
-      case 13:
+      case 14:
         var var_project = sse_decode_String(deserializer);
         var var_path = sse_decode_opt_String(deserializer);
         var var_text = sse_decode_String(deserializer);
@@ -1837,7 +1848,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           text: var_text,
           truncated: var_truncated,
         );
-      case 14:
+      case 15:
         var var_reason = sse_decode_String(deserializer);
         return HostEvent_Closed(reason: var_reason);
       default:
@@ -2261,15 +2272,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case HostEvent_Error(message: final message):
         sse_encode_i_32(7, serializer);
         sse_encode_String(message, serializer);
-      case HostEvent_Projects(list: final list):
+      case HostEvent_SwitchFailed(message: final message):
         sse_encode_i_32(8, serializer);
+        sse_encode_String(message, serializer);
+      case HostEvent_Projects(list: final list):
+        sse_encode_i_32(9, serializer);
         sse_encode_list_project_info(list, serializer);
       case HostEvent_Dir(
         project: final project,
         path: final path,
         entries: final entries,
       ):
-        sse_encode_i_32(9, serializer);
+        sse_encode_i_32(10, serializer);
         sse_encode_String(project, serializer);
         sse_encode_String(path, serializer);
         sse_encode_list_dir_entry(entries, serializer);
@@ -2282,7 +2296,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         data: final data,
         rev: final rev,
       ):
-        sse_encode_i_32(10, serializer);
+        sse_encode_i_32(11, serializer);
         sse_encode_String(project, serializer);
         sse_encode_String(path, serializer);
         sse_encode_u_64(size, serializer);
@@ -2296,13 +2310,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         size: final size,
         rev: final rev,
       ):
-        sse_encode_i_32(11, serializer);
+        sse_encode_i_32(12, serializer);
         sse_encode_String(project, serializer);
         sse_encode_String(path, serializer);
         sse_encode_u_64(size, serializer);
         sse_encode_String(rev, serializer);
       case HostEvent_GitStatus(project: final project, text: final text):
-        sse_encode_i_32(12, serializer);
+        sse_encode_i_32(13, serializer);
         sse_encode_String(project, serializer);
         sse_encode_String(text, serializer);
       case HostEvent_GitDiff(
@@ -2311,13 +2325,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         text: final text,
         truncated: final truncated,
       ):
-        sse_encode_i_32(13, serializer);
+        sse_encode_i_32(14, serializer);
         sse_encode_String(project, serializer);
         sse_encode_opt_String(path, serializer);
         sse_encode_String(text, serializer);
         sse_encode_bool(truncated, serializer);
       case HostEvent_Closed(reason: final reason):
-        sse_encode_i_32(14, serializer);
+        sse_encode_i_32(15, serializer);
         sse_encode_String(reason, serializer);
     }
   }
@@ -2566,8 +2580,14 @@ class RdClientImpl extends RustOpaque implements RdClient {
   void gitStatus({required String project}) => RustLib.instance.api
       .crateApiClientRdClientGitStatus(that: this, project: project);
 
-  void input({required List<int> data}) =>
-      RustLib.instance.api.crateApiClientRdClientInput(that: this, data: data);
+  /// 写入输入。`session` 是产生这次输入时界面上显示的会话：宿主机当前挂的不是它（刚切走）就丢弃，不会写进新会话。
+  /// 目标必须由 Dart 在产生输入时给出：在 Rust 侧出队时再绑定，会把旧画面上敲的字标成新会话的。
+  void input({required PlatformInt64 session, required List<int> data}) =>
+      RustLib.instance.api.crateApiClientRdClientInput(
+        that: this,
+        session: session,
+        data: data,
+      );
 
   void kill({required PlatformInt64 session}) => RustLib.instance.api
       .crateApiClientRdClientKill(that: this, session: session);
@@ -2618,8 +2638,16 @@ class RdClientImpl extends RustOpaque implements RdClient {
       .api
       .crateApiClientRdClientReadFile(that: this, project: project, path: path);
 
-  void resize({required int rows, required int cols}) => RustLib.instance.api
-      .crateApiClientRdClientResize(that: this, rows: rows, cols: cols);
+  void resize({
+    required PlatformInt64 session,
+    required int rows,
+    required int cols,
+  }) => RustLib.instance.api.crateApiClientRdClientResize(
+    that: this,
+    session: session,
+    rows: rows,
+    cols: cols,
+  );
 
   /// 覆盖保存一个已存在的 Markdown 文件。`base_rev` 取自读取时的 `HostEvent::File.rev`；
   /// 宿主机上的文件之后被改过会返回以 `conflict` 开头的错误。

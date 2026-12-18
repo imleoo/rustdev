@@ -162,7 +162,10 @@ class ProjectPage extends StatelessWidget {
                 title: Text(t),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  remote.newSessionInProject(t, project.id);
+                  if (!remote.newSessionInProject(t, project.id)) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('连接已断开，请等重新连上后再新建会话')));
+                    return;
+                  }
                   Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}', project: project)));
                 },
               ),
@@ -413,7 +416,7 @@ class _ChangesViewState extends State<ChangesView> with AutomaticKeepAliveClient
             SelectableText(status.isEmpty ? '没有改动' : status, style: const TextStyle(fontFamily: 'monospace', fontSize: 13, color: Colors.lightGreenAccent)),
             const Divider(height: 24),
             if (diff.text.isEmpty)
-              const Text('没有已跟踪文件的改动')
+              Text(diff.truncated ? '改动的文件太多，宿主机没有给出 diff 正文；请缩小到单个文件' : '没有已跟踪文件的改动', style: diff.truncated ? const TextStyle(color: Colors.orangeAccent) : null)
             else
               DiffText(diff.text),
             if (diff.truncated) const Padding(padding: EdgeInsets.only(top: 8), child: Text('… diff 过长，已截断', style: TextStyle(color: Colors.orangeAccent))),

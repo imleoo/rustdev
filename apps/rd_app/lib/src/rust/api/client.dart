@@ -12,7 +12,7 @@ part 'client.freezed.dart';
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Cmd`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
-/// 读取本机身份，不存在则生成并保存；返回公钥（hex），用于在宿主机上配对。
+/// 读取本机身份，不存在则生成并保存；返回公钥（hex）。
 String loadOrCreateIdentity({required String keyPath}) =>
     RustLib.instance.api.crateApiClientLoadOrCreateIdentity(keyPath: keyPath);
 
@@ -42,7 +42,9 @@ abstract class RdClient implements RustOpaqueInterface {
 
   void gitStatus({required String project});
 
-  void input({required List<int> data});
+  /// 写入输入。`session` 是产生这次输入时界面上显示的会话：宿主机当前挂的不是它（刚切走）就丢弃，不会写进新会话。
+  /// 目标必须由 Dart 在产生输入时给出：在 Rust 侧出队时再绑定，会把旧画面上敲的字标成新会话的。
+  void input({required PlatformInt64 session, required List<int> data});
 
   void kill({required PlatformInt64 session});
 
@@ -71,7 +73,11 @@ abstract class RdClient implements RustOpaqueInterface {
 
   void readFile({required String project, required String path});
 
-  void resize({required int rows, required int cols});
+  void resize({
+    required PlatformInt64 session,
+    required int rows,
+    required int cols,
+  });
 
   /// 覆盖保存一个已存在的 Markdown 文件。`base_rev` 取自读取时的 `HostEvent::File.rev`；
   /// 宿主机上的文件之后被改过会返回以 `conflict` 开头的错误。
@@ -171,6 +177,10 @@ sealed class HostEvent with _$HostEvent {
       HostEvent_Exited;
   const factory HostEvent.detached() = HostEvent_Detached;
   const factory HostEvent.error({required String message}) = HostEvent_Error;
+
+  /// 挂接、新建、接管会话失败。与 `Error` 分开，让界面确定是自己的切换请求失败了。
+  const factory HostEvent.switchFailed({required String message}) =
+      HostEvent_SwitchFailed;
   const factory HostEvent.projects({required List<ProjectInfo> list}) =
       HostEvent_Projects;
   const factory HostEvent.dir({

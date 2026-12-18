@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'remote_terminal.dart';
-import 'src/rust/api/client.dart';
 import 'projects_page.dart';
 import 'terminal_page.dart';
 
@@ -59,7 +58,10 @@ class _SessionsPageState extends State<SessionsPage> {
                   title: Text(t),
                   onTap: () {
                     Navigator.of(ctx).pop();
-                    r.newSession(t);
+                    if (!r.newSession(t)) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('连接已断开，请等重新连上后再新建会话')));
+                      return;
+                    }
                     _open(t);
                   },
                 ),
@@ -115,7 +117,7 @@ class _SessionsPageState extends State<SessionsPage> {
                   final s = list[i];
                   return ListTile(
                     leading: Icon(s.running ? Icons.play_circle : Icons.stop_circle, color: s.running ? Colors.green : Colors.grey),
-                    title: Text('${s.name}  #${s.id}'),
+                    title: Text('${s.name}  #${s.id % 0x1000000}'),
                     subtitle: Text(s.running ? '${s.cols}×${s.rows}　${s.attached} 个客户端已挂接' : '已结束，退出码 ${s.exitCode ?? '未知'}'),
                     trailing: s.running
                         ? IconButton(
@@ -124,7 +126,7 @@ class _SessionsPageState extends State<SessionsPage> {
                             onPressed: () => showDialog<void>(
                               context: context,
                               builder: (ctx) => AlertDialog(
-                                title: Text('结束 ${s.name} #${s.id}？'),
+                                title: Text('结束 ${s.name} #${s.id % 0x1000000}？'),
                                 content: const Text('会话里的进程会被终止。'),
                                 actions: [
                                   TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
@@ -142,7 +144,7 @@ class _SessionsPageState extends State<SessionsPage> {
                         : null,
                     onTap: () {
                       r.attach(s.id);
-                      _open('${s.name} #${s.id}');
+                      _open('${s.name} #${s.id % 0x1000000}');
                     },
                   );
                 },
