@@ -149,6 +149,7 @@ sequenceDiagram
 |---|---|---|
 | 客户端 → 宿主机 | `ListExternal` | 查询可接管的本机进程 |
 | 客户端 → 宿主机 | `Takeover{pid: u32, started: i64, force: bool, rows, cols}` | 按 4.3 接管并自动挂接；成功回 `Attached` + `Snapshot`，失败回 `Error` |
+| 客户端 → 宿主机 | `TakeoverChecked{pid, started, force, rows, cols, tool, cwd, session_id}`（协议 6） | 同 `Takeover`，另核对用户确认时看到的恢复对象：宿主机重新发现后工具、目录、会话 ID 任一项不同，在结束原进程之前以 `changed:` 拒绝（`force` 不授权换对象）。桌面端和 TUI 一律使用它 |
 | 宿主机 → 客户端 | `External(Vec<ExternalInfo>)` | `ExternalInfo{pid, started（Unix 秒）, tool, cwd, session_id: Option<String>, confirmed, status: ExternalStatus, tty}`；`ExternalStatus` 为 `Idle` / `Busy` / `Unknown` |
 
 `Error` 字符串的前缀可供界面分流：`not found`、`busy:`、`unconfirmed:`、`cwd missing`、`unsupported:`、`timeout:`、`too many running sessions`。本机通道（§3）不开放这两条消息。
