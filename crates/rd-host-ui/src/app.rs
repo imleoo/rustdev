@@ -291,11 +291,9 @@ impl App {
                 Ok(t) => app.tray = Some(t),
                 Err(e) => eprintln!("warning: tray icon unavailable: {e:#}"),
             }
-            // 事件到来时立刻请求重绘；layout 每帧 drain 全局事件通道
+            // 事件到来时立刻放入自有队列并请求重绘；layout 每帧 drain
             let ctx2 = cc.egui_ctx.clone();
-            tray_icon::TrayIconEvent::set_event_handler(Some(move |_e| ctx2.request_repaint()));
-            let ctx3 = cc.egui_ctx.clone();
-            tray_icon::menu::MenuEvent::set_event_handler(Some(move |_e| ctx3.request_repaint()));
+            crate::tray::install_handlers(move || ctx2.request_repaint());
         }
         app
     }
@@ -2342,6 +2340,8 @@ impl eframe::App for App {
 
 impl App {
     fn layout(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
+        #[cfg(target_os = "linux")]
+        crate::preview::pump_gtk();
         let ctx = ui.ctx().clone();
         crate::theme::poll_system_theme(&ctx, self.saved.theme);
         panes::set_dark(ui.visuals().dark_mode);
@@ -2390,19 +2390,23 @@ impl App {
                     self.show_window(&ctx);
                 }
             }
-            // 托盘单击 / 双击 = 打开界面
-            while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
-                if crate::tray::is_open_click(&ev) {
-                    self.show_window(&ctx);
-                }
-            }
-            // 托盘菜单
-            while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-                let action = self.tray.as_ref().and_then(|t| t.action_for(&ev));
-                match action {
-                    Some(crate::tray::TrayAction::Show) => self.show_window(&ctx),
-                    Some(crate::tray::TrayAction::Quit) => self.quit_from_tray(&ctx),
-                    None => {}
+            for ev in crate::tray::take_events() {
+                match ev {
+                    // 托盘单击 / 双击 = 打开界面
+                    crate::tray::TrayEvent::Icon(ev) => {
+                        if crate::tray::is_open_click(&ev) {
+                            self.show_window(&ctx);
+                        }
+                    }
+                    // 托盘菜单
+                    crate::tray::TrayEvent::Menu(ev) => {
+                        let action = self.tray.as_ref().and_then(|t| t.action_for(&ev));
+                        match action {
+                            Some(crate::tray::TrayAction::Show) => self.show_window(&ctx),
+                            Some(crate::tray::TrayAction::Quit) => self.quit_from_tray(&ctx),
+                            None => {}
+                        }
+                    }
                 }
             }
             // tooltip 随状态更新；与缓存相同就不动

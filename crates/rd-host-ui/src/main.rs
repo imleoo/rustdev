@@ -41,7 +41,13 @@ fn main() -> eframe::Result {
         std::process::exit(quota::agy_statusline_main(&rd_workbench::settings::dir()));
     }
     #[cfg(target_os = "linux")]
-    configure_linux_display();
+    {
+        configure_linux_display();
+        // 托盘菜单与内嵌 WebView 都依赖同一线程的 GTK，启动时先初始化一次。
+        if let Err(e) = preview::ensure_gtk() {
+            eprintln!("warning: {e}");
+        }
+    }
     // 单实例：宿主机已在后台跑（本地 IPC 可连）时，请它显示窗口后本进程退出
     if wake::wake_running_host() {
         return Ok(());

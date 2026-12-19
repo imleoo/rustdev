@@ -5,12 +5,44 @@
 //! 创建必须在 winit 主线程（`App::new`）：Windows 上托盘窗口的消息由该线程的事件循环分发。
 
 use anyhow::Result;
+use std::sync::{Arc, Mutex, OnceLock};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 pub enum TrayAction {
     Show,
     Quit,
+}
+
+pub enum TrayEvent {
+    Icon(TrayIconEvent),
+    Menu(MenuEvent),
+}
+
+static TRAY_EVENTS: OnceLock<Mutex<Vec<TrayEvent>>> = OnceLock::new();
+
+fn events() -> &'static Mutex<Vec<TrayEvent>> {
+    TRAY_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 注册托盘事件回调：事件先放入自有队列再请求重绘。
+/// 不能用 muda 的 receiver 同时注册 set_event_handler——注册处理器后事件不会再进
+/// receiver 通道，会被直接吞掉，菜单点击因此没有反应。
+pub fn install_handlers(repaint: impl Fn() + Send + Sync + 'static) {
+    let repaint = Arc::new(repaint);
+    let r1 = repaint.clone();
+    tray_icon::TrayIconEvent::set_event_handler(Some(move |ev| {
+        events().lock().unwrap().push(TrayEvent::Icon(ev));
+        r1();
+    }));
+    tray_icon::menu::MenuEvent::set_event_handler(Some(move |ev| {
+        events().lock().unwrap().push(TrayEvent::Menu(ev));
+        repaint();
+    }));
+}
+
+pub fn take_events() -> Vec<TrayEvent> {
+    std::mem::take(&mut *events().lock().unwrap())
 }
 
 pub struct Tray {
@@ -20,25 +52,7 @@ pub struct Tray {
     id_quit: MenuId,
 }
 
-/// Linux 的 libappindicator-sys 在找不到动态库时会直接 panic；先探测再创建，缺库时降级。
-#[cfg(target_os = "linux")]
-fn linux_appindicator_available() -> bool {
-    const LIBS: &[&str] = &["libayatana-appindicator3.so.1", "libappindicator3.so.1"];
-    if let Ok(o) = std::process::Command::new("ldconfig").arg("-p").output().or_else(|_| std::process::Command::new("/sbin/ldconfig").arg("-p").output()) {
-        let text = String::from_utf8_lossy(&o.stdout);
-        if LIBS.iter().any(|l| text.contains(l)) {
-            return true;
-        }
-    }
-    let dirs = ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu"];
-    dirs.iter().any(|d| LIBS.iter().any(|l| std::path::Path::new(d).join(l).is_file()))
-}
-
 pub fn build(tooltip: &str) -> Result<Tray> {
-    #[cfg(target_os = "linux")]
-    if !linux_appindicator_available() {
-        anyhow::bail!("缺少 libayatana-appindicator3 或 libappindicator3，托盘不可用");
-    }
     let menu = Menu::new();
     let id_show = MenuId::new("show");
     let id_quit = MenuId::new("quit");
@@ -47,7 +61,7 @@ pub fn build(tooltip: &str) -> Result<Tray> {
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&MenuItem::with_id(id_quit.clone(), "退出宿主机", true, None))?;
     let rgba = icon_rgba();
-    // libappindicator-sys 的初始化 panic 捕获不到 Result，用 catch_unwind 兜底转而走无托盘模式
+    // 托盘后端初始化失败时降级为无托盘模式，不影响宿主机主流程
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<TrayIcon> {
         Ok(TrayIconBuilder::new()
             .with_menu(Box::new(menu))
