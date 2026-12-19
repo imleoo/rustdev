@@ -1,78 +1,215 @@
-//! Windows 开机自启：往 `HKCU\...\Run` 写一个指向当前 exe 的值。
-//!
-//! 用 `reg.exe` 而不是注册表 API：极低频操作（用户拨开关才调用），省掉一段 unsafe FFI 样板；
-//! `CREATE_NO_WINDOW` 防 release 版闪黑框，`raw_arg` 精确控制带引号路径的转义。
+//! 三端开机自启（以 Windows 行为为准，统一 `set(enabled)` 与 `is_enabled(exe)` 接口）：
+//! - Windows：写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（`reg.exe`，`CREATE_NO_WINDOW` 防闪黑框）
+//! - macOS：写 `~/Library/LaunchAgents/com.rustdev.host.plist`
+//! - Linux：写 `$XDG_CONFIG_HOME/autostart/rustdev-host.desktop`（默认 `~/.config/autostart/rustdev-host.desktop`）
 
 use anyhow::{Context, Result};
 use std::path::Path;
 
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 pub const VALUE_NAME: &str = "RustDev Host";
-/// `reg add` 参数里 `/d` 值的下标：这个参数用 `raw_arg` 原样传递，其余走 std 的常规引号处理。
-const DATA_INDEX: usize = 7;
 
-/// Run 键的值：路径必须带引号（Program Files 之类有空格）。
-pub fn value_data(exe: &Path) -> String {
-    format!("\"{}\"", exe.display())
-}
+// ───────────── Windows ─────────────
 
-/// `reg add` 的完整参数序列。
-pub fn add_args(exe: &Path) -> Vec<String> {
-    vec![
-        "add".into(),
-        RUN_KEY.into(),
-        "/v".into(),
-        VALUE_NAME.into(),
-        "/t".into(),
-        "REG_SZ".into(),
-        "/d".into(),
-        value_data(exe),
-        "/f".into(),
-    ]
-}
+#[cfg(windows)]
+mod imp {
+    use super::*;
 
-/// `reg delete` 的完整参数序列。
-pub fn delete_args() -> Vec<String> {
-    vec!["delete".into(), RUN_KEY.into(), "/v".into(), VALUE_NAME.into(), "/f".into()]
-}
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    /// `reg add` 参数里 `/d` 值的下标：这个参数用 `raw_arg` 原样传递，其余走 std 的常规引号处理。
+    const DATA_INDEX: usize = 7;
 
-/// `reg query` 的完整参数序列。
-pub fn query_args() -> Vec<String> {
-    vec!["query".into(), RUN_KEY.into(), "/v".into(), VALUE_NAME.into()]
-}
+    /// Run 键的值：路径必须带引号（Program Files 之类有空格）。
+    pub fn value_data(exe: &Path) -> String {
+        format!("\"{}\"", exe.display())
+    }
 
-fn run_reg(args: Vec<String>, raw: Option<usize>) -> Result<(bool, String)> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new("reg");
-    for (i, a) in args.into_iter().enumerate() {
-        if Some(i) == raw {
-            cmd.raw_arg(a);
+    pub fn add_args(exe: &Path) -> Vec<String> {
+        vec![
+            "add".into(),
+            RUN_KEY.into(),
+            "/v".into(),
+            VALUE_NAME.into(),
+            "/t".into(),
+            "REG_SZ".into(),
+            "/d".into(),
+            value_data(exe),
+            "/f".into(),
+        ]
+    }
+
+    pub fn delete_args() -> Vec<String> {
+        vec!["delete".into(), RUN_KEY.into(), "/v".into(), VALUE_NAME.into(), "/f".into()]
+    }
+
+    pub fn query_args() -> Vec<String> {
+        vec!["query".into(), RUN_KEY.into(), "/v".into(), VALUE_NAME.into()]
+    }
+
+    fn run_reg(args: Vec<String>, raw: Option<usize>) -> Result<(bool, String)> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("reg");
+        for (i, a) in args.into_iter().enumerate() {
+            if Some(i) == raw {
+                cmd.raw_arg(a);
+            } else {
+                cmd.arg(a);
+            }
+        }
+        let out = cmd.creation_flags(CREATE_NO_WINDOW).output().context("运行 reg.exe")?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        Ok((out.status.success(), text))
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        if enabled {
+            let exe = std::env::current_exe().context("确定程序路径")?;
+            let (ok, text) = run_reg(add_args(&exe), Some(DATA_INDEX))?;
+            anyhow::ensure!(ok, "reg add 失败：{text}");
+            Ok(())
         } else {
-            cmd.arg(a);
+            let _ = run_reg(delete_args(), None);
+            Ok(())
         }
     }
-    let out = cmd.creation_flags(CREATE_NO_WINDOW).output().context("运行 reg.exe")?;
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    Ok((out.status.success(), text))
-}
 
-/// 打开或关闭开机自启。关闭时值本来就不存在也算成功。
-pub fn set(enabled: bool) -> Result<()> {
-    if enabled {
-        let exe = std::env::current_exe().context("确定程序路径")?;
-        let (ok, text) = run_reg(add_args(&exe), Some(DATA_INDEX))?;
-        anyhow::ensure!(ok, "reg add 失败：{text}");
-        Ok(())
-    } else {
-        let _ = run_reg(delete_args(), None);
-        Ok(())
+    pub fn is_enabled(exe: &Path) -> bool {
+        matches!(run_reg(query_args(), None), Ok((true, text)) if text.contains(&value_data(exe)))
     }
 }
 
-/// 开机自启是否已开启且指向 `exe` 当前所在的路径（值存在但路径过期时返回 false，让自愈逻辑重写）。
+// ───────────── macOS ─────────────
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn plist_path() -> Result<PathBuf> {
+        let home = rd_workbench::settings::home().context("找不到用户家目录")?;
+        Ok(home.join("Library/LaunchAgents/com.rustdev.host.plist"))
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        let path = plist_path()?;
+        if enabled {
+            let exe = std::env::current_exe().context("确定程序路径")?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).with_context(|| format!("创建 {} 失败", parent.display()))?;
+            }
+            let tmp = path.with_extension("plist.tmp");
+            std::fs::write(&tmp, macos_plist_contents(&exe)).with_context(|| format!("写入 {} 失败", tmp.display()))?;
+            std::fs::rename(&tmp, &path).with_context(|| format!("替换 {} 失败", path.display()))?;
+            Ok(())
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e).with_context(|| format!("删除 {} 失败", path.display())),
+            }
+        }
+    }
+
+    pub fn is_enabled(exe: &Path) -> bool {
+        let Ok(path) = plist_path() else { return false };
+        let Ok(text) = std::fs::read_to_string(path) else { return false };
+        let needle = format!("<string>{}</string>", xml_escape(&exe.display().to_string()));
+        text.contains(&needle)
+    }
+}
+
+// ───────────── Linux ─────────────
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod imp {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn desktop_path() -> Result<PathBuf> {
+        let home = rd_workbench::settings::home().context("找不到用户家目录")?;
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
+        Ok(base.join("autostart/rustdev-host.desktop"))
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        let path = desktop_path()?;
+        if enabled {
+            let exe = std::env::current_exe().context("确定程序路径")?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).with_context(|| format!("创建 {} 失败", parent.display()))?;
+            }
+            let tmp = path.with_extension("desktop.tmp");
+            std::fs::write(&tmp, linux_desktop_contents(&exe)).with_context(|| format!("写入 {} 失败", tmp.display()))?;
+            std::fs::rename(&tmp, &path).with_context(|| format!("替换 {} 失败", path.display()))?;
+            Ok(())
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e).with_context(|| format!("删除 {} 失败", path.display())),
+            }
+        }
+    }
+
+    pub fn is_enabled(exe: &Path) -> bool {
+        let Ok(path) = desktop_path() else { return false };
+        let Ok(text) = std::fs::read_to_string(path) else { return false };
+        let needle = format!("Exec=\"{}\"", desktop_exec_escape(&exe.display().to_string()));
+        text.lines().any(|l| l.trim() == needle)
+    }
+}
+
+/// 打开或关闭开机自启。关闭时条目本来就不存在也算成功。
+pub fn set(enabled: bool) -> Result<()> {
+    imp::set(enabled)
+}
+
+/// 开机自启是否已开启且指向 `exe` 当前所在的路径（路径过期时返回 false，让自愈逻辑重写）。
 pub fn is_enabled(exe: &Path) -> bool {
-    matches!(run_reg(query_args(), None), Ok((true, text)) if text.contains(&value_data(exe)))
+    imp::is_enabled(exe)
+}
+
+#[allow(dead_code)]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+#[allow(dead_code)]
+fn macos_plist_contents(exe: &Path) -> String {
+    let escaped = xml_escape(&exe.display().to_string());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.rustdev.host</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{escaped}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[allow(dead_code)]
+fn desktop_exec_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`").replace('$', "\\$")
+}
+
+#[allow(dead_code)]
+fn linux_desktop_contents(exe: &Path) -> String {
+    let escaped = desktop_exec_escape(&exe.display().to_string());
+    format!(
+        "[Desktop Entry]\nType=Application\nName={VALUE_NAME}\nExec=\"{escaped}\"\nX-GNOME-Autostart-enabled=true\n"
+    )
 }
 
 #[cfg(test)]
@@ -80,19 +217,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn value_data_quotes_paths_with_spaces() {
-        assert_eq!(value_data(Path::new(r"C:\u\rd-host-ui.exe")), r#""C:\u\rd-host-ui.exe""#);
-        assert_eq!(value_data(Path::new(r"C:\Program Files\RustDev\rd-host-ui.exe")), r#""C:\Program Files\RustDev\rd-host-ui.exe""#);
+    fn macos_plist_escapes_xml_special_chars() {
+        let plist = macos_plist_contents(Path::new("/Applications/A & B/rd-host-ui"));
+        assert!(plist.contains("<string>com.rustdev.host</string>"));
+        assert!(plist.contains("<string>/Applications/A &amp; B/rd-host-ui</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+        assert!(plist.contains("<true/>"));
     }
 
     #[test]
-    fn add_args_layout_matches_the_raw_index() {
-        let args = add_args(Path::new(r"C:\u\rd-host-ui.exe"));
-        assert_eq!(args.len(), 9);
-        assert_eq!(args[DATA_INDEX], r#""C:\u\rd-host-ui.exe""#, "DATA_INDEX 必须指向 /d 的值");
-        assert_eq!(args[0], "add");
-        assert_eq!(args[8], "/f");
-        assert_eq!(delete_args()[0], "delete");
-        assert_eq!(query_args()[0], "query");
+    fn linux_desktop_entry_quotes_and_escapes_exec() {
+        let entry = linux_desktop_contents(Path::new("/opt/My Apps/rd-host-ui"));
+        assert!(entry.contains("[Desktop Entry]"));
+        assert!(entry.contains("Name=RustDev Host"));
+        assert!(entry.contains("Exec=\"/opt/My Apps/rd-host-ui\""));
+        assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
     }
 }

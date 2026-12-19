@@ -3,17 +3,16 @@
 // Windows 发布版不弹黑色的控制台窗口（调试版保留，方便看日志）
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(windows)]
-mod autostart;
 mod ai_panel;
 mod app;
+mod autostart;
 mod fonts;
 mod panes;
 mod preview;
 mod quota;
 mod remote_ui;
 mod terminal;
-#[cfg(windows)]
+mod theme;
 mod tray;
 mod wake;
 mod widgets;
@@ -25,8 +24,7 @@ fn main() -> eframe::Result {
     if std::env::args().nth(1).as_deref() == Some("--agy-statusline") {
         std::process::exit(quota::agy_statusline_main(&rd_workbench::settings::dir()));
     }
-    // 单实例：宿主机已在后台跑（管道可连）时，请它显示窗口后本进程退出
-    #[cfg(windows)]
+    // 单实例：宿主机已在后台跑（本地 IPC 可连）时，请它显示窗口后本进程退出
     if wake::wake_running_host() {
         return Ok(());
     }

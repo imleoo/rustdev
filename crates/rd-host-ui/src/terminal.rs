@@ -271,9 +271,13 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         });
     }
     // 按控件大小调整 PTY：窗口形态变了（拖窄、切换面板）终端跟着变
-    if rect.width() >= cw * 2.0 && rect.height() >= ch * 2.0 {
-        term.fit((rect.height() / ch).floor() as u16, (rect.width() / cw).floor() as u16);
-    }
+    let panel_size = if rect.width() >= cw * 2.0 && rect.height() >= ch * 2.0 {
+        let size = ((rect.height() / ch).floor() as u16, (rect.width() / cw).floor() as u16);
+        term.fit(size.0, size.1);
+        Some((size.0.max(2), size.1.max(2)))
+    } else {
+        None
+    };
     if focused {
         let (cr, cc) = term.screen().cursor_position();
         let cursor_rect = Rect::from_min_size(Pos2::new(rect.min.x + cc as f32 * cw, rect.min.y + cr as f32 * ch), Vec2::new(cw, ch));
@@ -330,17 +334,32 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    // 历史滚动时右上角提供可点击的“回到最新”按钮
+    // 右上角浮层提示：历史回滚“回到最新”、PTY 尺寸与本机面板不一致时的“适配窗口”
+    let mut overlay_y = rect.top() + 4.0;
     if term.scrollback() > 0 {
         let label = if term.unseen_output() {
             format!("↓ 有新输出 (↑{})", term.scrollback())
         } else {
             format!("↓ 回到最新 (↑{})", term.scrollback())
         };
-        let btn_rect = Rect::from_min_size(Pos2::new((rect.right() - 150.0).max(rect.left() + 4.0), rect.top() + 4.0), Vec2::new(146.0, 22.0));
+        let btn_rect = Rect::from_min_size(Pos2::new((rect.right() - 150.0).max(rect.left() + 4.0), overlay_y), Vec2::new(146.0, 22.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
         if child.small_button(label).clicked() {
             term.scroll_to_bottom();
+        }
+        overlay_y += 26.0;
+    }
+    if let Some((prows, pcols)) = panel_size {
+        let (trows, tcols) = term.size();
+        if (trows, tcols) != (prows, pcols) && term.exited.is_none() {
+            let label = format!("{tcols}×{trows} · 适配窗口");
+            let tip = format!("当前终端尺寸为 {tcols}×{trows}（通常由手机等其他端调整）；点击适配回本机窗口 {pcols}×{prows}");
+            let w = 136.0;
+            let btn_rect = Rect::from_min_size(Pos2::new((rect.right() - w - 4.0).max(rect.left() + 4.0), overlay_y), Vec2::new(w, 22.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
+            if child.small_button(label).on_hover_text(tip).clicked() {
+                term.force_fit();
+            }
         }
     }
 

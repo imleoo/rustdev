@@ -434,7 +434,7 @@ pub const PROJECT_TAB_H: f32 = 36.0;
 
 /// 标签栏的底色：浅色主题下比顶栏明显深一档，激活的标签（与顶栏同色）才一眼能看出来。
 pub fn project_strip_fill(v: &egui::Visuals) -> Color32 {
-    if v.dark_mode { v.panel_fill } else { Color32::from_rgb(212, 219, 232) }
+    crate::theme::Palette::for_mode(v.dark_mode).project_strip_bg
 }
 
 pub struct ProjectTab<'a> {
@@ -814,32 +814,18 @@ mod tests {
 //
 // 所有弹窗都走 `dialog`：压暗背景、圆角卡片、大标题、统一的按钮。不要再直接用 `egui::Window` 做对话框。
 
-/// 全局样式微调：控件与窗口的圆角、弹出菜单的阴影。只改外观，不改尺寸与间距，所以不影响布局。
-pub fn apply_style(ctx: &egui::Context) {
-    ctx.all_styles_mut(|s| {
-        let r = egui::CornerRadius::same(7);
-        let w = &mut s.visuals.widgets;
-        for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-            v.corner_radius = r;
-        }
-        s.visuals.window_corner_radius = egui::CornerRadius::same(14);
-        s.visuals.menu_corner_radius = egui::CornerRadius::same(10);
-        s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(70) };
-    });
-}
-
 /// 对话框背后的遮罩：压暗整个窗口并吃掉点击，让用户只能操作对话框。
 /// 返回遮罩本身是否被点击（点在对话框外面），浮层类对话框据此关闭。
 pub fn scrim(ctx: &egui::Context) -> bool {
     let rect = ctx.content_rect();
-    let dark = ctx.global_style().visuals.dark_mode;
+    let scrim = crate::theme::Palette::for_mode(ctx.global_style().visuals.dark_mode).scrim;
     egui::Area::new(egui::Id::new("dialog_scrim"))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
         .interactable(true)
         .show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(if dark { 150 } else { 90 }));
+            ui.painter().rect_filled(r, 0.0, scrim);
             resp.clicked()
         })
         .inner
@@ -881,7 +867,7 @@ pub fn dialog_overlay<R>(ctx: &egui::Context, id: &str, title: Option<&str>, wid
         .stroke(Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
         .corner_radius(14)
         .inner_margin(egui::Margin::same(22))
-        .shadow(egui::epaint::Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(if v.dark_mode { 140 } else { 60 }) });
+        .shadow(crate::theme::Palette::for_mode(v.dark_mode).dialog_shadow);
     let inner = egui::Window::new(id)
         .title_bar(false)
         .collapsible(false)

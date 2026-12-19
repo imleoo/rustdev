@@ -638,6 +638,12 @@ impl RemoteHost {
         self.send(ClientMsg::Kill { session });
     }
 
+    /// 仅摘除本机界面上当前展示的终端（不向对端发结束命令；关闭已结束会话标签时用）。
+    pub fn clear_term(&mut self) {
+        self.term = None;
+        self.term_tx = None;
+    }
+
     pub fn attached_id(&self) -> Option<u64> {
         self.term.as_ref().map(TermCore::session_id).or(self.pending_attach.map(|p| p.0))
     }
@@ -780,6 +786,9 @@ impl RemoteHost {
                 }
             }
             HostMsg::Exited { session, code } => {
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session) {
+                    s.running = false;
+                }
                 if self.attached_id() == Some(session) {
                     if let Some(tx) = &self.term_tx {
                         let _ = tx.send(SessionEvent::Exited(code));

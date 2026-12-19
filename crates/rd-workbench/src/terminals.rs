@@ -96,6 +96,10 @@ pub struct Terminals {
     take_rx: Option<Receiver<Result<Arc<Session>, String>>>,
     /// 发起接管时的活动会话：结果回来时用户已经切到别的会话，就不自动切过去
     take_started_on: Option<Option<u64>>,
+    /// 发起接管时原进程的工作目录：接管成功后用来关联或自动打开对应项目
+    take_cwd: Option<String>,
+    /// 最近一次接管完成的结果 `(session_id, cwd, switched)`，供界面打开/关联项目页签
+    taken_event: Option<(u64, String, bool)>,
     /// 正在接管的工具名（接管要等原进程退出，最多十几秒）
     pub taking: Option<String>,
     /// 关闭会话后台等它结束时报出的失败（信号发不出去、强杀后仍有成员…）；[`poll`](Self::poll) 收进 `error` 显示给用户。
@@ -117,6 +121,8 @@ impl Terminals {
             ext_at: None,
             take_rx: None,
             take_started_on: None,
+            take_cwd: None,
+            taken_event: None,
             taking: None,
             failures: Arc::default(),
         }
@@ -342,18 +348,44 @@ impl Terminals {
                 self.take_rx = None;
                 self.taking = None;
                 self.ext_at = None; // 原进程没了，马上刷新列表
+                let cwd = self.take_cwd.take().unwrap_or_default();
+                let switched = !self.take_started_on.is_some_and(|started_on| started_on != self.active_id());
                 match res {
-                    // 等待期间用户已经主动切到别的会话（或关掉了当前的）：不替他切回来，输入目标不能被迟到的结果夺走
-                    Ok(s) if self.take_started_on.is_some_and(|started_on| started_on != self.active_id()) => {
+                    // 等待期间用户已经主动切到别的会话（或关掉了当前的）：不替他切回来，但仍上报以便关联项目
+                    Ok(s) if !switched => {
+                        if !cwd.is_empty() {
+                            self.meta.entry(s.id).or_default().cwd = Some(PathBuf::from(&cwd));
+                        }
+                        self.taken_event = Some((s.id, cwd, false));
                         self.error = Some(format!("接管完成：新会话 #{} 已在列表里，没有自动切换（你已经切到别的会话）", rd_core::proto::short_session_id(s.id)));
                     }
-                    Ok(s) => self.attach(s.id, host),
+                    Ok(s) => {
+                        if !cwd.is_empty() {
+                            self.meta.entry(s.id).or_default().cwd = Some(PathBuf::from(&cwd));
+                        }
+                        self.taken_event = Some((s.id, cwd, true));
+                        self.attach(s.id, host);
+                    }
                     Err(e) => self.error = Some(e),
                 }
                 self.take_started_on = None;
             }
         }
         newly
+    }
+
+    /// 取出最近一次接管完成的会话 `(session_id, cwd, should_switch_project)`。
+    pub fn take_taken(&mut self) -> Option<(u64, String, bool)> {
+        self.taken_event.take()
+    }
+
+    /// 把已存在的会话（例如接管来的会话）关联到指定项目页签。
+    pub fn bind_project(&mut self, id: u64, project_id: String, project: String, cwd: PathBuf) {
+        let m = self.meta.entry(id).or_default();
+        m.project_id = Some(project_id);
+        m.project = Some(project);
+        m.cwd = Some(cwd);
+        m.is_shell = false;
     }
 
     /// 接管：结束原进程，在宿主机的 PTY 里 resume 同一个会话。`force` 由界面在用户看过风险并确认后才传真。
@@ -379,6 +411,7 @@ impl Terminals {
         self.take_rx = Some(rx);
         self.taking = Some(info.tool.clone());
         self.take_started_on = Some(self.active_id());
+        self.take_cwd = Some(info.cwd.clone());
     }
 
     /// 宿主机停止、或当前会话被别处移除后，丢掉挂接。

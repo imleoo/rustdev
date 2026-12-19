@@ -16,6 +16,16 @@ const DEFAULT_PIN: &str = match option_env!("RD_PIN") {
     None => "",
 };
 
+/// 桌面端界面主题偏好。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -41,6 +51,8 @@ pub struct Settings {
     pub auto_save: bool,
     /// Windows 登录时自动运行本程序（写 HKCU 的 Run 键）
     pub auto_launch: bool,
+    /// 桌面端外观主题（跟随系统 / 浅色 / 深色）
+    pub theme: ThemeMode,
 }
 
 impl Default for Settings {
@@ -56,6 +68,7 @@ impl Default for Settings {
             auto_start: true,
             auto_save: false,
             auto_launch: false,
+            theme: ThemeMode::System,
         }
     }
 }
@@ -232,14 +245,17 @@ mod tests {
             auto_start: false,
             auto_save: true,
             auto_launch: true,
+            theme: ThemeMode::Light,
             ..Settings::default()
         };
         s.save(&d).unwrap();
-        assert_eq!(Settings::load(&d).unwrap(), s, "auto_launch 与项目列表往返");
+        assert_eq!(Settings::load(&d).unwrap(), s, "auto_launch、theme 与项目列表往返");
         assert!(Settings::load(&d).unwrap().auto_save, "auto_save 往返");
-        // 旧配置文件没有 auto_launch 字段：回落默认值
+        // 旧配置文件没有 auto_launch / theme 字段：回落默认值
         std::fs::write(settings_path(&d), format!("server = \"ws://x\"\npin = \"{}\"\n", "ab".repeat(32))).unwrap();
-        assert!(!Settings::load(&d).unwrap().auto_launch, "缺字段回落 default");
+        let legacy = Settings::load(&d).unwrap();
+        assert!(!legacy.auto_launch, "缺字段回落 default");
+        assert_eq!(legacy.theme, ThemeMode::System, "缺 theme 回落 System");
         assert!(!settings_path(&d).with_extension("toml.tmp").exists(), "不留临时文件");
         let _ = std::fs::remove_dir_all(&d);
     }

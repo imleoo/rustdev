@@ -73,7 +73,13 @@ pub fn default_host_dir() -> PathBuf {
     }
 }
 
-/// 启动常驻管道服务。失败只告警不致命（`run_forever` 的调用方负责打印），宿主机退出时任务随运行时一并结束。
+/// 宿主机 Unix Domain Socket 路径（macOS / Linux）：放在配置目录里的 `host.sock`，天然随 `RD_HOST_DIR` 隔离。
+pub fn socket_path(host_dir: &Path) -> PathBuf {
+    host_dir.join("host.sock")
+}
+
+/// 启动常驻本地 IPC 服务（Windows 命名管道 / Unix Domain Socket）。
+/// 失败只告警不致命（`run_forever` 的调用方负责打印），宿主机退出时任务随运行时一并结束。
 #[cfg(windows)]
 pub fn spawn(state: Arc<crate::HostState>) -> Result<String> {
     let name = pipe_name(&default_host_dir());
@@ -81,26 +87,52 @@ pub fn spawn(state: Arc<crate::HostState>) -> Result<String> {
     Ok(name)
 }
 
-#[cfg(windows)]
-async fn serve_loop(name: String, state: Arc<crate::HostState>) -> Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
-    if let Err(e) = restrict_dacl_to_current_user(&server) {
-        tracing::warn!("pipe {name}: could not restrict DACL to the current user: {e}");
+#[cfg(unix)]
+pub fn spawn(state: Arc<crate::HostState>) -> Result<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = default_host_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = socket_path(&dir);
+    if path.exists() {
+        // 若已有活着的宿主机正在监听，不要抢占它；只有死 socket 才清理重绑
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            anyhow::bail!("ipc socket already in use: {}", path.display());
+        }
+        let _ = std::fs::remove_file(&path);
     }
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let display = path.display().to_string();
+    tokio::spawn(serve_unix_loop(listener, path, state));
+    Ok(display)
+}
+
+#[cfg(unix)]
+async fn serve_unix_loop(listener: tokio::net::UnixListener, _path: PathBuf, state: Arc<crate::HostState>) {
     loop {
-        server.connect().await?;
-        // 立刻建下一个实例接客，手上这个交给会话处理
-        let next = ServerOptions::new().reject_remote_clients(true).create(&name)?;
-        let old = std::mem::replace(&mut server, next);
-        tokio::spawn(serve_one(old, state.clone()));
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = serve_stream(stream, st).await {
+                        tracing::debug!("ipc client failed: {e:#}");
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::warn!("ipc accept failed: {e}");
+                break;
+            }
+        }
     }
 }
 
-#[cfg(windows)]
-async fn serve_one(pipe: tokio::net::windows::named_pipe::NamedPipeServer, state: Arc<crate::HostState>) -> Result<()> {
-    let mut pipe = pipe;
-    let reply: HostReply = match read_frame(&mut pipe).await.and_then(|bytes| serde_json::from_slice::<HostRequest>(&bytes).map_err(|e| anyhow::anyhow!("bad request: {e}"))) {
+/// 处理单个本地 IPC 连接（命名管道与 Unix socket 共用）。
+async fn serve_stream<S>(mut stream: S, state: Arc<crate::HostState>) -> Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let reply: HostReply = match read_frame(&mut stream).await.and_then(|bytes| serde_json::from_slice::<HostRequest>(&bytes).map_err(|e| anyhow::anyhow!("bad request: {e}"))) {
         Err(e) => HostReply::Spawn(SpawnReply::Err { message: format!("{e:#}") }),
         Ok(HostRequest::ShowWindow) => {
             // 单实例唤醒：界面每帧比对 show_requests 计数，看到增长就显示窗口
@@ -119,8 +151,27 @@ async fn serve_one(pipe: tokio::net::windows::named_pipe::NamedPipeServer, state
             HostReply::Spawn(inner)
         }
     };
-    write_frame(&mut pipe, &serde_json::to_vec(&reply)?).await?;
+    write_frame(&mut stream, &serde_json::to_vec(&reply)?).await?;
     Ok(())
+}
+
+#[cfg(windows)]
+async fn serve_loop(name: String, state: Arc<crate::HostState>) -> Result<()> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    if let Err(e) = restrict_dacl_to_current_user(&server) {
+        tracing::warn!("pipe {name}: could not restrict DACL to the current user: {e}");
+    }
+    loop {
+        server.connect().await?;
+        // 立刻建下一个实例接客，手上这个交给会话处理
+        let next = ServerOptions::new().reject_remote_clients(true).create(&name)?;
+        let old = std::mem::replace(&mut server, next);
+        let st = state.clone();
+        tokio::spawn(async move {
+            let _ = serve_stream(old, st).await;
+        });
+    }
 }
 
 /// 读一帧：4 字节小端长度 + JSON。
@@ -224,6 +275,31 @@ use dacl::restrict_dacl_to_current_user;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_show_window_increments_counter() {
+        use rd_core::noise::Identity;
+        let dir = std::env::temp_dir().join(format!("rd-ipc-unix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = socket_path(&dir);
+        let id = Arc::new(Identity::load_or_create(&dir.join("host.key")).unwrap());
+        let tools = Arc::new(crate::config::ToolRegistry::default());
+        let state = crate::HostState::new(id, tools, crate::projects::ProjectRegistry::new());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let st = state.clone();
+            tokio::spawn(serve_unix_loop(listener, path.clone(), st));
+            let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
+            write_frame(&mut client, &serde_json::to_vec(&HostRequest::ShowWindow).unwrap()).await.unwrap();
+            let bytes = read_frame(&mut client).await.unwrap();
+            assert_eq!(serde_json::from_slice::<HostReply>(&bytes).unwrap(), HostReply::Ok);
+            assert_eq!(state.status().show_requests, 1);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn pipe_name_is_stable_per_directory_and_differs_across_directories() {

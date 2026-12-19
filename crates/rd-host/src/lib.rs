@@ -391,12 +391,11 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
 
 /// 一直连着 server：断开后指数退避重连，直到任务被取消。状态变化通过 [`HostState::subscribe`] 观察。
 pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostState>) {
-    // 本地接管入口（rd-spawn）：CLI 与界面两个宿主机形态都走这里，单点覆盖。
-    // 管道起不来只告警，不影响与 server 的连接。
-    #[cfg(windows)]
+    // 本地 IPC 入口（单实例唤醒、rd-spawn）：CLI 与界面两个宿主机形态都走这里，单点覆盖。
+    // 起不来只告警，不影响与 server 的连接。
     match ipc::spawn(state.clone()) {
-        Ok(name) if state.console_output => println!("local spawn pipe: {name}"),
-        Err(e) if state.console_output => eprintln!("warning: local spawn pipe unavailable: {e:#}"),
+        Ok(name) if state.console_output => println!("local ipc: {name}"),
+        Err(e) if state.console_output => eprintln!("warning: local ipc unavailable: {e:#}"),
         _ => {}
     }
     let mut backoff = Duration::from_secs(1);

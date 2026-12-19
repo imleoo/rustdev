@@ -11,7 +11,7 @@ use std::{
     sync::{mpsc, Arc},
 };
 
-const SCROLLBACK: usize = 2000;
+const SCROLLBACK: usize = 20_000;
 
 fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()

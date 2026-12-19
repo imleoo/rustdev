@@ -1,6 +1,7 @@
-//! 单实例：程序已在跑时，再次启动就经命名管道请它把窗口亮出来，自己退出。
+//! 单实例：程序已在跑时，再次启动就经本地 IPC（Windows 命名管道 / Unix Domain Socket）
+//! 请它把窗口亮出来，自己退出。
 //!
-//! 管道存在 ⇔ 引擎在跑（`ipc::serve_loop` 随 `run_forever` 启停）。引擎没跑时管道连不上，
+//! IPC 通道存在 ⇔ 引擎在跑（`ipc::spawn` 随 `run_forever` 启停）。引擎没跑时连不上，
 //! 本次启动正常开 UI。任何一步失败宁可多开一个 UI，也不开不了界面。
 
 #[cfg(windows)]
@@ -49,7 +50,42 @@ pub fn wake_running_host() -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub fn wake_running_host() -> bool {
-    false
+    use rd_host::ipc::{default_host_dir, socket_path, HostReply, HostRequest};
+    use std::io::ErrorKind;
+
+    let path = socket_path(&default_host_dir());
+    if !path.exists() {
+        return false;
+    }
+    let ask = || -> anyhow::Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(async {
+            let mut client = tokio::net::UnixStream::connect(&path).await?;
+            rd_host::ipc::write_frame(&mut client, &serde_json::to_vec(&HostRequest::ShowWindow)?).await?;
+            let bytes = rd_host::ipc::read_frame(&mut client).await?;
+            match serde_json::from_slice::<HostReply>(&bytes)? {
+                HostReply::Ok => Ok(()),
+                r => anyhow::bail!("unexpected reply: {r:?}"),
+            }
+        })
+    };
+
+    match ask() {
+        Ok(()) => {
+            println!("RustDev 宿主机已在后台运行，已请求它显示界面。");
+            true
+        }
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| matches!(io.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)) =>
+        {
+            false
+        }
+        Err(e) => {
+            eprintln!("warning: wake existing host failed: {e:#}");
+            false
+        }
+    }
 }

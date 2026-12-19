@@ -111,6 +111,8 @@ struct TabState {
     tool: String,
     cache: Option<ViewCache>,
     kill_confirm: Option<u64>,
+    /// 用户主动关闭（点 ×）的已结束会话，避免 `ListSessions` 回来后又重新出现在页签条上
+    dismissed_sessions: HashSet<u64>,
     takeover: Option<ExternalInfo>,
     picker: Option<Picker>,
     /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
@@ -776,6 +778,16 @@ impl RemoteUi {
                 Some(true) => {
                     let force = matches!(assess(&info), Assess::Takeable { caveats } if !caveats.is_empty());
                     host.take_over(&info, force, 30, 100);
+                    // 若接管进程的工作目录对应已有项目则切过去；否则自动在对端打开该目录（对端 open_project 自身幂等）
+                    if !info.cwd.is_empty() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
+                        if let Some(p) = host.projects.iter().find(|p| p.rel_path == info.cwd) {
+                            st.project = Some(p.id.clone());
+                            st.open = None;
+                            st.edit = None;
+                        } else {
+                            host.open_project(&info.cwd, false);
+                        }
+                    }
                     st.takeover = None;
                 }
                 Some(false) => st.takeover = None,
@@ -1365,23 +1377,27 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     let pid = st.project.clone();
     let proj_name = pid.as_ref().and_then(|id| host.projects.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
     let active = host.attached_id();
-    let has_sessions = !host.sessions.is_empty();
-    let externals = host.externals.clone();
-
+    let active_exited = host.term.as_ref().is_some_and(|t| t.exited.is_some());
     // 顶行的外观（会话标签、新建、工具选择）在 ai_panel，和本机界面共用；这里只提供数据并执行事件
     let tabs: Vec<ai_panel::AiTab> = host
         .sessions
         .iter()
-        .map(|s| ai_panel::AiTab {
-            id: s.id,
-            title: if s.attached > 0 { format!("{} +{}", s.name, s.attached) } else { s.name.clone() },
-            tooltip: s.name.clone(),
-            running: s.running,
-            name: s.name.clone(),
-            custom: String::new(),
-            other: 0,
+        .filter(|s| s.running || !st.dismissed_sessions.contains(&s.id))
+        .map(|s| {
+            let running = s.running && !(active == Some(s.id) && active_exited);
+            ai_panel::AiTab {
+                id: s.id,
+                title: if s.attached > 0 { format!("{} +{}", s.name, s.attached) } else { s.name.clone() },
+                tooltip: if running { s.name.clone() } else { format!("{}（已结束）", s.name) },
+                running,
+                name: s.name.clone(),
+                custom: String::new(),
+                other: 0,
+            }
         })
         .collect();
+    let has_sessions = !tabs.is_empty();
+    let externals = host.externals.clone();
     let new_tip = format!("在{}新建会话", proj_name.as_deref().map_or("宿主机默认目录", |_| "当前项目"));
     let header = ai_panel::AiHeader { tabs: &tabs, active, tools: &host.tools, new_tip: &new_tip, id_salt: "remote_ai", cjk: true, local_actions: false };
     let ev = ai_panel::header(ui, &header, &mut st.tool, |ui| {
@@ -1422,9 +1438,20 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     if let Some(id) = ev.pick {
         host.attach(id, 30, 100);
     }
-    // 结束进程：先走下面的确认条
+    // 已结束的会话点 × 直接关闭并从页签条移除；仍在运行的先走下面的确认条
     if let Some((id, _, _)) = ev.kill {
-        st.kill_confirm = Some(id);
+        let is_running = tabs.iter().find(|t| t.id == id).is_some_and(|t| t.running);
+        if is_running {
+            st.kill_confirm = Some(id);
+        } else {
+            st.dismissed_sessions.insert(id);
+            if st.kill_confirm == Some(id) {
+                st.kill_confirm = None;
+            }
+            if active == Some(id) {
+                host.clear_term();
+            }
+        }
     }
     if let Some(id) = st.kill_confirm {
         ui.horizontal(|ui| {

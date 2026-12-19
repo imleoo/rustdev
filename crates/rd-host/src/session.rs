@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 /// 每个订阅者的输出队列深度。队列满即视为慢客户端并丢弃，绝不阻塞 PTY 读取线程。
 const SUB_QUEUE: usize = 256;
 /// 状态机保留的滚动行数。
-const SCROLLBACK: usize = 2000;
+const SCROLLBACK: usize = 20_000;
 #[cfg(windows)]
 const READ_CHUNK: usize = 16 * 1024;
 /// 等待写入 PTY 的输入块上限；超过说明程序很久没读输入。

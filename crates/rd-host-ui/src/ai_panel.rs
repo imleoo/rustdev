@@ -88,7 +88,8 @@ pub fn header(ui: &mut Ui, h: &AiHeader, tool: &mut String, extra: impl FnOnce(&
                         }
                     }
                 }
-                if ui.button(RichText::new(l_kill).color(Color32::from_rgb(230, 100, 90))).clicked() {
+                let kill_lbl = if tab.running { l_kill } else { t(h.cjk, "关闭标签", "Close tab") };
+                if ui.button(RichText::new(kill_lbl).color(if tab.running { Color32::from_rgb(230, 100, 90) } else { ui.visuals().text_color() })).clicked() {
                     kill = Some((id, tab.name.clone(), tab.other));
                     ui.close();
                 }

@@ -7,7 +7,7 @@ use rd_host::status::{now_unix, AccountState, EventKind, HostStatus, LinkState};
 use rd_workbench::{
     workbench::SaveResult,
     engine::Running,
-    settings::{self, Settings},
+    settings::{self, Settings, ThemeMode},
     terminals::{assess, Assess, Caveat, TermSlot, Terminals},
     workbench::{PathResolution, Side, Workbench},
     Notify,
@@ -228,14 +228,11 @@ pub struct App {
     web_preview: preview::WebPreview,
     /// 正在确认要不要接管的外部进程
     takeover: Option<ExternalInfo>,
-    /// 系统托盘图标（仅 Windows）：关窗后宿主机在后台继续运行，托盘是唯一入口
-    #[cfg(windows)]
+    /// 系统托盘图标：关窗后宿主机在后台继续运行，托盘是唯一入口
     tray: Option<crate::tray::Tray>,
-    /// 已经处理过的“再次启动请求显示窗口”的次数（单实例唤醒，仅 Windows）
-    #[cfg(windows)]
+    /// 已经处理过的“再次启动请求显示窗口”的次数（单实例唤醒）
     seen_show_requests: u64,
     /// 上一次设置的托盘提示文字（相同就不再调用系统接口）
-    #[cfg(windows)]
     tooltip_cache: String,
     /// 各 AI 工具的订阅额度（后台读取）；测试里不启动，保持 `None`
     quotas: Option<quota::Quotas>,
@@ -280,17 +277,37 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         app.quotas = Some(quota::Quotas::spawn(Arc::new(move || ctx.request_repaint()), settings::dir()));
         app.agy_bridge = quota::agy_bridge_state(&quota::agy_settings_path(), &quota::agy_script_path());
+        // 自启自愈：程序挪位置 / 重编译后，自启条目自动跟上当前 exe（已正确就不动）
+        if app.saved.auto_launch {
+            if let Ok(exe) = std::env::current_exe() {
+                if !crate::autostart::is_enabled(&exe) {
+                    let _ = crate::autostart::set(true);
+                }
+            }
+        }
+        // 托盘（主线程创建）：失败只告警——托盘不是引擎的一部分，无托盘时关窗回落到确认退出。
+        {
+            match crate::tray::build("RustDev 宿主机") {
+                Ok(t) => app.tray = Some(t),
+                Err(e) => eprintln!("warning: tray icon unavailable: {e:#}"),
+            }
+            // 事件到来时立刻请求重绘；layout 每帧 drain 全局事件通道
+            let ctx2 = cc.egui_ctx.clone();
+            tray_icon::TrayIconEvent::set_event_handler(Some(move |_e| ctx2.request_repaint()));
+            let ctx3 = cc.egui_ctx.clone();
+            tray_icon::menu::MenuEvent::set_event_handler(Some(move |_e| ctx3.request_repaint()));
+        }
         app
     }
 
     /// 用任意 egui 上下文和配置目录创建（测试里不开窗口也能跑界面）。
     pub fn with_dir(ctx: &egui::Context, dir: PathBuf) -> Self {
         let cjk = fonts::install_cjk(ctx);
-        widgets::apply_style(ctx);
         let (saved, load_error) = match Settings::load(&dir) {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(format!("{e:#}"))),
         };
+        crate::theme::install(ctx, saved.theme);
         let notify: Notify = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
@@ -336,11 +353,8 @@ impl App {
             ui_state: panes::UiState::new(),
             web_preview: preview::WebPreview::default(),
             takeover: None,
-            #[cfg(windows)]
             tray: None,
-            #[cfg(windows)]
             seen_show_requests: 0,
-            #[cfg(windows)]
             tooltip_cache: String::new(),
             quotas: None,
             toast: None,
@@ -352,33 +366,10 @@ impl App {
             panel_widths: (0.0, 0.0),
         };
         app.start_legacy_import(ctx);
-        // 自启键值自愈：程序挪位置 / 重编译后，Run 键自动跟上当前 exe（键已正确就不动）
-        #[cfg(windows)]
-        if app.saved.auto_launch {
-            if let Ok(exe) = std::env::current_exe() {
-                if !crate::autostart::is_enabled(&exe) {
-                    let _ = crate::autostart::set(true);
-                }
-            }
-        }
         match load_error {
             Some(e) => app.message = Some((e, true)),
             None if app.saved.auto_start => app.start(ctx),
             None => {}
-        }
-        // 托盘（主线程创建：Windows 上托盘窗口的消息由本线程的事件循环分发）。
-        // 失败只告警——托盘不是引擎的一部分，顶多没有后台入口。
-        #[cfg(windows)]
-        {
-            match crate::tray::build("RustDev 宿主机") {
-                Ok(t) => app.tray = Some(t),
-                Err(e) => eprintln!("warning: tray icon unavailable: {e:#}"),
-            }
-            // 事件到来时立刻请求重绘；layout 每帧 drain 全局事件通道
-            let ctx2 = ctx.clone();
-            tray_icon::TrayIconEvent::set_event_handler(Some(move |_e| ctx2.request_repaint()));
-            let ctx3 = ctx.clone();
-            tray_icon::menu::MenuEvent::set_event_handler(Some(move |_e| ctx3.request_repaint()));
         }
         app
     }
@@ -719,6 +710,23 @@ impl App {
                 self.t("服务器指纹（留空则不校验）", "Server fingerprint (empty = don't pin)"),
                 self.t("打开本程序时自动启动", "Start automatically when this app opens"),
             );
+            ui.label(self.t("外观主题", "Appearance"));
+            let mut picked_theme = None;
+            ui.horizontal(|ui| {
+                for (mode, zh, en) in [
+                    (ThemeMode::System, "跟随系统", "System"),
+                    (ThemeMode::Light, "浅色", "Light"),
+                    (ThemeMode::Dark, "深色", "Dark"),
+                ] {
+                    if ui.selectable_label(self.saved.theme == mode, self.t(zh, en)).clicked() && self.saved.theme != mode {
+                        picked_theme = Some(mode);
+                    }
+                }
+            });
+            if let Some(mode) = picked_theme {
+                self.set_theme_mode(ui.ctx(), mode);
+            }
+            ui.add_space(4.0);
             ui.label(l_name);
             ui.add(egui::TextEdit::singleline(&mut self.draft.device_name).desired_width(f32::INFINITY));
             ui.label(RichText::new(self.t(
@@ -777,9 +785,8 @@ impl App {
                     );
                 }
             }
-            #[cfg(windows)]
             {
-                let l_launch = self.t("开机时自动运行宿主机", "Launch the host at Windows sign-in");
+                let l_launch = self.t("开机时自动运行宿主机", "Launch the host at sign-in");
                 ui.checkbox(&mut self.draft.auto_launch, l_launch);
             }
             ui.collapsing(self.t("高级", "Advanced"), |ui| {
@@ -813,6 +820,16 @@ impl App {
         });
     }
 
+    /// 立即切换外观主题并写回配置；不触发宿主机重启，避免打断会话或手机连接。
+    fn set_theme_mode(&mut self, ctx: &egui::Context, mode: ThemeMode) {
+        self.saved.theme = mode;
+        self.draft.theme = mode;
+        crate::theme::apply_preference(ctx, mode);
+        if let Err(e) = self.saved.save(&self.dir) {
+            self.message = Some((format!("{e:#}"), true));
+        }
+    }
+
     /// 校验并保存草稿；正在运行就按新配置重启。`confirmed`：用户已经在确认框里同意结束正在运行的任务。
     /// 没确认时，要在**保存成功之后、真正停止之前**原子地确认空闲并封闭创建入口——保存要写磁盘，耗时没有上界，
     /// 开始时的“空闲”检查到这里早就过期了；保存失败则一直没有封闭，宿主机照常可用。
@@ -831,8 +848,7 @@ impl App {
             self.confirm = Some(Confirm::Restart);
             return;
         }
-        // 开机自启键：保存后同步写入 / 删除；失败只提示，不阻断配置保存
-        #[cfg(windows)]
+        // 开机自启：保存后同步写入 / 删除；失败只提示，不阻断配置保存
         {
             let was = self.saved.auto_launch;
             if d.auto_launch {
@@ -857,7 +873,6 @@ impl App {
     }
 
     /// 从托盘或单实例唤醒请求还原窗口。
-    #[cfg(windows)]
     fn show_window(&self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -865,7 +880,6 @@ impl App {
     }
 
     /// 托盘菜单「退出宿主机」：有人用时（或有未保存的修改）先亮窗，复用现有确认框。
-    #[cfg(windows)]
     fn quit_from_tray(&mut self, ctx: &egui::Context) {
         if self.busy() || !self.close_host_if_idle() {
             self.show_window(ctx);
@@ -1315,7 +1329,12 @@ impl App {
             self.rename_session = Some(r);
         }
         if let Some((id, name, other_attached)) = ev.kill {
-            self.confirm = Some(Confirm::KillSession { id, name, other_attached });
+            let is_running = tabs.iter().find(|t| t.id == id).is_some_and(|t| t.running);
+            if is_running {
+                self.confirm = Some(Confirm::KillSession { id, name, other_attached });
+            } else if let Some(e) = self.terms.close(id, &host) {
+                self.message = Some((format!("关闭会话失败，记录已保留：{e}"), true));
+            }
         }
 
         if let Some(e) = &self.terms.error {
@@ -2300,15 +2319,12 @@ impl App {
         let ctx = ui.ctx().clone();
         panes::set_dark(ui.visuals().dark_mode);
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            #[cfg(windows)]
-            {
-                // 关窗 = 隐藏到后台：引擎（会话、连接、管道）继续跑，托盘图标是唯一入口
+            if self.tray.is_some() {
+                // 有系统托盘：关窗 = 隐藏到后台，引擎继续跑，托盘图标是唯一入口
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
-            #[cfg(not(windows))]
-            {
-                // 关窗口会停掉宿主机；有人在用时先确认（空闲检查与封闭创建入口是同一个原子动作）
+            } else {
+                // 托盘不可用（或测试环境）：关窗口会停掉宿主机；有人在用时先确认
                 if self.busy() || !self.close_host_if_idle() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     self.confirm = Some(Confirm::Quit);
@@ -2332,10 +2348,9 @@ impl App {
         self.note_project_switch(&mut active_seen);
 
         let status = self.running.as_ref().map(|r| r.status());
-        // 托盘与单实例唤醒（仅 Windows）
-        #[cfg(windows)]
+        // 托盘与单实例唤醒（三端通用）
         {
-            // 第二次启动的进程经管道请求显示窗口
+            // 第二次启动的进程经本地 IPC 请求显示窗口
             if let Some(st) = &status {
                 if st.show_requests != self.seen_show_requests {
                     self.seen_show_requests = st.show_requests;
@@ -2357,7 +2372,7 @@ impl App {
                     None => {}
                 }
             }
-            // tooltip 随状态更新；与缓存相同就不动（set_tooltip 是一次 Shell_NotifyIcon 调用）
+            // tooltip 随状态更新；与缓存相同就不动
             let tip = match status.as_ref().map(|s| &s.link) {
                 None => "RustDev 宿主机：未运行",
                 Some(LinkState::Connecting) => "RustDev 宿主机：正在连接…",
@@ -2416,6 +2431,27 @@ impl App {
         let right_visible = eff.show_right || (eff.compact && self.focus == DesktopFocus::RightAi);
         if let Some(why) = self.terms.poll(host_arc.as_ref(), right_visible) {
             self.message = Some((why, true));
+        }
+        // 接管成功后：关联对应项目页签；若项目尚未打开则自动打开该目录
+        if let Some((sid, cwd, should_switch)) = self.terms.take_taken() {
+            if !cwd.is_empty() {
+                let dir = std::path::PathBuf::from(&cwd);
+                if dir.is_dir() {
+                    let prev_project = self.wb.active_project_id().map(str::to_string);
+                    match if should_switch { self.wb.open_dir(&dir) } else { self.projects.open(&dir) } {
+                        Ok(proj) => {
+                            self.terms.bind_project(sid, proj.id.clone(), proj.name.clone(), dir);
+                            self.persist_projects();
+                            if should_switch && prev_project.as_deref() != Some(proj.id.as_str()) {
+                                self.on_project_switched();
+                            }
+                        }
+                        Err(e) => {
+                            self.message = Some((format!("接管成功，但打开项目目录失败：{e}"), true));
+                        }
+                    }
+                }
+            }
         }
         self.explorer_tabs_inline = eff.compact && !eff.show_left;
 
@@ -2578,7 +2614,6 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         // 进程退出前显式移除托盘图标，防止残影
-        #[cfg(windows)]
         if let Some(t) = self.tray.as_mut() {
             t.hide();
         }
