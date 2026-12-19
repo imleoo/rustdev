@@ -6,8 +6,51 @@
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Vec2};
 use rd_workbench::term::TermCore;
 
-const BG: Color32 = Color32::from_rgb(24, 24, 27);
-const FG: Color32 = Color32::from_rgb(212, 212, 216);
+/// 终端配色：背景、默认前景、选区都取应用主题（背景与编辑区同色），不再自带一套深色。
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: Color32,
+    fg: Color32,
+    sel: Color32,
+    dark: bool,
+}
+
+fn palette(v: &egui::Visuals) -> Palette {
+    Palette { bg: v.extreme_bg_color, fg: v.text_color(), sel: v.selection.bg_fill, dark: v.dark_mode }
+}
+
+/// 浅色主题下前景与背景至少要有的对比度（WCAG AA，和 VS Code 终端的 minimumContrastRatio 默认值一致）。
+const MIN_CONTRAST: f32 = 4.5;
+
+fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// 前景和背景反差不够时，把前景往黑（或白）逐步拉到够。TUI 程序按深色底设计的白字、浅灰字，放在白底上否则看不见。
+fn ensure_contrast(fg: Color32, bg: Color32, min: f32) -> Color32 {
+    if contrast(fg, bg) >= min {
+        return fg;
+    }
+    let target = if contrast(Color32::BLACK, bg) >= contrast(Color32::WHITE, bg) { Color32::BLACK } else { Color32::WHITE };
+    for step in 1..=20 {
+        let t = step as f32 / 20.0;
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        let c = Color32::from_rgb(mix(fg.r(), target.r()), mix(fg.g(), target.g()), mix(fg.b(), target.b()));
+        if contrast(c, bg) >= min {
+            return c;
+        }
+    }
+    target
+}
 
 #[derive(Clone, Default)]
 struct TermUiState {
@@ -210,7 +253,7 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         }
     }
 
-    let cell = ui.painter().layout_no_wrap("M".into(), font.clone(), FG).size();
+    let cell = ui.painter().layout_no_wrap("M".into(), font.clone(), palette(ui.visuals()).fg).size();
     let (cw, ch) = (cell.x.max(1.0), cell.y.max(1.0));
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
@@ -419,7 +462,8 @@ fn paint(
     active_hit: Option<(i32, u16, u16)>,
 ) {
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, BG);
+    let pal = palette(ui.visuals());
+    painter.rect_filled(rect, 0.0, pal.bg);
     let screen = term.screen();
     let (rows, cols) = term.size();
     let cursor = (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
@@ -435,15 +479,15 @@ fn paint(
         let lr = term.view_to_logical(r);
         if let Some((hr, hc, hl)) = active_hit {
             if lr == hr && c >= hc && c < hc.saturating_add(hl) {
-                return Some(Color32::from_rgb(190, 120, 30));
+                return Some(if pal.dark { Color32::from_rgb(190, 120, 30) } else { Color32::from_rgb(255, 196, 92) });
             }
         }
         if find_hits.iter().any(|&(hr, hc, hl)| lr == hr && c >= hc && c < hc.saturating_add(hl)) {
-            return Some(Color32::from_rgb(110, 90, 35));
+            return Some(if pal.dark { Color32::from_rgb(110, 90, 35) } else { Color32::from_rgb(255, 234, 160) });
         }
         None
     };
-    let sel_bg = Color32::from_rgb(38, 79, 120);
+    let sel_bg = pal.sel;
     for r in 0..rows {
         let y = rect.min.y + r as f32 * ch;
         if y > rect.max.y {
@@ -469,10 +513,13 @@ fn paint(
             }
             let x = rect.min.x + c as f32 * cw;
             let width = if cell.is_wide() { 2.0 * cw } else { cw };
-            let mut fg = color(cell.fgcolor(), true);
-            let mut bg = color(cell.bgcolor(), false);
+            let mut fg = color(cell.fgcolor(), true, pal);
+            let mut bg = color(cell.bgcolor(), false, pal);
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
+            }
+            if !pal.dark {
+                fg = ensure_contrast(fg, bg, MIN_CONTRAST);
             }
             if cell.dim() {
                 fg = fg.gamma_multiply(0.6);
@@ -481,7 +528,7 @@ fn paint(
             if is_cursor && focused {
                 std::mem::swap(&mut fg, &mut bg);
                 if bg == fg {
-                    fg = BG;
+                    fg = pal.bg;
                 }
             }
             if let Some(hbg) = hit_bg(r, c) {
@@ -490,11 +537,11 @@ fn paint(
             if in_sel(r, c) {
                 bg = sel_bg;
             }
-            if bg != BG || (is_cursor && focused) || in_sel(r, c) {
+            if bg != pal.bg || (is_cursor && focused) || in_sel(r, c) {
                 painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch)), 0.0, bg);
             }
             if is_cursor && !focused {
-                painter.rect_stroke(Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch)), 0.0, egui::Stroke::new(1.0, FG), egui::StrokeKind::Inside);
+                painter.rect_stroke(Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch)), 0.0, egui::Stroke::new(1.0, pal.fg), egui::StrokeKind::Inside);
             }
             let text = cell.contents();
             if text.is_empty() || text == " " {
@@ -542,28 +589,33 @@ fn paint(
     }
 }
 
-fn color(c: rd_workbench::vt100::Color, is_fg: bool) -> Color32 {
+fn color(c: rd_workbench::vt100::Color, is_fg: bool, pal: Palette) -> Color32 {
     match c {
         rd_workbench::vt100::Color::Default => {
             if is_fg {
-                FG
+                pal.fg
             } else {
-                BG
+                pal.bg
             }
         }
-        rd_workbench::vt100::Color::Idx(i) => xterm_color(i),
+        rd_workbench::vt100::Color::Idx(i) => xterm_color(i, pal.dark),
         rd_workbench::vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
     }
 }
 
-fn xterm_color(i: u8) -> Color32 {
-    const BASE: [(u8, u8, u8); 16] = [
+fn xterm_color(i: u8, dark: bool) -> Color32 {
+    const DARK: [(u8, u8, u8); 16] = [
         (0, 0, 0), (205, 49, 49), (13, 188, 121), (229, 229, 16), (36, 114, 200), (188, 63, 188), (17, 168, 205), (229, 229, 229),
         (102, 102, 102), (241, 76, 76), (35, 209, 139), (245, 245, 67), (59, 142, 234), (214, 112, 214), (41, 184, 219), (255, 255, 255),
     ];
+    // 浅色底上“白”要是深灰、“亮白”要是浅灰（VS Code Light+ 的终端色）：否则按深底设计的 TUI 里的白字在白底上消失
+    const LIGHT: [(u8, u8, u8); 16] = [
+        (0, 0, 0), (205, 49, 49), (0, 188, 0), (148, 152, 0), (4, 81, 165), (188, 5, 188), (5, 152, 188), (85, 85, 85),
+        (102, 102, 102), (205, 49, 49), (20, 206, 20), (181, 186, 0), (4, 81, 165), (188, 5, 188), (5, 152, 188), (165, 165, 165),
+    ];
     match i {
         0..=15 => {
-            let (r, g, b) = BASE[i as usize];
+            let (r, g, b) = if dark { DARK[i as usize] } else { LIGHT[i as usize] };
             Color32::from_rgb(r, g, b)
         }
         16..=231 => {
@@ -753,11 +805,56 @@ mod tests {
 
     #[test]
     fn xterm_palette_has_the_standard_anchor_colors() {
-        assert_eq!(xterm_color(0), Color32::from_rgb(0, 0, 0));
-        assert_eq!(xterm_color(15), Color32::from_rgb(255, 255, 255));
-        assert_eq!(xterm_color(16), Color32::from_rgb(0, 0, 0));
-        assert_eq!(xterm_color(196), Color32::from_rgb(255, 0, 0));
-        assert_eq!(xterm_color(231), Color32::from_rgb(255, 255, 255));
-        assert_eq!(xterm_color(232), Color32::from_rgb(8, 8, 8));
+        assert_eq!(xterm_color(0, true), Color32::from_rgb(0, 0, 0));
+        assert_eq!(xterm_color(15, true), Color32::from_rgb(255, 255, 255));
+        assert_eq!(xterm_color(16, true), Color32::from_rgb(0, 0, 0));
+        assert_eq!(xterm_color(196, true), Color32::from_rgb(255, 0, 0));
+        assert_eq!(xterm_color(231, true), Color32::from_rgb(255, 255, 255));
+        assert_eq!(xterm_color(232, true), Color32::from_rgb(8, 8, 8));
+        // 6×6×6 色块与灰阶不分深浅
+        assert_eq!(xterm_color(196, false), xterm_color(196, true));
+        assert_eq!(xterm_color(232, false), xterm_color(232, true));
+    }
+
+    #[test]
+    fn terminal_background_and_default_text_follow_the_app_theme() {
+        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+            let pal = palette(&visuals);
+            assert_eq!(pal.bg, visuals.extreme_bg_color, "终端底色和编辑区同色");
+            assert_eq!(pal.fg, visuals.text_color());
+            assert_eq!(pal.sel, visuals.selection.bg_fill);
+            assert_eq!(color(rd_workbench::vt100::Color::Default, false, pal), visuals.extreme_bg_color);
+            assert_eq!(color(rd_workbench::vt100::Color::Default, true, pal), visuals.text_color());
+        }
+        // 浅色主题下终端不是黑的
+        let light = palette(&egui::Visuals::light());
+        assert!(luminance(light.bg) > 0.8, "浅色主题的终端底色应该是浅的：{:?}", light.bg);
+        assert!(contrast(light.fg, light.bg) >= MIN_CONTRAST, "默认前景在底色上要看得清");
+    }
+
+    #[test]
+    fn light_theme_ansi_white_is_dark_enough_to_read_on_the_light_background() {
+        let bg = palette(&egui::Visuals::light()).bg;
+        // 按深色底设计的 TUI 会大量用 ANSI 白（7）：浅色主题下它必须能在白底上读出来
+        assert!(contrast(xterm_color(7, false), bg) >= MIN_CONTRAST, "ANSI 7 在浅色底上对比度 {}", contrast(xterm_color(7, false), bg));
+        assert_eq!(xterm_color(7, true), Color32::from_rgb(229, 229, 229), "深色主题的调色板不变");
+    }
+
+    #[test]
+    fn contrast_is_raised_to_the_minimum_without_touching_readable_colors() {
+        let white = Color32::WHITE;
+        // 白底白字：拉到够
+        let fixed = ensure_contrast(Color32::WHITE, white, MIN_CONTRAST);
+        assert!(contrast(fixed, white) >= MIN_CONTRAST, "{fixed:?}");
+        // 已经够的不动
+        let dark_grey = Color32::from_rgb(40, 40, 40);
+        assert_eq!(ensure_contrast(dark_grey, white, MIN_CONTRAST), dark_grey);
+        // 浅灰字（TUI 常用的 dim 白）
+        let fixed = ensure_contrast(Color32::from_rgb(212, 212, 216), white, MIN_CONTRAST);
+        assert!(contrast(fixed, white) >= MIN_CONTRAST);
+        // 反过来：深底上的深字往白拉
+        let dark_bg = Color32::from_rgb(22, 27, 36);
+        let fixed = ensure_contrast(Color32::from_rgb(30, 30, 30), dark_bg, MIN_CONTRAST);
+        assert!(contrast(fixed, dark_bg) >= MIN_CONTRAST);
     }
 }

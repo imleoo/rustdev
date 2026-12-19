@@ -101,6 +101,36 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
     app.remote_ui.host_mut().unwrap().send(rd_core::proto::ClientMsg::ListSessions);
     frames_until(&ctx, &mut app, "对端尺寸", |a| a.remote_ui.host_mut().unwrap().sessions.iter().any(|s| s.id == sid && (s.rows, s.cols) == (rows_n, cols_n)));
 
+    // 右栏顶部是会话标签条：一个会话一个标签。点标签切到那个会话，× 只弹确认、不直接结束、也不切换
+    let first = sid;
+    app.remote_ui.host_mut().unwrap().new_session("sh", Some(&pid), 24, 80);
+    frames_until(&ctx, &mut app, "第二个会话挂上", |a| a.remote_ui.host_mut().unwrap().attached_id().is_some_and(|id| id != first));
+    let second = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
+    app.remote_ui.host_mut().unwrap().send(rd_core::proto::ClientMsg::ListSessions);
+    frames_until(&ctx, &mut app, "两个会话都在列表里", |a| {
+        let ids: Vec<u64> = a.remote_ui.host_mut().unwrap().sessions.iter().map(|s| s.id).collect();
+        ids.contains(&first) && ids.contains(&second)
+    });
+    let session_tabs = |ctx: &egui::Context, app: &mut App| {
+        let _ = widgets::probe::take();
+        frame(ctx, app, vec![]);
+        let mut tabs: Vec<_> = widgets::probe::take().into_iter().filter(|r| (r.height() - widgets::SESSION_TAB_H).abs() < 0.5).collect();
+        tabs.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        tabs
+    };
+    let tabs = session_tabs(&ctx, &mut app);
+    assert_eq!(tabs.len(), 2, "两个会话两个标签：{tabs:?}");
+    assert!(tabs.iter().all(|t| t.min.x > 700.0), "标签在右栏顶部，不在左栏或中栏：{tabs:?}");
+    let order: Vec<u64> = app.remote_ui.host_mut().unwrap().sessions.iter().map(|s| s.id).collect();
+    let tab_of = |id: u64| tabs[order.iter().position(|x| *x == id).unwrap()];
+    click(&ctx, &mut app, tab_of(first).center());
+    frames_until(&ctx, &mut app, "点标签切回第一个会话", |a| a.remote_ui.host_mut().unwrap().attached_id() == Some(first));
+    let close_of = |r: egui::Rect| egui::pos2(r.right() - 14.0, r.center().y);
+    click(&ctx, &mut app, close_of(tab_of(second)));
+    assert_eq!(app.remote_ui.kill_confirm(), Some(second), "点 × 先弹确认");
+    assert_eq!(app.remote_ui.host_mut().unwrap().attached_id(), Some(first), "点别的标签的 × 不会顺带切过去");
+    assert!(app.remote_ui.host_mut().unwrap().sessions.iter().any(|s| s.id == second), "确认之前不结束进程");
+
     // 切回本机：远程标签不再激活，连接放掉，本机界面照常（对端会话还在）
     app.remote_ui.deactivate();
     frame(&ctx, &mut app, vec![]);

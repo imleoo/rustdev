@@ -5,6 +5,7 @@
 
 #[cfg(windows)]
 mod autostart;
+mod ai_panel;
 mod app;
 mod fonts;
 mod panes;

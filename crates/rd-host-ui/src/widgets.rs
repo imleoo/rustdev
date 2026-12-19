@@ -105,6 +105,32 @@ pub mod probe {
     }
 }
 
+/// 测试用：逐帧驱动界面、模拟鼠标点击。
+#[cfg(test)]
+pub mod uitest {
+    use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
+
+    pub fn frame(ctx: &egui::Context, events: Vec<egui::Event>, f: &mut dyn FnMut(&mut Ui)) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| f(ui));
+        out.textures_delta.clear();
+    }
+
+    /// 在 `pos` 点一下（移动、按下、松开各一帧），返回松开那一帧 `draw` 的结果（点击事件在这一帧才会被控件读到）。
+    pub fn click<R: Default>(ctx: &egui::Context, pos: Pos2, draw: &mut dyn FnMut(&mut Ui) -> R) -> R {
+        let btn = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(ctx, vec![egui::Event::PointerMoved(pos)], &mut |ui| {
+            draw(ui);
+        });
+        frame(ctx, vec![btn(true)], &mut |ui| {
+            draw(ui);
+        });
+        let mut out = R::default();
+        frame(ctx, vec![btn(false)], &mut |ui| out = draw(ui));
+        out
+    }
+}
+
 pub struct RowOut {
     pub response: Response,
     /// 点中了第几个悬停按钮
@@ -253,6 +279,93 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
                 }
             }
         });
+    });
+    out
+}
+
+// ───────────── 会话标签（右侧 AI 栏 / 底部终端）─────────────
+
+pub const SESSION_TAB_H: f32 = 32.0;
+const SESSION_TAB_MIN_W: f32 = 84.0;
+const SESSION_TAB_MAX_W: f32 = 190.0;
+
+pub struct SessionTab<'a> {
+    /// 会话号：事件回报的就是它，不是下标
+    pub id: u64,
+    pub title: &'a str,
+    pub tooltip: &'a str,
+    pub active: bool,
+    /// 进程还在跑：标签左侧的小圆点是绿色，否则是灰色
+    pub running: bool,
+}
+
+#[derive(Default)]
+pub struct SessionTabsOut {
+    pub activate: Option<u64>,
+    pub close: Option<u64>,
+}
+
+/// 一个会话一个标签，横向排在面板顶部（和 VS Code 终端面板一样）：激活的有顶部强调线，底色与终端相同，
+/// 标签太多时横向滚动，选中的标签会被滚进可见范围。右键菜单内容由 `menu(会话号, ui)` 提供。
+/// `id_salt` 区分同一界面里的多条标签（AI 栏、底部终端）。
+pub fn session_tabs(ui: &mut Ui, id_salt: &str, specs: &[SessionTab], mut menu: impl FnMut(u64, &mut Ui)) -> SessionTabsOut {
+    let mut out = SessionTabsOut::default();
+    let visuals = ui.visuals().clone();
+    let last_id = ui.scope_id().with((id_salt, "last-active"));
+    let last_active: Option<u64> = ui.data(|d| d.get_temp(last_id));
+    egui::ScrollArea::horizontal().id_salt((id_salt, "scroll")).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for t in specs {
+                let probe = one_line(ui, 1000.0, &[(t.title, body_font(ui), visuals.text_color())]);
+                let w = (probe.size().x + 54.0).clamp(SESSION_TAB_MIN_W, SESSION_TAB_MAX_W);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, SESSION_TAB_H), Sense::click());
+                #[cfg(test)]
+                probe::push(rect);
+                let hover = resp.hovered() || ui.rect_contains_pointer(rect);
+                let bg = if t.active { visuals.extreme_bg_color } else { visuals.faint_bg_color };
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(rect, 0.0, if hover && !t.active { visuals.widgets.hovered.weak_bg_fill } else { bg });
+                painter.vline(rect.right(), rect.y_range(), Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color));
+                if t.active {
+                    painter.hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, ACCENT));
+                }
+                let color = if t.active { visuals.text_color() } else { visuals.text_color().gamma_multiply(0.7) };
+                let dot = if t.running { REMOTE_ACCENT } else { visuals.text_color().gamma_multiply(0.35) };
+                painter.circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.5, dot);
+                let g = one_line(ui, w - 50.0, &[(t.title, body_font(ui), color)]);
+                painter.galley(Pos2::new(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, color);
+                let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(18.0));
+                let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
+                if close.hovered() {
+                    painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
+                }
+                if t.active || hover || close.hovered() {
+                    for dy in [-3.5, 3.5] {
+                        let d = Vec2::new(3.5, dy);
+                        painter.line_segment([close_rect.center() - d, close_rect.center() + d], Stroke::new(1.3, color));
+                    }
+                }
+                if t.active && last_active != Some(t.id) {
+                    resp.scroll_to_me(None);
+                }
+                resp.context_menu(|ui| menu(t.id, ui));
+                resp.on_hover_text(t.tooltip);
+                if close.clicked() {
+                    out.close = Some(t.id);
+                } else if ui.rect_contains_pointer(rect) && ui.input(|inp| inp.pointer.primary_clicked()) {
+                    out.activate = Some(t.id);
+                }
+            }
+        });
+    });
+    ui.data_mut(|d| match specs.iter().find(|t| t.active) {
+        Some(t) => {
+            d.insert_temp(last_id, t.id);
+        }
+        None => {
+            d.remove::<u64>(last_id);
+        }
     });
     out
 }
@@ -640,6 +753,59 @@ mod tests {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
             paint_files_icon(&ui.painter_at(rect), rect.center(), Color32::WHITE);
             paint_branch_icon(&ui.painter_at(rect), rect.center(), 16.0, Color32::WHITE);
+        });
+    }
+
+    use super::uitest::{click as click_at, frame};
+
+    #[test]
+    fn session_tabs_report_clicks_by_session_id_and_close_by_the_x() {
+        // 标题足够长：每个标签都是最大宽度，位置可以直接算出来
+        let long = "a-very-long-session-name-".repeat(6);
+        let ids = [11_u64, 22, 33];
+        let titles: Vec<String> = ids.iter().map(|i| format!("{long}{i}")).collect();
+        let origin = std::cell::Cell::new(Pos2::ZERO);
+        let draw = |ui: &mut Ui| -> SessionTabsOut {
+            origin.set(ui.cursor().min);
+            let specs: Vec<SessionTab> = ids.iter().zip(&titles).map(|(id, t)| SessionTab { id: *id, title: t, tooltip: t, active: *id == 11, running: *id != 33 }).collect();
+            session_tabs(ui, "t", &specs, |_, _| {})
+        };
+        let ctx = egui::Context::default();
+        frame(&ctx, vec![], &mut |ui| {
+            draw(ui);
+        });
+        let o = origin.get();
+        let y = o.y + SESSION_TAB_H / 2.0;
+
+        let out = click_at(&ctx, Pos2::new(o.x + SESSION_TAB_MAX_W + 60.0, y), &mut |ui| draw(ui));
+        assert_eq!((out.activate, out.close), (Some(22), None), "点第二个标签：切到它的会话号，不是下标 1");
+
+        let out = click_at(&ctx, Pos2::new(o.x + SESSION_TAB_MAX_W * 3.0 - 14.0, y), &mut |ui| draw(ui));
+        assert_eq!((out.activate, out.close), (None, Some(33)), "点第三个标签的 ×：只关它，不顺带激活");
+
+        let out = click_at(&ctx, Pos2::new(o.x + SESSION_TAB_MAX_W * 3.0 + 40.0, y), &mut |ui| draw(ui));
+        assert_eq!((out.activate, out.close), (None, None), "点在标签外面什么也不报");
+    }
+
+    #[test]
+    fn session_tabs_stay_one_tab_high_and_scroll_when_there_are_many() {
+        run(360.0, 400.0, |ui| {
+            let titles: Vec<String> = (0..15).map(|i| format!("claude-session-with-a-long-name-{i}")).collect();
+            let specs: Vec<SessionTab> = titles.iter().enumerate().map(|(i, t)| SessionTab { id: i as u64, title: t, tooltip: t, active: i == 9, running: i % 2 == 0 }).collect();
+            let top = ui.min_rect().top();
+            let out = session_tabs(ui, "many", &specs, |_, _| {});
+            assert!(out.activate.is_none() && out.close.is_none());
+            let h = ui.min_rect().bottom() - top;
+            assert!(h <= SESSION_TAB_H + 14.0, "标签条高度 {h}");
+            assert!(ui.min_rect().width() <= 360.0 + 0.5, "标签太多时横向滚动，不撑宽面板：{}", ui.min_rect().width());
+        });
+    }
+
+    #[test]
+    fn session_tabs_with_no_sessions_take_no_events() {
+        run(300.0, 100.0, |ui| {
+            let out = session_tabs(ui, "none", &[], |_, _| panic!("没有标签就不会有右键菜单"));
+            assert!(out.activate.is_none() && out.close.is_none());
         });
     }
 }

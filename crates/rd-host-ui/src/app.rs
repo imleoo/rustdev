@@ -1,4 +1,4 @@
-use crate::{fonts, panes, preview, quota, remote_ui, terminal, widgets};
+use crate::{ai_panel, fonts, panes, preview, quota, remote_ui, terminal, widgets};
 use eframe::egui::{self, Color32, RichText};
 use rd_core::account::format_device_code;
 use rd_core::proto::{ExternalInfo, ExternalStatus};
@@ -1257,11 +1257,10 @@ impl App {
         let project_id = self.wb.active_project_id().map(str::to_string);
         let ext_count = self.terms.externals().len();
 
-        // 当前项目的会话（加上来源不明的）放进顶行的“会话”菜单，不再单独占一行标签
+        // 当前项目的会话（加上来源不明的）：一个会话一个顶部标签。顶行的外观在 ai_panel，和远程主机视图共用
         let sessions = self.terms.sessions_for(&host, TermSlot::Ai);
         let active = self.terms.active_id_in(TermSlot::Ai);
-        let (mut pick, mut detach_active, mut kill_req, mut rename_req, mut force_fit) = (None, false, None, None, false);
-        let menu_items: Vec<(u64, String)> = sessions
+        let tabs: Vec<ai_panel::AiTab> = sessions
             .iter()
             .filter(|s| {
                 let pid = self.terms.meta(s.id).and_then(|m| m.project_id.as_deref());
@@ -1270,107 +1269,52 @@ impl App {
             .map(|s| {
                 let local = usize::from(self.terms.slot_of_active(s.id).is_some());
                 let other = s.attached.saturating_sub(local);
+                let name = self.terms.display_name(s);
                 let badge = if other > 0 { format!(" +{other}") } else { String::new() };
-                (s.id, format!("{} {}{badge}", if s.running { "●" } else { "○" }, self.terms.display_name(s)))
+                let proj_tag = self.terms.meta(s.id).and_then(|m| m.project.as_deref()).map(|p| format!(" [{p}]")).unwrap_or_default();
+                let custom = self.terms.meta(s.id).and_then(|m| m.custom_name.clone()).unwrap_or_default();
+                ai_panel::AiTab { id: s.id, title: format!("{name}{badge}"), tooltip: format!("{name}{proj_tag}"), running: s.running, name, custom, other }
             })
             .collect();
-        let active_info = active.and_then(|id| sessions.iter().find(|s| s.id == id)).map(|s| {
-            let local = usize::from(self.terms.slot_of_active(s.id).is_some());
-            (s.id, self.terms.display_name(s), s.attached.saturating_sub(local), self.terms.meta(s.id).and_then(|m| m.custom_name.clone()).unwrap_or_default())
-        });
-        let menu_title = if self.cjk { format!("会话 ({})", menu_items.len()) } else { format!("Sessions ({})", menu_items.len()) };
-        let (l_rename, l_fit, l_detach, l_kill) = (self.t("重命名…", "Rename…"), self.t("适配本机尺寸", "Fit to local size"), self.t("分离（保留后台进程）", "Detach (keep running)"), self.t("结束进程…", "End process…"));
-
-        // 顶行（固定单行高度）：标题 + 工具选择 + 新建 + 外部接管入口
-        let ai_title = self.t("AI 会话", "AI SESSIONS");
         let new_tip = self.t("在当前项目新建 AI 会话", "New AI session in current project");
-        let ext_lbl = if self.cjk { format!("接管 ({ext_count})") } else { format!("Take over ({ext_count})") };
+        let ext_lbl = if self.cjk { format!("接管 {ext_count}") } else { format!("Take over {ext_count}") };
         let taking_any = self.terms.taking.is_some();
         let show_ext = self.show_externals;
-        let mut selected_tool = self.terms.tool.clone();
-        let (mut focus_ai, mut toggle_ext, mut create_ai) = (false, false, false);
-        egui::containers::Sides::new().shrink_left().height(34.0).show(
-            ui,
-            |ui| {
-                let title_color = if is_focused { ui.visuals().selection.stroke.color } else { ui.visuals().text_color() };
-                if ui.add(egui::Label::new(RichText::new(ai_title).strong().color(title_color)).truncate().sense(egui::Sense::click())).clicked() {
-                    focus_ai = true;
-                }
-            },
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if ext_count > 0 || taking_any {
-                    if ui.selectable_label(show_ext, RichText::new(&ext_lbl).small()).clicked() {
-                        toggle_ext = true;
-                    }
-                }
-                if ui.button("＋").on_hover_text(new_tip).clicked() {
-                    create_ai = true;
-                }
-                if !menu_items.is_empty() {
-                    ui.menu_button(menu_title.as_str(), |ui| {
-                        for (id, label) in &menu_items {
-                            if ui.selectable_label(active == Some(*id), label).clicked() {
-                                pick = Some(*id);
-                                ui.close();
-                            }
-                        }
-                        if let Some((id, name, other, custom)) = &active_info {
-                            ui.separator();
-                            if ui.button(l_rename).clicked() {
-                                rename_req = Some((*id, custom.clone()));
-                                ui.close();
-                            }
-                            if ui.button(l_fit).clicked() {
-                                force_fit = true;
-                                ui.close();
-                            }
-                            if ui.button(l_detach).clicked() {
-                                detach_active = true;
-                                ui.close();
-                            }
-                            if ui.button(RichText::new(l_kill).color(Color32::from_rgb(230, 100, 90))).clicked() {
-                                kill_req = Some((*id, name.clone(), *other));
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-                egui::ComboBox::from_id_salt("ai_tool").width(96.0).selected_text(selected_tool.clone()).show_ui(ui, |ui| {
-                    for n in choices {
-                        ui.selectable_value(&mut selected_tool, n.clone(), n);
-                    }
-                });
-            },
-        );
-        self.terms.tool = selected_tool;
-        if focus_ai {
+        let mut tool = self.terms.tool.clone();
+        let mut toggle_ext = false;
+        let header = ai_panel::AiHeader { tabs: &tabs, active, tools: choices, new_tip, id_salt: "ai", cjk: self.cjk, local_actions: true };
+        let ev = ai_panel::header(ui, &header, &mut tool, |ui| {
+            if (ext_count > 0 || taking_any) && ui.selectable_label(show_ext, RichText::new(&ext_lbl).small()).clicked() {
+                toggle_ext = true;
+            }
+        });
+        self.terms.tool = tool;
+        if ev.focus {
             self.set_focus(DesktopFocus::RightAi);
         }
         if toggle_ext {
             self.show_externals = !self.show_externals;
         }
-        if create_ai {
+        if ev.create {
             self.terms.create_in(TermSlot::Ai, &host, cwd.clone(), proj.clone(), project_id.clone());
             self.set_focus(DesktopFocus::RightAi);
         }
-
-        if let Some(id) = pick {
+        if let Some(id) = ev.pick {
             let slot = self.terms.attach_in(TermSlot::Ai, id, &host);
             self.set_focus(if slot == TermSlot::Shell { DesktopFocus::BottomShell } else { DesktopFocus::RightAi });
         }
-        if detach_active {
+        if ev.detach {
             self.terms.detach_in(TermSlot::Ai);
         }
-        if force_fit {
+        if ev.fit {
             if let Some(t) = self.terms.active_in(TermSlot::Ai) {
                 t.force_fit();
             }
         }
-        if let Some((id, cur)) = rename_req {
-            self.rename_session = Some((id, cur));
+        if let Some(r) = ev.rename {
+            self.rename_session = Some(r);
         }
-        if let Some((id, name, other_attached)) = kill_req {
+        if let Some((id, name, other_attached)) = ev.kill {
             self.confirm = Some(Confirm::KillSession { id, name, other_attached });
         }
 
@@ -1395,22 +1339,10 @@ impl App {
                 }
             }
             None => {
-                ui.vertical_centered(|ui| {
-                    let space = ui.available_height();
-                    if space >= 146.0 {
-                        ui.add_space((space - 136.0) * 0.40);
-                        widgets::spark(ui);
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(self.t("开始 AI 会话", "Start an AI session")).size(17.0).strong());
-                        ui.add(egui::Label::new(RichText::new(proj.as_deref().unwrap_or(self.t("未选择项目", "No project"))).small().weak()).truncate());
-                        ui.add_space(10.0);
-                    }
-                    let label = RichText::new(self.t("＋ 新建会话", "+ New session")).color(Color32::WHITE);
-                    if ui.add(egui::Button::new(label).fill(widgets::ACCENT).min_size(egui::vec2(120.0, 32.0))).on_hover_text(new_tip).clicked() {
-                        self.terms.create_in(TermSlot::Ai, &host, cwd, proj, project_id);
-                        self.set_focus(DesktopFocus::RightAi);
-                    }
-                });
+                if ai_panel::empty_state(ui, self.cjk, proj.as_deref(), new_tip, true, None) {
+                    self.terms.create_in(TermSlot::Ai, &host, cwd, proj, project_id);
+                    self.set_focus(DesktopFocus::RightAi);
+                }
             }
         }
     }

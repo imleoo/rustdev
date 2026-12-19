@@ -1,7 +1,7 @@
 //! 远程宿主机视图：登录同一账号后，像手机端一样操作账号下另一台宿主机的项目、文件、git 与 AI 会话。
 //! 数据与连接在 `rd_workbench::remote`，这里只管绘制与交互。设计与约束见 docs/Host-UI-Remote-Hosts.md。
 
-use crate::{panes, terminal, widgets};
+use crate::{ai_panel, panes, terminal, widgets};
 use eframe::egui::{self, Color32, RichText};
 use rd_core::proto::{ExternalInfo, ExternalStatus};
 use rd_workbench::{
@@ -346,6 +346,12 @@ impl RemoteUi {
 
     pub fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// 测试用：当前远程标签正在等确认结束的会话。
+    #[cfg(test)]
+    pub fn kill_confirm(&self) -> Option<u64> {
+        self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.st.kill_confirm)
     }
 
     /// 有没有远程标签里的 Markdown 还没保存（退出应用前要确认）。
@@ -1359,83 +1365,65 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     let pid = st.project.clone();
     let proj_name = pid.as_ref().and_then(|id| host.projects.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
     let active = host.attached_id();
-    let (mut pick, mut create, mut kill_req) = (None, false, None);
-    let sessions: Vec<_> = host.sessions.iter().map(|s| (s.id, s.name.clone(), s.running, s.attached)).collect();
+    let has_sessions = !host.sessions.is_empty();
     let externals = host.externals.clone();
 
-    egui::containers::Sides::new().shrink_left().height(34.0).show(
-        ui,
-        |ui| {
-            ui.add(egui::Label::new(RichText::new("AI 会话").strong()).truncate());
-        },
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if !externals.is_empty() {
-                ui.menu_button(RichText::new(format!("接管 ({})", externals.len())).small(), |ui| {
-                    for e in &externals {
-                        let (status, color) = match e.status {
-                            ExternalStatus::Idle => ("空闲", green()),
-                            ExternalStatus::Busy => ("忙", panes::warn_color()),
-                            ExternalStatus::Unknown => ("状态未知", panes::weak_color()),
-                        };
-                        let short = e.cwd.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&e.tool).strong());
-                            ui.label(RichText::new(status).small().color(color));
-                            ui.label(RichText::new(short).small().color(panes::weak_color())).on_hover_text(format!("pid {} · {} · {}", e.pid, e.tty, e.cwd));
-                            match assess(e) {
-                                Assess::Takeable { .. } => {
-                                    if ui.small_button("接管…").clicked() {
-                                        st.takeover = Some(e.clone());
-                                        ui.close();
-                                    }
-                                }
-                                Assess::Unavailable { no_mapping } => {
-                                    let why = if no_mapping { "这个工具没有可靠的进程到会话映射" } else { "还没有保存的会话（刚打开，还没说过话）" };
-                                    ui.label(RichText::new("无法接管").small().color(panes::weak_color())).on_hover_text(why);
-                                }
+    // 顶行的外观（会话标签、新建、工具选择）在 ai_panel，和本机界面共用；这里只提供数据并执行事件
+    let tabs: Vec<ai_panel::AiTab> = host
+        .sessions
+        .iter()
+        .map(|s| ai_panel::AiTab {
+            id: s.id,
+            title: if s.attached > 0 { format!("{} +{}", s.name, s.attached) } else { s.name.clone() },
+            tooltip: s.name.clone(),
+            running: s.running,
+            name: s.name.clone(),
+            custom: String::new(),
+            other: 0,
+        })
+        .collect();
+    let new_tip = format!("在{}新建会话", proj_name.as_deref().map_or("宿主机默认目录", |_| "当前项目"));
+    let header = ai_panel::AiHeader { tabs: &tabs, active, tools: &host.tools, new_tip: &new_tip, id_salt: "remote_ai", cjk: true, local_actions: false };
+    let ev = ai_panel::header(ui, &header, &mut st.tool, |ui| {
+        if externals.is_empty() {
+            return;
+        }
+        ui.menu_button(RichText::new(format!("接管 {}", externals.len())).small(), |ui| {
+            for e in &externals {
+                let (status, color) = match e.status {
+                    ExternalStatus::Idle => ("空闲", green()),
+                    ExternalStatus::Busy => ("忙", panes::warn_color()),
+                    ExternalStatus::Unknown => ("状态未知", panes::weak_color()),
+                };
+                let short = e.cwd.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&e.tool).strong());
+                    ui.label(RichText::new(status).small().color(color));
+                    ui.label(RichText::new(short).small().color(panes::weak_color())).on_hover_text(format!("pid {} · {} · {}", e.pid, e.tty, e.cwd));
+                    match assess(e) {
+                        Assess::Takeable { .. } => {
+                            if ui.small_button("接管…").clicked() {
+                                st.takeover = Some(e.clone());
+                                ui.close();
                             }
-                        });
-                    }
-                });
-            }
-            if ui.button("＋").on_hover_text(format!("在{}新建会话", proj_name.as_deref().map_or("宿主机默认目录", |_| "当前项目"))).clicked() {
-                create = true;
-            }
-            if !sessions.is_empty() {
-                ui.menu_button(format!("会话 ({})", sessions.len()), |ui| {
-                    for (id, name, running, attached) in &sessions {
-                        let badge = if *attached > 0 { format!(" +{attached}") } else { String::new() };
-                        if ui.selectable_label(active == Some(*id), format!("{} {name}{badge}", if *running { "●" } else { "○" })).clicked() {
-                            pick = Some(*id);
-                            ui.close();
                         }
-                    }
-                    if let Some(id) = active {
-                        ui.separator();
-                        if ui.button(RichText::new("结束进程…").color(red())).clicked() {
-                            kill_req = Some(id);
-                            ui.close();
+                        Assess::Unavailable { no_mapping } => {
+                            let why = if no_mapping { "这个工具没有可靠的进程到会话映射" } else { "还没有保存的会话（刚打开，还没说过话）" };
+                            ui.label(RichText::new("无法接管").small().color(panes::weak_color())).on_hover_text(why);
                         }
                     }
                 });
             }
-            egui::ComboBox::from_id_salt("remote_tool").width(96.0).selected_text(st.tool.clone()).show_ui(ui, |ui| {
-                for n in &host.tools {
-                    ui.selectable_value(&mut st.tool, n.clone(), n);
-                }
-            });
-        },
-    );
-    if create && !st.tool.is_empty() {
+        });
+    });
+    if ev.create && !st.tool.is_empty() {
         host.new_session(&st.tool, pid.as_deref(), 30, 100);
     }
-    if let Some(id) = pick {
-        if active != Some(id) {
-            host.attach(id, 30, 100);
-        }
+    if let Some(id) = ev.pick {
+        host.attach(id, 30, 100);
     }
-    if let Some(id) = kill_req {
+    // 结束进程：先走下面的确认条
+    if let Some((id, _, _)) = ev.kill {
         st.kill_confirm = Some(id);
     }
     if let Some(id) = st.kill_confirm {
@@ -1459,25 +1447,10 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             let _ = terminal::show(t, ui, &font, true);
         }
         None => {
-            ui.vertical_centered(|ui| {
-                let space = ui.available_height();
-                if space >= 146.0 {
-                    ui.add_space((space - 136.0) * 0.40);
-                    widgets::spark(ui);
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("开始 AI 会话").size(17.0).strong());
-                    ui.add(egui::Label::new(RichText::new(proj_name.as_deref().unwrap_or("未选择项目")).small().weak()).truncate());
-                    ui.add_space(10.0);
-                }
-                let label = RichText::new("＋ 新建会话").color(Color32::WHITE);
-                if ui.add_enabled(!st.tool.is_empty(), egui::Button::new(label).fill(widgets::ACCENT).min_size(egui::vec2(120.0, 32.0))).clicked() {
-                    host.new_session(&st.tool, pid.as_deref(), 30, 100);
-                }
-                if !sessions.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("或在右上角“会话”里选一个已有的").small().color(panes::weak_color()));
-                }
-            });
+            let hint = has_sessions.then_some("或点上方标签切到已有的会话");
+            if ai_panel::empty_state(ui, true, proj_name.as_deref(), &new_tip, !st.tool.is_empty(), hint) {
+                host.new_session(&st.tool, pid.as_deref(), 30, 100);
+            }
         }
     }
 }
