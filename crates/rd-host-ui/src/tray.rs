@@ -60,13 +60,13 @@ pub fn build(tooltip: &str) -> Result<Tray> {
     menu.append(&show_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&MenuItem::with_id(id_quit.clone(), "退出宿主机", true, None))?;
-    let rgba = icon_rgba();
+    let icon_data = tray_icon_data()?;
     // 托盘后端初始化失败时降级为无托盘模式，不影响宿主机主流程
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<TrayIcon> {
         Ok(TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(tooltip)
-            .with_icon(tray_icon::Icon::from_rgba(rgba, ICON_SIZE as u32, ICON_SIZE as u32)?)
+            .with_icon(tray_icon::Icon::from_rgba(icon_data.rgba, icon_data.width, icon_data.height)?)
             .build()?)
     }));
     let icon = match built {
@@ -108,24 +108,17 @@ pub fn is_open_click(ev: &TrayIconEvent) -> bool {
     matches!(ev, TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. })
 }
 
-const ICON_SIZE: usize = 32;
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../assets/tray-icon.png");
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon.png");
 
-/// 32×32 品牌绿实心圆（直通 alpha，非预乘；主体全不透明，圆外全透明），不引入 image crate。
-pub fn icon_rgba() -> Vec<u8> {
-    let mut v = vec![0u8; ICON_SIZE * ICON_SIZE * 4];
-    let c = (ICON_SIZE as f32 - 1.0) / 2.0;
-    let r2 = c * c + 1.0; // 圆内（含边界）
-    for y in 0..ICON_SIZE {
-        for x in 0..ICON_SIZE {
-            let dx = x as f32 - c;
-            let dy = y as f32 - c;
-            if dx * dx + dy * dy <= r2 {
-                let i = (y * ICON_SIZE + x) * 4;
-                (v[i], v[i + 1], v[i + 2], v[i + 3]) = (60, 190, 100, 255); // 与界面状态绿一致
-            }
-        }
-    }
-    v
+/// 窗口 / Dock 应用图标（由 `scripts/macos/make-icon.py` 生成），避免 eframe 用自带默认图标覆盖 macOS Dock。
+pub fn app_icon() -> eframe::egui::IconData {
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG).expect("embedded app-icon.png must be valid PNG")
+}
+
+/// 64×64 托盘图标（由 `scripts/macos/make-icon.py` 生成，裁去四周多余留白）。
+fn tray_icon_data() -> Result<eframe::egui::IconData> {
+    eframe::icon_data::from_png_bytes(TRAY_ICON_PNG).map_err(|e| anyhow::anyhow!("解析托盘图标失败：{e}"))
 }
 
 #[cfg(test)]
@@ -133,14 +126,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_rgba_is_a_green_disc() {
-        let v = icon_rgba();
-        assert_eq!(v.len(), ICON_SIZE * ICON_SIZE * 4);
-        let px = |x: usize, y: usize| (v[(y * ICON_SIZE + x) * 4], v[(y * ICON_SIZE + x) * 4 + 3]);
-        let (r, a) = px(16, 16);
-        assert_eq!((r, a), (60, 255), "圆心不透明的品牌绿");
-        let (_, a) = px(0, 0);
-        assert_eq!(a, 0, "圆角外透明");
-        assert!(v.iter().any(|&b| b != 0), "不能是全空图标");
+    fn embedded_icons_decode_with_transparent_corners() {
+        let tray = tray_icon_data().expect("tray icon decodes");
+        assert_eq!((tray.width, tray.height), (64, 64));
+        assert_eq!(tray.rgba.len(), 64 * 64 * 4);
+        assert_eq!(tray.rgba[3], 0, "托盘图标圆角外透明");
+        let mid = ((32 * 64) + 32) * 4;
+        assert_eq!(tray.rgba[mid + 3], 255, "托盘图标中心不透明");
+
+        let app = app_icon();
+        assert_eq!((app.width, app.height), (256, 256));
+        assert_eq!(app.rgba.len(), 256 * 256 * 4);
+        assert_eq!(app.rgba[3], 0, "应用图标圆角外透明");
+        let app_mid = ((128 * 256) + 128) * 4;
+        assert_eq!(app.rgba[app_mid + 3], 255, "应用图标中心不透明");
     }
 }

@@ -60,6 +60,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustDev 宿主机")
             .with_app_id("rustdev-host-ui")
+            .with_icon(tray::app_icon())
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([320.0, 360.0]),
         ..Default::default()

@@ -6,6 +6,7 @@ from PIL import Image, ImageDraw
 
 S = 1024  # 母版尺寸；macOS 图标内容区约占 824，四周留白
 here = pathlib.Path(__file__).parent
+ui_assets = here.parent.parent / "crates" / "rd-host-ui" / "assets"
 
 def master() -> Image.Image:
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
@@ -44,6 +45,14 @@ def main():
             base.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{size}x{size}.png")
             base.resize((size * 2, size * 2), Image.LANCZOS).save(iconset / f"icon_{size}x{size}@2x.png")
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(here / "AppIcon.icns")], check=True)
+    ui_assets.mkdir(parents=True, exist_ok=True)
+    base.resize((256, 256), Image.LANCZOS).save(ui_assets / "app-icon.png")
+    # 托盘图标裁掉四周大留白（圆角方块边界在 100..924），只保留少量呼吸空间，在菜单栏和托盘里更清晰
+    pad = 80
+    tray_src = base.crop((pad, pad, S - pad, S - pad))
+    tray_src.resize((64, 64), Image.LANCZOS).save(ui_assets / "tray-icon.png")
     print("wrote", here / "AppIcon.icns")
+    print("wrote", ui_assets / "app-icon.png")
+    print("wrote", ui_assets / "tray-icon.png")
 
 main()
