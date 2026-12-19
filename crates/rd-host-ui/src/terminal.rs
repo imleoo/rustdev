@@ -135,10 +135,20 @@ pub fn path_at_cells(cells: &[char], col: usize) -> Option<PathHit> {
 /// 单元格尺寸（逻辑点）：宽度取字体实际 advance，而不是只量一个排版后的字符串宽；
 /// 高度取该字体一行的高度。不同平台/回退字体下都按同一套度量计算列数。
 pub fn cell_metrics(ui: &egui::Ui, font: &FontId) -> (f32, f32) {
+    // 同时量单字 advance 和实际排版的一串 ASCII：绘制时整段字串走排版引擎，
+    // 两者取最大值，Linux 上不同回退/取整路径下也保证渲染宽度不超过算出来的字格。
     let advance = ui.ctx().fonts_mut(|f| f.glyph_width(font, 'M'));
-    let galley = ui.painter().layout_no_wrap("M".into(), font.clone(), palette(ui.visuals()).fg);
+    const PROBE_CHARS: usize = 32;
+    let probe: String = std::iter::repeat_n('M', PROBE_CHARS).collect();
+    let galley = ui.painter().layout_no_wrap(probe, font.clone(), palette(ui.visuals()).fg);
     let size = galley.size();
-    let cw = if advance > 0.5 { advance } else { size.x };
+    let shaped = size.x / PROBE_CHARS as f32;
+    let cw = match (advance > 0.5, shaped > 0.5) {
+        (true, true) => advance.max(shaped),
+        (true, false) => advance,
+        (false, true) => shaped,
+        (false, false) => 1.0,
+    };
     (cw.max(1.0), size.y.max(1.0))
 }
 

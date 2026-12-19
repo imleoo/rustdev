@@ -142,6 +142,8 @@ pub struct App {
     live_rev: u64,
     /// 当前编辑缓冲属于哪个项目的哪个文件：缓冲的内容只允许同步给它自己的文件（项目被别处关了、切了标签之后，旧内容不能写进别的文件）。
     editing: Option<(String, String)>,
+    /// 上一次按“切项目要跟着换 AI 会话”处理过的活动项目
+    seen_project: Option<String>,
 }
 
 impl App {
@@ -187,6 +189,7 @@ impl App {
             editor: None,
             live_rev: 0,
             editing: None,
+            seen_project: None,
         }
     }
 
@@ -498,7 +501,7 @@ impl App {
 
     fn cycle_session(&mut self, d: i64) {
         let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else { return };
-        let list = Terminals::sessions(&host);
+        let list = self.sessions_in_project(&host);
         if list.is_empty() {
             return;
         }
@@ -1121,6 +1124,77 @@ impl App {
             // 每次改动都同步，不能只在保存时才写回——否则键盘输入和粘贴对它都是不可见的
             edit.text = text;
             edit.live.on_change(lines);
+        }
+    }
+
+    /// 当前项目可见的会话：属于活动项目的，加上来源不明的（手机等创建的），以及当前挂接的。
+    pub fn sessions_in_project(&self, host: &rd_host::HostState) -> Vec<rd_host::session::SessionInfo> {
+        let active = self.terms.active_id();
+        let pid = self.wb.active_project_id();
+        Terminals::sessions(host)
+            .into_iter()
+            .filter(|s| {
+                let spid = self.terms.meta(s.id).and_then(|m| m.project_id.as_deref());
+                spid.is_none() || spid == pid || active == Some(s.id)
+            })
+            .collect()
+    }
+
+    /// 每帧调用：接管完成后打开并切到对应项目；切项目时右侧 AI 栏跟着换（与桌面界面规则一致）。
+    pub(crate) fn follow_project_session(&mut self) {
+        // 接管完成的结果：恢复出的会话属于原进程工作目录，界面要打开/切到那个项目
+        if let Some((sid, cwd, should_switch)) = self.terms.take_taken() {
+            if !cwd.is_empty() {
+                let dir = PathBuf::from(&cwd);
+                if dir.is_dir() {
+                    let opened = if should_switch { self.wb.open_dir(&dir) } else { self.projects.open(&dir) };
+                    match opened {
+                        Ok(proj) => {
+                            self.terms.bind_project(sid, proj.id.clone(), proj.name.clone(), dir);
+                            self.persist_projects();
+                            if should_switch && self.wb.active_project_id() != Some(proj.id.as_str()) {
+                                if let Some(i) = self.wb.project_index(&proj.id) {
+                                    self.wb.select(Some(i));
+                                }
+                            }
+                            if should_switch {
+                                self.editor = None;
+                                self.editing = None;
+                                self.tree.select(Some(0));
+                            }
+                        }
+                        Err(e) => self.message = Some(format!("接管成功，但打开项目目录失败：{e}")),
+                    }
+                }
+            }
+        }
+        let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
+            self.seen_project = self.wb.active_project_id().map(str::to_string);
+            return;
+        };
+        let target = self.wb.active_project_id().map(str::to_string);
+        if self.seen_project == target {
+            return;
+        }
+        self.seen_project = target.clone();
+        let project_of = |terms: &Terminals, id: u64| terms.meta(id).and_then(|m| m.project_id.clone());
+        let current = self.terms.active_id().map(|id| (id, project_of(&self.terms, id)));
+        // 当前会话所属项目已经被别处关掉：继续留在终端里，不能在用户看着它的把会话摘掉
+        if current.as_ref().and_then(|(_, p)| p.as_deref()).is_some_and(|pid| self.wb.project_index(pid).is_none()) {
+            return;
+        }
+        let sessions: Vec<(u64, Option<String>)> = self.terms.sessions_for(&host, TermSlot::Ai).iter().map(|s| (s.id, project_of(&self.terms, s.id))).collect();
+        // 同桌面端 ai_follow：当前会话已属于目标项目就不动；目标项目有会话挂最新的；否则摘掉属于别的项目的会话；来源不明的会话不动
+        let Some(target) = target else { return };
+        if current.as_ref().is_some_and(|(_, p)| p.as_deref() == Some(target.as_str())) {
+            return;
+        }
+        if let Some(&(id, _)) = sessions.iter().filter(|(_, p)| p.as_deref() == Some(target.as_str())).max_by_key(|(id, _)| *id) {
+            self.terms.attach_in(TermSlot::Ai, id, &host);
+            return;
+        }
+        if matches!(current, Some((_, Some(_)))) {
+            self.terms.detach_in(TermSlot::Ai);
         }
     }
 

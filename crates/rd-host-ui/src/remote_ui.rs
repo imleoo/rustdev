@@ -717,6 +717,22 @@ impl RemoteUi {
         let name = tab.entry.name.clone();
         let st = &mut tab.st;
 
+        // 接管时自动打开的工作目录：对端回执到了就切到那个项目（选择器没开着时也要认领）
+        if st.picker.is_none() {
+            if let Some(id) = host.opened.take() {
+                if host.projects.iter().any(|p| p.id == id) {
+                    if !st.edit.as_ref().is_some_and(|e| e.dirty) {
+                        st.project = Some(id.clone());
+                        st.open = None;
+                        st.edit = None;
+                        st.side = Side::Files;
+                        host.refresh_git(&id);
+                    }
+                } else {
+                    host.opened = Some(id); // 项目列表还没到，下一帧再选
+                }
+            }
+        }
         // 项目：默认选第一个；选中的项目没了（对端改了配置）就重选
         if host.projects_loaded && st.project.as_ref().is_none_or(|p| !host.projects.iter().any(|x| &x.id == p)) {
             if st.project.is_some() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
@@ -781,15 +797,10 @@ impl RemoteUi {
                     let force = matches!(assess(&info), Assess::Takeable { caveats } if !caveats.is_empty());
                     let (rows, cols) = if st.last_grid.0 >= 2 { st.last_grid } else { (30, 100) };
                     host.take_over(&info, force, rows, cols);
-                    // 若接管进程的工作目录对应已有项目则切过去；否则自动在对端打开该目录（对端 open_project 自身幂等）
+                    // 自动在对端打开接管进程的工作目录（open_project 对已打开目录幂等）：
+                    // 等 Opened 回执到了再切项目，保证打开的项目与恢复出来的 AI 会话一致
                     if !info.cwd.is_empty() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
-                        if let Some(p) = host.projects.iter().find(|p| p.rel_path == info.cwd) {
-                            st.project = Some(p.id.clone());
-                            st.open = None;
-                            st.edit = None;
-                        } else {
-                            host.open_project(&info.cwd, false);
-                        }
+                        host.open_project(&info.cwd, false);
                     }
                     st.takeover = None;
                 }
@@ -1378,8 +1389,6 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
 
 fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     let font = egui::FontId::monospace(14.0);
-    let (initial_rows, initial_cols) = terminal::available_grid(ui, &font).unwrap_or((30, 100));
-    st.last_grid = (initial_rows, initial_cols);
     let pid = st.project.clone();
     let proj_name = pid.as_ref().and_then(|id| host.projects.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
     let active = host.attached_id();
@@ -1438,6 +1447,9 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             }
         });
     });
+    // 标题条已经占掉高度：新建/挂接用的初始行列从标题条以下的实际终端区域算
+    let (initial_rows, initial_cols) = terminal::available_grid(ui, &font).unwrap_or((30, 100));
+    st.last_grid = (initial_rows, initial_cols);
     if ev.create && !st.tool.is_empty() {
         host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
     }

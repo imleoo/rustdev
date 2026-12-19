@@ -1255,9 +1255,6 @@ impl App {
     fn ai_pane(&mut self, ui: &mut egui::Ui) {
         let is_focused = self.focus == DesktopFocus::RightAi;
         let terminal_font = egui::FontId::monospace(14.0);
-        if let Some((r, c)) = terminal::available_grid(ui, &terminal_font) {
-            self.terms.set_initial_size(r, c);
-        }
         let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
             ui.label(RichText::new(self.t("宿主机未运行。点顶栏“启动”后即可创建 AI 会话。", "Host is stopped. Press Start to open AI sessions.")).color(panes::weak_color()));
             return;
@@ -1307,6 +1304,10 @@ impl App {
                 toggle_ext = true;
             }
         });
+        // 标题条已经占掉高度：新建/接管用的初始行列从标题条以下的实际终端区域算
+        if let Some((r, c)) = terminal::available_grid(ui, &terminal_font) {
+            self.terms.set_initial_size(TermSlot::Ai, r, c);
+        }
         self.terms.tool = tool;
         if ev.focus {
             self.set_focus(DesktopFocus::RightAi);
@@ -1319,6 +1320,7 @@ impl App {
             self.set_focus(DesktopFocus::RightAi);
         }
         if let Some(id) = ev.pick {
+            self.switch_to_session_project(id);
             let slot = self.terms.attach_in(TermSlot::Ai, id, &host);
             self.set_focus(if slot == TermSlot::Shell { DesktopFocus::BottomShell } else { DesktopFocus::RightAi });
         }
@@ -1375,9 +1377,6 @@ impl App {
     fn bottom_shell_pane(&mut self, ui: &mut egui::Ui) {
         let is_focused = self.focus == DesktopFocus::BottomShell;
         let terminal_font = egui::FontId::monospace(14.0);
-        if let Some((r, c)) = terminal::available_grid(ui, &terminal_font) {
-            self.terms.set_initial_size(r, c);
-        }
         let host = self.running.as_ref().map(|r| r.state.clone());
         let cwd = self.wb.project_dir();
         let proj = self.current_project_name();
@@ -1466,6 +1465,9 @@ impl App {
             },
         );
         ui.separator();
+        if let Some((r, c)) = terminal::available_grid(ui, &terminal_font) {
+            self.terms.set_initial_size(TermSlot::Shell, r, c);
+        }
 
         if focus_shell {
             self.set_focus(DesktopFocus::BottomShell);
@@ -1487,6 +1489,7 @@ impl App {
                 self.set_focus(DesktopFocus::BottomShell);
             }
             if let Some(id) = pick {
+                self.switch_to_session_project(id);
                 let slot = self.terms.attach_in(TermSlot::Shell, id, h);
                 self.set_focus(if slot == TermSlot::Ai { DesktopFocus::RightAi } else { DesktopFocus::BottomShell });
             }
@@ -1592,6 +1595,7 @@ impl App {
         match origin {
             NavOrigin::Terminal { session_id, slot } => {
                 if let Some(host) = self.running.as_ref().map(|r| r.state.clone()) {
+                    self.switch_to_session_project(session_id);
                     let s = self.terms.attach_in(slot, session_id, &host);
                     self.set_focus(if s == TermSlot::Shell { DesktopFocus::BottomShell } else { DesktopFocus::RightAi });
                 }
@@ -1747,6 +1751,19 @@ impl App {
             }
             AiFollow::Detach => self.terms.detach_in(TermSlot::Ai),
         }
+    }
+
+    /// 把界面的打开项目切到会话所属项目：点会话标签或后退回终端时，
+    /// 避免打开的编辑器/文件树还停在别的项目，和 AI 会话所在项目对不上。
+    fn switch_to_session_project(&mut self, session_id: u64) -> bool {
+        let Some(pid) = self.terms.meta(session_id).and_then(|m| m.project_id.clone()) else { return false };
+        if self.wb.active_project_id() == Some(pid.as_str()) {
+            return false;
+        }
+        let Some(i) = self.wb.project_index(&pid) else { return false };
+        self.wb.select(Some(i));
+        self.on_project_switched();
+        true
     }
 
     fn request_close_project(&mut self, id: &str) {
@@ -3317,6 +3334,24 @@ mod tests {
         assert_eq!(app.focus, DesktopFocus::RightAi);
         app.toggle_right_ai();
         assert_eq!(app.focus, DesktopFocus::Editor);
+    }
+
+    #[test]
+    fn switching_to_a_session_selects_its_project() {
+        let (_ctx, mut app) = app_with_a_project("session-project");
+        let first = app.wb.active_project_id().unwrap().to_string();
+        let other_dir = std::env::temp_dir().join(format!("rd-gui-{}-session-project-other", std::process::id()));
+        let _ = std::fs::remove_dir_all(&other_dir);
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let other = app.wb.open_dir(&other_dir).unwrap();
+        app.terms.bind_project(9001, other.id.clone(), other.name.clone(), other_dir.clone());
+        assert_eq!(app.wb.active_project_id(), Some(other.id.as_str()));
+        app.wb.select(Some(app.wb.project_index(&first).unwrap()));
+        assert!(app.switch_to_session_project(9001), "会话属于另一个项目时切过去");
+        assert_eq!(app.wb.active_project_id(), Some(other.id.as_str()));
+        assert!(!app.switch_to_session_project(9001), "已经在目标项目就不重复切换");
+        assert!(!app.switch_to_session_project(12345), "未知会话不动项目");
+        let _ = std::fs::remove_dir_all(&other_dir);
     }
 
     #[test]

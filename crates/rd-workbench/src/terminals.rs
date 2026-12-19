@@ -25,6 +25,15 @@ pub enum TermSlot {
     Shell,
 }
 
+impl TermSlot {
+    fn index(self) -> usize {
+        match self {
+            Self::Ai => 0,
+            Self::Shell => 1,
+        }
+    }
+}
+
 /// 会话展示元数据：启动时所属项目与用户自定义名称。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionMeta {
@@ -104,8 +113,9 @@ pub struct Terminals {
     pub taking: Option<String>,
     /// 关闭会话后台等它结束时报出的失败（信号发不出去、强杀后仍有成员…）；[`poll`](Self::poll) 收进 `error` 显示给用户。
     failures: Arc<std::sync::Mutex<Vec<String>>>,
-    /// 新建 / 接管会话时先传给 PTY 的初始行列数；界面每帧按当前面板更新，避免新会话先以 30×100 启动再重排。
-    initial_size: (u16, u16),
+    /// 新建 / 接管会话时先传给 PTY 的初始行列数（按槽位分开，AI 与底部 Shell 面板大小不同）；
+    /// 界面每帧按当前面板更新，避免新会话先以 30×100 启动再重排。
+    initial_size: [(u16, u16); 2],
 }
 
 impl Terminals {
@@ -127,7 +137,7 @@ impl Terminals {
             taken_event: None,
             taking: None,
             failures: Arc::default(),
-            initial_size: (30, 100),
+            initial_size: [(30, 100); 2],
         }
     }
 
@@ -206,9 +216,9 @@ impl Terminals {
         }
     }
 
-    /// 更新新建/接管会话时使用的初始行列数（由界面按当前面板大小计算）。
-    pub fn set_initial_size(&mut self, rows: u16, cols: u16) {
-        self.initial_size = (rows.max(2), cols.max(2));
+    /// 更新指定槽位新建/接管会话时使用的初始行列数（由界面按当前面板大小计算）。
+    pub fn set_initial_size(&mut self, slot: TermSlot, rows: u16, cols: u16) {
+        self.initial_size[slot.index()] = (rows.max(2), cols.max(2));
     }
 
     /// 在 `cwd`（当前项目目录）里用当前工具新建会话并切过去（兼容旧入口，落入 AI 槽）。
@@ -228,7 +238,7 @@ impl Terminals {
             }
         };
         let proj_name = project.or_else(|| cwd.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()));
-        let (rows, cols) = self.initial_size;
+        let (rows, cols) = self.initial_size[slot.index()];
         match handler::create_session(&host.mgr, &host.tools, &tool, cwd.clone(), rows, cols) {
             Ok(s) => {
                 let id = s.id;
@@ -411,7 +421,7 @@ impl Terminals {
             self.error = Some("这个进程没有可恢复的会话，不能接管".into());
             return;
         };
-        let (h, notify, (pid, started), (rows, cols)) = (host.clone(), self.notify.clone(), (info.pid, info.started), self.initial_size);
+        let (h, notify, (pid, started), (rows, cols)) = (host.clone(), self.notify.clone(), (info.pid, info.started), self.initial_size[TermSlot::Ai.index()]);
         std::thread::spawn(move || {
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 let _ = tx.send(rt.block_on(h.external.take_over_checked(&h.mgr, &h.tools, pid, started, Some(&expect), force, rows, cols)));
@@ -553,6 +563,17 @@ mod tests {
         assert!(got.contains("#1") && got.contains("#2"), "{got}");
         assert_eq!(t.error.as_deref(), Some(got.as_str()));
         assert_eq!(t.poll(None, false), None, "同一批失败不重复返回");
+    }
+
+    #[test]
+    fn initial_size_is_kept_separately_for_ai_and_shell_panes() {
+        let mut t = Terminals::new(Arc::new(|| {}));
+        assert_eq!(t.initial_size, [(30, 100), (30, 100)]);
+        t.set_initial_size(TermSlot::Ai, 36, 40);
+        t.set_initial_size(TermSlot::Shell, 20, 120);
+        assert_eq!(t.initial_size, [(36, 40), (20, 120)], "两个槽位互不覆盖");
+        t.set_initial_size(TermSlot::Ai, 0, 1);
+        assert_eq!(t.initial_size[TermSlot::Ai.index()], (2, 2), "最小 2×2");
     }
 
     /// 关闭会话要等它真的结束才移除管理记录；这期间会话还在列表里，自定义名称不能先丢

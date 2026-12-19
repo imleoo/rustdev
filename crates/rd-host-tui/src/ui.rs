@@ -13,7 +13,7 @@ use rd_host::status::{AccountState, LinkState};
 use rd_workbench::{
     highlight::{segments, Class},
     layout::{Mode, Pane},
-    terminals::{assess, Assess, Caveat, Terminals},
+    terminals::{assess, Assess, Caveat, TermSlot},
     workbench::{status_of, PlanState, Side, TabKind, Tone},
 };
 
@@ -78,6 +78,7 @@ pub fn split_panes(body: Rect, mode: Mode, shown: &[Pane]) -> Vec<(Pane, Rect)> 
 }
 
 pub fn draw(app: &mut App, f: &mut Frame) {
+    app.follow_project_session();
     let area = f.area();
     let shown = app.relayout(area.width);
     // 太矮时依次去掉页脚和顶栏，给正文留位置
@@ -426,7 +427,7 @@ fn draw_terminal(app: &mut App, f: &mut Frame, r: Rect) {
     app.terms.ensure_tool(&host);
     let active = app.terms.active_id();
     let mut spans = vec![Span::styled(format!(" {} ", app.terms.tool), Style::default().fg(Color::Black).bg(Color::Green)), Span::raw(" ")];
-    for s in Terminals::sessions(&host) {
+    for s in app.sessions_in_project(&host) {
         let phones = s.attached.saturating_sub(usize::from(active == Some(s.id)));
         let label = format!("{}{}#{}{}", if s.running { "●" } else { "○" }, s.name, s.id, if phones > 0 { format!(" 📱{phones}") } else { String::new() });
         spans.push(Span::styled(label, if active == Some(s.id) { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default().fg(GRAY) }));
@@ -440,6 +441,8 @@ fn draw_terminal(app: &mut App, f: &mut Frame, r: Rect) {
         spans.push(Span::styled(format!("  ⏳ {} {t}…", app.t("正在接管", "taking over")), Style::default().fg(Color::Yellow)));
     }
     let [bar, term_area] = if inner.height >= 6 { Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner) } else { [Rect::default(), inner] };
+    // 新建/接管会话直接按终端栏当前实际行列启动：先起成 30×100 再重排的话，首屏会按错的宽度折行
+    app.terms.set_initial_size(TermSlot::Ai, term_area.height, term_area.width);
     if bar.height > 0 {
         f.render_widget(Paragraph::new(Line::from(spans)), bar);
     }
@@ -839,6 +842,60 @@ mod tests {
         }
         let s = Settings { server: "ws://127.0.0.1:9/x".into(), projects: reg.saved(), ..Settings::default() };
         App::new(dir, s, false, notify())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switching_projects_follows_ai_session_and_new_session_starts_at_pane_size() {
+        use rd_host::session::SpawnSpec;
+        let root_a = tmp("proj-a");
+        let root_b = tmp("proj-b");
+        let reg = rd_host::projects::ProjectRegistry::new();
+        let pa = reg.open(&root_a).unwrap();
+        let pb = reg.open(&root_b).unwrap();
+        let s = Settings { server: "ws://127.0.0.1:9/x".into(), projects: reg.saved(), ..Settings::default() };
+        let mut app = App::new(tmp("cfg-proj"), s, false, notify());
+        app.start(notify()).unwrap();
+        let host = app.running.as_ref().unwrap().state.clone();
+        for _ in 0..200 {
+            if app.wb.selected().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // 项目 A 里已有一个 AI 会话并挂接着
+        let spec = SpawnSpec { program: "sh".into(), args: vec!["-c".into(), "exec cat".into()], cwd: Some(root_a.clone()), env: vec![], rows: 10, cols: 20 };
+        let sess = host.mgr.create("claude", spec).unwrap();
+        app.terms.bind_project(sess.id, pa.id.clone(), pa.name.clone(), root_a.clone());
+        app.terms.attach(sess.id, &host);
+        render(&mut app, 170, 40);
+        assert_eq!(app.terms.active_id(), Some(sess.id));
+
+        // 切到没有会话的项目 B：AI 栏不能再显示 A 的会话
+        let bi = app.wb.project_index(&pb.id).unwrap();
+        app.wb.select(Some(bi));
+        render(&mut app, 170, 40);
+        assert_eq!(app.terms.active_id(), None, "切到没有会话的项目后应摘下旧项目的 AI 会话");
+
+        // 切回项目 A：自动挂回它的会话
+        let ai = app.wb.project_index(&pa.id).unwrap();
+        app.wb.select(Some(ai));
+        render(&mut app, 170, 40);
+        assert_eq!(app.terms.active_id(), Some(sess.id));
+
+        // 新建会话按终端栏实际行列启动，而不是默认的 30×100
+        app.terms.tool = "shell".into();
+        app.on_key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL));
+        app.on_key(key('t'));
+        let new_id = app.terms.active_id().unwrap();
+        assert_ne!(new_id, sess.id);
+        let term_rect = app.rects.iter().find(|(p, _)| *p == Pane::Terminal).unwrap().1;
+        let inner = pane_block(&app, Pane::Terminal, String::new()).inner(term_rect);
+        let cols = inner.width.saturating_sub(0);
+        let rows = if inner.height >= 6 { inner.height - 1 } else { inner.height };
+        let info = host.mgr.get(new_id).unwrap().info();
+        assert_eq!((info.rows, info.cols), (rows, cols), "新会话直接按终端栏实际行列启动");
+        app.stop();
     }
 
     #[test]
