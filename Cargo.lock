@@ -5326,6 +5326,7 @@ dependencies = [
  "ammonia",
  "anyhow",
  "eframe",
+ "gtk",
  "pulldown-cmark",
  "rd-core",
  "rd-host",

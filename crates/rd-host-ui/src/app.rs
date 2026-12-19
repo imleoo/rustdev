@@ -2345,7 +2345,13 @@ impl App {
         }
         // 倒计时、会话数没有事件通知，每秒刷新一次
         // 编辑缓冲的高亮还在重算时刷新得快一点，颜色尽快出现
-        ctx.request_repaint_after(if self.wb.wants_fast_tick() || self.web_preview.wants_fast_tick() { Duration::from_millis(150) } else { Duration::from_secs(1) });
+        ctx.request_repaint_after(if self.web_preview.wants_continuous_tick() {
+            Duration::from_millis(33)
+        } else if self.wb.wants_fast_tick() || self.web_preview.wants_fast_tick() {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_secs(1)
+        });
         // 活动项目要在 tick 之前取：tick 会把别处（手机）关掉的活动项目换成另一个，
         // 取在后面就看不出这次切换，“切换项目要清掉的状态”（确认框、查找、预览请求…）就留到新项目上了
         let mut active_seen = self.wb.active_project_id().map(str::to_string);

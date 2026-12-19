@@ -614,6 +614,8 @@ pub struct WebPreview {
     version: u64,
     last_hash: u64,
     pending_hash: Option<(u64, Instant)>,
+    #[cfg(target_os = "linux")]
+    gtk_ready: bool,
     pub init_error: Option<String>,
 }
 
@@ -629,6 +631,8 @@ impl Default for WebPreview {
             version: 0,
             last_hash: 0,
             pending_hash: None,
+            #[cfg(target_os = "linux")]
+            gtk_ready: false,
             init_error: None,
         }
     }
@@ -759,6 +763,17 @@ fn content_hash(req: &PreviewRequest) -> u64 {
     h.finish()
 }
 
+/// Linux 下 WebKitGTK 需要与主事件循环共用线程：驱动一次非阻塞的 GTK 主迭代，
+/// 让鼠标、键盘、定时器与脚本任务继续运行。每次不超过上限，避免被连续动画卡住。
+#[cfg(target_os = "linux")]
+fn pump_gtk() {
+    for _ in 0..64 {
+        if !gtk::main_iteration_do(false) {
+            break;
+        }
+    }
+}
+
 impl WebPreview {
     pub fn hide(&mut self) {
         if self.visible {
@@ -771,6 +786,10 @@ impl WebPreview {
     }
 
     pub fn sync(&mut self, frame: Option<&eframe::Frame>, req: Option<&PreviewRequest>, occluded: bool) {
+        #[cfg(target_os = "linux")]
+        if self.gtk_ready {
+            pump_gtk();
+        }
         let Some(req) = req else {
             self.hide();
             return;
@@ -790,6 +809,17 @@ impl WebPreview {
             }
             // 懒创建原生子 WebView
             if self.webview.is_none() && self.init_error.is_none() {
+                // wry 在 Linux 上走 X11 + WebKitGTK，文档要求先初始化 GTK，否则首次创建就会 panic。
+                #[cfg(target_os = "linux")]
+                if !self.gtk_ready {
+                    match gtk::init() {
+                        Ok(()) => self.gtk_ready = true,
+                        Err(e) => {
+                            self.init_error = Some(format!("WebView 初始化失败：{e}"));
+                            return;
+                        }
+                    }
+                }
                 let shared = self.shared.clone();
                 let builder = wry::WebViewBuilder::new()
                     .with_bounds(wry::Rect {
@@ -901,11 +931,19 @@ impl WebPreview {
                 let _ = wv.set_visible(true);
                 self.visible = true;
             }
+            #[cfg(target_os = "linux")]
+            pump_gtk();
         }
     }
 
     pub fn wants_fast_tick(&self) -> bool {
         self.pending_hash.is_some()
+    }
+
+    /// Linux 的 WebKitGTK 子 WebView 要跟着 egui 的帧循环跑，预览可见期间需要持续出帧；
+    /// macOS / Windows 的原生 WebView 有自己的事件循环，不需要。
+    pub fn wants_continuous_tick(&self) -> bool {
+        cfg!(target_os = "linux") && self.visible
     }
 }
 

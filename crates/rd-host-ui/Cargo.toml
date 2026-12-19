@@ -8,6 +8,10 @@ description = "RustDev 宿主机的桌面界面：启动、配置，并显示设
 tray-icon = "0.26"
 wry = { version = "0.53", default-features = false, features = ["os-webview", "protocol", "x11"] }
 
+# Linux 下 wry 嵌入子 WebView 依赖 GTK：创建前必须调用 gtk::init，并随事件循环驱动 GTK 主迭代。
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
 [dependencies]
 ammonia = "4"
 anyhow = "1.0.105"
