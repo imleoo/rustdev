@@ -15,6 +15,8 @@ trap 'rm -rf "${W:?}"' EXIT
 mkdir -p "$W/crates"
 cp "$ROOT/rust-toolchain.toml" "$ROOT/Cargo.lock" "$W/"
 cp -R "$ROOT/crates/rd-core" "$ROOT/crates/rd-host" "$ROOT/crates/rd-workbench" "$ROOT/crates/rd-host-ui" "$ROOT/crates/rd-host-tui" "$W/crates/"
+# rd-workbench 的 Cargo.toml 里 rd-server 是可选依赖（仅 testkit 使用，Windows 不启用），但 Cargo 会校验它的路径清单存在
+cp -R "$ROOT/crates/rd-server" "$W/crates/"
 cat > "$W/Cargo.toml" <<'TOML'
 [workspace]
 resolver = "2"
@@ -30,6 +32,8 @@ for crate in ("rd-host", "rd-workbench", "rd-host-ui"):
     p = f"{w}/crates/{crate}/Cargo.toml"
     s = open(p).read()
     s = s.replace('features = ["tls"] }', ' }')
+    # ureq 默认启用 aws-lc-rs 的 C 代码，macOS 交叉检查缺少 Windows 头文件；只做类型检查时改为 rustls-no-provider
+    s = s.replace('ureq = "3.6.0"', 'ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }')
     s = s.replace('''# rd-server 用到 Unix 专用的文件权限接口，Windows 上编译不了；依赖它的集成测试也只在 Unix 上跑
 [target.'cfg(unix)'.dev-dependencies]
 rd-server = { path = "../rd-server" }
@@ -37,8 +41,8 @@ rd-server = { path = "../rd-server" }
     open(p, "w").write(s)
 PY
 cd "$W"
-echo "== ${TARGET}：库与可执行文件"
-cargo check -p rd-host -p rd-workbench -p rd-host-ui -p rd-host-tui --lib --bins --target "$TARGET"
+echo "== ${TARGET}：库、可执行文件与集成测试目标"
+cargo check -p rd-host -p rd-workbench -p rd-host-ui -p rd-host-tui --all-targets --target "$TARGET"
 echo "== ${TARGET}：单元测试（cfg(test)）能否编译"
 cargo check -p rd-host -p rd-workbench -p rd-host-ui -p rd-host-tui --lib --bins --profile test --target "$TARGET"
-echo "Windows 目标检查通过"
+echo "Windows 目标检查通过（仅类型检查，运行时需在 Windows 真机验证）"

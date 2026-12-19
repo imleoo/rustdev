@@ -1,18 +1,52 @@
-name: windows
+name: windows-release
 
-# rd-host 与 rd-host-ui 要在 Windows 上运行；rd-server 是 Unix 专用（VPS），不进这个 CI。
-# 工具链版本由仓库根的 rust-toolchain.toml 固定（1.95），rustup 会按它自动安装。
+# 只在发布 GitHub Release 时编译并发布 Windows 安装包；平时推送/PR 不跑。
+# 需要仓库 Secrets：RD_SERVER 与 RD_PIN（64 位十六进制公钥）。
 on:
-  push:
-  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  test:
+  package:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p rd-host -p rd-host-ui
-      # 界面共用库与控制台界面：只检查能为 Windows 编译（它们的测试依赖 Unix 的 sh / PTY，不在这里跑）
-      - run: cargo check -p rd-workbench -p rd-host-tui --all-targets
+      - name: Test
+        run: |
+          cargo test -p rd-host -p rd-host-ui
+          cargo check -p rd-workbench -p rd-host-tui --all-targets
+          cargo test -p rd-workbench --lib
+          cargo test -p rd-host-tui --lib
+      - name: Build zip installer
+        env:
+          RD_SERVER: ${{ secrets.RD_SERVER }}
+          RD_PIN: ${{ secrets.RD_PIN }}
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - name: Collect release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          Copy-Item dist/x86_64-windows/rd-host-windows-x86_64.zip release-assets/
+          $hash = (Get-FileHash release-assets/rd-host-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  rd-host-windows-x86_64.zip" | Set-Content -Encoding ascii release-assets/rd-host-windows-x86_64.SHA256SUMS
+          Get-ChildItem release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets/*
+      - name: Publish to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          Get-ChildItem release-assets | ForEach-Object {
+            gh release upload "${{ github.event.release.tag_name }}" $_.FullName --clobber
+          }

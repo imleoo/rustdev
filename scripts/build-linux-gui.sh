@@ -15,8 +15,8 @@ docker run --rm --platform linux/amd64 \
   -e CARGO_TARGET_DIR=/out/target -w /src rd-linux-gui-builder bash -c '
 set -e
 rustup toolchain install "$(sed -n "s/^channel *= *\"\(.*\)\"/\1/p" rust-toolchain.toml)" --profile minimal
-cargo build --release --locked -p rd-host-ui
-cargo test  --release --locked -p rd-host-ui
+cargo build --release --locked -p rd-host -p rd-cli -p rd-host-ui -p rd-host-tui
+cargo test  --release --locked -p rd-host -p rd-workbench -p rd-host-ui -p rd-host-tui
 cp /out/target/release/rd-host-ui /out/
 ldd /out/target/release/rd-host-ui | grep -E "webkit2gtk|gtk-3|soup-3" || true
 '

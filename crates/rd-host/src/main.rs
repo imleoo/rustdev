@@ -100,8 +100,7 @@ async fn login_cmd(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `run` / `attach` / `ls`：连本机常驻 host 的 socket，不需要账号与服务器。
-#[cfg(unix)]
+/// `run` / `attach` / `ls`：连本机常驻 host，不需要账号与服务器（Unix socket / Windows 命名管道）。
 async fn local_cmd(argv: &[String]) -> Result<()> {
     use rd_host::local_client;
     match argv[0].as_str() {
@@ -120,11 +119,6 @@ async fn local_cmd(argv: &[String]) -> Result<()> {
             std::process::exit(local_client::run(None, tool, cwd).await?);
         }
     }
-}
-
-#[cfg(not(unix))]
-async fn local_cmd(_argv: &[String]) -> Result<()> {
-    bail!("本机通道目前只支持 macOS 与 Linux")
 }
 
 /// 列出别的终端里正在运行的 AI CLI 以及能不能接管，用来核对发现结果。
@@ -212,14 +206,42 @@ async fn main() -> Result<()> {
     }
     println!("accounts: only devices of this host's account are admitted; if this host has not joined an account yet it will print a device code to enter in the app");
 
-    #[cfg(unix)]
     rd_host::local::spawn_default(state.mgr.clone(), state.tools.clone());
 
     run_until(cfg.server.clone(), cfg.pin.clone(), state, termination_signal()).await;
+    #[cfg(windows)]
+    WIN_SHUTDOWN_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
-/// 等 Ctrl-C 或 SIGTERM（服务管理器停服务用它）。
+#[cfg(windows)]
+static WIN_SHUTDOWN_TX: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>> = std::sync::Mutex::new(None);
+#[cfg(windows)]
+static WIN_SHUTDOWN_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+unsafe extern "system" fn win_ctrl_handler(ctrl_type: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT};
+    let stop = matches!(ctrl_type, 0 | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT);
+    if !stop {
+        return 0;
+    }
+    if let Ok(g) = WIN_SHUTDOWN_TX.lock() {
+        if let Some(tx) = g.as_ref() {
+            let _ = tx.send(());
+        }
+    }
+    // 关闭窗口/注销/关机时系统只给几秒：在这里等主线程完成会话收尾再返回。
+    if matches!(ctrl_type, CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while !WIN_SHUTDOWN_DONE.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    1
+}
+
+/// 等 Ctrl-C、SIGTERM（服务管理器停服务）或 Windows 控制台关闭/注销/关机事件。
 async fn termination_signal() {
     #[cfg(unix)]
     {
@@ -233,8 +255,16 @@ async fn termination_signal() {
             _ = term.recv() => {}
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *WIN_SHUTDOWN_TX.lock().unwrap() = Some(tx);
+        // SAFETY: 回调生命周期为进程整个运行期，只访问静态变量。
+        unsafe { SetConsoleCtrlHandler(Some(win_ctrl_handler), 1) };
+        tokio::select! {
+            _ = rx.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
     }
 }

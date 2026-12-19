@@ -104,6 +104,8 @@ pub struct Terminals {
     pub taking: Option<String>,
     /// 关闭会话后台等它结束时报出的失败（信号发不出去、强杀后仍有成员…）；[`poll`](Self::poll) 收进 `error` 显示给用户。
     failures: Arc<std::sync::Mutex<Vec<String>>>,
+    /// 新建 / 接管会话时先传给 PTY 的初始行列数；界面每帧按当前面板更新，避免新会话先以 30×100 启动再重排。
+    initial_size: (u16, u16),
 }
 
 impl Terminals {
@@ -125,6 +127,7 @@ impl Terminals {
             taken_event: None,
             taking: None,
             failures: Arc::default(),
+            initial_size: (30, 100),
         }
     }
 
@@ -203,6 +206,11 @@ impl Terminals {
         }
     }
 
+    /// 更新新建/接管会话时使用的初始行列数（由界面按当前面板大小计算）。
+    pub fn set_initial_size(&mut self, rows: u16, cols: u16) {
+        self.initial_size = (rows.max(2), cols.max(2));
+    }
+
     /// 在 `cwd`（当前项目目录）里用当前工具新建会话并切过去（兼容旧入口，落入 AI 槽）。
     pub fn create(&mut self, host: &Arc<HostState>, cwd: Option<PathBuf>) {
         self.create_in(TermSlot::Ai, host, cwd, None, None);
@@ -220,7 +228,8 @@ impl Terminals {
             }
         };
         let proj_name = project.or_else(|| cwd.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()));
-        match handler::create_session(&host.mgr, &host.tools, &tool, cwd.clone(), 30, 100) {
+        let (rows, cols) = self.initial_size;
+        match handler::create_session(&host.mgr, &host.tools, &tool, cwd.clone(), rows, cols) {
             Ok(s) => {
                 let id = s.id;
                 self.meta.insert(
@@ -337,7 +346,8 @@ impl Terminals {
             std::thread::spawn(move || {
                 if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
                     let ttys = h.mgr.ttys();
-                    let _ = tx.send(rt.block_on(h.external.list_excluding(&h.tools, &ttys)));
+                    let pids = h.mgr.own_pids();
+                    let _ = tx.send(rt.block_on(h.external.list_excluding_all(&h.tools, &ttys, &pids)));
                 }
                 notify();
             });
@@ -401,10 +411,10 @@ impl Terminals {
             self.error = Some("这个进程没有可恢复的会话，不能接管".into());
             return;
         };
-        let (h, notify, (pid, started)) = (host.clone(), self.notify.clone(), (info.pid, info.started));
+        let (h, notify, (pid, started), (rows, cols)) = (host.clone(), self.notify.clone(), (info.pid, info.started), self.initial_size);
         std::thread::spawn(move || {
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                let _ = tx.send(rt.block_on(h.external.take_over_checked(&h.mgr, &h.tools, pid, started, Some(&expect), force, 30, 100)));
+                let _ = tx.send(rt.block_on(h.external.take_over_checked(&h.mgr, &h.tools, pid, started, Some(&expect), force, rows, cols)));
             }
             notify();
         });
@@ -585,7 +595,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
         let tool = Tool { program: "sh".into(), args: vec!["-c".into(), "echo RESUMED \"$@\"; exec cat".into(), "sh".into()], env: HashMap::new() };
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), tool)]));
         let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(2)));
@@ -629,7 +639,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
         let tool = Tool { program: "sh".into(), args: vec!["-c".into(), "echo RESUMED \"$@\"; exec cat".into(), "sh".into()], env: HashMap::new() };
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), tool)]));
         let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(2)));
@@ -664,7 +674,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), Tool { program: "sh".into(), args: vec![], env: HashMap::new() })]));
         let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(1)));
         let mut t = Terminals::new(Arc::new(|| {}));
@@ -698,7 +708,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "busy"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), Tool { program: "sh".into(), args: vec![], env: HashMap::new() })]));
         let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(1)));
         let mut t = Terminals::new(Arc::new(|| {}));

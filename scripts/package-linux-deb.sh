@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 在目标 Ubuntu 桌面系统上原生构建 GUI 的 deb 包。编译依赖见 Dockerfile.linux-gui，
-# 另需 dpkg-dev、desktop-file-utils、python3。服务器配置与 macOS 打包脚本一致。
+# 在目标 Ubuntu 桌面系统上原生构建单个完整 deb 包（GUI + TUI + CLI + 宿主机）。
+# 编译依赖见 Dockerfile.linux-gui；另需 dpkg-dev、desktop-file-utils、python3。服务器配置与 macOS 打包脚本一致。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -18,16 +18,19 @@ export RD_SERVER RD_PIN
 ARCH="$(dpkg --print-architecture)"
 VERSION="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
 OUT="$ROOT/dist/$(uname -m)-linux"
-DEB="rd-host-ui_${VERSION}-1_${ARCH}.deb"
+DEB="rustdev-host_${VERSION}-1_${ARCH}.deb"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --release --locked --target-dir "$TARGET" -p rd-host-ui
+cargo build --release --locked --target-dir "$TARGET" -p rd-host -p rd-cli -p rd-host-tui -p rd-host-ui
 
 mkdir -p "$OUT"
 TMP="$(mktemp -d "$OUT/.deb.XXXXXXXX")"
 trap 'rm -rf -- "$TMP"' EXIT
 umask 022
-PKG="$TMP/debian/rd-host-ui"
-install -Dm755 -s "$TARGET/release/rd-host-ui" "$PKG/usr/bin/rd-host-ui"
+PKG="$TMP/debian/rustdev-host"
+for b in rd-host rd-host-ui rd-host-tui rd-cli; do
+  install -Dm755 -s "$TARGET/release/$b" "$PKG/usr/bin/$b"
+  cp "$TARGET/release/$b" "$OUT/$b"
+done
 mkdir -p "$PKG/DEBIAN" "$PKG/usr/share/applications"
 # 直接复用 macOS 图标中的 PNG，不需要额外的图片转换库。
 python3 -I - "$PKG" <<'PY'
@@ -49,38 +52,38 @@ with open('scripts/macos/AppIcon.icns', 'rb') as f:
 PY
 
 # wry 在 Linux 下嵌入预览窗口需要 X11；Wayland 桌面通过 XWayland 启动。
-DESKTOP="$PKG/usr/share/applications/rd-host-ui.desktop"
+DESKTOP="$PKG/usr/share/applications/rustdev-host.desktop"
 cat > "$DESKTOP" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=RustDev Host
 Name[zh_CN]=RustDev 宿主机
-Exec=/usr/bin/env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET GDK_BACKEND=x11 /usr/bin/rd-host-ui
+Exec=/usr/bin/rd-host-ui
 Icon=rd-host-ui
 Terminal=false
 Categories=Development;
-StartupWMClass=RustDev Host
+StartupWMClass=rustdev-host-ui
 EOF
 desktop-file-validate "$DESKTOP"
 
-# 从实际 ELF 解析依赖版本，另补 winit / wgpu 动态加载的图形库。
-printf 'Source: rd-host-ui\n' > "$TMP/debian/control"
-DEPS="$(cd "$TMP" && dpkg-shlibdeps -O debian/rd-host-ui/usr/bin/rd-host-ui | sed -n 's/^shlibs:Depends=//p')"
+# 从实际 ELF 解析依赖版本，另补 winit / wgpu 动态加载的图形库与托盘库（dlopen，不受 shlibdeps 覆盖）。
+printf 'Source: rustdev-host\n' > "$TMP/debian/control"
+DEPS="$(cd "$TMP" && dpkg-shlibdeps -O debian/rustdev-host/usr/bin/rd-host-ui | sed -n 's/^shlibs:Depends=//p')"
 [ -n "$DEPS" ] || { echo '无法解析动态库依赖' >&2; exit 1; }
 cat > "$PKG/DEBIAN/control" <<EOF
-Package: rd-host-ui
+Package: rustdev-host
 Version: $VERSION-1
 Section: devel
 Priority: optional
 Architecture: $ARCH
 Maintainer: RustDev <rustdev@localhost.invalid>
 Installed-Size: $(du -sk "$PKG/usr" | cut -f1)
-Depends: $DEPS, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon-x11-0, libvulkan1
-Recommends: mesa-vulkan-drivers, xwayland, fonts-noto-cjk
-Description: RustDev desktop host
- Manage RustDev devices, projects and terminal sessions from the desktop.
+Depends: $DEPS, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon-x11-0, libvulkan1, libayatana-appindicator3-1 | libappindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, xwayland, xdg-desktop-portal, git, procps, fonts-noto-cjk | fonts-wqy-zenhei | fonts-wqy-microhei
+Recommends: mesa-vulkan-drivers, libgl1
+Description: RustDev host: desktop GUI, TUI, CLI and host daemon
+ Manage RustDev devices, projects and terminal sessions from the desktop, terminal or SSH.
 EOF
 dpkg-deb --root-owner-group --build "$PKG" "$TMP/$DEB"
 mv "$TMP/$DEB" "$OUT/$DEB"
-( cd "$OUT" && sha256sum "$DEB" > "$DEB.sha256" )
-echo "已生成：$OUT/$DEB"
+( cd "$OUT" && sha256sum "$DEB" rd-host rd-host-ui rd-host-tui rd-cli > SHA256SUMS )
+echo "已生成：$OUT/$DEB（组件：rd-host / rd-host-ui / rd-host-tui / rd-cli）"

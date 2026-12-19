@@ -132,6 +132,26 @@ pub fn path_at_cells(cells: &[char], col: usize) -> Option<PathHit> {
     looks_like_file.then(|| PathHit { path: path.to_string(), line, start_col: start as u16, end_col: end as u16 })
 }
 
+/// 单元格尺寸（逻辑点）：宽度取字体实际 advance，而不是只量一个排版后的字符串宽；
+/// 高度取该字体一行的高度。不同平台/回退字体下都按同一套度量计算列数。
+pub fn cell_metrics(ui: &egui::Ui, font: &FontId) -> (f32, f32) {
+    let advance = ui.ctx().fonts_mut(|f| f.glyph_width(font, 'M'));
+    let galley = ui.painter().layout_no_wrap("M".into(), font.clone(), palette(ui.visuals()).fg);
+    let size = galley.size();
+    let cw = if advance > 0.5 { advance } else { size.x };
+    (cw.max(1.0), size.y.max(1.0))
+}
+
+/// 当前可用区域能容纳多少行、列；太小时返回 None。
+pub fn available_grid(ui: &egui::Ui, font: &FontId) -> Option<(u16, u16)> {
+    let (cw, ch) = cell_metrics(ui, font);
+    let avail = ui.available_size();
+    if avail.x < cw * 2.0 || avail.y < ch * 2.0 {
+        return None;
+    }
+    Some(((avail.y / ch).floor() as u16, (avail.x / cw).floor() as u16))
+}
+
 /// 绘制并处理输入。`font` 必须是等宽字体。
 /// `active_focus` 表示工作台当前键盘焦点落在本终端面板上。
 pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus: bool) -> TermOutput {
@@ -253,8 +273,7 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         }
     }
 
-    let cell = ui.painter().layout_no_wrap("M".into(), font.clone(), palette(ui.visuals()).fg).size();
-    let (cw, ch) = (cell.x.max(1.0), cell.y.max(1.0));
+    let (cw, ch) = cell_metrics(ui, font);
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
     let id = resp.id;
@@ -569,16 +588,23 @@ fn paint(
                 continue;
             }
             let style = (fg, cell.underline());
-            if cell.is_wide() || run_style != Some(style) {
+            // 宽字符和 non-ASCII 字符回退到 CJK/系统字体，advance 不一定等于整格宽度：
+            // 单独按格绘制，避免同一行后续字符被字体排版宽度带偏（Linux 下回退字体更宽，容易出现错位/折行观感）。
+            if cell.is_wide() || !text.is_ascii() {
+                flush(&mut run, run_x, run_style);
+                run_x = x;
+                run_style = Some(style);
+                run.push_str(text);
+                flush(&mut run, run_x, run_style);
+                run_style = None;
+                continue;
+            }
+            if run_style != Some(style) {
                 flush(&mut run, run_x, run_style);
                 run_x = x;
                 run_style = Some(style);
             }
             run.push_str(text);
-            if cell.is_wide() {
-                flush(&mut run, run_x, run_style);
-                run_style = None;
-            }
             // 窄字符之间隔了空格：上面已 flush，这里不需要补空格
         }
         flush(&mut run, run_x, run_style);
@@ -759,6 +785,29 @@ mod tests {
         assert!(!received().contains("LEAK") && !received().contains("l1"), "确认之前输入就进了程序：{:?}", received());
         let _ = s.kill_with_grace(std::time::Duration::from_millis(100));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cell_width_and_grid_use_the_font_advance_on_all_platforms() {
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(14.0);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))), ..Default::default() };
+        let mut seen = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.set_min_size(Vec2::new(400.0, 300.0));
+            let (cw, ch) = cell_metrics(ui, &font);
+            let avail = ui.available_size();
+            assert!(cw >= 1.0 && ch >= 1.0, "有效字格尺寸");
+            let (rows, cols) = available_grid(ui, &font).expect("有足够空间");
+            assert_eq!(cols, (avail.x / cw).floor() as u16);
+            assert_eq!(rows, (avail.y / ch).floor() as u16);
+            // 两次测量必须稳定，列数不能随重绘漂移
+            let (cw2, ch2) = cell_metrics(ui, &font);
+            assert!((cw2 - cw).abs() < 0.01 && (ch2 - ch).abs() < 0.01, "字格尺寸稳定");
+            seen = true;
+        });
+        out.textures_delta.clear();
+        assert!(seen, "界面闭包应执行");
     }
 
     #[test]

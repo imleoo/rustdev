@@ -29,12 +29,48 @@ async fn config(dir: &Path, key: &str) -> Option<String> {
     (o.status.success() && !v.is_empty()).then_some(v)
 }
 
+/// 找到可用的 ssh 并返回带 BatchMode 的 GIT_SSH_COMMAND；PATH 没有时（Windows Git for Windows 自带 ssh）尝试从 `git --exec-path` 推导。
+fn ssh_command() -> Option<&'static str> {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let s = CACHE.get_or_init(|| {
+        let in_path = |name: &str| {
+            let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&exe).is_file()))
+        };
+        if in_path("ssh") {
+            return "ssh -o BatchMode=yes".to_string();
+        }
+        #[cfg(windows)]
+        {
+            // git --exec-path 类似 C:\Program Files\Git\mingw64\libexec\git-core；自带的 ssh.exe 在 Git\usr\bin 或 Git\bin
+            if let Ok(o) = std::process::Command::new("git").args(["--exec-path"]).output() {
+                if o.status.success() {
+                    let exec = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    for anc in Path::new(&exec).ancestors() {
+                        for sub in ["usr/bin", "bin"] {
+                            let candidate = anc.join(sub).join("ssh.exe");
+                            if candidate.is_file() {
+                                return format!("\"{}\" -o BatchMode=yes", candidate.display());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        String::new()
+    });
+    (!s.is_empty()).then_some(s.as_str())
+}
+
 pub async fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Out> {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never").stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).kill_on_drop(true);
-    // ssh 要输入口令或确认主机指纹时直接失败，不去抢终端；用户自己配了 core.sshCommand / GIT_SSH_COMMAND 就不动
+    // ssh 要输入口令或确认主机指纹时直接失败，不去抢终端；用户自己配了 core.sshCommand / GIT_SSH_COMMAND 就不动。
+    // 找不到 ssh 时不设 GIT_SSH_COMMAND（HTTPS 仍可用，ssh 推送由 git 报出原始错误）。
     if std::env::var_os("GIT_SSH_COMMAND").is_none() && config(dir, "core.sshCommand").await.is_none() {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        if let Some(ssh) = ssh_command() {
+            cmd.env("GIT_SSH_COMMAND", ssh);
+        }
     }
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -260,8 +296,8 @@ mod tests {
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
             .args(args)
             .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+             .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env("GIT_CONFIG_SYSTEM", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .output()
             .unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));

@@ -2,6 +2,17 @@
 
 结论：**可行**。编译层面只有 3 处挡路，改动很小；真正的不确定性在运行时（ConPTY 行为、`.cmd` 启动、Windows 路径语义）和分发（杀毒软件、签名）。这台 Mac 上无法运行 Windows 程序，**运行时一律未验证**，需要一台 Windows 10 1809+ / 11 的机器。
 
+## 0.1 2026-12-19 对齐更新
+
+按 macOS 基线补齐了 Windows 代码路径（**仍需真机验收**，见 [异地真机验收](Remote-Verification)）：
+
+- 会话：Job Object 整棵树收尾、Ctrl-C 宽限后 `TerminateJobObject`、`pid`/`termination_failure`、ConPTY 输出等待上限、控制台关闭/注销/关机信号。
+- 本机通道：跨平台会话协议 + Windows 命名管道服务端/客户端，恢复 `rd-host run/attach/ls`。
+- 外部接管：原生 Win32 进程枚举、当前用户过滤、PEB 命令行/cwd、创建时间三态存活、结束前复核；`cmd /c`/`.exe`/`node` 包装链解析与去重；宿主机会话按 Job PID 排除。
+- 文件与 Git：Windows 卷号+文件索引 `EntryId`、`ReplaceFileW` 保留属性并重试共享冲突、仅大小写改名、项目扫描跳过系统目录/重解析点与大小写不敏感去重、diff 使用 `NUL`、ssh 可从 Git for Windows 推导。
+- 桌面与额度：字体目录读 `%SystemRoot%`、VS Code 打开解析 `code.cmd`、agy 额度桥接改用直接 exe 命令并做规范化匹配、WebView2 缺失/初始化失败显示预览错误提示、TUI 打包进 Windows zip 并支持中文 UI/UTF-8 代码页。
+- 打包：Windows zip 增加 `rd-host-tui.exe`、`rd-cli.exe`、`install.ps1` 用户级安装/卸载脚本；Linux 合并为单一 `rustdev-host` deb 并补全托盘/XWayland/字体/portal/git/procps 依赖。
+
 ## 0. 进度（2026-12-07）
 
 动手开发、构建、验收的步骤见 [Windows 开发指南](Windows-Dev)。

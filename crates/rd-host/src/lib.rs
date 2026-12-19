@@ -4,9 +4,7 @@ pub mod external;
 pub mod files;
 pub mod git;
 pub mod handler;
-#[cfg(unix)]
 pub mod local;
-#[cfg(unix)]
 pub mod local_client;
 pub mod ipc;
 pub mod projects;
@@ -14,6 +12,8 @@ pub mod projects;
 mod ptyio;
 pub mod session;
 pub mod status;
+#[cfg(windows)]
+pub mod win_proc;
 
 /// 当前用户的主目录：Unix 看 `HOME`，Windows 看 `USERPROFILE`（也认 `HOME`）。必须是绝对路径。
 pub fn home_dir() -> Option<std::path::PathBuf> {
@@ -114,6 +114,8 @@ pub struct HostState {
     account_poll: Duration,
     /// 运行状态，界面订阅它。
     status: watch::Sender<HostStatus>,
+    /// 是否有图形界面（或能消费 ShowWindow 的界面）附着；无界面 CLI/TUI 不消费 show_requests，单实例唤醒据此区分。
+    ui_present: std::sync::atomic::AtomicBool,
     cmd_tx: mpsc::UnboundedSender<HostCmd>,
     /// 命令由当前链路的主循环消费；链路重连后仍是同一个队列，所以放在这里。
     cmd_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<HostCmd>>,
@@ -135,9 +137,19 @@ impl HostState {
             enroll_code: std::sync::Mutex::new(None),
             account_poll: ACCOUNT_POLL,
             status: watch::channel(HostStatus::default()).0,
+            ui_present: std::sync::atomic::AtomicBool::new(false),
             cmd_tx,
             cmd_rx: tokio::sync::Mutex::new(cmd_rx),
         })
+    }
+
+    /// 图形界面启动后置位；单实例唤醒只有在那之后才消费 ShowWindow。
+    pub fn set_ui_present(&self, on: bool) {
+        self.ui_present.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn has_ui(&self) -> bool {
+        self.ui_present.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn with_console_output(mut self: Arc<Self>) -> Arc<Self> {

@@ -1,5 +1,7 @@
 # 宿主机部署（rd-host）
 
+> 2026-12-19：Linux/Windows 已按 macOS 基线补齐代码路径与打包脚本（Linux 单一 `rustdev-host` deb；Windows zip 含 GUI/TUI/CLI 与 `install.ps1`），真机验收步骤见 [异地真机验收](Remote-Verification)。未在真机验证前，相关状态仍视为待验收。
+
 rd-host 常驻在跑 CLI 工具的机器上（macOS 或 Ubuntu），**只出站**连接 server，不监听任何端口。
 
 ## 0. 获取二进制

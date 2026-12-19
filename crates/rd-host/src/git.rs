@@ -17,6 +17,9 @@ pub struct Out {
     pub success: bool,
 }
 
+/// 空设备路径：Windows 是 NUL，Unix 是 /dev/null。
+const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
 pub async fn run(dir: &Path, args: &[&str], cap: usize) -> Result<Out> {
     let mut cmd = Command::new("git");
     // --literal-pathspecs：`--` 之后的路径按字面匹配，不解释 `*`、`:(…)` 之类的 pathspec 写法，
@@ -232,7 +235,7 @@ async fn untracked_diff(dir: &Path, rel: Option<&str>, budget: usize) -> Result<
             return Ok((out, true));
         }
         // 有差异时 git 以 1 退出，不是错误；起不来或超时才会返回 Err
-        let o = run(dir, &["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", f], budget - out.len()).await?;
+        let o = run(dir, &["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", NULL_DEVICE, f], budget - out.len()).await?;
         out.push_str(&o.text);
         if o.truncated {
             truncated = true;

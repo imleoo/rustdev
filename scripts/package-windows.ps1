@@ -2,6 +2,7 @@
 # Mirrors package-macos-app.sh / package-linux-deb.sh: the server URL and public-key pin are
 # baked into the binaries at build time from server.yaml (RD_SERVER / RD_PIN).
 # Requires the rustup target x86_64-pc-windows-msvc and VS 2022 Build Tools (C++ desktop).
+param([switch]$StaticCrt)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $ServerYaml = Join-Path $Root 'server.yaml'
@@ -35,7 +36,8 @@ if ($env:RD_PIN -notmatch '^[0-9a-fA-F]{64}$') { throw 'Set RD_PIN or server.pin
 
 Push-Location $Root
 try {
-    & cargo build --release --locked -p rd-host -p rd-host-ui
+    if ($StaticCrt) { $env:RUSTFLAGS = '-C target-feature=+crt-static' }
+    & cargo build --release --locked -p rd-host -p rd-host-ui -p rd-host-tui -p rd-cli
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
@@ -44,7 +46,7 @@ try {
 $Out = Join-Path $Root 'dist/x86_64-windows'
 $Stage = Join-Path $Out '.stage'
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
-$Exes = @('rd-host.exe', 'rd-host-ui.exe', 'rd-spawn.exe')
+$Exes = @('rd-host.exe', 'rd-host-ui.exe', 'rd-host-tui.exe', 'rd-cli.exe', 'rd-spawn.exe')
 foreach ($e in $Exes) {
     $src = Join-Path $Root ("target/release/" + $e)
     if (-not (Test-Path $src)) { throw "Missing build artifact: $src" }
@@ -57,17 +59,27 @@ RustDev Windows Host
 Build-time defaults for the server URL and public-key pin are baked into rd-host-ui.exe.
 
 Files:
-  rd-host-ui.exe  Desktop GUI: tray, background run, autostart. Recommended entry point.
-  rd-host.exe     Command-line host.
+  rd-host-ui.exe  Desktop GUI: tray, background run, autostart, preview, quota. Recommended entry point.
+  rd-host.exe     Command-line host daemon (also supports run/attach/attach/external).
+  rd-host-tui.exe Console UI for Windows Terminal / cmd.
+  rd-cli.exe      Protocol test client.
   rd-spawn.exe    Put a local terminal program into a host session.
+  install.ps1     Per-user installer / uninstaller (no administrator rights required).
+
+Install (recommended):
+  powershell -ExecutionPolicy Bypass -File install.ps1
+  powershell -ExecutionPolicy Bypass -File install.ps1 -AddToPath
+  powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
+Or extract and run rd-host-ui.exe directly.
 
 Config lives in %APPDATA%\RustDev\ (host.toml, host.key), created on first run.
 Run rd-host-ui.exe, open Settings, confirm the server URL and pin, save and restart.
 Enter the 8-digit device code shown in the GUI into the mobile app to pair.
-
-No installer wizard is bundled: extract this zip to any folder and run rd-host-ui.exe.
+WebView2 Runtime is required for Markdown/HTML preview; install.ps1 checks and warns if missing.
+The binaries are not Authenticode-signed yet; SmartScreen may warn on first run.
 '@
 [System.IO.File]::WriteAllText((Join-Path $Stage 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($false)))
+Copy-Item (Join-Path $Root 'scripts/windows/install.ps1') (Join-Path $Stage 'install.ps1') -Force
 
 $Zip = Join-Path $Out 'rd-host-windows-x86_64.zip'
 if (Test-Path $Zip) { Remove-Item $Zip -Force }

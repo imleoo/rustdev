@@ -124,14 +124,129 @@ pub fn install(ctx: &egui::Context, mode: ThemeMode) {
     apply_preference(ctx, mode);
 }
 
+/// 解析 XDG portal `color-scheme` 的 gdbus 输出：1 = 深色，2 = 浅色。
+#[allow(dead_code)]
+pub fn parse_portal_color_scheme(output: &str) -> Option<bool> {
+    let mut nums = output.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse::<u32>().ok());
+    nums.find_map(|n| match n {
+        Some(1) => Some(true),
+        Some(2) => Some(false),
+        _ => None,
+    })
+}
+
+/// 解析 `gsettings get org.gnome.desktop.interface color-scheme`。
+#[allow(dead_code)]
+pub fn parse_gsettings_color_scheme(output: &str) -> Option<bool> {
+    match output.trim().trim_matches('\'').trim() {
+        "prefer-dark" => Some(true),
+        "prefer-light" => Some(false),
+        "default" => Some(false),
+        _ => None,
+    }
+}
+
+/// 当前系统的明暗偏好；探测不到返回 `None`（交给 egui 自己的回落）。
+pub fn system_prefers_dark() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(o) = std::process::Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                "org.freedesktop.portal.Settings.ReadOne",
+                "org.freedesktop.appearance",
+                "color-scheme",
+            ])
+            .output()
+        {
+            if o.status.success() {
+                if let Some(d) = parse_portal_color_scheme(&String::from_utf8_lossy(&o.stdout)) {
+                    return Some(d);
+                }
+            }
+        }
+        if let Ok(o) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+        {
+            if o.status.success() {
+                if let Some(d) = parse_gsettings_color_scheme(&String::from_utf8_lossy(&o.stdout)) {
+                    return Some(d);
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("GTK_THEME") {
+            return Some(v.to_ascii_lowercase().contains("dark"));
+        }
+        return None;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// 切换用户主题偏好（跟随系统 / 浅色 / 深色）。立即生效，无需重启。
 pub fn apply_preference(ctx: &egui::Context, mode: ThemeMode) {
     let pref = match mode {
-        ThemeMode::System => egui::ThemePreference::System,
+        ThemeMode::System => {
+            // winit 在 Linux 上不提供系统主题；自己探测后再落到明确的浅/深，探测不到才用 egui 回落。
+            if cfg!(target_os = "linux") {
+                match system_prefers_dark() {
+                    Some(true) => egui::ThemePreference::Dark,
+                    Some(false) => egui::ThemePreference::Light,
+                    None => egui::ThemePreference::System,
+                }
+            } else {
+                egui::ThemePreference::System
+            }
+        }
         ThemeMode::Light => egui::ThemePreference::Light,
         ThemeMode::Dark => egui::ThemePreference::Dark,
     };
     ctx.set_theme(pref);
+}
+
+/// Linux 上周期性检查系统主题变化（跟随系统时窗口打开期间也能切换）。其他平台无操作。
+pub fn poll_system_theme(ctx: &egui::Context, mode: ThemeMode) {
+    #[cfg(target_os = "linux")]
+    {
+        if mode != ThemeMode::System {
+            return;
+        }
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        static LAST: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
+        let now = Instant::now();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, prev)) = *last {
+            if now.duration_since(at) < Duration::from_secs(2) {
+                return;
+            }
+            let cur = system_prefers_dark();
+            if cur != prev {
+                *last = Some((now, cur));
+                if let Some(dark) = cur {
+                    ctx.set_theme(if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
+                    ctx.request_repaint();
+                }
+                return;
+            }
+            *last = Some((now, cur));
+        } else {
+            *last = Some((now, system_prefers_dark()));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (ctx, mode);
+    }
 }
 
 #[cfg(test)]
@@ -174,4 +289,16 @@ mod tests {
         apply_preference(&ctx, ThemeMode::System);
         assert_eq!(ctx.options(|o| o.theme_preference), egui::ThemePreference::System);
     }
+
+    #[test]
+    fn linux_theme_probe_parsers_are_platform_independent() {
+        assert_eq!(parse_portal_color_scheme("(<uint32 1>,)"), Some(true));
+        assert_eq!(parse_portal_color_scheme("(<uint32 2>,)"), Some(false));
+        assert_eq!(parse_portal_color_scheme("error"), None);
+        assert_eq!(parse_gsettings_color_scheme("'prefer-dark'\n"), Some(true));
+        assert_eq!(parse_gsettings_color_scheme("'prefer-light'\n"), Some(false));
+        assert_eq!(parse_gsettings_color_scheme("'default'\n"), Some(false));
+        assert_eq!(parse_gsettings_color_scheme("garbage"), None);
+    }
+
 }

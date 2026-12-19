@@ -27,6 +27,8 @@ pub enum HostRequest {
 pub enum HostReply {
     Spawn(SpawnReply),
     Ok,
+    /// ShowWindow：宿主进程在跑，但没有图形界面（无界面 rd-host 服务或 TUI）可以显示窗口。
+    NoUi,
 }
 
 /// `rd-spawn` → 宿主机的创建请求。`cwd` 是发起目录，宿主机端做规范化校验。
@@ -135,9 +137,14 @@ where
     let reply: HostReply = match read_frame(&mut stream).await.and_then(|bytes| serde_json::from_slice::<HostRequest>(&bytes).map_err(|e| anyhow::anyhow!("bad request: {e}"))) {
         Err(e) => HostReply::Spawn(SpawnReply::Err { message: format!("{e:#}") }),
         Ok(HostRequest::ShowWindow) => {
-            // 单实例唤醒：界面每帧比对 show_requests 计数，看到增长就显示窗口
-            state.set(|s| s.show_requests += 1);
-            HostReply::Ok
+            // 单实例唤醒：界面每帧比对 show_requests 计数，看到增长就显示窗口。
+            // 没有图形界面附着时不能假装已唤醒，否则桌面界面会静默退出。
+            if !state.has_ui() {
+                HostReply::NoUi
+            } else {
+                state.set(|s| s.show_requests += 1);
+                HostReply::Ok
+            }
         }
         Ok(HostRequest::Spawn(req)) => {
             let (mgr, tools) = (&state.mgr, &state.tools);
@@ -270,7 +277,7 @@ mod dacl {
 }
 
 #[cfg(windows)]
-use dacl::restrict_dacl_to_current_user;
+pub(crate) use dacl::restrict_dacl_to_current_user;
 
 #[cfg(test)]
 mod tests {
@@ -287,6 +294,7 @@ mod tests {
         let id = Arc::new(Identity::load_or_create(&dir.join("host.key")).unwrap());
         let tools = Arc::new(crate::config::ToolRegistry::default());
         let state = crate::HostState::new(id, tools, crate::projects::ProjectRegistry::new());
+        state.set_ui_present(true);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let listener = tokio::net::UnixListener::bind(&path).unwrap();

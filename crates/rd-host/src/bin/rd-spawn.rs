@@ -88,6 +88,6 @@ fn real_main() -> anyhow::Result<()> {
             Ok(())
         }
         HostReply::Spawn(SpawnReply::Err { message }) => anyhow::bail!("创建失败：{message}"),
-        HostReply::Ok => anyhow::bail!("宿主机返回了意外的应答"),
+        HostReply::Ok | HostReply::NoUi => anyhow::bail!("宿主机返回了意外的应答"),
     }
 }

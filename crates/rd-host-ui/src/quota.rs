@@ -349,6 +349,17 @@ fn claude_login() -> Option<ClaudeLogin> {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        // 新版 Claude Code 可能把凭据放进系统密钥环：文件读不到时试 secret-tool（不弹解锁提示）
+        if let Ok(o) = std::process::Command::new("timeout").args(["2", "secret-tool", "lookup", "service", "Claude Code-credentials"]).output() {
+            if o.status.success() {
+                if let Some(l) = parse_claude_login(String::from_utf8_lossy(&o.stdout).trim()) {
+                    return Some(l);
+                }
+            }
+        }
+    }
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| home().map(|h| h.join(".claude")))?;
     parse_claude_login(&std::fs::read_to_string(dir.join(".credentials.json")).ok()?)
 }
@@ -501,9 +512,30 @@ pub fn agy_settings_path() -> PathBuf {
     agy_dir().join("settings.json")
 }
 
-/// 状态栏命令的小脚本放在 agy 自己的目录里：路径里没有空格，不依赖 agy 怎么拆命令行。
+/// 状态栏命令的小脚本放在 agy 自己的目录里；Windows 直接写可执行文件路径，不需要脚本。
 pub fn agy_script_path() -> PathBuf {
-    agy_dir().join("rustdev-statusline.sh")
+    agy_dir().join(if cfg!(windows) { "rustdev-statusline.cmd" } else { "rustdev-statusline.sh" })
+}
+
+/// 规范化 statusLine 命令用于比较（大小写、引号、多余空白）。
+fn normalize_status_command(s: &str) -> String {
+    s.trim().trim_matches('"').split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase()
+}
+
+/// Windows 上期望写入的 statusLine 命令：直接调用当前可执行文件的 `--agy-statusline`。
+fn windows_status_command() -> Option<String> {
+    std::env::current_exe().ok().map(|exe| format!("\"{}\" --agy-statusline", exe.display()))
+}
+
+/// `cmd` 是否就是本程序为 agy 写入的状态栏命令。纯函数，跨平台可测。
+pub fn status_command_matches(cmd: &str, script: &Path, windows_expected: Option<&str>, windows: bool) -> bool {
+    let got = normalize_status_command(cmd);
+    if !windows {
+        return cmd == script.to_string_lossy();
+    }
+    let script_text = normalize_status_command(&script.to_string_lossy());
+    let exe_text = windows_expected.map(normalize_status_command);
+    got == script_text || exe_text.as_deref().is_some_and(|e| e == got)
 }
 
 pub fn agy_backup_path(cfg_dir: &Path) -> PathBuf {
@@ -528,13 +560,14 @@ fn write_agy_settings(settings: &Path, m: serde_json::Map<String, Value>) -> Res
 }
 
 pub fn agy_bridge_state(settings: &Path, script: &Path) -> AgyBridge {
-    if !cfg!(unix) || !settings.parent().is_some_and(Path::is_dir) {
+    if !settings.parent().is_some_and(Path::is_dir) {
         return AgyBridge::Unavailable;
     }
     let Ok(m) = read_agy_settings(settings) else { return AgyBridge::Unavailable };
+    let expected = if cfg!(windows) { windows_status_command() } else { None };
     match m.get("statusLine").and_then(|s| s.get("command")).and_then(Value::as_str).filter(|c| !c.trim().is_empty()) {
         None => AgyBridge::Disabled,
-        Some(c) if c == script.to_string_lossy() => AgyBridge::Enabled,
+        Some(c) if status_command_matches(c, script, expected.as_deref(), cfg!(windows)) => AgyBridge::Enabled,
         Some(_) => AgyBridge::Custom,
     }
 }
@@ -550,14 +583,20 @@ pub fn agy_bridge_enable(settings: &Path, script: &Path, exe: &Path, backup: &Pa
     let mut m = read_agy_settings(settings)?;
     let original = m.get("statusLine").cloned().unwrap_or(Value::Null);
     write_private(backup, serde_json::to_string(&original).map_err(|e| e.to_string())?.as_bytes()).map_err(|e| format!("保存备份失败：{e}"))?;
-    let exe_quoted = exe.to_string_lossy().replace('\'', "'\\''");
-    write_private(script, format!("#!/bin/sh\nexec '{exe_quoted}' --agy-statusline\n").as_bytes()).map_err(|e| format!("写入脚本失败：{e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    }
-    m.insert("statusLine".into(), serde_json::json!({ "type": "command", "command": script.to_string_lossy(), "enabled": true, "stack_with_default": true }));
+    let command = if cfg!(windows) {
+        let Some(cmd) = windows_status_command() else { return Err("无法确定当前程序路径".into()) };
+        cmd
+    } else {
+        let exe_quoted = exe.to_string_lossy().replace('\'', "'\\''");
+        write_private(script, format!("#!/bin/sh\nexec '{exe_quoted}' --agy-statusline\n").as_bytes()).map_err(|e| format!("写入脚本失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        }
+        script.to_string_lossy().into_owned()
+    };
+    m.insert("statusLine".into(), serde_json::json!({ "type": "command", "command": command, "enabled": true, "stack_with_default": true }));
     write_agy_settings(settings, m)
 }
 
@@ -851,6 +890,19 @@ mod tests {
         assert!((r.windows[1].used_pct - 58.0).abs() < 1e-9);
         assert!(extract_agy_cache(r#"{"cwd":"/x"}"#, 1).is_none());
         assert!(extract_agy_cache("not json", 1).is_none());
+    }
+
+    #[test]
+    fn status_command_matching_handles_windows_and_unix_forms() {
+        let script = Path::new(r"C:\Users\me\.gemini\antigravity-cli\rustdev-statusline.cmd");
+        let expected = r#""C:\Program Files\RustDev\rd-host-ui.exe" --agy-statusline"#;
+        assert!(status_command_matches(expected, script, Some(expected), true));
+        assert!(status_command_matches(r#""c:\program files\rustdev\rd-host-ui.exe"  --agy-statusline"#, script, Some(expected), true));
+        assert!(status_command_matches(&script.to_string_lossy(), script, Some(expected), true));
+        assert!(!status_command_matches(r#""C:\other\tool.exe" --x"#, script, Some(expected), true));
+        let uscript = Path::new("/tmp/rustdev-statusline.sh");
+        assert!(status_command_matches("/tmp/rustdev-statusline.sh", uscript, None, false));
+        assert!(!status_command_matches("/tmp/other.sh", uscript, None, false));
     }
 
     #[cfg(unix)]

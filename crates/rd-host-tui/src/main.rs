@@ -40,8 +40,20 @@ fn restore(mouse: bool) {
     let _ = execute!(stdout(), DisableBracketedPaste, LeaveAlternateScreen);
 }
 
+/// Windows 用户界面语言的主语言 ID 是否为中文（0x04）。
+#[cfg(windows)]
+fn windows_ui_is_zh() -> bool {
+    // SAFETY: GetUserDefaultUILanguage 无参数、只读系统设置。
+    let lang = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    (lang & 0x03ff) == 0x04
+}
+
 /// 终端语言是中文且是 UTF-8 时用中文界面；Linux 的纯字符控制台（tty）显示不了汉字，用英文。
 fn want_cjk() -> bool {
+    #[cfg(windows)]
+    if windows_ui_is_zh() {
+        return true;
+    }
     let v = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty())).unwrap_or_default().to_lowercase();
     v.starts_with("zh") && (v.contains("utf-8") || v.contains("utf8")) && std::env::var("TERM").map_or(true, |t| t != "linux")
 }
@@ -83,6 +95,15 @@ fn main() -> Result<()> {
         let _ = wake_tx.lock().unwrap().send(Msg::Wake);
     });
 
+    #[cfg(windows)]
+    {
+        // 中文界面需要 UTF-8 输入/输出代码页；Windows Terminal 默认即支持，传统控制台补齐
+        // SAFETY: SetConsoleCP/SetConsoleOutputCP 只改当前控制台代码页。
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCP(65001);
+            windows_sys::Win32::System::Console::SetConsoleOutputCP(65001);
+        }
+    }
     enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     if mouse {

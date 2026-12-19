@@ -23,6 +23,51 @@ const MAX_PROJECTS: usize = 300;
 const SKIP: &[&str] = &[
     "node_modules", "target", "venv", "__pycache__", "build", "dist", "Library", "Applications", "Pictures", "Movies", "Music", ".Trash",
 ];
+/// Windows 用户目录下不可能是项目的系统目录（家目录自动发现时避免浪费访问预算）。
+const SKIP_WINDOWS: &[&str] = &[
+    "appdata", "$recycle.bin", "system volume information", "windows", "program files", "program files (x86)", "programdata", "recovery",
+    "perflogs", "msocache", "$windows.~bt", "$windows.~ws", "documents and settings",
+];
+
+/// 扫描时是否跳过这个目录名；纯函数，方便在 macOS 上验证 Windows 规则。
+fn is_skipped_dir(name: &str, windows: bool) -> bool {
+    if name.starts_with('.') || SKIP.contains(&name) {
+        return true;
+    }
+    if windows {
+        let lower = name.to_ascii_lowercase();
+        return SKIP_WINDOWS.contains(&lower.as_str());
+    }
+    false
+}
+
+/// 目录条目的规范化去重键：Windows 大小写不敏感，需要按小写比较。
+fn dir_key(p: &Path) -> String {
+    let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let s = c.to_string_lossy().into_owned();
+    if cfg!(windows) { s.to_ascii_lowercase() } else { s }
+}
+
+/// 扫描时是否应该跳过这个目录项：Windows 上跳过目录联接/符号链接（重解析点），防止越出根目录。
+fn is_link_dir(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(true)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let mut w: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        // SAFETY: w 以 NUL 结尾。
+        let attrs = unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w.as_mut_ptr()) };
+        attrs == u32::MAX || (attrs & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        true
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
@@ -95,7 +140,7 @@ impl ProjectRegistry {
             }
             let raw = PathBuf::from(&s.path);
             let dir = raw.canonicalize().unwrap_or(raw);
-            if list.iter().any(|p| p.id == s.id || p.dir == dir) {
+            if list.iter().any(|p| p.id == s.id || dir_key(&p.dir) == dir_key(&dir)) {
                 continue;
             }
             list.push(Project { id: s.id.clone(), name: name_of(&dir), rel: ".".into(), dir });
@@ -129,7 +174,7 @@ impl ProjectRegistry {
         let mut out: Vec<PathBuf> = Vec::new();
         for r in roots {
             if let Ok(c) = r.canonicalize() {
-                if c.is_dir() && !out.contains(&c) {
+                if c.is_dir() && !out.iter().any(|x| dir_key(x) == dir_key(&c)) {
                     out.push(c);
                 }
             }
@@ -155,12 +200,12 @@ impl ProjectRegistry {
         }
         {
             let guard = self.inner.read().map_err(|_| anyhow!("project registry poisoned"))?;
-            if let Some(existing) = guard.iter().find(|p| p.dir == dir) {
+            if let Some(existing) = guard.iter().find(|p| dir_key(&p.dir) == dir_key(&dir)) {
                 return Ok(existing.clone());
             }
         }
         let mut guard = self.inner.write().map_err(|_| anyhow!("project registry poisoned"))?;
-        if let Some(existing) = guard.iter().find(|p| p.dir == dir) {
+        if let Some(existing) = guard.iter().find(|p| dir_key(&p.dir) == dir_key(&dir)) {
             return Ok(existing.clone());
         }
         let mut id = new_id()?;
@@ -261,11 +306,11 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Project> {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+                if is_skipped_dir(&name, cfg!(windows)) {
                     continue;
                 }
-                // symlink_metadata 不跟随链接：链接目录不进入
-                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                // 不跟随链接/联接点：链接目录不进入
+                if e.file_type().is_ok_and(|t| t.is_dir()) && !is_link_dir(&e.path()) {
                     stack.push((e.path(), depth + 1));
                 }
             }
@@ -285,11 +330,10 @@ pub async fn list(registry: Arc<ProjectRegistry>) -> Vec<ProjectInfo> {
     } else {
         tokio::task::spawn_blocking(move || scan(&roots)).await.unwrap_or_default()
     };
-    let mut seen: HashSet<PathBuf> = opened.iter().map(|p| p.dir.canonicalize().unwrap_or_else(|_| p.dir.clone())).collect();
+    let mut seen: HashSet<String> = opened.iter().map(|p| dir_key(&p.dir)).collect();
     let mut projects = opened;
     for p in scanned {
-        let canonical = p.dir.canonicalize().unwrap_or_else(|_| p.dir.clone());
-        if seen.insert(canonical) {
+        if seen.insert(dir_key(&p.dir)) {
             projects.push(Project { id: format!("d:{}", p.id), name: p.name, rel: p.rel, dir: p.dir });
         }
     }
@@ -460,4 +504,18 @@ mod tests {
         assert!(!out.iter().any(|p| p.id == d.id));
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn windows_scan_skips_system_dirs_case_insensitively_without_affecting_unix() {
+        assert!(is_skipped_dir("AppData", true));
+        assert!(is_skipped_dir("appdata", true));
+        assert!(is_skipped_dir("$Recycle.Bin", true));
+        assert!(is_skipped_dir("System Volume Information", true));
+        assert!(is_skipped_dir("Program Files (x86)", true));
+        assert!(!is_skipped_dir("AppData", false), "Unix 上同名目录可能是普通项目");
+        assert!(!is_skipped_dir("my-project", true));
+        assert!(is_skipped_dir(".hidden", true) && is_skipped_dir(".hidden", false));
+        assert!(is_skipped_dir("node_modules", true) && is_skipped_dir("node_modules", false));
+    }
+
 }

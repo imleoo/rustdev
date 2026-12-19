@@ -8,8 +8,6 @@
 use anyhow::{anyhow, Context, Result};
 #[cfg(unix)]
 use crate::ptyio;
-#[cfg(windows)]
-use portable_pty::ChildKiller;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::{
     borrow::Cow,
@@ -39,10 +37,8 @@ const INPUT_BYTES: usize = 1024 * 1024;
 const KILL_GRACE: Duration = Duration::from_secs(3);
 /// 进程退出后等读取线程把剩下的输出读完的最长时间。正常情况下读到 EOF 马上就完；
 /// 进程留下的后台程序还握着这个终端时不会有 EOF，到点就不再等，照样报告会话已结束。
-#[cfg(unix)]
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
-/// 对整组 SIGKILL 之后还等这么久；到点组里仍有成员（不可中断睡眠之类），放弃并把记录留给用户再处理。
-#[cfg(unix)]
+/// 强杀之后还等这么久；到点组/Job 里仍有成员（不可中断睡眠、关闭失败之类），放弃并把记录留给用户再处理。
 const KILL_GIVE_UP: Duration = Duration::from_secs(5);
 /// [`SessionManager::remove_when_ended`] 最多等多久。
 const REMOVE_WAIT: Duration = Duration::from_secs(30);
@@ -158,7 +154,6 @@ struct State {
     master: Option<Box<dyn MasterPty + Send>>,
     /// 子进程（会话首进程）的 PID，**只在它还没退出时有值**：退出（被等待线程发现）的那一刻就置空，
     /// 之后不会再向这个号码发信号，避免它被回收、复用后误伤别的进程。所有发信号的地方都在 State 锁里检查它。
-    #[cfg(unix)]
     pid: Option<u32>,
     /// 这个会话拥有的进程组号（= 首进程的 PID，子进程是自己会话的组长）。**创建时就拥有**，
     /// 直到确认整个进程组都没了才放弃（首进程退出后，组里的后代可能还在）：之后的 kill、关闭、shutdown 都靠它找到后代。
@@ -166,18 +161,17 @@ struct State {
     /// 首进程退出后立刻检查一次，已经空了就放弃，不会让一个过期的组号留到以后。
     #[cfg(unix)]
     group: Option<u32>,
+    /// Windows 上这个会话独占的 Job Object：首进程和后代都在里面，结束与收尾都以它的活动进程数为准。
+    #[cfg(windows)]
+    job: Option<Arc<crate::win_proc::Job>>,
     /// 强制结束的最早期限；重复 kill 取更早的（退出流程要缩短宽限期）。
-    #[cfg(unix)]
     kill_deadline: Option<Instant>,
-    /// 结束进程组失败的原因（发 SIGKILL 出错、或 SIGKILL 之后组里仍有成员）。`group` 此时保留，会话**不算收尾**，
+    /// 结束进程组/Job 失败的原因（强杀出错、或强杀之后仍有成员）。此时会话**不算收尾**，
     /// 管理记录留着，用户可以再次结束。
-    #[cfg(unix)]
     kill_failed: Option<String>,
-    /// SIGKILL 之后等进程组清空的最长时间。
-    #[cfg(unix)]
+    /// 强杀之后等进程清空的最长时间。
     give_up: Duration,
     /// 已经安排了“超时后强制结束”，不重复安排。
-    #[cfg(unix)]
     escalating: bool,
 }
 
@@ -267,9 +261,6 @@ pub struct Session {
     /// 这个会话的 PTY 在进程表里显示的终端名（如 `ttys012`、`pts/3`）。会话里的进程不能被当成“别的终端里的工具”去接管。
     pub tty: Option<String>,
     state: Arc<Mutex<State>>,
-    /// Windows 用句柄结束进程（TerminateProcess 本来就是强制的，句柄也不会像 PID 那样被复用）。
-    #[cfg(windows)]
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
 fn nz(v: u16) -> NonZeroU16 {
@@ -287,11 +278,9 @@ fn record_exit(st: &Arc<Mutex<State>>, code: Option<i32>) {
     s.input = None;
     // 会话已结束：没有命令行需要处理了，别留着一个永远不会被确认的“输入被拒绝”
     s.refused = None;
-    #[cfg(unix)]
-    {
-        s.pid = None;
-        s.master = None;
-    }
+    s.pid = None;
+    // 释放 master：Unix 释放 PTY；Windows 关闭 pseudoconsole 也让阻塞在输出管道上的读线程结束。
+    s.master = None;
     for (_, tx) in s.subs.drain() {
         let _ = tx.try_send(SessionEvent::Exited(code));
     }
@@ -303,11 +292,17 @@ fn record_exit(st: &Arc<Mutex<State>>, code: Option<i32>) {
 #[cfg(windows)]
 const OUTPUT_QUIET: Duration = Duration::from_millis(150);
 
-/// 等到距离上一次输出已经过去 [`OUTPUT_QUIET`]。
+/// 等到距离上一次输出已经过去 [`OUTPUT_QUIET`]，但最多等 `max`：
+/// 后台子进程持续输出时不能无限等下去，否则会话永远不会报告结束。
 #[cfg(windows)]
-fn wait_for_output_to_settle(st: &Arc<Mutex<State>>) {
+fn wait_for_output_to_settle(st: &Arc<Mutex<State>>, max: Duration) {
+    let deadline = Instant::now() + max;
     loop {
-        let left = OUTPUT_QUIET.saturating_sub(st.lock().unwrap().last_output.elapsed());
+        let quiet_left = OUTPUT_QUIET.saturating_sub(st.lock().unwrap().last_output.elapsed());
+        if quiet_left.is_zero() {
+            return;
+        }
+        let left = quiet_left.min(deadline.saturating_duration_since(Instant::now()));
         if left.is_zero() {
             return;
         }
@@ -339,10 +334,22 @@ impl Session {
         // 必须丢弃 slave 端，否则子进程退出后 master 读不到 EOF
         drop(pair.slave);
         // 从这一刻起子进程已经在跑：任何后续失败都由守卫结束并回收它
-        #[allow(unused_mut)] // Windows 要从守卫里取出结束句柄（需要 &mut）
+        #[allow(unused_mut)] // Windows 上要把 Job 挂到守卫里
         let mut guard = ChildGuard::new(child);
 
-        // portable-pty 只在 Unix 上提供终端设备名；Windows 的 ConPTY 没有，也不需要（外部会话发现只支持 Unix）
+        // Windows：给会话建一个独占 Job，把首进程放进去；之后派生的后代自动继承 Job。
+        // 加入失败就结束并回收子进程，不降级成只结束首进程。
+        #[cfg(windows)]
+        let job = {
+            let pid = guard.pid().ok_or_else(|| anyhow!("child has no pid"))?;
+            let job = Arc::new(crate::win_proc::Job::new().context("create job")?);
+            job.kill_on_close().context("configure job")?;
+            guard.attach_job(job.clone());
+            job.assign(pid).with_context(|| format!("assign pid {pid} to job"))?;
+            job
+        };
+
+        // portable-pty 只在 Unix 上提供终端设备名；Windows 的 ConPTY 没有，也不需要（外部会话发现按 Job 后代排除）
         #[cfg(unix)]
         let tty = pair.master.tty_name().and_then(|p| p.to_str().map(|s| s.strip_prefix("/dev/").unwrap_or(s).to_string()));
         #[cfg(not(unix))]
@@ -379,17 +386,14 @@ impl Session {
             refused: None,
             refusal_seq: 0,
             master: Some(pair.master),
-            #[cfg(unix)]
             pid: guard.pid(),
             #[cfg(unix)]
             group: guard.pid(),
-            #[cfg(unix)]
+            #[cfg(windows)]
+            job: Some(job.clone()),
             kill_deadline: None,
-            #[cfg(unix)]
             kill_failed: None,
-            #[cfg(unix)]
             give_up: KILL_GIVE_UP,
-            #[cfg(unix)]
             escalating: false,
         }));
 
@@ -496,8 +500,9 @@ impl Session {
                     {
                         let _ = &done_rx;
                         let code = child.wait().ok().map(|status| status.exit_code() as i32);
-                        wait_for_output_to_settle(&st);
+                        wait_for_output_to_settle(&st, DRAIN_AFTER_EXIT);
                         record_exit(&st, code);
+                        settle_job_after_exit(&st);
                     }
                 })
                 .context("spawn waiter thread")?;
@@ -509,17 +514,8 @@ impl Session {
             return Err(e);
         }
 
-        #[cfg(windows)]
-        let killer = guard.killer();
         guard.disarm();
-        Ok(Arc::new(Session {
-            id,
-            name: name.to_string(),
-            tty,
-            state,
-            #[cfg(windows)]
-            killer: Mutex::new(killer),
-        }))
+        Ok(Arc::new(Session { id, name: name.to_string(), tty, state }))
     }
 
     /// 挂接：在同一把锁内取快照并登记订阅，保证快照与后续实时输出之间既无缺口也无重复。
@@ -628,16 +624,11 @@ impl Session {
         begin_group_kill(&self.state, grace, format!("pty-kill-{}", self.id)).map_err(|e| anyhow!("kill: {e}"))
     }
 
+    /// Windows：先向 PTY 写一个 Ctrl-C 让程序有机会收尾；`grace` 后 Job 里还有进程就 `TerminateJobObject`
+    /// 结束整棵树。Job 清空才算收尾，失败原因见 [`Session::termination_failure`]。
     #[cfg(windows)]
-    pub fn kill_with_grace(&self, _grace: Duration) -> Result<()> {
-        if !self.is_running() {
-            return Ok(());
-        }
-        // portable-pty 0.9 的 Windows 实现把 TerminateProcess 的结果判反了：终止成功时返回错误，
-        // 进程已经退出时反而返回成功。那里的返回值不可信，是否真的结束以 [`Session::is_running`] 为准。
-        // 只结束首进程；子进程树需要 Job Object，这里没有实现也没法在这台机器上验证。
-        let _ = self.killer.lock().unwrap().kill();
-        Ok(())
+    pub fn kill_with_grace(&self, grace: Duration) -> Result<()> {
+        begin_job_kill(&self.state, grace, format!("pty-kill-{}", self.id)).map_err(|e| anyhow!("kill: {e}"))
     }
 
     /// 结束并等它真的结束（最多 `grace` 加几秒）；返回是否已经结束。会阻塞调用线程，只给退出流程用。
@@ -652,14 +643,7 @@ impl Session {
 
     /// 结束进程组失败的原因：发 SIGKILL 出错，或 SIGKILL 之后进程组里仍有成员。没有失败为 `None`。
     pub fn termination_failure(&self) -> Option<String> {
-        #[cfg(unix)]
-        {
-            self.state.lock().unwrap().kill_failed.clone()
-        }
-        #[cfg(windows)]
-        {
-            None
-        }
+        self.state.lock().unwrap().kill_failed.clone()
     }
 
     /// 会话已经退出，并且它的进程组确认已经没有成员（进程组号随之放弃）。
@@ -673,20 +657,24 @@ impl Session {
         }
         #[cfg(windows)]
         {
-            s.exit.is_some()
+            s.exit.is_some() && s.job.is_none() && s.kill_failed.is_none()
         }
     }
 
     /// 还在运行的会话首进程 PID；已退出（含已被回收）为 `None`。
     pub fn pid(&self) -> Option<u32> {
-        #[cfg(unix)]
-        {
-            self.state.lock().unwrap().pid
-        }
-        #[cfg(windows)]
-        {
-            None
-        }
+        self.state.lock().unwrap().pid
+    }
+
+    /// Windows：这个会话 Job 里当前所有 PID（含首进程与后代），用于外部工具发现时排除宿主机自己的会话。
+    #[cfg(windows)]
+    pub fn job_pids(&self) -> Vec<u32> {
+        self.state.lock().unwrap().job.as_ref().map(|j| j.process_ids()).unwrap_or_default()
+    }
+
+    #[cfg(not(windows))]
+    pub fn job_pids(&self) -> Vec<u32> {
+        Vec::new()
     }
 
     pub fn info(&self) -> SessionInfo {
@@ -898,6 +886,112 @@ fn escalate_kill(st: Arc<Mutex<State>>) {
     }
 }
 
+#[cfg(windows)]
+fn settle_job_after_exit(st: &Arc<Mutex<State>>) {
+    // 首进程已经退出：Job 里没有别的进程就释放 Job；还有后代就按 kill 的流程结束它们。
+    {
+        let mut s = st.lock().unwrap();
+        let Some(job) = s.job.clone() else { return };
+        if s.escalating {
+            return; // 已经有升级线程在管
+        }
+        match job.active_processes() {
+            Some(0) => {
+                s.job = None;
+                s.kill_deadline = None;
+                s.kill_failed = None;
+                return;
+            }
+            _ => {}
+        }
+    }
+    let _ = begin_job_kill(st, KILL_GRACE, "pty-kill-orphans".into());
+}
+
+/// 对 Job 发 Ctrl-C 并安排超时强杀（见 Windows [`Session::kill_with_grace`]）。
+#[cfg(windows)]
+fn begin_job_kill(st: &Arc<Mutex<State>>, grace: Duration, name: String) -> anyhow::Result<()> {
+    let mut s = st.lock().unwrap();
+    let Some(job) = s.job.clone() else {
+        return Ok(());
+    };
+    if !s.escalating && s.pid.is_none() && job.active_processes() == Some(0) {
+        s.job = None;
+        s.kill_deadline = None;
+        s.kill_failed = None;
+        return Ok(());
+    }
+    let deadline = Instant::now() + grace;
+    s.kill_deadline = Some(s.kill_deadline.map_or(deadline, |d| d.min(deadline)));
+    if s.escalating {
+        return Ok(());
+    }
+    s.kill_failed = None;
+    // 先给程序一个收尾机会：往 PTY 队列排一个 Ctrl-C（不阻塞；进程已退出或队列满时忽略）。
+    let _ = s.enqueue(&[0x03], false);
+    s.escalating = true;
+    drop(s);
+    let st2 = st.clone();
+    if std::thread::Builder::new().name(name).spawn(move || escalate_job_kill(st2)).is_err() {
+        let _ = job.terminate(1);
+        st.lock().unwrap().escalating = false;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn escalate_job_kill(st: Arc<Mutex<State>>) {
+    let mut killed_at: Option<Instant> = None;
+    loop {
+        {
+            let mut s = st.lock().unwrap();
+            let Some(job) = s.job.clone() else {
+                s.escalating = false;
+                return;
+            };
+            let active = job.active_processes();
+            if s.pid.is_none() && active == Some(0) {
+                s.job = None;
+                s.kill_deadline = None;
+                s.kill_failed = None;
+                s.escalating = false;
+                return;
+            }
+            let now = Instant::now();
+            if killed_at.is_none() && s.kill_deadline.is_some_and(|d| now >= d) {
+                match job.terminate(1) {
+                    Ok(()) => killed_at = Some(now),
+                    Err(e) => {
+                        s.kill_failed = Some(format!("TerminateJobObject failed: {e:#}"));
+                        s.kill_deadline = None;
+                        s.escalating = false;
+                        return;
+                    }
+                }
+            }
+            if let Some(at) = killed_at {
+                if active == Some(0) {
+                    s.job = None;
+                    s.kill_deadline = None;
+                    s.kill_failed = None;
+                    s.escalating = false;
+                    return;
+                }
+                if at.elapsed() >= s.give_up && s.kill_failed.is_none() {
+                    s.kill_failed = Some(format!(
+                        "processes in job {} still alive {}s after TerminateJobObject",
+                        s.pid.map_or_else(|| "?".to_string(), |p| p.to_string()),
+                        s.give_up.as_secs()
+                    ));
+                    s.escalating = false;
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 type BoxedChild = Box<dyn portable_pty::Child + Send + Sync>;
 
 /// 子进程启动之后、会话建成之前的守卫：这中间任何一步失败，守卫析构时结束整个进程组并回收，
@@ -905,38 +999,32 @@ type BoxedChild = Box<dyn portable_pty::Child + Send + Sync>;
 struct ChildGuard {
     slot: Arc<Mutex<Option<BoxedChild>>>,
     armed: bool,
-    #[cfg(unix)]
     pid: Option<u32>,
     #[cfg(windows)]
-    killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    job: Option<Arc<crate::win_proc::Job>>,
 }
 
 impl ChildGuard {
     fn new(child: BoxedChild) -> Self {
-        #[cfg(unix)]
         let pid = child.process_id();
-        #[cfg(windows)]
-        let killer = Some(child.clone_killer());
         Self {
             slot: Arc::new(Mutex::new(Some(child))),
             armed: true,
-            #[cfg(unix)]
             pid,
             #[cfg(windows)]
-            killer,
+            job: None,
         }
     }
     /// 等待线程从这里接走子进程（线程没起来时它仍在这里，守卫析构负责收拾）。
     fn slot(&self) -> Arc<Mutex<Option<BoxedChild>>> {
         self.slot.clone()
     }
-    #[cfg(unix)]
     fn pid(&self) -> Option<u32> {
         self.pid
     }
     #[cfg(windows)]
-    fn killer(&mut self) -> Box<dyn ChildKiller + Send + Sync> {
-        self.killer.take().expect("killer")
+    fn attach_job(&mut self, job: Arc<crate::win_proc::Job>) {
+        self.job = Some(job);
     }
     fn disarm(mut self) {
         self.armed = false;
@@ -955,7 +1043,12 @@ impl Drop for ChildGuard {
                 let _ = send_group_signal(pid, libc::SIGKILL);
             }
             #[cfg(windows)]
-            let _ = child.kill();
+            {
+                if let Some(job) = &self.job {
+                    let _ = job.terminate(1);
+                }
+                let _ = child.kill();
+            }
             // 回收：信号没能生效（权限、不可中断睡眠）时不能永远卡在这里，最多等几秒就放弃
             let end = Instant::now() + Duration::from_secs(5);
             loop {
@@ -1143,6 +1236,29 @@ impl SessionManager {
     /// 它们不能再排除，否则复用这个名字的外部工具永远发现不了、接管不了。
     pub fn ttys(&self) -> Vec<String> {
         self.reg.lock().unwrap().sessions.values().filter(|s| s.is_running()).filter_map(|s| s.tty.clone()).collect()
+    }
+
+    /// 宿主机自己会话占用的进程 PID（Windows 用 Job 的活动进程列表；Unix 外部发现靠 tty 排除）。
+    pub fn own_pids(&self) -> Vec<u32> {
+        #[cfg(windows)]
+        {
+            let mut out: Vec<u32> = self
+                .reg
+                .lock()
+                .unwrap()
+                .sessions
+                .values()
+                .filter(|s| s.is_running())
+                .flat_map(|s| s.job_pids())
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
     }
 
     /// 立刻移除管理记录。会话还在结束的过程中就用 [`SessionManager::remove_when_ended`]。

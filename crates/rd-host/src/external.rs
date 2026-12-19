@@ -37,9 +37,11 @@ const MAX_PID_FILE: u64 = 64 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcInfo {
     pub pid: u32,
+    /// 父进程 PID（Windows 用于包装链与宿主会话排除；Unix 可留空）。
+    pub ppid: Option<u32>,
     /// 启动时间，Unix 秒。
     pub started: i64,
-    /// 控制终端，如 `ttys002`。
+    /// 控制终端，如 `ttys002`；Windows 用会话标记代替。
     pub tty: String,
     /// 命令行的第一个词。
     pub argv0: String,
@@ -123,33 +125,179 @@ struct PidFile {
     status: Option<String>,
 }
 
-/// 由解释器启动的工具（`node /opt/homebrew/bin/codebuddy …`）：命令名是 node，要看后面的脚本名。
-const LAUNCHERS: &[&str] = &["node", "bun", "deno", "python", "python3", "ruby"];
 /// codex 的这些子命令不是用户在终端里交互使用的那种（后台服务、一次性执行等）。
 const CODEX_NON_INTERACTIVE: &[&str] = &["app-server", "exec", "mcp-server", "mcp", "proto", "login", "logout", "completion", "apply", "cloud"];
 
-fn base_name(s: &str) -> &str {
-    Path::new(s).file_name().and_then(|n| n.to_str()).unwrap_or("")
+/// 跨平台取程序名：同时按 `/` 与 `\\` 切，去掉首尾引号，并转小写。
+fn program_base(s: &str) -> &str {
+    s.trim_matches('"').rsplit(['/', '\\']).next().unwrap_or(s)
+}
+
+/// 程序名归一化：去掉 Windows 可执行文件/脚本扩展名并转小写（`Claude.EXE` → `claude`）。
+fn normalized_program(s: &str) -> String {
+    let base = program_base(s).to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".com", ".ps1"] {
+        if let Some(stripped) = base.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    base
+}
+
+/// 解释器启动脚本时的名字归一化（`codex.js` → `codex`）。
+fn script_tool_name(s: &str) -> String {
+    let base = normalized_program(s);
+    for ext in [".js", ".mjs", ".cjs", ".py", ".rb", ".ts"] {
+        if let Some(stripped) = base.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    base
+}
+
+fn is_launcher(name: &str) -> bool {
+    matches!(name, "node" | "nodejs" | "bun" | "deno" | "python" | "python3" | "ruby") || name.starts_with("python3.")
+}
+
+fn is_shell_wrapper(p: &ProcInfo) -> bool {
+    matches!(normalized_program(&p.argv0).as_str(), "cmd" | "powershell" | "pwsh")
+}
+
+/// 按 Windows `CommandLineToArgvW` 的引号规则拆命令行（纯函数，可在 macOS 上单测）。
+pub fn split_windows_command_line(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let (n, mut i) = (chars.len(), 0usize);
+    let mut out = Vec::new();
+    while i < n {
+        while i < n && (chars[i] == ' ' || chars[i] == '\t') {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let mut arg = String::new();
+        let mut quoted = false;
+        while i < n {
+            let c = chars[i];
+            if c == '\\' {
+                let mut bs = 0usize;
+                while i < n && chars[i] == '\\' {
+                    bs += 1;
+                    i += 1;
+                }
+                if i < n && chars[i] == '"' {
+                    for _ in 0..bs / 2 {
+                        arg.push('\\');
+                    }
+                    if bs % 2 == 1 {
+                        arg.push('"');
+                    } else {
+                        quoted = !quoted;
+                    }
+                    i += 1;
+                } else {
+                    for _ in 0..bs {
+                        arg.push('\\');
+                    }
+                }
+            } else if c == '"' {
+                if quoted && i + 1 < n && chars[i + 1] == '"' {
+                    arg.push('"');
+                    i += 2;
+                } else {
+                    quoted = !quoted;
+                    i += 1;
+                }
+            } else if !quoted && (c == ' ' || c == '\t') {
+                break;
+            } else {
+                arg.push(c);
+                i += 1;
+            }
+        }
+        out.push(arg);
+    }
+    out
+}
+
+/// 从解释器启动的脚本路径里找工具名：先看文件名，再看路径段（`.../claude-code/cli.js`）。
+fn tool_from_launcher_arg(script: &str, names: &[String]) -> Option<String> {
+    let base = script_tool_name(script);
+    if names.iter().any(|n| n == &base) {
+        return Some(base);
+    }
+    for seg in script.trim_matches('"').split(['/', '\\']) {
+        let seg = seg.to_ascii_lowercase();
+        for n in names {
+            if seg == *n || seg.starts_with(&format!("{n}-")) || seg.starts_with(&format!("{n}_")) {
+                return Some(n.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Windows 的 `cmd /c "..."` 包装：取出交给 cmd 执行的那组 argv。
+fn unwrap_cmd_args(args: &[String]) -> Option<Vec<String>> {
+    let pos = args.iter().position(|a| {
+        let l = a.to_ascii_lowercase();
+        l == "/c" || l == "/k"
+    })?;
+    let tail = &args[pos + 1..];
+    if tail.is_empty() {
+        return None;
+    }
+    // cmd 的 /c 之后本质是一条命令串；Windows 命令行解析器已经拆过一遍，若只剩一个参数可能带引号/空格，重新按规则拆一次。
+    let joined = tail.join(" ");
+    let reparsed = split_windows_command_line(&joined);
+    Some(if reparsed.is_empty() { tail.to_vec() } else { reparsed })
 }
 
 /// 进程对应哪个登记过的工具；不是交互式用法的返回 `None`。
 fn detect_tool(p: &ProcInfo, names: &[String]) -> Option<String> {
-    let first = base_name(&p.argv0);
-    let (tool, rest): (&str, &[String]) = if names.iter().any(|n| n == first) {
-        (first, &p.args)
-    } else if LAUNCHERS.contains(&first) {
-        let i = p.args.iter().position(|a| !a.starts_with('-'))?;
-        (base_name(&p.args[i]), &p.args[i + 1..])
+    let first0 = normalized_program(&p.argv0);
+    let mut first = first0;
+    let mut rest: Vec<String> = p.args.clone();
+    if first == "cmd" {
+        let inner = unwrap_cmd_args(&p.args)?;
+        let (head, tail) = inner.split_first()?;
+        first = normalized_program(head);
+        rest = tail.to_vec();
+    } else if first == "powershell" || first == "pwsh" {
+        // PowerShell 只是终端外壳；真正运行的工具进程会被单独发现，避免重复列出外壳进程。
+        return None;
+    }
+    let tool: String;
+    if names.iter().any(|n| n == &first) {
+        tool = first;
+    } else if is_launcher(&first) {
+        let i = rest.iter().position(|a| !a.starts_with('-'))?;
+        tool = tool_from_launcher_arg(&rest[i], names)?;
+        rest = rest[i + 1..].to_vec();
     } else {
         return None;
-    };
-    if !names.iter().any(|n| n == tool) {
+    }
+    if !names.iter().any(|n| n == &tool) {
         return None;
     }
     if tool == "codex" && rest.iter().take(3).any(|a| CODEX_NON_INTERACTIVE.contains(&a.as_str())) {
         return None;
     }
-    Some(tool.to_string())
+    Some(tool)
+}
+
+fn is_descendant(mut pid: u32, ancestor: u32, ppid: &std::collections::HashMap<u32, Option<u32>>) -> bool {
+    for _ in 0..64 {
+        let Some(Some(parent)) = ppid.get(&pid) else { return false };
+        if *parent == ancestor {
+            return true;
+        }
+        if *parent == 0 || *parent == pid {
+            return false;
+        }
+        pid = *parent;
+    }
+    false
 }
 
 /// `2026-12-12T14:29:07.721Z` → Unix 秒（只认 UTC 的 `Z` 结尾）。
@@ -290,7 +438,9 @@ impl External {
         let base = dir("CLAUDE_CONFIG_DIR", ".claude");
         #[cfg(unix)]
         let sys: Arc<dyn System> = Arc::new(RealSystem);
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let sys: Arc<dyn System> = Arc::new(RealSystem);
+        #[cfg(not(any(unix, windows)))]
         let sys: Arc<dyn System> = Arc::new(NoSystem);
         Self {
             sys,
@@ -323,19 +473,44 @@ impl External {
 
     /// 同 [`list`]，另外排除占用 `own_ttys` 这些终端的进程：宿主机自己会话里跑的工具不是“别的终端里的”，接管它们等于杀掉自己的会话。
     pub async fn list_excluding(&self, tools: &ToolRegistry, own_ttys: &[String]) -> Vec<ExternalInfo> {
-        let (me, names, own) = (self.clone(), tools.names(), own_ttys.to_vec());
-        tokio::task::spawn_blocking(move || me.discover(&names, &own)).await.unwrap_or_default()
+        self.list_excluding_all(tools, own_ttys, &[]).await
     }
 
-    fn discover(&self, tool_names: &[String], own_ttys: &[String]) -> Vec<ExternalInfo> {
-        let mut out: Vec<ExternalInfo> = self.sys.processes().iter().filter(|p| !own_ttys.contains(&p.tty)).filter_map(|p| self.describe(p, tool_names)).collect();
+    /// 同 [`list_excluding`]，再按 PID 排除宿主机自己会话里的进程（Windows 用 Job 的活动进程列表代替 tty）。
+    pub async fn list_excluding_all(&self, tools: &ToolRegistry, own_ttys: &[String], own_pids: &[u32]) -> Vec<ExternalInfo> {
+        let (me, names, own, pids) = (self.clone(), tools.names(), own_ttys.to_vec(), own_pids.to_vec());
+        tokio::task::spawn_blocking(move || me.discover(&names, &own, &pids)).await.unwrap_or_default()
+    }
+
+    fn discover(&self, tool_names: &[String], own_ttys: &[String], own_pids: &[u32]) -> Vec<ExternalInfo> {
+        let all = self.sys.processes();
+        let ppid: std::collections::HashMap<u32, Option<u32>> = all.iter().map(|p| (p.pid, p.ppid)).collect();
+        let detected: Vec<(ProcInfo, String)> = all
+            .into_iter()
+            .filter(|p| !own_ttys.contains(&p.tty) && !own_pids.contains(&p.pid))
+            .filter_map(|p| detect_tool(&p, tool_names).map(|t| (p, t)))
+            .collect();
+        // Windows 的 .cmd / .bat 垫片会产生 cmd.exe → node.exe 两层都被识别成同一个工具：
+        // 只保留真正的子进程，避免同一次会话出现两个可接管条目。
+        let wrappers: std::collections::HashSet<u32> = detected
+            .iter()
+            .filter(|(p, t)| {
+                is_shell_wrapper(p)
+                    && detected.iter().any(|(q, qt)| qt == t && q.pid != p.pid && is_descendant(q.pid, p.pid, &ppid))
+            })
+            .map(|(p, _)| p.pid)
+            .collect();
+        let mut out: Vec<ExternalInfo> = detected
+            .into_iter()
+            .filter(|(p, _)| !wrappers.contains(&p.pid))
+            .filter_map(|(p, tool)| self.describe_tool(&p, &tool))
+            .collect();
         out.sort_by_key(|i| i.pid);
         out
     }
 
-    fn describe(&self, p: &ProcInfo, tool_names: &[String]) -> Option<ExternalInfo> {
-        let tool = detect_tool(p, tool_names)?;
-        match tool.as_str() {
+    fn describe_tool(&self, p: &ProcInfo, tool: &str) -> Option<ExternalInfo> {
+        match tool {
             "claude" => self.describe_pid_file("claude", self.claude_sessions.as_ref()?, p),
             "codebuddy" => self.describe_pid_file("codebuddy", self.codebuddy_sessions.as_ref()?, p),
             "codex" => Some(self.describe_codex(p)),
@@ -401,10 +576,10 @@ impl External {
     }
 
     /// 重新发现并取出 `pid` 对应的那一项；进程不在了或已不是当时那个（pid 被复用）时报错。
-    async fn find(&self, tools: &ToolRegistry, own_ttys: &[String], pid: u32, started: i64) -> Result<ExternalInfo, String> {
+    async fn find(&self, tools: &ToolRegistry, own_ttys: &[String], own_pids: &[u32], pid: u32, started: i64) -> Result<ExternalInfo, String> {
         // 不经过 `list_excluding`：它会把“用户确认时的恢复目录身份”覆盖成此刻的目录
-        let (me, names, own) = (self.clone(), tools.names(), own_ttys.to_vec());
-        let list = tokio::task::spawn_blocking(move || me.discover(&names, &own)).await.unwrap_or_default();
+        let (me, names, own, pids) = (self.clone(), tools.names(), own_ttys.to_vec(), own_pids.to_vec());
+        let list = tokio::task::spawn_blocking(move || me.discover(&names, &own, &pids)).await.unwrap_or_default();
         list.into_iter().find(|i| i.pid == pid && i.started == started).ok_or_else(|| "not found: 进程已退出、已被替换，或不是可接管的工具".to_string())
     }
 
@@ -440,7 +615,7 @@ impl External {
             }
             TakeClaim { set: self.taking.clone(), key: (pid, started) }
         };
-        let info = self.find(tools, &mgr.ttys(), pid, started).await?;
+        let info = self.find(tools, &mgr.ttys(), &mgr.own_pids(), pid, started).await?;
         if let Some(e) = expect {
             if e.tool != info.tool || e.cwd != info.cwd || info.session_id.as_deref() != Some(e.session_id.as_str()) {
                 return Err(format!("changed: 这个进程现在对应的是 {} 在 {} 的会话 {}，和你确认的不一样；没有动原进程，请刷新列表后重新确认", info.tool, info.cwd, info.session_id.as_deref().unwrap_or("（无）")));
@@ -497,6 +672,267 @@ impl External {
                 return Err(format!("timeout: {why}（{} 秒内），未恢复会话，也没有强制结束它", self.grace.as_secs()));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+
+#[cfg(windows)]
+pub use win::RealSystem;
+
+/// Windows 进程表：Toolhelp 枚举 + 令牌用户过滤 + 读 PEB 命令行/工作目录 + 创建时间身份。
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+        System::{
+            Diagnostics::{
+                Debug::ReadProcessMemory,
+                ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+            },
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            RemoteDesktop::ProcessIdToSessionId,
+            Threading::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ},
+        },
+    };
+
+    pub struct RealSystem;
+
+    type NtQueryInformationProcess = unsafe extern "system" fn(HANDLE, u32, *mut core::ffi::c_void, u32, *mut u32) -> i32;
+
+    static NT_QUERY: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+
+    fn nt_query() -> Option<NtQueryInformationProcess> {
+        let raw = *NT_QUERY.get_or_init(|| {
+            let module: Vec<u16> = "ntdll.dll".encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: GetModuleHandleW 只查已加载模块；名字以 NUL 结尾。
+            let h = unsafe { GetModuleHandleW(module.as_ptr()) };
+            if h.is_null() {
+                return None;
+            }
+            let name = b"NtQueryInformationProcess\0";
+            // SAFETY: h 有效，name 以 NUL 结尾。
+            let p = unsafe { GetProcAddress(h, name.as_ptr()) };
+            p.map(|f| f as usize)
+        });
+        raw.map(|addr| {
+            // SAFETY: 地址来自 ntdll 导出的 NtQueryInformationProcess，签名与 Win32 一致。
+            unsafe { std::mem::transmute::<usize, NtQueryInformationProcess>(addr) }
+        })
+    }
+
+    #[repr(C)]
+    struct Pbi {
+        exit_status: i32,
+        peb: *mut u8,
+        affinity: usize,
+        base_priority: i32,
+        unique_pid: usize,
+        inherited_pid: usize,
+    }
+
+    unsafe fn read_mem(h: HANDLE, addr: usize, buf: &mut [u8]) -> bool {
+        let mut got = 0usize;
+        // SAFETY: 目标地址由调用方从系统结构读出；buf 合法；失败时 got 不保证完整。
+        ReadProcessMemory(h, addr as *const core::ffi::c_void, buf.as_mut_ptr() as *mut core::ffi::c_void, buf.len(), &mut got) != 0
+            && got == buf.len()
+    }
+
+    unsafe fn read_ptr(h: HANDLE, addr: usize, wide: bool) -> Option<usize> {
+        let mut b = [0u8; 8];
+        let n = if wide { 8 } else { 4 };
+        if !read_mem(h, addr, &mut b[..n]) {
+            return None;
+        }
+        Some(if wide { usize::from_ne_bytes(b) } else { u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize })
+    }
+
+    unsafe fn read_unicode(h: HANDLE, addr: usize, wide: bool, max_units: usize) -> Option<String> {
+        let hdr_len = if wide { 16 } else { 8 };
+        let mut hdr = [0u8; 16];
+        if !read_mem(h, addr, &mut hdr[..hdr_len]) {
+            return None;
+        }
+        let len = u16::from_ne_bytes([hdr[0], hdr[1]]) as usize;
+        if len == 0 || len % 2 != 0 || len > max_units * 2 {
+            return None;
+        }
+        let ptr = if wide {
+            usize::from_ne_bytes(hdr[8..16].try_into().ok()?)
+        } else {
+            u32::from_ne_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize
+        };
+        if ptr == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        if !read_mem(h, ptr, &mut buf) {
+            return None;
+        }
+        let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    fn params_of(pid: u32) -> Option<(String, Option<String>)> {
+        let h = crate::win_proc::open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+        let result = (|| {
+            let query = nt_query()?;
+            let mut pbi = Pbi { exit_status: 0, peb: std::ptr::null_mut(), affinity: 0, base_priority: 0, unique_pid: 0, inherited_pid: 0 };
+            let mut ret = 0u32;
+            // SAFETY: query 是 ntdll 导出函数；pbi 是本函数栈结构，大小匹配。
+            let status = unsafe {
+                query(
+                    h,
+                    0,
+                    &mut pbi as *mut _ as *mut core::ffi::c_void,
+                    std::mem::size_of::<Pbi>() as u32,
+                    &mut ret,
+                )
+            };
+            if status < 0 || pbi.peb.is_null() {
+                return None;
+            }
+            // 32 位目标进程在 64 位宿主机上：ProcessWow64Information(26) 返回 32 位 PEB 地址
+            let mut wow: usize = 0;
+            let mut ret2 = 0u32;
+            // SAFETY: 同上；wow 在栈上。
+            let s32 = unsafe {
+                query(
+                    h,
+                    26,
+                    &mut wow as *mut _ as *mut core::ffi::c_void,
+                    std::mem::size_of::<usize>() as u32,
+                    &mut ret2,
+                )
+            };
+            let (peb, wide) = if s32 >= 0 && wow != 0 { (wow, false) } else { (pbi.peb as usize, true) };
+            // SAFETY: peb 指向目标进程 PEB；所有地址都来自目标进程结构。
+            unsafe {
+                let params_off = if wide { 0x20 } else { 0x10 };
+                let params = read_ptr(h, peb + params_off, wide)?;
+                if params == 0 {
+                    return None;
+                }
+                // x64 RTL_USER_PROCESS_PARAMETERS：CurrentDirectory 0x38、CommandLine 0x70；x86：0x24 / 0x40
+                let (cmd_off, cwd_off) = if wide { (0x70, 0x38) } else { (0x40, 0x24) };
+                let cmd = read_unicode(h, params + cmd_off, wide, 32_768);
+                let cwd = read_unicode(h, params + cwd_off, wide, 4096);
+                if cmd.is_none() && cwd.is_none() {
+                    None
+                } else {
+                    Some((cmd.unwrap_or_default(), cwd))
+                }
+            }
+        })();
+        crate::win_proc::close_handle(h);
+        result
+    }
+
+    fn read_command_line(pid: u32) -> Option<String> {
+        params_of(pid).map(|(cmd, _)| cmd)
+    }
+
+    fn session_of(pid: u32) -> Option<u32> {
+        let mut sid = 0u32;
+        // SAFETY: 只写栈变量；失败返回 0。
+        let ok = unsafe { ProcessIdToSessionId(pid, &mut sid) };
+        (ok != 0).then_some(sid)
+    }
+
+    fn wide_to_string(buf: &[u16]) -> String {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        std::ffi::OsString::from_wide(&buf[..end]).to_string_lossy().into_owned()
+    }
+
+    fn snapshot() -> Vec<(u32, Option<u32>, String)> {
+        // SAFETY: 创建进程快照句柄，用完关闭。
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: snap 有效，entry 大小已设置。
+        let mut ok = unsafe { Process32FirstW(snap, &mut entry) } != 0;
+        while ok {
+            let pid = entry.th32ProcessID;
+            let exe = wide_to_string(&entry.szExeFile);
+            if pid != 0 {
+                out.push((pid, Some(entry.th32ParentProcessID), exe));
+            }
+            // SAFETY: 同 Process32FirstW。
+            ok = unsafe { Process32NextW(snap, &mut entry) } != 0;
+        }
+        // SAFETY: snap 由 CreateToolhelp32Snapshot 获得。
+        unsafe { CloseHandle(snap) };
+        out
+    }
+
+    fn proc_info(pid: u32, ppid: Option<u32>, exe: String, sid: u32) -> Option<ProcInfo> {
+        let started = crate::win_proc::process_started(pid)?;
+        let (argv0, args) = match read_command_line(pid) {
+            Some(cmd) if !cmd.trim().is_empty() => {
+                let mut parts = split_windows_command_line(&cmd);
+                if parts.is_empty() {
+                    (exe, Vec::new())
+                } else {
+                    let a0 = parts.remove(0);
+                    (a0, parts)
+                }
+            }
+            _ => (exe, Vec::new()),
+        };
+        Some(ProcInfo { pid, ppid, started, tty: format!("win-session-{sid}"), argv0, args })
+    }
+
+    impl System for RealSystem {
+        fn processes(&self) -> Vec<ProcInfo> {
+            let mut out = Vec::new();
+            for (pid, ppid, exe) in snapshot() {
+                let Some(sid) = session_of(pid) else { continue };
+                if sid == 0 {
+                    continue; // 服务会话没有可交互终端
+                }
+                if !crate::win_proc::same_user(pid) {
+                    continue;
+                }
+                if let Some(p) = proc_info(pid, ppid, exe, sid) {
+                    out.push(p);
+                }
+            }
+            out
+        }
+
+        fn process(&self, pid: u32) -> Option<ProcInfo> {
+            self.processes().into_iter().find(|p| p.pid == pid)
+        }
+
+        fn terminate(&self, pid: u32, started: i64) -> std::io::Result<()> {
+            crate::win_proc::terminate_checked(pid, started)
+        }
+
+        fn liveness(&self, pid: u32, started: i64) -> Liveness {
+            if pid <= 4 {
+                return Liveness::Gone;
+            }
+            match crate::win_proc::process_started_io(pid) {
+                Ok(Some(actual)) if actual != started => Liveness::Gone, // PID 已被复用
+                Ok(Some(_)) => match crate::win_proc::process_running(pid) {
+                    Some(true) => Liveness::Alive,
+                    Some(false) => Liveness::Gone,
+                    None => Liveness::Unknown,
+                },
+                Ok(None) => Liveness::Gone,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Liveness::Gone,
+                Err(_) => Liveness::Unknown, // 无权查询不能当退出
+            }
+        }
+
+        fn cwd(&self, pid: u32) -> Option<PathBuf> {
+            params_of(pid).and_then(|(_, cwd)| cwd).map(PathBuf::from)
         }
     }
 }
@@ -619,7 +1055,7 @@ mod unix {
         if t.len() < 9 || t[1].parse::<u32>().ok()? != uid || matches!(t[2], "??" | "?" | "-") {
             return None;
         }
-        Some(ProcInfo { pid: t[0].parse().ok()?, started: parse_lstart(&t[3..8].join(" "))?, tty: t[2].to_string(), argv0: t[8].to_string(), args: t[9..].iter().map(|s| s.to_string()).collect() })
+        Some(ProcInfo { pid: t[0].parse().ok()?, ppid: None, started: parse_lstart(&t[3..8].join(" "))?, tty: t[2].to_string(), argv0: t[8].to_string(), args: t[9..].iter().map(|s| s.to_string()).collect() })
     }
 
     /// `Fri Dec 11 22:29:21 2026`（本地时区）→ Unix 秒。
@@ -718,6 +1154,74 @@ mod unix {
     }
 }
 
+// 与平台无关的外部识别规则：在 macOS / Linux / Windows 都能跑
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+    use crate::config::Tool;
+    use std::collections::BTreeMap;
+
+    fn reg(names: &[&str]) -> ToolRegistry {
+        let mut tools = BTreeMap::new();
+        for n in names {
+            tools.insert(n.to_string(), Tool { program: n.to_string(), args: vec![], env: Default::default() });
+        }
+        ToolRegistry::from_tools(tools)
+    }
+
+    fn p(argv0: &str, args: &[&str]) -> ProcInfo {
+        ProcInfo { pid: 10, ppid: Some(1), started: 1_700_000_000, tty: "win-session-1".into(), argv0: argv0.into(), args: args.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn windows_command_line_quoting_rules() {
+        assert_eq!(
+            split_windows_command_line(r#""C:\Program Files\Claude\claude.exe" --resume "abc def""#),
+            vec![r"C:\Program Files\Claude\claude.exe", "--resume", "abc def"]
+        );
+        assert_eq!(split_windows_command_line(r#""a\"b" c"#), vec![r#"a"b"#, "c"]);
+        assert_eq!(split_windows_command_line(r#""a\\" b"#), vec![r"a\", "b"]);
+        assert_eq!(split_windows_command_line("\"\" empty"), vec!["", "empty"]);
+        assert_eq!(split_windows_command_line("   "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn windows_tool_names_recognize_exe_cmd_shims_and_launchers() {
+        let names = vec!["claude".to_string(), "codex".to_string(), "codebuddy".to_string(), "agy".to_string()];
+        assert_eq!(detect_tool(&p(r"C:\Users\me\AppData\Roaming\npm\claude.CMD", &["--resume", "x"]), &names).as_deref(), Some("claude"));
+        assert_eq!(detect_tool(&p("node.exe", &[r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js", "--x"]), &names).as_deref(), Some("claude"));
+        assert_eq!(detect_tool(&p(r"C:\Windows\System32\cmd.exe", &["/d", "/c", r"C:\Users\me\bin\codebuddy.cmd", "--y"]), &names).as_deref(), Some("codebuddy"));
+        assert_eq!(detect_tool(&p("cmd.exe", &["/d", "/c", r"C:\tools\codex.exe", "exec", "hello"]), &names), None, "非交互 codex 子命令");
+        assert_eq!(detect_tool(&p("powershell.exe", &["-NoLogo"]), &names), None, "PowerShell 外壳不重复列出");
+        assert_eq!(detect_tool(&p(r"C:\tools\agy.exe", &[]), &names).as_deref(), Some("agy"));
+    }
+
+    struct Fake(Vec<ProcInfo>);
+    impl System for Fake {
+        fn processes(&self) -> Vec<ProcInfo> {
+            self.0.clone()
+        }
+        fn process(&self, pid: u32) -> Option<ProcInfo> {
+            self.0.iter().find(|p| p.pid == pid).cloned()
+        }
+        fn terminate(&self, _pid: u32, _started: i64) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_cmd_shim_and_child_are_deduplicated_to_the_real_process() {
+        let mut wrapper = p("cmd.exe", &["/d", "/c", r"C:\tools\agy.cmd"]);
+        (wrapper.pid, wrapper.ppid) = (10, Some(1));
+        let mut child = p(r"C:\tools\agy.exe", &[]);
+        (child.pid, child.ppid) = (11, Some(10));
+        let ext = External::new(Arc::new(Fake(vec![wrapper, child])), None, Duration::from_secs(1));
+        let v = ext.list(&reg(&["agy"])).await;
+        assert_eq!(v.len(), 1, "只保留真正的 agy 进程: {v:?}");
+        assert_eq!(v[0].pid, 11);
+    }
+}
+
 // 外部会话发现只支持 Unix（其他平台是 NoSystem），这些测试靠 `sh` 与 PTY，也只在 Unix 上运行
 #[cfg(all(test, unix))]
 mod tests {
@@ -779,7 +1283,7 @@ mod tests {
     }
 
     fn proc(pid: u32, started: i64, argv0: &str) -> ProcInfo {
-        ProcInfo { pid, started, tty: "ttys001".into(), argv0: argv0.into(), args: vec![] }
+        ProcInfo { pid, ppid: None, started, tty: "ttys001".into(), argv0: argv0.into(), args: vec![] }
     }
 
     fn scratch(tag: &str) -> PathBuf {
@@ -1092,7 +1596,7 @@ mod tests {
         // 这些会话是真实 PTY，macOS 可能分到 ttys001 这种名字；目标进程用独特的 tty，避免被当成自己的终端过滤掉
         let dir = scratch("full");
         pid_file(&dir, 100, |_| {});
-        let fake = Fake::new(vec![ProcInfo { pid: 100, started: 1_000_000_000, tty: "rdx-test-only-tty".into(), argv0: "claude".into(), args: vec![] }], true);
+        let fake = Fake::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "rdx-test-only-tty".into(), argv0: "claude".into(), args: vec![] }], true);
         let ext = External::new(fake.clone(), Some(dir.clone()), Duration::from_millis(300));
         let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
         assert!(e.contains("too many"), "{e}");
@@ -1138,7 +1642,7 @@ mod tests {
     }
 
     fn proc_args(pid: u32, started: i64, argv0: &str, args: &[&str]) -> ProcInfo {
-        ProcInfo { pid, started, tty: "ttys002".into(), argv0: argv0.into(), args: args.iter().map(|s| s.to_string()).collect() }
+        ProcInfo { pid, ppid: None, started, tty: "ttys002".into(), argv0: argv0.into(), args: args.iter().map(|s| s.to_string()).collect() }
     }
 
     #[test]

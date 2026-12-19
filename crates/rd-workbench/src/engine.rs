@@ -30,7 +30,6 @@ impl Running {
                 on_change();
             }
         });
-        #[cfg(unix)]
         {
             let _guard = rt.enter();
             rd_host::local::spawn_default(state.mgr.clone(), state.tools.clone());
@@ -55,7 +54,7 @@ impl Running {
         self.state.mgr.list()
     }
 
-    /// 结束一个会话。kill 的返回值在 Windows 上不可信（session.rs:316-324），忽略之。
+    /// 结束一个会话；是否真的结束以会话状态为准，失败原因留给终止流程报告。
     pub fn kill_session(&self, id: u64) {
         if let Some(s) = self.state.mgr.get(id) {
             let _ = s.kill();

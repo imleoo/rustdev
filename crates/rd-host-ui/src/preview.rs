@@ -553,6 +553,20 @@ pub fn overlay_intersects(ctx: &egui::Context, rect: Rect) -> bool {
     })
 }
 
+static PREVIEW_ERROR: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+
+fn preview_error() -> Option<String> {
+    PREVIEW_ERROR.get().and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+}
+
+fn set_preview_error(msg: impl Into<String>) {
+    if let Ok(mut g) = PREVIEW_ERROR.get_or_init(|| std::sync::Mutex::new(None)).lock() {
+        if g.is_none() {
+            *g = Some(msg.into());
+        }
+    }
+}
+
 /// 在 `egui` 布局中占好预览区域：返回 `PreviewRequest`，由 WebPreview 在原位置绘制原生 WebView。
 pub fn reserve_pane(ui: &mut egui::Ui, kind: DocKind, content: &str, project_dir: Option<PathBuf>, doc_rel: &str, cjk: bool) -> PreviewRequest {
     let dark = ui.visuals().dark_mode;
@@ -561,6 +575,16 @@ pub fn reserve_pane(ui: &mut egui::Ui, kind: DocKind, content: &str, project_dir
     // 给 WebView 尚未就绪/初始化失败的环境提供底色
     let bg = if dark { Color32::from_rgb(24, 24, 27) } else { Color32::WHITE };
     ui.painter().rect_filled(rect, 0.0, bg);
+    if let Some(err) = preview_error() {
+        let fg = if dark { Color32::from_rgb(218, 226, 240) } else { Color32::from_rgb(44, 57, 79) };
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("预览不可用：{err}\n请切回“源码”查看；Linux 需要 XWayland，Windows 需要 WebView2 Runtime"),
+            egui::FontId::proportional(14.0),
+            fg,
+        );
+    }
     PreviewRequest {
         rect,
         kind,
@@ -759,6 +783,11 @@ impl WebPreview {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             let Some(frame) = frame else { return };
+            if std::env::var_os("RD_PREVIEW_UNAVAILABLE").is_some() {
+                set_preview_error("当前桌面没有可用的 XWayland");
+                self.init_error = Some("当前桌面没有可用的 XWayland".into());
+                return;
+            }
             // 懒创建原生子 WebView
             if self.webview.is_none() && self.init_error.is_none() {
                 let shared = self.shared.clone();
@@ -811,7 +840,9 @@ impl WebPreview {
                 match builder.build_as_child(frame) {
                     Ok(wv) => self.webview = Some(wv),
                     Err(e) => {
-                        self.init_error = Some(format!("WebView 初始化失败：{e}"));
+                        let msg = format!("WebView 初始化失败：{e}");
+                        set_preview_error(msg.clone());
+                        self.init_error = Some(msg);
                         return;
                     }
                 }

@@ -1393,8 +1393,20 @@ fn parse_hunk_new_line(line: &str) -> Option<usize> {
 fn open_in_vscode(project_dir: &std::path::Path, rel: &str, line: usize) -> Result<(), String> {
     let abs = rd_host::files::safe_join(project_dir, rel).map_err(|e| format!("{e:#}"))?;
     let target = format!("{}:{}", abs.display(), line.max(1));
-    std::process::Command::new("code")
-        .arg(project_dir)
+    let mut cmd = if let Some(path) = rd_host::config::which("code") {
+        let (program, args) = rd_host::config::launch_command(&path, cfg!(windows));
+        let mut c = std::process::Command::new(program);
+        c.args(args);
+        c
+    } else {
+        std::process::Command::new("code")
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.arg(project_dir)
         .arg("-g")
         .arg(&target)
         .spawn()

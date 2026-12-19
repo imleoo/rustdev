@@ -5285,6 +5285,7 @@ name = "rd-host"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "crossterm",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -5315,6 +5316,7 @@ dependencies = [
  "rd-workbench",
  "tracing-subscriber",
  "unicode-width",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

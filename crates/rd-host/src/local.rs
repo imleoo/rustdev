@@ -1,10 +1,11 @@
-//! 本机通道：同一系统用户的终端经 Unix socket 挂接 host 的会话，与手机共用同一个 PTY。
+//! 本机通道：同一系统用户的终端经本机传输（Unix socket / Windows 命名管道）挂接 host 的会话，
+//! 与手机共用同一个 PTY。协议与服务逻辑平台无关，只有监听/连接和终端控制按平台实现。
 //!
 //! 设计见 docs/Session-Takeover.md §3。
 //!
 //! | 项 | 规则 |
 //! |---|---|
-//! | 认证 | 只靠文件权限与对端 uid：目录 0700、socket 0600、对端 uid 必须等于本进程 uid |
+//! | 认证 | Unix：目录 0700、socket 0600、对端 uid 等于本进程 uid；Windows：命名管道 DACL 收紧到当前用户并核对对端用户 SID |
 //! | 消息 | 复用 `ClientMsg` / `HostMsg` 的会话子集；项目、文件、git 消息一律拒绝 |
 //! | 编码 | `u32 大端长度 | postcard`，单条上限与远端协议相同 |
 
@@ -13,27 +14,33 @@ use crate::{
     handler::{create_session, next_event, to_wire, Current},
     session::{Session, SessionEvent, SessionManager},
 };
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
+#[cfg(unix)]
+use anyhow::Context;
 use rd_core::proto::{ClientMsg, HostMsg, MAX_MSG, PROTO_VERSION};
 use serde::{de::DeserializeOwned, Serialize};
+#[cfg(unix)]
 use std::{
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::UnixStream as StdUnixStream,
     },
     path::{Path, PathBuf},
-    sync::Arc,
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::UnixListener,
-};
+#[cfg(windows)]
+use std::path::Path;
+use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(unix)]
+use tokio::net::UnixListener;
 
 /// 默认的 socket 路径：`~/.rustdev/host.sock`。
+#[cfg(unix)]
 pub fn default_socket_path() -> Option<PathBuf> {
     crate::home_dir().map(|h| h.join(".rustdev").join("host.sock"))
 }
 
+#[cfg(unix)]
 fn euid() -> u32 {
     // SAFETY: geteuid 没有前置条件，不会失败。
     unsafe { libc::geteuid() }
@@ -41,6 +48,7 @@ fn euid() -> u32 {
 
 /// 确保 socket 所在目录存在，且只有当前用户能进入：不存在就以 0700 创建；
 /// 已存在则必须是真实目录（不是符号链接）、属于当前用户、组和其他人没有任何权限，否则拒绝。
+#[cfg(unix)]
 fn prepare_dir(dir: &Path) -> Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) => {
@@ -65,6 +73,7 @@ fn prepare_dir(dir: &Path) -> Result<()> {
 }
 
 /// 绑定本机通道。残留的旧 socket（没有进程在监听）会被清理；已有 host 在监听则报错，不会顶掉它。
+#[cfg(unix)]
 pub fn bind(path: &Path) -> Result<UnixListener> {
     let dir = path.parent().ok_or_else(|| anyhow!("socket 路径没有父目录"))?;
     prepare_dir(dir)?;
@@ -86,7 +95,63 @@ pub fn bind(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
+/// Windows 本机通道的命名管道名：与单次请求的 `\\.\pipe\rustdev-<hash>` 分开，避免和 Spawn/ShowWindow 冲突。
+#[cfg(windows)]
+pub fn local_pipe_name(host_dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(host_dir.to_string_lossy().as_bytes());
+    format!(r"\\.\pipe\rustdev-local-{}", hex::encode(&h[..4]))
+}
+
+/// Windows：在 tokio 运行时内启动命名管道本机通道；失败只告警，不影响手机侧功能。
+#[cfg(windows)]
+pub fn spawn_default(mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) {
+    let name = local_pipe_name(&crate::ipc::default_host_dir());
+    tokio::spawn(async move {
+        if let Err(e) = serve_windows(name, mgr, tools).await {
+            tracing::warn!("local channel disabled: {e:#}");
+        }
+    });
+}
+
+#[cfg(windows)]
+async fn serve_windows(name: String, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+
+    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    if let Err(e) = crate::ipc::restrict_dacl_to_current_user(&server) {
+        tracing::warn!("local pipe {name}: could not restrict DACL to the current user: {e}");
+    }
+    // SAFETY: 管道对象存活期间句柄有效；用完立即关闭临时句柄。
+    let verify_peer = |pipe: &tokio::net::windows::named_pipe::NamedPipeServer| -> bool {
+        let raw = pipe.as_raw_handle();
+        let mut pid: u32 = 0;
+        // SAFETY: raw 是有效的命名管道服务端句柄，pid 写入栈变量。
+        let ok = unsafe { GetNamedPipeClientProcessId(raw as windows_sys::Win32::Foundation::HANDLE, &mut pid) } != 0;
+        ok && pid != 0 && crate::win_proc::same_user(pid)
+    };
+    tracing::info!("local channel listening on {name}");
+    loop {
+        server.connect().await?;
+        let next = ServerOptions::new().reject_remote_clients(true).create(&name)?;
+        let old = std::mem::replace(&mut server, next);
+        if !verify_peer(&old) {
+            tracing::warn!("local channel: rejected client from another user");
+            continue;
+        }
+        let (mgr, tools) = (mgr.clone(), tools.clone());
+        tokio::spawn(async move {
+            if let Err(e) = serve_conn(LocalConn::new(old), mgr, tools).await {
+                tracing::debug!("local connection ended: {e:#}");
+            }
+        });
+    }
+}
+
 /// 在默认路径上启动本机通道；失败只告警，不影响手机侧功能。必须在 tokio 运行时内调用。
+#[cfg(unix)]
 pub fn spawn_default(mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) {
     let Some(path) = default_socket_path() else {
         tracing::warn!("local channel disabled: no home directory");
@@ -102,6 +167,7 @@ pub fn spawn_default(mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) {
 }
 
 /// 接受本机连接，直到监听器出错。
+#[cfg(unix)]
 pub async fn serve(listener: UnixListener, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) {
     loop {
         let stream = match listener.accept().await {
@@ -335,4 +401,42 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         | ClientMsg::CreateDir { .. } => conn.send(&err("not available on the local channel")).await?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Tool;
+
+    fn test_tools() -> Arc<ToolRegistry> {
+        let mut tools = std::collections::BTreeMap::new();
+        tools.insert("shell".to_string(), Tool { program: "sh".into(), args: vec![], env: Default::default() });
+        Arc::new(ToolRegistry::from_tools(tools))
+    }
+
+    /// 协议与服务循环不依赖具体传输：用内存双工流在任意平台验证握手、工具列表和拒绝消息。
+    #[tokio::test]
+    async fn handshake_and_session_subset_work_over_any_duplex_stream() {
+        let (client, server) = tokio::io::duplex(4096);
+        let mgr = Arc::new(SessionManager::new());
+        tokio::spawn(serve_conn(LocalConn::new(server), mgr, test_tools()));
+        let mut c = LocalConn::new(client);
+        c.send(&ClientMsg::Hello { version: PROTO_VERSION }).await.unwrap();
+        match c.recv::<HostMsg>().await.unwrap() {
+            HostMsg::Hello { version } => assert_eq!(version, PROTO_VERSION),
+            other => panic!("unexpected handshake: {other:?}"),
+        }
+        c.send(&ClientMsg::ListTools).await.unwrap();
+        match c.recv::<HostMsg>().await.unwrap() {
+            HostMsg::Tools(names) => assert_eq!(names, vec!["shell".to_string()]),
+            other => panic!("unexpected tools: {other:?}"),
+        }
+        c.send(&ClientMsg::ListSessions).await.unwrap();
+        assert!(matches!(c.recv::<HostMsg>().await.unwrap(), HostMsg::Sessions(v) if v.is_empty()));
+        c.send(&ClientMsg::ListDir { project: "p".into(), path: "".into() }).await.unwrap();
+        match c.recv::<HostMsg>().await.unwrap() {
+            HostMsg::Error(e) => assert!(e.contains("not available")),
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
 }

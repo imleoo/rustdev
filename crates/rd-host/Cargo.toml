@@ -23,9 +23,26 @@ vt100 = "0.18.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
-# rd-spawn 的命名管道把 DACL 收紧到当前用户要用到
+# Windows 宿主机：命名管道 IPC、Job Object、ConPTY/控制台、进程与文件身份
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
+crossterm = "0.29"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+] }
 
 # rd-server 用到 Unix 专用的文件权限接口，Windows 上编译不了；依赖它的集成测试也只在 Unix 上跑
 [target.'cfg(unix)'.dev-dependencies]

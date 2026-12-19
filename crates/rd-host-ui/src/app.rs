@@ -391,6 +391,7 @@ impl App {
         let ctx = ctx.clone();
         match Running::start(&self.dir, &s, self.projects.clone(), move || ctx.request_repaint()) {
             Ok(r) => {
+                r.state.set_ui_present(true);
                 self.running = Some(r);
                 self.message = None;
             }
@@ -1253,6 +1254,10 @@ impl App {
     /// 右侧 AI 栏：单行标题 + 单行横向滚动会话条 + 完整交互终端（会话增加不挤占正文高度）。
     fn ai_pane(&mut self, ui: &mut egui::Ui) {
         let is_focused = self.focus == DesktopFocus::RightAi;
+        let terminal_font = egui::FontId::monospace(14.0);
+        if let Some((r, c)) = terminal::available_grid(ui, &terminal_font) {
+            self.terms.set_initial_size(r, c);
+        }
         let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
             ui.label(RichText::new(self.t("宿主机未运行。点顶栏“启动”后即可创建 AI 会话。", "Host is stopped. Press Start to open AI sessions.")).color(panes::weak_color()));
             return;
@@ -1345,7 +1350,7 @@ impl App {
         }
         ui.separator();
 
-        let font = egui::FontId::monospace(14.0);
+        let font = terminal_font;
         match self.terms.active_in(TermSlot::Ai) {
             Some(t) => {
                 let sid = t.session_id();
@@ -1369,6 +1374,10 @@ impl App {
     /// 中栏底部独立 Shell 终端：单行标签栏（32 点）+ 交互终端，最大化只占中栏，不影响左右栏。
     fn bottom_shell_pane(&mut self, ui: &mut egui::Ui) {
         let is_focused = self.focus == DesktopFocus::BottomShell;
+        let terminal_font = egui::FontId::monospace(14.0);
+        if let Some((r, c)) = terminal::available_grid(ui, &terminal_font) {
+            self.terms.set_initial_size(r, c);
+        }
         let host = self.running.as_ref().map(|r| r.state.clone());
         let cwd = self.wb.project_dir();
         let proj = self.current_project_name();
@@ -1497,7 +1506,7 @@ impl App {
             self.confirm = Some(Confirm::KillSession { id, name, other_attached });
         }
 
-        let font = egui::FontId::monospace(14.0);
+        let font = terminal_font;
         match (host, self.terms.active_in(TermSlot::Shell)) {
             (_, Some(t)) => {
                 let sid = t.session_id();
@@ -2317,6 +2326,7 @@ impl eframe::App for App {
 impl App {
     fn layout(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
         let ctx = ui.ctx().clone();
+        crate::theme::poll_system_theme(&ctx, self.saved.theme);
         panes::set_dark(ui.visuals().dark_mode);
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             if self.tray.is_some() {

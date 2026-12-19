@@ -117,6 +117,8 @@ struct TabState {
     picker: Option<Picker>,
     /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
     last_browse: String,
+    /// 最近一次 AI 面板可用的行列数：新建/挂接/接管时直接带上，避免先以 30×100 启动再重排
+    last_grid: (u16, u16),
 }
 
 /// "打开远程目录"对话框的状态。
@@ -756,12 +758,12 @@ impl RemoteUi {
 
         // 左栏
         let width = ui.available_width();
-        let (left_max, right_max) = ((width * 0.30).clamp(210.0, 440.0), (width * 0.46).clamp(300.0, 760.0));
+        let (left_max, right_max) = ((width * 0.30).clamp(210.0, 440.0), (width * 0.48).clamp(360.0, 600.0));
         egui::Panel::left("remote_side").resizable(true).default_size(270.0_f32.min(left_max)).size_range(180.0..=left_max).show(ui, |ui| {
             side_pane(ui, host, st, notices, &name, &mut leave);
         });
-        // 右栏
-        egui::Panel::right("remote_ai").resizable(true).default_size(420.0_f32.min(right_max)).size_range(260.0..=right_max).show(ui, |ui| {
+        // 右栏与本地 AI 栏使用相同的默认宽度、最小宽度和最大宽度
+        egui::Panel::right("remote_ai").resizable(true).default_size(360.0_f32.min(right_max)).size_range(300.0..=right_max).show(ui, |ui| {
             ai_pane(ui, host, st);
         });
         // 中栏
@@ -777,7 +779,8 @@ impl RemoteUi {
             match decision {
                 Some(true) => {
                     let force = matches!(assess(&info), Assess::Takeable { caveats } if !caveats.is_empty());
-                    host.take_over(&info, force, 30, 100);
+                    let (rows, cols) = if st.last_grid.0 >= 2 { st.last_grid } else { (30, 100) };
+                    host.take_over(&info, force, rows, cols);
                     // 若接管进程的工作目录对应已有项目则切过去；否则自动在对端打开该目录（对端 open_project 自身幂等）
                     if !info.cwd.is_empty() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
                         if let Some(p) = host.projects.iter().find(|p| p.rel_path == info.cwd) {
@@ -1374,6 +1377,9 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
 // ───────────── 右栏：AI 会话 ─────────────
 
 fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
+    let font = egui::FontId::monospace(14.0);
+    let (initial_rows, initial_cols) = terminal::available_grid(ui, &font).unwrap_or((30, 100));
+    st.last_grid = (initial_rows, initial_cols);
     let pid = st.project.clone();
     let proj_name = pid.as_ref().and_then(|id| host.projects.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
     let active = host.attached_id();
@@ -1433,10 +1439,10 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         });
     });
     if ev.create && !st.tool.is_empty() {
-        host.new_session(&st.tool, pid.as_deref(), 30, 100);
+        host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
     }
     if let Some(id) = ev.pick {
-        host.attach(id, 30, 100);
+        host.attach(id, initial_rows, initial_cols);
     }
     // 已结束的会话点 × 直接关闭并从页签条移除；仍在运行的先走下面的确认条
     if let Some((id, _, _)) = ev.kill {
@@ -1467,7 +1473,6 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     }
     ui.separator();
 
-    let font = egui::FontId::monospace(14.0);
     match host.term.as_mut() {
         Some(t) => {
             // 路径点击：远程文件暂不支持从终端跳转，忽略
@@ -1476,7 +1481,7 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         None => {
             let hint = has_sessions.then_some("或点上方标签切到已有的会话");
             if ai_panel::empty_state(ui, true, proj_name.as_deref(), &new_tip, !st.tool.is_empty(), hint) {
-                host.new_session(&st.tool, pid.as_deref(), 30, 100);
+                host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
             }
         }
     }

@@ -534,7 +534,7 @@ async fn handle_slow(
             Ok(_) => HostMsg::Projects(projects::list(projects.clone()).await),
         }],
         ClientMsg::ListExternal => vec![HostMsg::External(
-            ext.list_excluding(tools, &mgr.ttys()).await,
+            ext.list_excluding_all(tools, &mgr.ttys(), &mgr.own_pids()).await,
         )],
         _ => vec![HostMsg::Error("internal: not a slow request".into())],
     }

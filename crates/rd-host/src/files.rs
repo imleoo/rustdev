@@ -344,6 +344,30 @@ pub fn entry_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     Ok(entry)
 }
 
+/// 两个路径是否指向同一个文件系统对象（用于区分仅大小写的改名与真的重名）。
+fn same_entry(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (a.symlink_metadata(), b.symlink_metadata()) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        match (win_files::file_identity(a), win_files::file_identity(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
 /// 同目录内重命名。目标名字过 [`check_new_name`]，已存在时拒绝；对链接改的是链接本身（来源经 [`entry_path`] 校验）。
 pub fn rename_entry(project_dir: &Path, rel: &str, new_name: &str) -> Result<PathBuf> {
     let old = entry_path(project_dir, rel)?;
@@ -351,10 +375,107 @@ pub fn rename_entry(project_dir: &Path, rel: &str, new_name: &str) -> Result<Pat
     let parent = old.parent().ok_or_else(|| anyhow!("no parent directory"))?;
     let target = parent.join(new_name);
     if target.symlink_metadata().is_ok() {
-        bail!("already exists: {new_name}");
+        // 仅大小写改名（foo → FOO）：目标就是同一个对象时允许 rename；不同对象仍拒绝
+        let old_name = old.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let case_only = old_name != new_name && old_name.eq_ignore_ascii_case(new_name);
+        if !(case_only && same_entry(&old, &target)) {
+            bail!("already exists: {new_name}");
+        }
     }
     std::fs::rename(&old, &target).context("rename")?;
     Ok(target)
+}
+
+/// Windows 上的文件标识（卷序列号 + 文件索引）与替换辅助，只在 Windows 目标编译。
+#[cfg(windows)]
+mod win_files {
+    use super::*;
+    use std::os::windows::{
+        fs::OpenOptionsExt,
+        io::AsRawHandle,
+    };
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, HANDLE},
+        Storage::FileSystem::{
+            GetFileInformationByHandle, ReplaceFileW, SetFileAttributesW, SetFileTime, BY_HANDLE_FILE_INFORMATION,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_ATTRIBUTES, REPLACEFILE_WRITE_THROUGH,
+        },
+    };
+
+    fn wide(path: &Path) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn file_identity(path: &Path) -> Result<(u64, u64)> {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .context("open for identity")?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: f 的句柄有效；info 是栈上合法结构。
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as HANDLE, &mut info) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error()).context("GetFileInformationByHandle");
+        }
+        let idx = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+        Ok((info.dwVolumeSerialNumber as u64, idx))
+    }
+
+    pub struct Meta {
+        attrs: u32,
+        creation: FILETIME,
+    }
+
+    pub fn read_meta(path: &Path) -> Option<Meta> {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: 句柄有效，info 在栈上。
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle() as HANDLE, &mut info) } == 0 {
+            return None;
+        }
+        Some(Meta { attrs: info.dwFileAttributes, creation: info.ftCreationTime })
+    }
+
+    pub fn apply_meta(path: &Path, meta: &Meta) {
+        // 用 FILE_WRITE_ATTRIBUTES 打开：即使目标是只读文件也能改创建时间
+        if let Ok(f) = std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).open(path) {
+            // SAFETY: 句柄有效，created 是合法 FILETIME；其余时间传空表示不改。
+            unsafe { SetFileTime(f.as_raw_handle() as HANDLE, &meta.creation, std::ptr::null(), std::ptr::null()) };
+        }
+        let w = wide(path);
+        // SAFETY: w 以 NUL 结尾。
+        unsafe { SetFileAttributesW(w.as_ptr(), meta.attrs) };
+    }
+
+    /// 原子替换并保留原文件的 ACL/属性；共享冲突有限重试，绝不先删除目标。
+    pub fn replace_file(tmp: &Path, path: &Path) -> Result<()> {
+        let (wpath, wtmp) = (wide(path), wide(tmp));
+        let mut last = None;
+        for attempt in 0..8u64 {
+            // SAFETY: 两个路径字符串都以 NUL 结尾且指向有效内存；无备份、无排除/保留列表。
+            let ok = unsafe {
+                ReplaceFileW(wpath.as_ptr(), wtmp.as_ptr(), std::ptr::null(), REPLACEFILE_WRITE_THROUGH, std::ptr::null(), std::ptr::null())
+            };
+            if ok != 0 {
+                return Ok(());
+            }
+            let e = std::io::Error::last_os_error();
+            let code = e.raw_os_error();
+            last = Some(e);
+            match code {
+                // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION / ERROR_ACCESS_DENIED：文件可能正被其他程序占用
+                Some(32) | Some(33) | Some(5) if attempt < 7 => std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1))),
+                _ => break,
+            }
+        }
+        Err(last.unwrap_or_else(|| std::io::Error::other("ReplaceFileW failed"))).context("replace file (ReplaceFileW)")
+    }
 }
 
 /// 一个目录项的身份：种类 + 文件系统标识（Unix 上是 设备号 / inode）。
@@ -376,7 +497,9 @@ pub fn entry_identity(project_dir: &Path, rel: &str) -> Result<EntryId> {
         use std::os::unix::fs::MetadataExt;
         (meta.dev(), meta.ino())
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let id = win_files::file_identity(&path).context("file identity")?;
+    #[cfg(not(any(unix, windows)))]
     let id = (0, 0);
     Ok(EntryId { kind, id })
 }
@@ -435,12 +558,25 @@ fn write_checked(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, Strin
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).map_err(|e| anyhow!("random: {e}"))?;
     let tmp = dir.join(format!(".rd-write-{}.tmp", hex::encode(nonce)));
+    #[cfg(windows)]
+    let win_meta = win_files::read_meta(path);
     let result = (|| -> Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).context("create temp file")?;
         f.write_all(data).context("write")?;
         f.sync_all().context("sync")?;
-        std::fs::set_permissions(&tmp, md.permissions()).context("set permissions")?;
-        std::fs::rename(&tmp, path).context("replace file")?;
+        drop(f); // ReplaceFileW 需要目标临时文件已关闭
+        #[cfg(not(windows))]
+        {
+            std::fs::set_permissions(&tmp, md.permissions()).context("set permissions")?;
+            std::fs::rename(&tmp, path).context("replace file")?;
+        }
+        #[cfg(windows)]
+        {
+            win_files::replace_file(&tmp, path)?;
+            if let Some(meta) = &win_meta {
+                win_files::apply_meta(path, meta);
+            }
+        }
         Ok(())
     })();
     if result.is_err() {
