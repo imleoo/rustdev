@@ -15,6 +15,43 @@ pub mod status;
 #[cfg(windows)]
 pub mod win_proc;
 
+/// 把 Windows 的 `\\?\` 扩展路径还原成普通路径。
+///
+/// `std::fs::canonicalize()` 在 Windows 上总是返回 `\\?\C:\...` 这种 verbatim 路径，
+/// 而 `cmd.exe`（含 ConPTY 启动的子进程）不接受它当工作目录：会当成 UNC 路径拒绝，
+/// 回退到系统目录。所有要交给子进程的 cwd 都先过这里；非 Windows / 普通路径原样返回。
+pub fn simplified_path(p: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, PathBuf, Prefix};
+        let mut parts = p.components();
+        let rebuilt = match parts.next() {
+            Some(Component::Prefix(pre)) => match pre.kind() {
+                // \\?\C:\... -> C:\...
+                Prefix::VerbatimDisk(drive) => {
+                    let mut out = PathBuf::from(format!("{}:", drive as char));
+                    for c in parts { out.push(c.as_os_str()); }
+                    Some(out)
+                }
+                // \\?\UNC\server\share\... -> \\server\share\...
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut out = PathBuf::from(r"\\");
+                    out.push(server);
+                    out.push(share);
+                    for c in parts { out.push(c.as_os_str()); }
+                    Some(out)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(out) = rebuilt {
+            return out;
+        }
+    }
+    p
+}
+
 /// 当前用户的主目录：Unix 看 `HOME`，Windows 看 `USERPROFILE`（也认 `HOME`）。必须是绝对路径。
 pub fn home_dir() -> Option<std::path::PathBuf> {
     let var = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
@@ -505,5 +542,41 @@ mod identity_tests {
         assert_eq!(first.public_hex(), next.public_hex());
         drop((next_lock, other_lock));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::simplified_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        let cases: &[(&str, &str)] = if cfg!(windows) {
+            &[
+                (r"\\?\C:\Users\me\proj", r"C:\Users\me\proj"),
+                (r"\\?\D:\Leoobai\rustdev", r"D:\Leoobai\rustdev"),
+                (r"\\?\UNC\server\share\p", r"\\server\share\p"),
+                (r"C:\plain\path", r"C:\plain\path"),
+            ]
+        } else {
+            &[(r"/tmp/proj", r"/tmp/proj")]
+        };
+        for (input, want) in cases {
+            assert_eq!(simplified_path(PathBuf::from(input)), PathBuf::from(want), "input={input}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strips_prefix_from_real_canonicalize() {
+        let dir = std::env::temp_dir().join(format!("rd-simplify-{}-{}", std::process::id(), super::status::now_unix()));
+        std::fs::create_dir(&dir).unwrap();
+        let canon = std::fs::canonicalize(&dir).unwrap();
+        assert!(canon.to_string_lossy().starts_with(r"\\?\"), "canonicalize should return verbatim path on Windows");
+        let simple = simplified_path(canon.clone());
+        assert!(!simple.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(simple, dir);
+        std::fs::remove_dir(&dir).unwrap();
     }
 }

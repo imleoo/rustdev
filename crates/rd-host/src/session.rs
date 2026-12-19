@@ -323,7 +323,9 @@ impl Session {
         let mut cmd = CommandBuilder::new(&spec.program);
         cmd.args(&spec.args);
         if let Some(cwd) = &spec.cwd {
-            cmd.cwd(cwd);
+            // 收口：无论 cwd 来自协议、rd-spawn 还是外部进程接管，都去掉 Windows 的 \\?\ 前缀，
+            // 否则 ConPTY 里启动的 cmd.exe 会把它当 UNC 拒绝并回退到系统目录。
+            cmd.cwd(crate::simplified_path(cwd.clone()));
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");

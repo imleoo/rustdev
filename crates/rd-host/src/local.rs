@@ -325,7 +325,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
             let cwd = match cwd {
                 None => None,
                 Some(p) => match std::fs::canonicalize(&p) {
-                    Ok(path) if path.is_dir() => Some(path),
+                    Ok(path) if path.is_dir() => Some(crate::simplified_path(path)),
                     _ => return conn.send(&err("cwd is not an existing directory")).await,
                 },
             };

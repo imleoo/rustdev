@@ -592,7 +592,8 @@ pub fn validate_cwd(cwd: Option<&str>) -> Result<Option<PathBuf>> {
     match cwd {
         None => Ok(None),
         Some(p) => match std::fs::canonicalize(p) {
-            Ok(path) if path.is_dir() => Ok(Some(path)),
+            // Windows 的 canonicalize 带 \\?\ 前缀，cmd.exe / ConPTY 不认，先还原成普通路径
+            Ok(path) if path.is_dir() => Ok(Some(crate::simplified_path(path))),
             _ => bail!("cwd is not an existing directory"),
         },
     }
@@ -766,7 +767,7 @@ mod tests {
     fn validate_cwd_rejects_missing_paths_and_accepts_dirs() {
         assert_eq!(validate_cwd(None).unwrap(), None);
         let dir = std::env::temp_dir();
-        assert_eq!(validate_cwd(Some(dir.to_string_lossy().as_ref())).unwrap(), Some(dir.canonicalize().unwrap()));
+        assert_eq!(validate_cwd(Some(dir.to_string_lossy().as_ref())).unwrap(), Some(crate::simplified_path(dir.canonicalize().unwrap())));
         assert!(validate_cwd(Some("Z:\\definitely-missing-dir-xyz")).is_err());
         assert!(validate_cwd(Some("not-a-path-镁")).is_err());
     }
