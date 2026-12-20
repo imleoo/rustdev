@@ -455,6 +455,17 @@ mod tests {
         d.canonicalize().unwrap()
     }
 
+    // Git for Windows needs a regular drive path rather than a verbatim path.
+    fn local_remote_path(path: &Path) -> String {
+        let path = rd_host::simplified_path(path.to_path_buf());
+        let path = path.to_str().unwrap();
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        }
+    }
+
     /// 带本地配置的仓库：提交身份写进仓库配置，测试不依赖也不污染用户的全局配置。
     fn repo(tag: &str) -> PathBuf {
         let d = tmp(tag);
@@ -628,7 +639,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("没有配置远端"));
-        sh(&d, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&d, &["remote", "add", "origin", &local_remote_path(&remote)]);
         let plan = push_plan(&d).await.unwrap();
         assert_eq!(
             (
@@ -659,7 +670,7 @@ mod tests {
 
         // 远端有别人推的新提交时，本地改写历史后的推送必须被拒绝，而不是被强制覆盖
         let other = tmp("push-other");
-        sh(&other, &["clone", "-q", remote.to_str().unwrap(), "."]);
+        sh(&other, &["clone", "-q", &local_remote_path(&remote), "."]);
         std::fs::write(other.join("o.txt"), "o\n").unwrap();
         sh(&other, &["add", "."]);
         sh(
@@ -748,15 +759,12 @@ mod tests {
         std::fs::write(d.join("a.txt"), "1\n").unwrap();
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-q", "-m", "one"]);
-        sh(
-            &d,
-            &[
-                "remote",
-                "add",
-                "origin",
-                &format!("file:///{}", "a".repeat(OUTPUT_CAP + 10)),
-            ],
-        );
+        sh(&d, &["remote", "add", "origin", "file:///unused.git"]);
+        // Exceed the output limit without exceeding Windows' per-command length limit.
+        for i in 0..=OUTPUT_CAP / 4096 {
+            let url = format!("file:///unused-{i}/{}", "a".repeat(4096));
+            sh(&d, &["config", "--add", "remote.origin.pushurl", &url]);
+        }
         let err = push_plan(&d).await.unwrap_err().to_string();
         assert!(err.contains("太长"), "{err}");
     }
@@ -774,7 +782,7 @@ mod tests {
         std::fs::write(d.join("a.txt"), "1\n").unwrap();
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-q", "-m", "one"]);
-        sh(&d, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&d, &["remote", "add", "origin", &local_remote_path(&remote)]);
 
         // 路径 A：确认之后同一分支多了一个提交
         let plan = push_plan(&d).await.unwrap();
@@ -799,7 +807,7 @@ mod tests {
             &[
                 "config",
                 "remote.origin.pushurl",
-                other_remote.to_str().unwrap(),
+                &local_remote_path(&other_remote),
             ],
         );
         let e = push(&d, &plan).await.unwrap_err().to_string();

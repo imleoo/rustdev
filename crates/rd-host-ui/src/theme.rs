@@ -223,23 +223,26 @@ pub fn system_prefers_dark() -> Option<bool> {
 
 /// 切换用户主题偏好（跟随系统 / 浅色 / 深色）。立即生效，无需重启。
 pub fn apply_preference(ctx: &egui::Context, mode: ThemeMode) {
-    let pref = match mode {
-        ThemeMode::System => {
-            // winit 在 Linux 上不提供系统主题；自己探测后再落到明确的浅/深，探测不到才用 egui 回落。
-            if cfg!(target_os = "linux") {
-                match system_prefers_dark() {
-                    Some(true) => egui::ThemePreference::Dark,
-                    Some(false) => egui::ThemePreference::Light,
-                    None => egui::ThemePreference::System,
-                }
-            } else {
-                egui::ThemePreference::System
-            }
-        }
-        ThemeMode::Light => egui::ThemePreference::Light,
-        ThemeMode::Dark => egui::ThemePreference::Dark,
+    // Linux detects the desktop preference itself; other platforms return None here.
+    let system_dark = if mode == ThemeMode::System {
+        system_prefers_dark()
+    } else {
+        None
     };
-    ctx.set_theme(pref);
+    ctx.set_theme(resolve_preference(mode, system_dark));
+}
+
+fn resolve_preference(mode: ThemeMode, system_dark: Option<bool>) -> egui::ThemePreference {
+    use egui::ThemePreference;
+    match mode {
+        ThemeMode::System => match system_dark {
+            Some(true) => ThemePreference::Dark,
+            Some(false) => ThemePreference::Light,
+            None => ThemePreference::System,
+        },
+        ThemeMode::Light => ThemePreference::Light,
+        ThemeMode::Dark => ThemePreference::Dark,
+    }
 }
 
 /// Linux 上周期性检查系统主题变化（跟随系统时窗口打开期间也能切换）。其他平台无操作。
@@ -335,11 +338,18 @@ mod tests {
             egui::ThemePreference::Dark
         );
         assert!(ctx.global_style().visuals.dark_mode);
-        apply_preference(&ctx, ThemeMode::System);
-        assert_eq!(
-            ctx.options(|o| o.theme_preference),
-            egui::ThemePreference::System
-        );
+    }
+
+    #[test]
+    fn system_preference_uses_detected_theme_or_falls_back() {
+        use egui::ThemePreference;
+        for (system_dark, expected) in [
+            (Some(true), ThemePreference::Dark),
+            (Some(false), ThemePreference::Light),
+            (None, ThemePreference::System),
+        ] {
+            assert_eq!(resolve_preference(ThemeMode::System, system_dark), expected);
+        }
     }
 
     #[test]
