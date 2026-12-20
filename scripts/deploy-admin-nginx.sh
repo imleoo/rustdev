@@ -19,10 +19,10 @@ MODE="open"; [ "${1:-}" = "--remove" ] && MODE="remove"
 NGINX=/www/server/nginx/sbin/nginx
 CONF=rustdev-admin.conf
 
-# 扩展目录：和首次部署的 rustdev.conf 同一个，它被站点的 server 块 include
-# /www/server/panel 对普通用户不可读，要用 sudo 才找得到；找不到时命令返回非 0，所以加 || true 再自己报错
-EXT="$(ssh "$HOST" 'sudo sh -c '"'"'f=$(ls /www/server/panel/vhost/nginx/extension/*/rustdev.conf 2>/dev/null | head -1); [ -n "$f" ] && dirname "$f"'"'"'' || true)"
-[ -n "$EXT" ] || { echo "找不到 rustdev.conf 所在的 nginx 扩展目录，请先确认首次部署（Deployment 页 §2.1）已完成" >&2; exit 1; }
+# 扩展目录：宝塔站点的 server 块会 include extension/<站点域名>/*.conf
+# /www/server/panel 对普通用户不可读，要用 sudo 才判断得了
+EXT="/www/server/panel/vhost/nginx/extension/$DOMAIN"
+ssh "$HOST" "sudo test -d '$EXT'" || { echo "找不到 nginx 扩展目录 ${EXT}：确认 server.domain 是宝塔里已有的站点" >&2; exit 1; }
 
 baseline() { local IFS=,; for p in $BASE_PATHS; do curl -s -o /dev/null -m 10 -w "%{http_code} " "https://${DOMAIN}${p}"; done; }
 code() { curl -s -o /dev/null -m 10 -w "%{http_code}" "https://${DOMAIN}$1"; }

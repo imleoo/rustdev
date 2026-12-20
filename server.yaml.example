@@ -8,7 +8,10 @@
 server:
   name: "<服务器的备注名>"
   ip: "<服务器公网 IP>"
-  user: "<远程登录用户>"                 # 同时是 rustdev-server 服务的运行用户
+  user: "<远程登录用户>"                 # SSH 登录用户；不写 service_user 时，也是 rustdev-server 服务的运行用户
+  # service_user: "rustdev"              # 可选：服务的运行用户。用 root 登录时必填（服务不允许以 root 运行），脚本会创建这个无登录 shell 的系统用户
+  # service_dir: "/opt/rustdev"          # 可选：服务目录，缺省是登录用户的 $HOME/rustdev
+  # registration: "allowlist"            # 可选：首次启动的注册策略 allowlist（缺省）| open | closed；之后以运营后台保存的设置为准
   ssh_alias: "<ssh 别名>"                # ~/.ssh/config 里的别名，deploy-server.sh 用它 ssh
   domain: "<站点域名>"                   # App 与宿主机界面的地址是 wss://<domain>/rustdev/ws
   pin: "<64 位十六进制>"                 # rd-server 的公钥：服务器上 sed -n 2p ~/rustdev/server.key

@@ -297,3 +297,56 @@ rd-server 一旦经域名暴露，就是公网上的未认证入口，必须先�
 | 兼容性 | 协议版本 2 的 App 连新宿主机会得到 `expected Hello with version 3`，需要同时升级 App；旧宿主机不能再连新服务器 |
 | 回滚 | 上一版保存在 `~/rustdev/rd-server.prev.<时间戳>`；回滚到旧版后，只有协议版本 2 的宿主机与 App 能互通 |
 
+
+## 10. 生产服务器 b517.com（2026-12-21）
+
+`server.yaml` 已指向这台服务器；之前的服务器（`~/rustdev`、`--registration allowlist`）没有改动，它上面的账号与设备**不会迁移**，旧服务器公钥钉扎的 App 与宿主机连不上新服务器，需要用新的 `server.pin` 重新打包。
+
+### 10.1 布局
+
+| 项 | 内容 |
+|---|---|
+| 机器 | Ubuntu 24.04 x86_64，宝塔 nginx 占 80/443，同机还有 6 个其他站点、Docker、Postgres；本次只新增文件，没有改动它们 |
+| 登录 | `ssh b517-root`（`~/.ssh/config` 里的别名：root、`~/.ssh/id_rsa`、仅证书） |
+| 服务 | `rustdev-server`，用户 `rustdev`（无登录 shell），目录 `/opt/rustdev`，只监听 `127.0.0.1:18443`（中继）与 `:18444`（运营后台） |
+| 文件权限 | `rd-server` 为 root 所有；`secrets.env` 600 root（由 systemd 读入，服务用户读不到文件本身）；`server.key`、`accounts/` 归 `rustdev`，600 与 700 |
+| 注册策略 | `open`（`server.yaml` 的 `server.registration`）。邮件每日上限默认 100，到上限后**所有人**都收不到验证码；运营后台“设置”里可即时改策略与上限，无需重启 |
+| server 公钥 | `server.pin` 已写入 `server.yaml`，与服务启动日志一致 |
+
+### 10.2 nginx 入口（全部是 `extension/b517.com/` 下的独立文件，删除即回滚）
+
+| 文件 | 路径 | 说明 |
+|---|---|---|
+| `rustdev.conf` | `wss://b517.com/rustdev/ws` → `127.0.0.1:18443` | `scripts/deploy-relay-nginx.sh` |
+| `rustdev-admin.conf` | `https://b517.com/rustdev-admin/` → `127.0.0.1:18444` | `scripts/deploy-admin-nginx.sh`；只靠 256 位令牌与按 IP 失败锁定，建议在 `server.yaml` 填 `admin_allow_ips` 后重跑脚本 |
+| `tools.conf` | `https://b517.com/tools/` → 旧站 | `scripts/deploy-site.sh --takeover` 生成；同时屏蔽 `/tools/.git` 与 `/tools/CLAUDE.md` |
+
+### 10.3 推广站
+
+| 项 | 内容 |
+|---|---|
+| 源码 | 仓库 `website/`（静态 HTML/CSS，中文与 `en/`，无外部脚本与字体）；发布：`./scripts/deploy-site.sh` |
+| 首页替换 | 原首页「B517 - AI开发工具收藏」已移到 `/tools/`（目录 `/www/wwwroot/b517.com-tools/`，其 GitHub 仓库 `imleoo/b517.com` 不受影响）；替换前整站备份在服务器 `/root/backups/b517.com-site-<时间戳>.tar.gz` |
+| 宝塔面板 | 站点配置 `html_b517.com.conf` 未改，网站根仍是 `/www/wwwroot/b517.com`；面板里的“网站目录”不要改，否则推广站不生效 |
+| 截图 | `website/assets/img/`，全部是演示数据：运营后台（浏览器）、终端界面（伪终端）、桌面界面（Docker 里 Linux 构建 + Xvfb 虚拟显示）是真实运行画面；手机端是 App 页面渲染图（`apps/rd_app/tool/render_screenshots_test.dart`），站内已注明非真机。Mac 锁屏时无法截屏，桌面界面因此走容器 |
+
+### 10.4 日常操作
+
+| 操作 | 命令 |
+|---|---|
+| 升级服务 | `./scripts/build-server-vps.sh && ./scripts/deploy-server.sh`（首次与升级同一条；失败自动回滚，首次部署失败则停服务） |
+| 取后台令牌 | `ssh b517-root 'cat /opt/rustdev/accounts/admin.token'`（只在自己终端看，不要贴到别处） |
+| 看日志 | `ssh b517-root 'journalctl -u rustdev-server -f'` |
+| 更新网站 | 改 `website/` 后 `./scripts/deploy-site.sh` |
+| 回滚首页替换 | `ssh b517-root 'tar xzf /root/backups/b517.com-site-*.tar.gz -C /www/wwwroot && rm -f /www/server/panel/vhost/nginx/extension/b517.com/tools.conf && /www/server/nginx/sbin/nginx -s reload'` |
+| 关闭入口 | `./scripts/deploy-admin-nginx.sh --remove`、`./scripts/deploy-relay-nginx.sh --remove` |
+
+### 10.5 已知风险
+
+| 风险 | 说明 | 建议 |
+|---|---|---|
+| 账号库只有本机备份 | 服务每日备份到 `/opt/rustdev/accounts/backups/`，同一块盘；盘坏则全丢。`pepper` 丢失则所有人无法登录 | 定期把 `accounts/` 整目录拉到另一台机器 |
+| 开放注册无图形验证码 | 攻击者可以用满每日邮件上限，让真实用户收不到码 | 观察运营后台“概览”的邮件用量；被刷时改成“仅名单” |
+| 运营后台在公网 | 只靠令牌与失败锁定 | 填 `admin_allow_ips` |
+| 后台页面刷新后会退出登录 | `app.js` 的启动逻辑用输入框的值覆盖了已保存的令牌 | 需要修前端（本次未改） |
+| 同机有其他业务 | 服务限制 `MemoryMax=128M`、`CPUQuota=20%` | 升级前后用脚本的基线对比 |
