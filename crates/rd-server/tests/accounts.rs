@@ -22,8 +22,8 @@ use std::{
 };
 use tokio::net::TcpListener;
 
-const PHONE: &str = "+86 138 0013 8000";
-const PHONE_C: &str = "+8613800138000";
+const EMAIL: &str = "a@example.com";
+const EMAIL_C: &str = "a@example.com";
 
 #[tokio::test]
 async fn phone_login_registers_the_account_and_the_device() {
@@ -37,15 +37,15 @@ async fn phone_login_registers_the_account_and_the_device() {
     let CtlReply::LoggedIn {
         account,
         new_account,
-    } = login(&env, &mut l, PHONE, PHONE_C).await
+    } = login(&env, &mut l, EMAIL, EMAIL_C).await
     else {
         panic!()
     };
     assert!(new_account);
-    assert_eq!(account.contact, "+86 138****8000");
+    assert_eq!(account.contact, "a***@example.com");
 
     assert!(
-        matches!(ctl(&mut l, CtlRequest::Whoami).await, CtlReply::Account(a) if a.contact == "+86 138****8000")
+        matches!(ctl(&mut l, CtlRequest::Whoami).await, CtlReply::Account(a) if a.contact == "a***@example.com")
     );
     let CtlReply::Devices(d) = ctl(&mut l, CtlRequest::ListDevices).await else {
         panic!()
@@ -56,7 +56,7 @@ async fn phone_login_registers_the_account_and_the_device() {
 
     // 另一种写法的同一号码：登录到同一个账号，不是新账号
     let (mut l2, _) = connect(&env).await;
-    let CtlReply::LoggedIn { new_account, .. } = login(&env, &mut l2, "13800138000", PHONE_C).await
+    let CtlReply::LoggedIn { new_account, .. } = login(&env, &mut l2, "a@example.com", EMAIL_C).await
     else {
         panic!()
     };
@@ -102,10 +102,11 @@ async fn bad_targets_are_rejected_with_specific_errors() {
     let env = start("badtarget", open_cfg()).await;
     let (mut l, _) = connect(&env).await;
     for (t, e) in [
-        ("12345", CtlError::InvalidPhone),
+        // 手机号登录已关闭：不含 @ 的 target 一律 MethodUnavailable
+        ("12345", CtlError::MethodUnavailable),
         ("not an email@", CtlError::InvalidEmail),
-        ("+44 7911 123456", CtlError::CountryNotAllowed),
-        ("", CtlError::InvalidPhone),
+        ("+44 7911 123456", CtlError::MethodUnavailable),
+        ("", CtlError::MethodUnavailable),
     ] {
         assert_eq!(
             code_of(&ctl(&mut l, CtlRequest::SendCode { target: t.into() }).await),
@@ -125,17 +126,17 @@ async fn code_is_single_use_limited_in_attempts_and_expires() {
     ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
     )
     .await;
-    let code = env.sms.last(PHONE_C);
+    let code = env.email.last(EMAIL_C);
     assert!(matches!(
-        ctl(&mut l, verify(PHONE, &code)).await,
+        ctl(&mut l, verify(EMAIL, &code)).await,
         CtlReply::LoggedIn { .. }
     ));
     assert_eq!(
-        code_of(&ctl(&mut l, verify(PHONE, &code)).await),
+        code_of(&ctl(&mut l, verify(EMAIL, &code)).await),
         CtlError::BadCode,
         "用过的码不能再用"
     );
@@ -145,20 +146,20 @@ async fn code_is_single_use_limited_in_attempts_and_expires() {
     ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
     )
     .await;
-    let code = env.sms.last(PHONE_C);
+    let code = env.email.last(EMAIL_C);
     let wrong = if code == "000000" { "111111" } else { "000000" };
     for _ in 0..5 {
         assert_eq!(
-            code_of(&ctl(&mut l, verify(PHONE, wrong)).await),
+            code_of(&ctl(&mut l, verify(EMAIL, wrong)).await),
             CtlError::BadCode
         );
     }
     assert_eq!(
-        code_of(&ctl(&mut l, verify(PHONE, &code)).await),
+        code_of(&ctl(&mut l, verify(EMAIL, &code)).await),
         CtlError::BadCode,
         "尝试次数用尽后码作废"
     );
@@ -168,25 +169,25 @@ async fn code_is_single_use_limited_in_attempts_and_expires() {
     ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
     )
     .await;
-    let code = env.sms.last(PHONE_C);
+    let code = env.email.last(EMAIL_C);
     env.advance(301);
     assert_eq!(
-        code_of(&ctl(&mut l, verify(PHONE, &code)).await),
+        code_of(&ctl(&mut l, verify(EMAIL, &code)).await),
         CtlError::BadCode,
         "超过 5 分钟"
     );
 
     // 格式不对、没发过码的号码，应答与"错码"完全相同
     assert_eq!(
-        code_of(&ctl(&mut l, verify(PHONE, "12ab56")).await),
+        code_of(&ctl(&mut l, verify(EMAIL, "12ab56")).await),
         CtlError::BadCode
     );
     assert_eq!(
-        code_of(&ctl(&mut l, verify("+86 139 0000 0000", "123456")).await),
+        code_of(&ctl(&mut l, verify("never@example.com", "123456")).await),
         CtlError::BadCode
     );
 }
@@ -198,20 +199,20 @@ async fn a_code_for_one_target_cannot_log_in_another() {
     ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
     )
     .await;
     ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: "+86 139 0000 0001".into(),
+            target: "b@example.com".into(),
         },
     )
     .await;
-    let code_a = env.sms.last(PHONE_C);
+    let code_a = env.email.last(EMAIL_C);
     assert_eq!(
-        code_of(&ctl(&mut l, verify("13900000001", &code_a)).await),
+        code_of(&ctl(&mut l, verify("b@example.com", &code_a)).await),
         CtlError::BadCode
     );
 }
@@ -219,33 +220,33 @@ async fn a_code_for_one_target_cannot_log_in_another() {
 #[tokio::test]
 async fn allowlist_does_not_leak_who_may_register() {
     let mut cfg = open_cfg();
-    cfg.registration = Registration::Allowlist(HashSet::from([PHONE_C.to_string()]));
+    cfg.registration = Registration::Allowlist(HashSet::from([EMAIL_C.to_string()]));
     let env = start("allow", cfg).await;
     let (mut l, _) = connect(&env).await;
 
     let stranger = ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: "+86 139 0000 0002".into(),
+            target: "c@example.com".into(),
         },
     )
     .await;
     let allowed = ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
     )
     .await;
     assert_eq!(stranger, allowed, "两种号码的应答必须完全一致");
-    assert_eq!(env.sms.count(), 1, "名单外的号码不发短信");
+    assert_eq!(env.email.count(), 1, "名单外的邮箱不发邮件");
     assert!(matches!(
-        ctl(&mut l, verify(PHONE, &env.sms.last(PHONE_C))).await,
+        ctl(&mut l, verify(EMAIL, &env.email.last(EMAIL_C))).await,
         CtlReply::LoggedIn { .. }
     ));
     // 名单外号码即使猜中也进不去（根本没有验证码）
     assert_eq!(
-        code_of(&ctl(&mut l, verify("+86 139 0000 0002", "123456")).await),
+        code_of(&ctl(&mut l, verify("c@example.com", "123456")).await),
         CtlError::BadCode
     );
 
@@ -269,14 +270,14 @@ async fn allowlist_does_not_leak_who_may_register() {
         ctl(
             &mut l2,
             CtlRequest::SendCode {
-                target: PHONE.into()
+                target: EMAIL.into()
             }
         )
         .await,
         CtlReply::CodeSent { .. }
     ));
     assert!(matches!(
-        ctl(&mut l2, verify(PHONE, &env2.sms.last(PHONE_C))).await,
+        ctl(&mut l2, verify(EMAIL, &env2.email.last(EMAIL_C))).await,
         CtlReply::LoggedIn {
             new_account: false,
             ..
@@ -288,7 +289,7 @@ async fn allowlist_does_not_leak_who_may_register() {
         ctl(
             &mut l2,
             CtlRequest::SendCode {
-                target: "+86 139 0000 0003".into()
+                target: "d@example.com".into()
             }
         )
         .await,
@@ -304,46 +305,46 @@ async fn send_limits_cooldown_hourly_daily_ip_and_global_cap() {
     let (mut l, _) = connect(&env).await;
     let send = |t: &str| CtlRequest::SendCode { target: t.into() };
     assert!(matches!(
-        ctl(&mut l, send(PHONE)).await,
+        ctl(&mut l, send(EMAIL)).await,
         CtlReply::CodeSent { .. }
     ));
-    let r = ctl(&mut l, send(PHONE)).await;
+    let r = ctl(&mut l, send(EMAIL)).await;
     assert!(
         matches!(&r, CtlReply::Error { code: CtlError::RateLimited, retry_after_secs, .. } if (1..=60).contains(retry_after_secs)),
         "{r:?}"
     );
-    assert_eq!(env.sms.count(), 1, "被限流的请求不能发出短信");
+    assert_eq!(env.email.count(), 1, "被限流的请求不能发出邮件");
     for i in 1..5 {
         env.advance(61);
         assert!(
-            matches!(ctl(&mut l, send(PHONE)).await, CtlReply::CodeSent { .. }),
+            matches!(ctl(&mut l, send(EMAIL)).await, CtlReply::CodeSent { .. }),
             "第 {} 次",
             i + 1
         );
     }
     env.advance(61);
     assert_eq!(
-        code_of(&ctl(&mut l, send(PHONE)).await),
+        code_of(&ctl(&mut l, send(EMAIL)).await),
         CtlError::RateLimited,
         "1 小时内第 6 次"
     );
     env.advance(3600);
     for _ in 0..5 {
         assert!(matches!(
-            ctl(&mut l, send(PHONE)).await,
+            ctl(&mut l, send(EMAIL)).await,
             CtlReply::CodeSent { .. }
         ));
         env.advance(61);
     }
     env.advance(3600);
     assert_eq!(
-        code_of(&ctl(&mut l, send(PHONE)).await),
+        code_of(&ctl(&mut l, send(EMAIL)).await),
         CtlError::RateLimited,
         "24 小时内第 11 次"
     );
     env.advance(86_400);
     assert!(
-        matches!(ctl(&mut l, send(PHONE)).await, CtlReply::CodeSent { .. }),
+        matches!(ctl(&mut l, send(EMAIL)).await, CtlReply::CodeSent { .. }),
         "窗口滑过之后恢复"
     );
 
@@ -353,56 +354,44 @@ async fn send_limits_cooldown_hourly_daily_ip_and_global_cap() {
     let env = start("limits-ip", cfg).await;
     let (mut l, _) = connect(&env).await;
     assert!(matches!(
-        ctl(&mut l, send("+86 139 0000 0001")).await,
+        ctl(&mut l, send("b@example.com")).await,
         CtlReply::CodeSent { .. }
     ));
     assert!(matches!(
-        ctl(&mut l, send("+86 139 0000 0002")).await,
+        ctl(&mut l, send("c@example.com")).await,
         CtlReply::CodeSent { .. }
     ));
     assert_eq!(
-        code_of(&ctl(&mut l, send("+86 139 0000 0003")).await),
+        code_of(&ctl(&mut l, send("d@example.com")).await),
         CtlError::RateLimited
     );
     env.advance(3601);
     assert!(matches!(
-        ctl(&mut l, send("+86 139 0000 0003")).await,
+        ctl(&mut l, send("d@example.com")).await,
         CtlReply::CodeSent { .. }
     ));
 
-    // 全站熔断：短信与邮件各自计数
+    // 全站熔断：邮件通道每日上限
     let mut cfg = open_cfg();
-    cfg.sms_daily_cap = 2;
-    cfg.email_daily_cap = 1;
+    cfg.email_daily_cap = 2;
     let env = start("limits-cap", cfg).await;
     let (mut l, _) = connect(&env).await;
     assert!(matches!(
-        ctl(&mut l, send("+86 139 0000 0001")).await,
+        ctl(&mut l, send("b@example.com")).await,
         CtlReply::CodeSent { .. }
     ));
     assert!(matches!(
-        ctl(&mut l, send("+86 139 0000 0002")).await,
+        ctl(&mut l, send("c@example.com")).await,
         CtlReply::CodeSent { .. }
     ));
     assert_eq!(
-        code_of(&ctl(&mut l, send("+86 139 0000 0003")).await),
+        code_of(&ctl(&mut l, send("d@example.com")).await),
         CtlError::DailyCapReached
     );
-    assert!(
-        matches!(
-            ctl(&mut l, send("a@example.com")).await,
-            CtlReply::CodeSent { .. }
-        ),
-        "邮件通道有自己的额度"
-    );
-    assert_eq!(
-        code_of(&ctl(&mut l, send("b@example.com")).await),
-        CtlError::DailyCapReached
-    );
-    assert_eq!(env.sms.count(), 2, "熔断后不再发出");
+    assert_eq!(env.email.count(), 2, "熔断后不再发出");
     env.advance(86_401);
     assert!(matches!(
-        ctl(&mut l, send("+86 139 0000 0003")).await,
+        ctl(&mut l, send("d@example.com")).await,
         CtlReply::CodeSent { .. }
     ));
 }
@@ -411,33 +400,33 @@ async fn send_limits_cooldown_hourly_daily_ip_and_global_cap() {
 async fn delivery_failure_rolls_back_the_quota() {
     let env = start("rollback", open_cfg()).await;
     let (mut l, _) = connect(&env).await;
-    env.sms.fail.store(true, Ordering::SeqCst);
+    env.email.fail.store(true, Ordering::SeqCst);
     assert_eq!(
         code_of(
             &ctl(
                 &mut l,
                 CtlRequest::SendCode {
-                    target: PHONE.into()
+                    target: EMAIL.into()
                 }
             )
             .await
         ),
         CtlError::Unavailable
     );
-    env.sms.fail.store(false, Ordering::SeqCst);
+    env.email.fail.store(false, Ordering::SeqCst);
     // 没发出去就不该吃掉冷却：立刻重试成功
     assert!(matches!(
         ctl(
             &mut l,
             CtlRequest::SendCode {
-                target: PHONE.into()
+                target: EMAIL.into()
             }
         )
         .await,
         CtlReply::CodeSent { .. }
     ));
     assert!(matches!(
-        ctl(&mut l, verify(PHONE, &env.sms.last(PHONE_C))).await,
+        ctl(&mut l, verify(EMAIL, &env.email.last(EMAIL_C))).await,
         CtlReply::LoggedIn { .. }
     ));
 }
@@ -455,9 +444,9 @@ async fn routing_follows_the_account() {
         "not allowed"
     );
 
-    login(&env, &mut phone, PHONE, PHONE_C).await;
-    login(&env, &mut host, "+86 139 0000 0001", "+8613900000001").await;
-    login(&env, &mut stranger, PHONE, PHONE_C).await; // stranger 与 phone 同账号，host 是另一个账号
+    login(&env, &mut phone, EMAIL, EMAIL_C).await;
+    login(&env, &mut host, "b@example.com", "b@example.com").await;
+    login(&env, &mut stranger, EMAIL, EMAIL_C).await; // stranger 与 phone 同账号，host 是另一个账号
 
     assert_eq!(
         route(&mut phone, &ho.public).await.unwrap_err(),
@@ -480,8 +469,8 @@ async fn removing_a_device_cuts_its_connections_and_access() {
     let env = start("remove", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
     let (mut b, bid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     let opened = route(&mut a, &bid.public).await.unwrap();
 
     assert!(matches!(
@@ -513,8 +502,8 @@ async fn logout_removes_only_this_device() {
     let env = start("logout", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
     let (mut b, _) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     assert!(matches!(
         ctl(&mut b, CtlRequest::Logout).await,
         CtlReply::Ok
@@ -534,8 +523,8 @@ async fn a_device_can_only_manage_devices_of_its_own_account() {
     let env = start("isolation", open_cfg()).await;
     let (mut a, aid) = connect(&env).await;
     let (mut x, xid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut x, "+86 139 0000 0001", "+8613900000001").await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut x, "b@example.com", "b@example.com").await;
 
     assert_eq!(
         code_of(
@@ -607,12 +596,12 @@ async fn switching_accounts_cuts_connections_of_the_old_account() {
     let env = start("switch", open_cfg()).await;
     let (mut a, aid) = connect(&env).await;
     let (mut b, bid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     let opened = route(&mut a, &bid.public).await.unwrap();
 
     // b 改登另一个账号
-    login(&env, &mut b, "+86 139 0000 0001", "+8613900000001").await;
+    login(&env, &mut b, "b@example.com", "b@example.com").await;
     assert_eq!(
         expect_frame(&mut b, FrameType::Close).await.conn_id,
         opened.conn_id
@@ -629,7 +618,7 @@ async fn host_enrolls_with_a_device_code_claimed_by_a_logged_in_phone() {
     let env = start("enroll", open_cfg()).await;
     let (mut phone, _) = connect(&env).await;
     let (mut host, hid) = connect(&env).await;
-    login(&env, &mut phone, PHONE, PHONE_C).await;
+    login(&env, &mut phone, EMAIL, EMAIL_C).await;
 
     let CtlReply::HostCode { code, ttl_secs } = ctl(
         &mut host,
@@ -664,7 +653,7 @@ async fn host_enrolls_with_a_device_code_claimed_by_a_logged_in_phone() {
     );
     let pushed = expect_frame(&mut host, FrameType::CtlReply).await;
     assert!(
-        matches!(CtlReply::decode(&pushed.payload).unwrap(), CtlReply::HostEnrolled { account } if account.contact == "+86 138****8000")
+        matches!(CtlReply::decode(&pushed.payload).unwrap(), CtlReply::HostEnrolled { account } if account.contact == "a***@example.com")
     );
 
     // 单次有效
@@ -686,7 +675,7 @@ async fn wrong_device_codes_trigger_a_cooldown_and_codes_expire() {
     let env = start("claim-fail", open_cfg()).await;
     let (mut phone, _) = connect(&env).await;
     let (mut host, _) = connect(&env).await;
-    login(&env, &mut phone, PHONE, PHONE_C).await;
+    login(&env, &mut phone, EMAIL, EMAIL_C).await;
     let CtlReply::HostCode { code, .. } =
         ctl(&mut host, CtlRequest::HostEnroll { name: "h".into() }).await
     else {
@@ -736,7 +725,7 @@ async fn a_new_device_code_invalidates_the_old_one() {
     let env = start("enroll-replace", open_cfg()).await;
     let (mut phone, _) = connect(&env).await;
     let (mut host, _) = connect(&env).await;
-    login(&env, &mut phone, PHONE, PHONE_C).await;
+    login(&env, &mut phone, EMAIL, EMAIL_C).await;
     let CtlReply::HostCode { code: old, .. } =
         ctl(&mut host, CtlRequest::HostEnroll { name: "h".into() }).await
     else {
@@ -763,7 +752,7 @@ async fn an_offline_host_cannot_be_claimed() {
     let env = start("enroll-offline", open_cfg()).await;
     let (mut phone, _) = connect(&env).await;
     let (mut host, _) = connect(&env).await;
-    login(&env, &mut phone, PHONE, PHONE_C).await;
+    login(&env, &mut phone, EMAIL, EMAIL_C).await;
     let CtlReply::HostCode { code, .. } =
         ctl(&mut host, CtlRequest::HostEnroll { name: "h".into() }).await
     else {
@@ -788,7 +777,7 @@ async fn device_count_per_account_is_capped() {
         env.advance(61);
         assert!(
             matches!(
-                login(&env, &mut l, PHONE, PHONE_C).await,
+                login(&env, &mut l, EMAIL, EMAIL_C).await,
                 CtlReply::LoggedIn { .. }
             ),
             "第 {i} 台"
@@ -798,7 +787,7 @@ async fn device_count_per_account_is_capped() {
     let (mut third, _) = connect(&env).await;
     env.advance(61);
     assert_eq!(
-        code_of(&login(&env, &mut third, PHONE, PHONE_C).await),
+        code_of(&login(&env, &mut third, EMAIL, EMAIL_C).await),
         CtlError::TooManyDevices
     );
     // 登记满之后，宿主机认领也受同一上限约束，且设备码不被浪费
@@ -853,7 +842,7 @@ async fn accounts_and_logins_survive_a_server_restart() {
     {
         let mut l = Link::connect(&env.url, &id, None).await.unwrap();
         assert!(matches!(
-            login(&env, &mut l, PHONE, PHONE_C).await,
+            login(&env, &mut l, EMAIL, EMAIL_C).await,
             CtlReply::LoggedIn { .. }
         ));
     }
@@ -863,7 +852,7 @@ async fn accounts_and_logins_survive_a_server_restart() {
     let env2 = start_in(dir, open_cfg(), clock, sms, email).await;
     let mut l = Link::connect(&env2.url, &id, None).await.unwrap();
     assert!(
-        matches!(ctl(&mut l, CtlRequest::Whoami).await, CtlReply::Account(a) if a.contact == "+86 138****8000"),
+        matches!(ctl(&mut l, CtlRequest::Whoami).await, CtlReply::Account(a) if a.contact == "a***@example.com"),
         "登录状态跟着设备密钥走，重启后仍有效"
     );
     // 限流窗口也持久化：重启不能刷新冷却
@@ -872,7 +861,7 @@ async fn accounts_and_logins_survive_a_server_restart() {
             &ctl(
                 &mut l,
                 CtlRequest::SendCode {
-                    target: PHONE.into()
+                    target: EMAIL.into()
                 }
             )
             .await
@@ -883,7 +872,7 @@ async fn accounts_and_logins_survive_a_server_restart() {
     let (mut l2, _) = connect(&env2).await;
     env2.advance(61);
     assert!(matches!(
-        login(&env2, &mut l2, PHONE, PHONE_C).await,
+        login(&env2, &mut l2, EMAIL, EMAIL_C).await,
         CtlReply::LoggedIn {
             new_account: false,
             ..
@@ -898,12 +887,12 @@ async fn the_database_does_not_contain_plain_phone_numbers_or_codes() {
     ctl(
         &mut l,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
     )
     .await;
-    let code = env.sms.last(PHONE_C);
-    ctl(&mut l, verify(PHONE, &code)).await;
+    let code = env.email.last(EMAIL_C);
+    ctl(&mut l, verify(EMAIL, &code)).await;
     let mut email_l = connect(&env).await.0;
     login(
         &env,
@@ -913,20 +902,27 @@ async fn the_database_does_not_contain_plain_phone_numbers_or_codes() {
     )
     .await;
 
-    let db = std::fs::read(env.dir.join("accounts.redb")).unwrap();
-    let has = |needle: &str| db.windows(needle.len()).any(|w| w == needle.as_bytes());
-    assert!(!has("13800138000"), "库里不能有明文手机号");
-    assert!(!has("secret.person"), "库里不能有明文邮箱");
-    assert!(has("138****8000"), "但保留掩码用于显示");
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(env.dir.join("pepper"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    // 直接读 redb 文件检查明文：Windows 上 redb 持有文件锁无法并发读，交给 Linux CI 验证这一项。
+    #[cfg(not(windows))]
+    {
+        let db = std::fs::read(env.dir.join("accounts.redb")).unwrap();
+        let has = |needle: &str| db.windows(needle.len()).any(|w| w == needle.as_bytes());
+        assert!(!has("a@example.com"), "库里不能有明文登录标识");
+        assert!(!has("secret.person"), "库里不能有明文邮箱");
+        assert!(has("a***@example.com"), "但保留掩码用于显示");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(env.dir.join("pepper"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
 }
 
 #[tokio::test]
@@ -984,7 +980,7 @@ async fn without_accounts_the_server_says_so() {
             &ctl(
                 &mut l,
                 CtlRequest::SendCode {
-                    target: PHONE.into()
+                    target: EMAIL.into()
                 }
             )
             .await
@@ -1006,9 +1002,9 @@ async fn guessing_device_codes_from_one_ip_is_throttled_across_accounts_and_rese
     // 三个账号从同一 IP（测试里都是 127.0.0.1）轮流猜：每个账号都远没到 5 次，合计到 6 次时整个 IP 被限
     let mut phones = vec![];
     for (t, c) in [
-        ("+8613800138000", "+8613800138000"),
-        ("+8613800138001", "+8613800138001"),
-        ("+8613800138002", "+8613800138002"),
+        ("a@example.com", "a@example.com"),
+        ("c@example.com", "c@example.com"),
+        ("d@example.com", "d@example.com"),
     ] {
         let (mut p, _) = connect(&env).await;
         login(&env, &mut p, t, c).await;

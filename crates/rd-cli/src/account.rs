@@ -9,8 +9,8 @@ use rd_core::{
 use std::{path::PathBuf, time::Duration};
 
 pub const USAGE: &str = "  rd-cli account <命令> --server URL [--key FILE] [--pin HEX] [选项]
-    send-code  --target 手机号或邮箱
-    login      --target 手机号或邮箱 [--name 设备名] [--code 验证码]   （不给 --code 则从标准输入读取）
+    send-code  --target 邮箱
+    login      --target 邮箱 [--name 设备名] [--code 验证码]   （不给 --code 则从标准输入读取）
     whoami | devices | logout
     rename     --id 公钥十六进制前缀 --name 新名称
     remove     --id 公钥十六进制前缀

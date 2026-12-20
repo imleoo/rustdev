@@ -66,7 +66,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('修改服务地址'));
       await t.pumpAndSettle();
-      await t.enterText(find.widgetWithText(TextField, '手机号或邮箱'), 'a@example.com');
+      await t.enterText(find.widgetWithText(TextField, '邮箱'), 'a@example.com');
       await t.pump();
       final before = find.textContaining('发布版只允许 wss://').evaluate().length; // 页面上本来就有一条说明
       await t.tap(find.text('获取验证码'));
@@ -102,7 +102,7 @@ void main() {
       await t.pumpWidget(MaterialApp(home: LoginPage(env: e, serverProblem: '连不上')));
       await t.pumpAndSettle();
       await t.enterText(find.widgetWithText(TextField, 'wss://old.example/ws'), 'wss://typo.example/ws');
-      await t.enterText(find.widgetWithText(TextField, '手机号或邮箱'), 'a@example.com');
+      await t.enterText(find.widgetWithText(TextField, '邮箱'), 'a@example.com');
       await t.pump();
       await t.tap(find.text('获取验证码'));
       await t.pumpAndSettle();

@@ -168,7 +168,7 @@ async function viewSettings(root) {
   root.replaceChildren(h('div', { class: 'panel' },
     h('h3', {}, '运行中可调的配置'),
     h('label', {}, '注册策略'), reg,
-    h('label', {}, '允许注册的名单（每行一个手机号 +国家码 或邮箱；仅“仅名单”策略使用；已有账号不受影响）'), allow,
+    h('label', {}, '允许注册的名单（每行一个邮箱；仅“仅名单”策略使用；已有账号不受影响）'), allow,
     h('label', {}, '短信每日上限（滚动 24 小时，全站）'), sms,
     h('label', {}, '邮件每日上限（滚动 24 小时，全站）'), email,
     h('label', {}, '每个 IP 每小时最多发送验证码次数'), ip,

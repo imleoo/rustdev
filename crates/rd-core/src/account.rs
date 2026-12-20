@@ -25,11 +25,11 @@ pub enum DeviceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CtlRequest {
-    /// 向手机号或邮箱发验证码。`target` 含 `@` 视为邮箱，否则视为手机号。
+    /// 向邮箱发验证码。只接受邮箱 `target`（手机号登录已关闭）。
     SendCode {
         target: String,
     },
-    /// 校验验证码并把本设备登记到该手机号或邮箱的账号（新账号按注册策略自动创建）
+    /// 校验验证码并把本设备登记到该邮箱的账号（新账号按注册策略自动创建）
     Verify {
         target: String,
         code: String,
@@ -237,7 +237,7 @@ pub fn describe_error(code: CtlError, retry_after_secs: u32) -> String {
         CtlError::Unavailable => "服务暂时不可用，请稍后再试".into(),
         CtlError::Internal => "服务内部错误".into(),
         CtlError::Suspended => "账号已被停用，请联系管理员".into(),
-        CtlError::MethodUnavailable => "该登录方式暂未开放，请换一种方式（手机号或邮箱）".into(),
+        CtlError::MethodUnavailable => "手机号登录已关闭，请用邮箱登录".into(),
     }
 }
 

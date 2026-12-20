@@ -1,4 +1,5 @@
-//! 账号服务：手机号或邮箱 + 验证码登录，把设备登记到账号；server 据此决定哪些设备可以互相路由。
+//! 账号服务：邮箱 + 验证码登录，把设备登记到账号；server 据此决定哪些设备可以互相路由。
+//! 手机登录已关闭（存量手机号账号数据保留但不可登录）。
 //! 设计与取舍见 docs/Accounts.md；运营接口见 docs/Operations.md。
 
 pub mod clock;
@@ -36,7 +37,7 @@ pub const BACKUPS_KEPT: usize = 7;
 
 #[derive(Debug, Clone)]
 pub enum Registration {
-    /// 任何人都能用新手机号或邮箱注册
+    /// 任何人都能用新邮箱注册
     Open,
     /// 只有名单内的号码或邮箱能创建新账号；已有账号不受影响
     Allowlist(HashSet<String>),
@@ -311,19 +312,20 @@ fn random_chars(n: usize, alphabet: &[u8]) -> String {
 
 fn load_pepper(path: &Path) -> Result<[u8; 32]> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Ok(b) = std::fs::read(path) {
         return b
             .try_into()
             .map_err(|_| anyhow::anyhow!("{} is corrupt (expected 32 bytes)", path.display()));
     }
     let p = random::<32>();
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path).with_context(|| format!("create {}", path.display()))?;
     f.write_all(&p)?;
     Ok(p)
 }
@@ -454,6 +456,11 @@ impl Accounts {
     }
 
     fn parse(&self, cfg: &AccountConfig, target: &str) -> Result<Contact, Handled> {
+        // 只保留邮件登录：不含 @ 的 target（手机号等）一律拒绝，封死发码与登录入口。
+        // 手机号账号数据仍留在数据库，只是没有入口，符合"数据保留但不可登录"。
+        if !target.contains('@') {
+            return Err(Handled::err(CtlError::MethodUnavailable, "phone login disabled; use email"));
+        }
         contact::parse(target, &cfg.allowed_country_codes).map_err(|e| match e {
             ParseError::InvalidPhone => {
                 Handled::err(CtlError::InvalidPhone, "invalid phone number")
@@ -1357,23 +1364,30 @@ impl Accounts {
     /// 备份到 `DIR/backups/<时间戳>/`：一致的数据库快照加 `pepper`（没有它备份无法登录）。
     /// 只保留最新的 [`BACKUPS_KEPT`] 份。返回备份目录。
     pub async fn backup(&self) -> Result<std::path::PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = self
             .dir
             .join("backups")
             .join(format!("{:020}", self.clock.now()));
         std::fs::create_dir_all(&dir)?;
-        std::fs::set_permissions(
-            self.dir.join("backups"),
-            std::fs::Permissions::from_mode(0o700),
-        )?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                self.dir.join("backups"),
+                std::fs::Permissions::from_mode(0o700),
+            )?;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
         let db_path = dir.join("accounts.redb");
         let target = db_path.clone();
         self.db(move |s| s.backup(&target)).await?;
         std::fs::copy(self.dir.join("pepper"), dir.join("pepper"))?;
-        for f in ["accounts.redb", "pepper"] {
-            std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in ["accounts.redb", "pepper"] {
+                std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o600))?;
+            }
         }
         let mut all: Vec<_> = std::fs::read_dir(self.dir.join("backups"))?
             .flatten()

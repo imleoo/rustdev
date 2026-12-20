@@ -1,4 +1,4 @@
-//! 账号操作：手机号或邮箱登录、宿主机列表、添加宿主机、设备管理、退出与注销。
+//! 账号操作：邮箱登录、宿主机列表、添加宿主机、设备管理、退出与注销。
 //!
 //! 每次调用都开一条短连接、发一条请求、立即关闭。注意：同一个设备密钥在 server 上同一时刻只保留一条连接，
 //! 新连接会顶掉旧连接——所以**正在使用终端会话时不要调用本模块**，否则会话连接会被断开（重连后会话仍在）。
@@ -133,7 +133,7 @@ async fn call_raw_status(p: AccountParams) -> Result<Option<AccountInfo>> {
     }
 }
 
-/// 向手机号或邮箱发送验证码，返回多少秒后可以重发。
+/// 向邮箱发送验证码，返回多少秒后可以重发。
 pub async fn account_send_code(params: AccountParams, target: String) -> Result<u32> {
     match call(params, CtlRequest::SendCode { target }).await? {
         CtlReply::CodeSent { resend_after_secs } => Ok(resend_after_secs),
@@ -141,7 +141,7 @@ pub async fn account_send_code(params: AccountParams, target: String) -> Result<
     }
 }
 
-/// 校验验证码并登录；新手机号或邮箱会自动注册。
+/// 校验验证码并登录；新邮箱会自动注册。
 pub async fn account_verify(
     params: AccountParams,
     target: String,

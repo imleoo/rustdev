@@ -10,8 +10,8 @@ use rd_core::{
 use serde_json::json;
 use std::time::Duration;
 
-const PHONE: &str = "+86 138 0013 8000";
-const PHONE_C: &str = "+8613800138000";
+const EMAIL: &str = "a@example.com";
+const EMAIL_C: &str = "a@example.com";
 
 async fn call(
     env: &Env,
@@ -121,7 +121,7 @@ async fn overview_users_search_and_detail_reflect_reality() {
     let env = start("adm-view", open_cfg()).await;
     let (mut a, aid) = connect(&env).await;
     let (mut b, _) = connect(&env).await;
-    let CtlReply::LoggedIn { .. } = login(&env, &mut a, PHONE, PHONE_C).await else {
+    let CtlReply::LoggedIn { .. } = login(&env, &mut a, EMAIL, EMAIL_C).await else {
         panic!()
     };
     login(&env, &mut b, "Leo@Example.com", "leo@example.com").await;
@@ -155,16 +155,16 @@ async fn overview_users_search_and_detail_reflect_reality() {
     assert_eq!(o["online_devices"], 3);
     assert_eq!(
         (o["sms_sent_24h"].as_u64(), o["email_sent_24h"].as_u64()),
-        (Some(1), Some(1))
+        (Some(0), Some(2))
     );
     assert_eq!(o["registration"], "open");
 
-    // 精确查完整手机号（任意写法）、邮箱（任意大小写）、编号、掩码片段
+    // 精确查完整邮箱（任意写法/大小写）、编号、掩码片段
     for q in [
-        "13800138000",
-        "%2B86%20138%200013%208000",
+        "a@example.com",
+        "a%40example.com",
         "LEO%40example.com",
-        "138****8000",
+        "a***@example.com",
         "l***",
     ] {
         let u = admin_get(&env, &format!("/api/users?q={q}")).await;
@@ -173,14 +173,14 @@ async fn overview_users_search_and_detail_reflect_reality() {
     let all = admin_get(&env, "/api/users").await;
     assert_eq!(all["total"], 2);
     assert!(
-        !all.to_string().contains("13800138000") && !all.to_string().contains("leo@example.com"),
-        "接口不返回明文手机号或邮箱"
+        !all.to_string().contains("a@example.com") && !all.to_string().contains("leo@example.com"),
+        "接口不返回明文邮箱"
     );
     let id = all["users"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|u| u["contact"] == "+86 138****8000")
+        .find(|u| u["contact"] == "a***@example.com")
         .unwrap()["id"]
         .as_u64()
         .unwrap();
@@ -205,8 +205,8 @@ async fn suspending_an_account_cuts_it_off_and_unsuspending_restores_it() {
     let env = start("adm-suspend", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
     let (mut b, bid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     let opened = route(&mut a, &bid.public).await.unwrap();
     let id = admin_get(&env, "/api/users").await["users"][0]["id"]
         .as_u64()
@@ -237,7 +237,7 @@ async fn suspending_an_account_cuts_it_off_and_unsuspending_restores_it() {
     // 换设备重新登录也不行
     let (mut c, _) = connect(&env).await;
     assert_eq!(
-        code_of(&login(&env, &mut c, PHONE, PHONE_C).await),
+        code_of(&login(&env, &mut c, EMAIL, EMAIL_C).await),
         CtlError::Suspended
     );
     let u = admin_get(&env, &format!("/api/users/{id}")).await;
@@ -255,7 +255,7 @@ async fn suspending_an_account_cuts_it_off_and_unsuspending_restores_it() {
         "恢复后立即可用，无需重新登录"
     );
     assert!(matches!(
-        login(&env, &mut c, PHONE, PHONE_C).await,
+        login(&env, &mut c, EMAIL, EMAIL_C).await,
         CtlReply::LoggedIn { .. }
     ));
     assert_eq!(
@@ -269,8 +269,8 @@ async fn deleting_an_account_requires_confirmation_and_erases_everything() {
     let env = start("adm-delete", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
     let (mut b, bid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     let opened = route(&mut a, &bid.public).await.unwrap();
     let id = admin_get(&env, "/api/users").await["users"][0]["id"]
         .as_u64()
@@ -327,7 +327,7 @@ async fn deleting_an_account_requires_confirmation_and_erases_everything() {
         CtlError::NotLoggedIn
     );
     // 同一个手机号之后是全新的账号
-    let CtlReply::LoggedIn { new_account, .. } = login(&env, &mut a, PHONE, PHONE_C).await else {
+    let CtlReply::LoggedIn { new_account, .. } = login(&env, &mut a, EMAIL, EMAIL_C).await else {
         panic!()
     };
     assert!(new_account);
@@ -350,8 +350,8 @@ async fn an_operator_can_remove_a_single_device() {
     let env = start("adm-device", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
     let (mut b, bid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     assert_eq!(
         call(
             &env,
@@ -390,10 +390,10 @@ async fn a_user_can_delete_their_own_account() {
     let env = start("adm-selfdelete", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
     let (mut b, _) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     let (mut other, _) = connect(&env).await;
-    login(&env, &mut other, "+86 139 0000 0001", "+8613900000001").await;
+    login(&env, &mut other, "b@example.com", "b@example.com").await;
 
     assert!(matches!(
         ctl(&mut a, CtlRequest::DeleteAccount).await,
@@ -451,18 +451,18 @@ async fn settings_are_validated_applied_immediately_and_survive_restart() {
     );
 
     // 改成仅名单：名单里的号码照常发送（写法会被规范化），名单外的静默不发
-    let good = json!({"registration":"allowlist","allowlist":["138 0013 8000","Boss@Example.com"],"sms_daily_cap":5,"email_daily_cap":7,"per_ip_per_hour":9,"country_codes":["86"]});
+    let good = json!({"registration":"allowlist","allowlist":["a@example.com","Boss@Example.com"],"sms_daily_cap":5,"email_daily_cap":7,"per_ip_per_hour":9,"country_codes":["86"]});
     let (st, saved) = call(&env, "PUT", "/api/settings", Some(good)).await;
     assert_eq!(st, 200);
     assert_eq!(
         saved["allowlist"],
-        json!(["+8613800138000", "boss@example.com"])
+        json!(["a@example.com", "boss@example.com"])
     );
     assert!(matches!(
         ctl(
             &mut l,
             CtlRequest::SendCode {
-                target: PHONE.into()
+                target: EMAIL.into()
             }
         )
         .await,
@@ -472,13 +472,28 @@ async fn settings_are_validated_applied_immediately_and_survive_restart() {
         ctl(
             &mut l,
             CtlRequest::SendCode {
-                target: "+86 139 0000 0009".into()
+                target: "i@example.com".into()
             }
         )
         .await,
         CtlReply::CodeSent { .. }
     ));
-    assert_eq!(env.sms.count(), 1, "名单外的号码没有发出短信");
+    // 名单内邮箱发一条；名单外的邮箱静默应答（不泄露名单）；手机号 target 一律被拒
+    assert_eq!(env.email.count(), 1, "名单外的邮箱没有发出邮件");
+    assert_eq!(env.sms.count(), 0, "手机登录已关闭，不发短信");
+    assert!(
+        matches!(
+            ctl(
+                &mut l,
+                CtlRequest::SendCode {
+                    target: "out@example.com".into()
+                }
+            )
+            .await,
+            CtlReply::CodeSent { .. }
+        ),
+        "名单策略下静默应答，不泄露名单"
+    );
     assert_eq!(
         code_of(
             &ctl(
@@ -489,8 +504,8 @@ async fn settings_are_validated_applied_immediately_and_survive_restart() {
             )
             .await
         ),
-        CtlError::CountryNotAllowed,
-        "国家码设置立即生效"
+        CtlError::MethodUnavailable,
+        "手机号登录已关闭"
     );
 
     // 重启后保留，并且优先于启动时给的默认值（这里启动默认是 open）
@@ -528,15 +543,15 @@ async fn the_audit_log_records_events_without_leaking_contacts() {
     ctl(
         &mut a,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
     )
     .await;
     // 错一次，再对一次
-    let code = env.sms.last(PHONE_C);
+    let code = env.email.last(EMAIL_C);
     let wrong = if code == "000000" { "111111" } else { "000000" };
-    ctl(&mut a, verify(PHONE, wrong)).await;
-    ctl(&mut a, verify(PHONE, &code)).await;
+    ctl(&mut a, verify(EMAIL, wrong)).await;
+    ctl(&mut a, verify(EMAIL, &code)).await;
     let id = admin_get(&env, "/api/users").await["users"][0]["id"]
         .as_u64()
         .unwrap();
@@ -577,10 +592,10 @@ async fn the_audit_log_records_events_without_leaking_contacts() {
     let a = admin_get(&env, "/api/audit?limit=100").await;
     let text = a.to_string();
     assert!(
-        !text.contains("13800138000") && !text.contains(&code),
+        !text.contains("a@example.com") && !text.contains(&code),
         "审计里不能有明文号码或验证码"
     );
-    assert!(text.contains("+86 138****8000"));
+    assert!(text.contains("a***@example.com"));
     let ts: Vec<u64> = a["events"]
         .as_array()
         .unwrap()
@@ -597,8 +612,8 @@ async fn old_audit_events_are_pruned_by_maintenance() {
     let mut cfg = open_cfg();
     cfg.audit_retention_secs = 3600;
     let clock = Arc::new(Manual(AtomicU64::new(1_000_000)));
-    let sms = Arc::new(Fake::default());
-    let acc = Accounts::open(&tmp("adm-prune"), cfg, Some(sms), None, clock.clone()).unwrap();
+    let email = Arc::new(Fake::default());
+    let acc = Accounts::open(&tmp("adm-prune"), cfg, None, Some(email), clock.clone()).unwrap();
     let online = |_: &[u8]| false;
     let ip = "127.0.0.1".parse().unwrap();
     acc.handle(
@@ -606,7 +621,7 @@ async fn old_audit_events_are_pruned_by_maintenance() {
         ip,
         1,
         CtlRequest::SendCode {
-            target: PHONE.into(),
+            target: EMAIL.into(),
         },
         &online,
     )
@@ -633,8 +648,8 @@ async fn metrics_are_exposed_in_prometheus_format() {
     let env = start("adm-metrics", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
     let (mut b, bid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
-    login(&env, &mut b, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
+    login(&env, &mut b, EMAIL, EMAIL_C).await;
     route(&mut a, &bid.public).await.unwrap();
     let (st, m) = http(
         "GET",
@@ -649,14 +664,14 @@ async fn metrics_are_exposed_in_prometheus_format() {
         "rustdev_users 1",
         "rustdev_registered_devices{kind=\"phone\"} 2",
         "rustdev_routes_total{result=\"ok\"} 1",
-        "rustdev_codes_sent_24h{channel=\"sms\"} 2",
+        "rustdev_codes_sent_24h{channel=\"email\"} 2",
         "rustdev_online_devices_now 2",
         "rustdev_active_routes 1",
     ] {
         assert!(m.contains(needle), "缺少 {needle}\n{m}");
     }
     assert!(
-        !m.contains("1380013") && !m.contains("PHONE"),
+        !m.contains("a@example.com") && !m.contains("EMAIL"),
         "指标里没有任何个人信息"
     );
 }
@@ -665,7 +680,7 @@ async fn metrics_are_exposed_in_prometheus_format() {
 async fn registration_can_be_closed_at_runtime_without_affecting_existing_users() {
     let env = start("adm-closed", open_cfg()).await;
     let (mut a, _) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
     let s = admin_get(&env, "/api/settings").await;
     let mut closed = s.clone();
     closed["registration"] = json!("closed");
@@ -678,7 +693,7 @@ async fn registration_can_be_closed_at_runtime_without_affecting_existing_users(
         ctl(
             &mut a,
             CtlRequest::SendCode {
-                target: "+86 139 0000 0007".into()
+                target: "g@example.com".into()
             }
         )
         .await,
@@ -688,7 +703,7 @@ async fn registration_can_be_closed_at_runtime_without_affecting_existing_users(
     let (mut again, _) = connect(&env).await;
     assert!(
         matches!(
-            login(&env, &mut again, PHONE, PHONE_C).await,
+            login(&env, &mut again, EMAIL, EMAIL_C).await,
             CtlReply::LoggedIn {
                 new_account: false,
                 ..
@@ -703,7 +718,7 @@ async fn a_channel_that_is_not_configured_says_so_instead_of_pretending() {
     use rd_server::accounts::Accounts;
     use std::sync::{atomic::AtomicU64, Arc};
     let clock = Arc::new(Manual(AtomicU64::new(1_000_000)));
-    // 只开通邮件：手机号登录应明确提示该方式未开放，邮箱照常
+    // 手机号登录已关闭：明确提示该方式未开放，邮箱照常
     let acc = Accounts::open(
         &tmp("adm-nosms"),
         open_cfg(),
@@ -720,7 +735,7 @@ async fn a_channel_that_is_not_configured_says_so_instead_of_pretending() {
             ip,
             1,
             CtlRequest::SendCode {
-                target: PHONE.into(),
+                target: "+86 138 0013 8000".into(),
             },
             &online,
         )
@@ -742,10 +757,9 @@ async fn a_channel_that_is_not_configured_says_so_instead_of_pretending() {
 
 #[tokio::test]
 async fn a_backup_restores_into_a_working_service() {
-    use std::os::unix::fs::PermissionsExt;
     let env = start("adm-backup", open_cfg()).await;
     let (mut a, aid) = connect(&env).await;
-    login(&env, &mut a, PHONE, PHONE_C).await;
+    login(&env, &mut a, EMAIL, EMAIL_C).await;
     login(
         &env,
         &mut connect(&env).await.0,
@@ -767,7 +781,9 @@ async fn a_backup_restores_into_a_working_service() {
             .as_str()
             .unwrap(),
     );
+    #[cfg(unix)]
     for f in ["accounts.redb", "pepper"] {
+        use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(path.join(f))
                 .unwrap()
@@ -812,14 +828,14 @@ async fn a_backup_restores_into_a_working_service() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(ctl(&mut again, CtlRequest::Whoami).await, CtlReply::Account(a) if a.contact == "+86 138****8000"),
+        matches!(ctl(&mut again, CtlRequest::Whoami).await, CtlReply::Account(a) if a.contact == "a***@example.com"),
         "设备密钥在恢复后的服务里仍是登录状态"
     );
     // 同一个手机号仍映射到同一个账号（pepper 随备份带上了）
     let (mut b, _) = connect(&env2).await;
     env2.advance(61);
     assert!(matches!(
-        login(&env2, &mut b, PHONE, PHONE_C).await,
+        login(&env2, &mut b, EMAIL, EMAIL_C).await,
         CtlReply::LoggedIn {
             new_account: false,
             ..

@@ -13,7 +13,7 @@ const USAGE: &str = "usage: rd-server [--bind ADDR] [--key FILE] [--dev-open-rou
   账号功能（必须给 --accounts，否则没有任何设备能路由到另一台设备）：
     --accounts DIR                账号库目录（含 accounts.redb 与 pepper，请备份）
     --registration open|allowlist|closed   默认 allowlist
-    --allow-contact VALUE         允许注册的手机号（+国家码）或邮箱，可重复
+    --allow-contact VALUE         允许注册的邮箱，可重复
     --country-codes 86,1          允许的手机号国家码，默认 86
     --sms none|dev|tencent        短信通道，默认 none
     --email none|dev|resend       邮件通道，默认 none
@@ -78,7 +78,6 @@ fn build_email(kind: &str) -> Result<Option<SharedSender>> {
 /// 读取访问令牌；不存在则生成 256 位随机令牌并以 0600 写入。
 fn load_or_create_token(path: &std::path::Path) -> Result<String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         anyhow::ensure!(t.len() >= 24, "{} 里的令牌太短", path.display());
@@ -90,12 +89,14 @@ fn load_or_create_token(path: &std::path::Path) -> Result<String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path).with_context(|| format!("create {}", path.display()))?;
     writeln!(f, "{t}")?;
     Ok(t)
 }

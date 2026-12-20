@@ -7,7 +7,7 @@ import 'home_page.dart';
 import 'remote_terminal.dart' show shortError;
 import 'src/rust/api/account.dart';
 
-/// 手机号或邮箱 + 验证码登录；新号码自动注册。
+/// 邮箱 + 验证码登录；新邮箱自动注册。
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key, required this.env, this.serverProblem});
   final AppEnv env;
@@ -108,15 +108,15 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   Widget build(BuildContext context) {
-    final canSend = !_busy && _target.text.trim().isNotEmpty && _server.text.trim().isNotEmpty;
+    final canSend = !_busy && _target.text.trim().contains('@') && _server.text.trim().isNotEmpty;
     return Scaffold(
       appBar: AppBar(title: const Text('登录 RustDev')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const Text('用手机号或邮箱登录', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const Text('用邮箱登录', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          const Text('第一次登录会自动创建账号。手机号请带国家码，例如 +8613800138000、+15035550142。', style: TextStyle(fontSize: 12)),
+          const Text('第一次登录会自动创建账号。', style: TextStyle(fontSize: 12)),
           const SizedBox(height: 16),
           TextField(
             controller: _target,
@@ -124,7 +124,7 @@ class _LoginPageState extends State<LoginPage> {
             keyboardType: TextInputType.emailAddress,
             autocorrect: false,
             enableSuggestions: false, // 避免中文输入法把邮箱字母攒进候选条
-            decoration: const InputDecoration(labelText: '手机号或邮箱', border: OutlineInputBorder()),
+            decoration: const InputDecoration(labelText: '邮箱', border: OutlineInputBorder()),
             onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 12),
