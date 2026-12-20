@@ -12,6 +12,7 @@
 | 组件 | 文件 | 说明 |
 |---|---|---|
 | App | `dist/android/rustdev-arm64.apk` | 仅 arm64 设备；用调试密钥签名，只适合自己侧载；`adb install -r` 或拷到手机安装 |
+| host | Windows：`dist/x86_64-windows/RustDev-Host-setup.exe`（向导安装，无需管理员）或 `rd-host-windows-x86_64.zip`（解压后运行 `install.ps1` 或直接用） | 需 Inno Setup 6 才能构建 setup.exe；二进制未签名，SmartScreen 可能提示 |
 | host | macOS：`dist/aarch64-darwin/RustDev Host.app`（带界面）、`rd-host`（命令行）；Ubuntu / RK3588：`dist/aarch64-linux/rd-host` | 见 [宿主机部署](Host-Setup) §0、§3 |
 | server | `dist/x86_64-linux/rd-server` | 已部署在 VPS，见 [VPS 部署](Deployment) |
 

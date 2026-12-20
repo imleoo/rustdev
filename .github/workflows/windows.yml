@@ -21,19 +21,22 @@ jobs:
           cargo check -p rd-workbench -p rd-host-tui --all-targets
           cargo test -p rd-workbench --lib
           cargo test -p rd-host-tui
-      - name: Build zip installer
+      - name: Build zip and setup.exe installers
         env:
           RD_SERVER: ${{ secrets.RD_SERVER }}
           RD_PIN: ${{ secrets.RD_PIN }}
         shell: pwsh
-        run: ./scripts/package-windows.ps1
+        run: ./scripts/package-windows.ps1 -Installer
       - name: Collect release assets
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release-assets | Out-Null
           Copy-Item dist/x86_64-windows/rd-host-windows-x86_64.zip release-assets/
+          Copy-Item dist/x86_64-windows/RustDev-Host-setup.exe release-assets/
           $hash = (Get-FileHash release-assets/rd-host-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  rd-host-windows-x86_64.zip" | Set-Content -Encoding ascii release-assets/rd-host-windows-x86_64.SHA256SUMS
+          $hash2 = (Get-FileHash release-assets/RustDev-Host-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash2  RustDev-Host-setup.exe" | Set-Content -Encoding ascii release-assets/RustDev-Host-setup.SHA256SUMS
           Set-Content -Encoding ascii release-assets/BUILD-COMMIT $env:GITHUB_SHA
           Get-ChildItem release-assets
       - uses: actions/upload-artifact@v4

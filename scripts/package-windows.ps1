@@ -2,10 +2,25 @@
 # Mirrors package-macos-app.sh / package-linux-deb.sh: the server URL and public-key pin are
 # baked into the binaries at build time from server.yaml (RD_SERVER / RD_PIN).
 # Requires the rustup target x86_64-pc-windows-msvc and VS 2022 Build Tools (C++ desktop).
-param([switch]$StaticCrt)
+# -Installer additionally builds an Inno Setup setup.exe (requires Inno Setup 6 installed).
+param([switch]$StaticCrt, [switch]$Installer)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $ServerYaml = Join-Path $Root 'server.yaml'
+
+# Resolve Inno Setup up front so -Installer fails fast before any build/packaging.
+$iscc = $null
+if ($Installer) {
+    foreach ($p in @(
+        'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+        'C:\Program Files\Inno Setup 6\ISCC.exe',
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+    )) {
+        if (Test-Path $p) { $iscc = $p; break }
+    }
+    if (-not $iscc) { $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue; if ($cmd) { $iscc = $cmd.Source } }
+    if (-not $iscc) { throw '-Installer requires Inno Setup 6 (ISCC.exe) installed' }
+}
 
 function Get-CfgValue([string]$Key) {
     if (-not (Test-Path $ServerYaml)) { return '' }
@@ -45,6 +60,8 @@ try {
 
 $Out = Join-Path $Root 'dist/x86_64-windows'
 $Stage = Join-Path $Out '.stage'
+# Start from a clean stage so a previous failed run cannot leak stale files into the package.
+if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 $Exes = @('rd-host.exe', 'rd-host-ui.exe', 'rd-host-tui.exe', 'rd-cli.exe', 'rd-spawn.exe')
 foreach ($e in $Exes) {
@@ -66,7 +83,9 @@ Files:
   rd-spawn.exe    Put a local terminal program into a host session.
   install.ps1     Per-user installer / uninstaller (no administrator rights required).
 
-Install (recommended):
+Install (recommended, easiest):
+  Run RustDev-Host-setup.exe (if present) - a guided installer, no admin rights needed.
+Or use the script installer:
   powershell -ExecutionPolicy Bypass -File install.ps1
   powershell -ExecutionPolicy Bypass -File install.ps1 -AddToPath
   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
@@ -89,10 +108,28 @@ $Zip = Join-Path $Out 'rd-host-windows-x86_64.zip'
 if (Test-Path $Zip) { Remove-Item $Zip -Force }
 Compress-Archive -Path (Join-Path $Stage '*') -DestinationPath $Zip -CompressionLevel Optimal
 
-$sums = foreach ($f in (Get-ChildItem $Stage -File)) {
+# Inno Setup: build a guided setup.exe from the same staged files.
+$setupExe = $null
+if ($Installer) {
+    $iss = Join-Path $Root 'scripts/windows/installer.iss'
+    & $iscc ("/DStageDir=$Stage") $iss
+    if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+    $setupExe = Join-Path $Stage 'RustDev-Host-setup.exe'
+    if (-not (Test-Path $setupExe)) { throw "Inno Setup did not produce $setupExe" }
+    Copy-Item $setupExe (Join-Path $Out 'RustDev-Host-setup.exe') -Force
+    $setupExe = Join-Path $Out 'RustDev-Host-setup.exe'
+}
+
+# SHA256SUMS covers the files inside the zip (verifiable after extraction), plus setup.exe if built.
+$sums = foreach ($f in (Get-ChildItem $Stage -File | Where-Object { $_.Name -ne 'RustDev-Host-setup.exe' })) {
     $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$h  $($f.Name)"
+}
+if ($setupExe) {
+    $h = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sums += "$h  RustDev-Host-setup.exe"
 }
 [System.IO.File]::WriteAllText((Join-Path $Out 'SHA256SUMS'), ($sums -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
 Remove-Item $Stage -Recurse -Force
 Write-Host "Package: $Zip"
+if ($setupExe) { Write-Host "Installer: $setupExe" }
