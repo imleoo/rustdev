@@ -260,6 +260,7 @@ pub struct RemoteUi {
     dialog: Option<Dialog>,
     notices: Vec<(String, bool)>,
     last_poll: Instant,
+    last_sessions: Instant,
 }
 
 fn green() -> Color32 {
@@ -397,6 +398,7 @@ impl RemoteUi {
             dialog: None,
             notices: vec![],
             last_poll: Instant::now(),
+            last_sessions: Instant::now(),
         }
     }
 
@@ -1024,10 +1026,14 @@ impl RemoteUi {
             }
         }
         host.last_written = None;
-        // 慢速轮询：会话列表、可接管进程；git 面板可见时顺带刷新状态
+        // 显示终端时及时发现其他端的加入、退出和键盘引起的行列变化。
+        let interval = if host.term.is_some() { Duration::from_secs(1) } else { POLL };
+        if self.last_sessions.elapsed() >= interval {
+            self.last_sessions = Instant::now();
+            host.send(rd_core::proto::ClientMsg::ListSessions);
+        }
         if self.last_poll.elapsed() >= POLL {
             self.last_poll = Instant::now();
-            host.send(rd_core::proto::ClientMsg::ListSessions);
             host.send(rd_core::proto::ClientMsg::ListExternal);
             // 上一次请求还没回（或失败了）就不再自动发：慢仓库上否则请求越积越多，失败的由用户手动刷新
             if st.side == Side::Git {

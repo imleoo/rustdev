@@ -126,6 +126,17 @@ impl TermCore {
         }
     }
 
+    /// 同一会话的快照覆盖实时屏，保留本端面板尺寸和滚动历史，不把同步当成首次挂接。
+    pub(crate) fn restore_remote(&mut self, rows: u16, cols: u16, snapshot: &[u8]) {
+        self.pump();
+        if let Backend::Remote { size, .. } = &mut self.backend {
+            *size = (rows, cols);
+            self.parser.set_size(nz(rows), nz(cols));
+            self.parser.process(snapshot);
+            self.sel = None;
+        }
+    }
+
     pub fn is_remote(&self) -> bool {
         matches!(self.backend, Backend::Remote { .. })
     }
@@ -179,7 +190,7 @@ impl TermCore {
                 }
             }
         }
-        // 手机在连着期间调整了尺寸：跟着改本地屏幕。远程会话的尺寸只由本端设定，不用同步
+        // 手机在连着期间调整了尺寸：跟着改本地屏幕。远程会话由会话列表和整屏快照同步
         if let Backend::Local { session, .. } = &self.backend {
             let info = session.info();
             if (info.rows, info.cols) != self.size() {
@@ -203,7 +214,7 @@ impl TermCore {
                 let info = session.info();
                 ((info.rows, info.cols), info.attached)
             }
-            // 远程没有"其他端连上或离开"的信号，只在本端窗口变化时调整
+            // 远程跟随共享尺寸，只有本端窗口变化时才主动调整
             Backend::Remote { size, .. } => (*size, self.last_attached),
         };
         let changed = self.last_fit != Some(size) || self.last_attached != attached;
