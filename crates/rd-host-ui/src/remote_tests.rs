@@ -285,6 +285,19 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
         app.remote_ui.host_mut().is_none(),
         "切回本机就释放与 server 的连接"
     );
+
+    // 再切回这个远程页签：原来打开的文件自动重新读取，上次激活的 AI 会话自动重新挂接
+    app.remote_ui.activate(0);
+    assert!(app.remote_ui.is_active());
+    frames_until(&ctx, &mut app, "切回远程页签后重新读取 README.md 并挂回会话", |a| {
+        let Some(h) = a.remote_ui.host_mut() else {
+            return false;
+        };
+        h.status == Status::Ready
+            && h.files.contains_key(&(pid.clone(), "README.md".into()))
+            && h.attached_id() == Some(first)
+    });
+
     assert!(w.dir.join("demo").exists());
     let _ = std::fs::remove_dir_all(&w.dir);
 }

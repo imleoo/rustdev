@@ -317,49 +317,7 @@ pub struct App {
     remote_ui: remote_ui::RemoteUi,
 }
 
-/// 切换项目后右侧 AI 栏的去向。
-#[derive(Debug, PartialEq)]
-enum AiFollow {
-    Keep,
-    Attach(u64),
-    Detach,
-}
-
-/// `current`：当前挂接的 AI 会话及其所属项目；`sessions`：全部 AI 会话及其所属项目（只有桌面端创建的会话知道项目）；
-/// `target`：切换后的项目。规则：当前会话已属于目标项目就不动；目标项目有会话就挂最新的（ID 最大）；
-/// 否则当前会话属于别的项目时摘下来（回到空状态）；来源不明的会话（手机等创建）保持不动。
-/// 目标项目有多个会话时，优先挂回 `remembered`（用户上次在那个项目 AI 栏里看的），它已经不在了才挂最新的。
-fn ai_follow(
-    current: Option<(u64, Option<&str>)>,
-    sessions: &[(u64, Option<&str>)],
-    target: Option<&str>,
-    remembered: Option<u64>,
-) -> AiFollow {
-    let Some(target) = target else {
-        return AiFollow::Keep;
-    };
-    if current.is_some_and(|(_, p)| p == Some(target)) {
-        return AiFollow::Keep;
-    }
-    if let Some(id) = remembered.filter(|r| {
-        sessions
-            .iter()
-            .any(|&(id, p)| id == *r && p == Some(target))
-    }) {
-        return AiFollow::Attach(id);
-    }
-    if let Some(&(id, _)) = sessions
-        .iter()
-        .filter(|(_, p)| *p == Some(target))
-        .max_by_key(|(id, _)| *id)
-    {
-        return AiFollow::Attach(id);
-    }
-    match current {
-        Some((_, Some(_))) => AiFollow::Detach,
-        _ => AiFollow::Keep,
-    }
-}
+use crate::ai_panel::{ai_follow, AiFollow};
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {

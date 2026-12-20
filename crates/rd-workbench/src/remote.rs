@@ -484,6 +484,7 @@ pub struct RemoteHost {
     pub status: Status,
     pub tools: Vec<String>,
     pub sessions: Vec<SessionInfo>,
+    pub sessions_loaded: bool,
     pub projects: Vec<ProjectInfo>,
     pub projects_loaded: bool,
     pub externals: Vec<ExternalInfo>,
@@ -525,6 +526,7 @@ impl RemoteHost {
             status: Status::Connecting,
             tools: vec![],
             sessions: vec![],
+            sessions_loaded: false,
             projects: vec![],
             projects_loaded: false,
             externals: vec![],
@@ -806,6 +808,10 @@ impl RemoteHost {
             .or(self.pending_attach.map(|p| p.0))
     }
 
+    pub fn is_switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
     /// 收取连接上到达的消息，更新模型。每帧绘制前调用。
     pub fn pump(&mut self) {
         while let Ok(ev) = self.conn.rx.try_recv() {
@@ -835,7 +841,10 @@ impl RemoteHost {
         match m {
             HostMsg::Hello { .. } => {}
             HostMsg::Tools(t) => self.tools = crate::order_tools(t),
-            HostMsg::Sessions(s) => self.sessions = s,
+            HostMsg::Sessions(s) => {
+                self.sessions = s;
+                self.sessions_loaded = true;
+            }
             HostMsg::Projects(p) => {
                 // 已经不在列表里的项目（被关闭）：它名下的 git 状态、diff 缓存和请求记账一并清掉，
                 // 迟到的应答找不到对应的请求编号，被忽略，也不会触发补发

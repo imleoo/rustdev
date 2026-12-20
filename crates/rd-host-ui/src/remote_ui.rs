@@ -12,7 +12,7 @@ use rd_workbench::{
     Notify,
 };
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -118,6 +118,8 @@ struct TabState {
     expanded: HashSet<(String, String)>,
     /// 已经向对端请求过的目录，避免每帧重复请求；重连与刷新时清空
     asked: HashSet<(String, String)>,
+    /// 已经向对端请求过的文件，避免每帧重复请求；重连与刷新时清空
+    asked_files: HashSet<(String, String)>,
     open: Option<Open>,
     edit: Option<EditBuf>,
     tool: String,
@@ -125,6 +127,18 @@ struct TabState {
     kill_confirm: Option<u64>,
     /// 用户主动关闭（点 ×）的已结束会话，避免 `ListSessions` 回来后又重新出现在页签条上
     dismissed_sessions: HashSet<u64>,
+    /// 远程会话 ID → 所属项目 ID（协议里不带项目归属，客户端在新建 / 接管 / 手动切换时记住）
+    session_projects: HashMap<u64, String>,
+    /// 项目 ID → 该项目在 AI 栏最后挂接的会话 ID
+    last_ai: HashMap<String, u64>,
+    /// 刚刚发起新建会话、等待对端 `Attached` 回执的所属项目
+    pending_new_project: Option<String>,
+    /// 刚刚发起接管并同时打开其工作目录，等 `Opened` 回执把接管出来的会话归属到该项目
+    pending_takeover_open: bool,
+    /// 当前已经为哪个项目同步过 AI 栏；切页签 / 重连时清空以便自动恢复
+    followed_project: Option<String>,
+    /// 等待 `ai_pane` 按实际终端尺寸去挂接的会话 ID
+    want_attach: Option<u64>,
     takeover: Option<ExternalInfo>,
     picker: Option<Picker>,
     /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
@@ -300,6 +314,13 @@ fn ensure_dir(host: &RemoteHost, st: &mut TabState, pid: &str, path: &str) {
     }
 }
 
+fn ensure_file(host: &RemoteHost, st: &mut TabState, pid: &str, path: &str) {
+    let key = (pid.to_string(), path.to_string());
+    if !host.files.contains_key(&key) && st.asked_files.insert(key) {
+        host.read_file(pid, path);
+    }
+}
+
 fn open_file(
     host: &RemoteHost,
     st: &mut TabState,
@@ -316,6 +337,7 @@ fn open_file(
         project: pid.into(),
         path: path.into(),
     });
+    st.asked_files.insert((pid.into(), path.into()));
     host.read_file(pid, path);
 }
 
@@ -537,6 +559,11 @@ impl RemoteUi {
         }
         let tab = &mut self.tabs[i];
         tab.st.asked.clear();
+        tab.st.asked_files.clear();
+        tab.st.followed_project = None;
+        tab.st.pending_new_project = None;
+        tab.st.pending_takeover_open = false;
+        tab.st.want_attach = None;
         self.host = Some(self.remote.as_ref().unwrap().connect(&tab.entry));
     }
 
@@ -937,6 +964,10 @@ impl RemoteUi {
                         st.side = Side::Files;
                         host.refresh_git(&id);
                     }
+                    if st.pending_takeover_open {
+                        st.pending_takeover_open = false;
+                        st.pending_new_project = Some(id);
+                    }
                 } else {
                     host.opened = Some(id); // 项目列表还没到，下一帧再选
                 }
@@ -1046,6 +1077,7 @@ impl RemoteUi {
                     // 自动在对端打开接管进程的工作目录（open_project 对已打开目录幂等）：
                     // 等 Opened 回执到了再切项目，保证打开的项目与恢复出来的 AI 会话一致
                     if !info.cwd.is_empty() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
+                        st.pending_takeover_open = true;
                         host.open_project(&info.cwd, false);
                     }
                     st.takeover = None;
@@ -1091,6 +1123,7 @@ fn side_pane(
                 .clicked()
             {
                 st.asked.clear();
+                st.asked_files.clear();
                 host.dirs.clear();
                 host.git_status.clear();
                 host.refresh_all();
@@ -1902,6 +1935,10 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 },
             );
             let Some(f) = file else {
+                // 切回页签或重连后 RemoteHost 是新建的，files 缓存为空；这里自动补发一次读取请求
+                if host.projects_loaded && host.projects.iter().any(|p| p.id == project) {
+                    ensure_file(host, st, &project, &path);
+                }
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("正在读取文件…");
@@ -2089,10 +2126,83 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     let (initial_rows, initial_cols) = terminal::available_grid(ui, &font).unwrap_or((30, 100));
     st.last_grid = (initial_rows, initial_cols);
     if ev.create && !st.tool.is_empty() {
+        st.pending_new_project = pid.clone();
+        st.want_attach = None;
         host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
     }
     if let Some(id) = ev.pick {
+        if let Some(p) = pid.as_ref() {
+            st.session_projects
+                .entry(id)
+                .or_insert_with(|| p.clone());
+            st.last_ai.insert(p.clone(), id);
+        }
+        st.pending_new_project = None;
+        st.want_attach = None;
         host.attach(id, initial_rows, initial_cols);
+    }
+    // 新建/接管的会话拿到 Attached 回执后，记下它属于哪个项目
+    if let Some(proj) = st.pending_new_project.clone() {
+        if let Some(id) = host.attached_id() {
+            st.session_projects.insert(id, proj.clone());
+            st.last_ai.insert(proj.clone(), id);
+            st.pending_new_project = None;
+            st.followed_project = Some(proj);
+        } else if !host.is_switching() {
+            st.pending_new_project = None;
+        }
+    }
+    // 切换项目、切回远程页签或重连后，AI 栏自动跟随到目标项目关联的会话
+    if host.projects_loaded
+        && host.sessions_loaded
+        && st.pending_new_project.is_none()
+        && !st.pending_takeover_open
+        && st.followed_project != pid
+    {
+        let cur_id = host.attached_id();
+        let current = cur_id.map(|id| {
+            (
+                id,
+                st.session_projects.get(&id).map(String::as_str),
+            )
+        });
+        let session_refs: Vec<(u64, Option<&str>)> = host
+            .sessions
+            .iter()
+            .filter(|s| s.running || !st.dismissed_sessions.contains(&s.id))
+            .map(|s| {
+                (
+                    s.id,
+                    st.session_projects.get(&s.id).map(String::as_str),
+                )
+            })
+            .collect();
+        let remembered = pid.as_deref().and_then(|p| st.last_ai.get(p).copied());
+        match ai_panel::ai_follow(current, &session_refs, pid.as_deref(), remembered) {
+            ai_panel::AiFollow::Keep => {}
+            ai_panel::AiFollow::Attach(id) => {
+                if cur_id != Some(id) {
+                    st.want_attach = Some(id);
+                }
+            }
+            ai_panel::AiFollow::Detach => {
+                st.want_attach = None;
+                host.clear_term();
+            }
+        }
+        st.followed_project = pid.clone();
+    }
+    if let Some(id) = st.want_attach {
+        let alive = host
+            .sessions
+            .iter()
+            .any(|s| s.id == id && (s.running || !st.dismissed_sessions.contains(&s.id)));
+        if !alive || host.attached_id() == Some(id) {
+            st.want_attach = None;
+        } else if !host.is_switching() {
+            st.want_attach = None;
+            host.attach(id, initial_rows, initial_cols);
+        }
     }
     // 已结束的会话点 × 直接关闭并从页签条移除；仍在运行的先走下面的确认条
     if let Some((id, _, _)) = ev.kill {
@@ -2101,6 +2211,9 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             st.kill_confirm = Some(id);
         } else {
             st.dismissed_sessions.insert(id);
+            if st.want_attach == Some(id) {
+                st.want_attach = None;
+            }
             if st.kill_confirm == Some(id) {
                 st.kill_confirm = None;
             }
