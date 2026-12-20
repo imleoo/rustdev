@@ -1557,6 +1557,34 @@ mod tests {
         }))
     }
 
+    /// 不启动写线程，确保队列满后不会有空位在下一次写入前被腾出。
+    #[cfg(unix)]
+    #[test]
+    fn acknowledging_an_old_refusal_does_not_clear_a_newer_one() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let state = bare_state(None);
+        state.lock().unwrap().input = Some(tx);
+        let s = Session {
+            id: 1,
+            name: "input-refusal-test".into(),
+            tty: None,
+            state,
+        };
+
+        s.write_input(b"x").unwrap();
+        assert!(s.write_input(b"y").is_err());
+        let seen_by_user = s.input_refusal().unwrap();
+        assert!(s.write_input(&[0x03]).is_err());
+        let newer = s.input_refusal().unwrap();
+        assert!(newer.seq > seen_by_user.seq);
+
+        s.ack_input_refusal(seen_by_user.seq);
+        assert_eq!(s.input_refusal(), Some(newer), "旧确认不能清掉新的拒绝");
+        assert_eq!(s.write_input(b"\r").unwrap_err().to_string(), HELD_MESSAGE);
+        assert_eq!(rx.try_recv().unwrap(), b"x");
+        assert!(rx.try_recv().is_err(), "拒绝的输入不能进入队列");
+    }
+
     /// 进程退出后，读取线程却迟迟不结束（它留下的后台程序还握着终端）：PID 要立刻置空，
     /// 会话最多再等 `drain` 就报告结束，并带上真实的退出码。
     #[cfg(unix)]
