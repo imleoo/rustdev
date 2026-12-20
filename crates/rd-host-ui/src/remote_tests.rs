@@ -67,6 +67,15 @@ fn tree_rows(ctx: &egui::Context, app: &mut App) -> Vec<egui::Rect> {
 
 #[test]
 fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
+    exercise_remote_tab(false);
+}
+
+#[test]
+fn a_remote_tab_with_multiple_projects_opens_the_only_running_session() {
+    exercise_remote_tab(true);
+}
+
+fn exercise_remote_tab(multiple_projects: bool) {
     let w = testkit::world("gui");
     let cfg = w.dir.join("cfg");
     settings::Settings {
@@ -201,12 +210,22 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
             .any(|s| s.id == sid && (s.rows, s.cols) == (rows_n, cols_n))
     });
 
-    // 关闭后新开页签，没有手动点选记录，也应自动显示项目里最新的运行中会话。
+    // 远端有多个项目，但只有一个运行中的会话，新页签无需手动点选。
+    if multiple_projects {
+        let other = w.dir.join("other");
+        std::fs::create_dir(&other).unwrap();
+        w.host.projects.open(&other).unwrap();
+    }
     app.remote_ui.close_tab(0);
     app.remote_ui.open_host(entry.clone());
     frames_until(&ctx, &mut app, "新页签自动显示已有会话", |a| {
         let h = a.remote_ui.host_mut().unwrap();
-        h.attached_id() == Some(sid) && h.term.is_some() && h.dirs.contains_key(&root)
+        h.projects.len() == 1 + usize::from(multiple_projects)
+            && h.attached_id() == Some(sid)
+            && h.term
+                .as_ref()
+                .is_some_and(|t| t.screen().contents().contains("gui-42"))
+            && h.dirs.contains_key(&root)
     });
     // 重新打开文件，后面还要验证切回页签时恢复文件内容。
     let rows = tree_rows(&ctx, &mut app);

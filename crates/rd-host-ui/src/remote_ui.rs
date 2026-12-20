@@ -2180,13 +2180,21 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         && st.followed_project != pid
     {
         let project_of = |id| st.ai.session_projects.get(&id).map(String::as_str);
-        let current = active.map(|id| (id, project_of(id)));
+        // 首连时自动展示的未知会话只跟随当前视图，切换项目时摘下，不写入项目归属。
+        let current = active.map(|id| (id, project_of(id).or(st.followed_project.as_deref())));
         let session_refs: Vec<_> = tabs.iter().map(|s| (s.id, project_of(s.id))).collect();
         let remembered = pid.as_ref().and_then(|p| st.ai.last_ai.get(p).copied());
         match ai_panel::ai_follow(current, &session_refs, pid.as_deref(), remembered) {
             ai_panel::AiFollow::Keep => {
-                // 协议没有会话所属项目。首次连接只有一个项目时，优先显示最新的运行中会话。
-                if active.is_none() && host.projects.len() == 1 {
+                // 协议不带项目归属。多项目首次连接时，仅自动展示唯一运行中的未知会话。
+                if active.is_none() && st.followed_project.is_none() && host.projects.len() > 1 {
+                    let mut running = tabs.iter().filter(|s| s.running);
+                    if let (Some(tab), None) = (running.next(), running.next()) {
+                        if project_of(tab.id).is_none() {
+                            host.attach(tab.id, initial_rows, initial_cols);
+                        }
+                    }
+                } else if active.is_none() && host.projects.len() == 1 {
                     if let Some(tab) = tabs
                         .iter()
                         .filter(|s| s.running && project_of(s.id).is_none())
