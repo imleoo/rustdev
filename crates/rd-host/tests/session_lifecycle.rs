@@ -911,7 +911,7 @@ fn shutdown_racing_with_creation_leaves_no_session_running() {
     assert_eq!(left, 0);
     stop.store(true, Ordering::Relaxed);
     let refused = creator.join().unwrap();
-    assert!(refused >= 1 || made.lock().unwrap().len() > 0);
+    assert!(refused >= 1 || !made.lock().unwrap().is_empty());
     // 关闭之后再创建一定被拒绝
     match m.create("late", sh("exec sleep 60")) {
         Err(e) => assert!(format!("{e}").contains("shutting down"), "{e}"),
@@ -1016,7 +1016,7 @@ fn a_dead_sessions_pid_is_never_signalled_again() {
     let _g = serial();
     let m = SessionManager::new();
     let s = m.create("pid", sh("exec sleep 30")).unwrap();
-    let pid = s.pid().expect("运行中的会话要有 PID");
+    let _pid = s.pid().expect("运行中的会话要有 PID");
     // 结束它，等它被回收
     s.kill_with_grace(Duration::from_millis(200)).unwrap();
     assert!(wait_until(5, || !s.is_running()));

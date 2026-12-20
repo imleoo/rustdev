@@ -570,7 +570,8 @@ mod tests {
     /// 每种语言：(文件名, 一行代码, 应该被识别出的 (类别, 文本))。
     #[test]
     fn python_java_go_and_other_languages_really_get_colored() {
-        let cases: &[(&str, &str, &[(Class, &str)])] = &[
+        type Case<'a> = (&'a str, &'a str, &'a [(Class, &'a str)]);
+        let cases: &[Case<'_>] = &[
             (
                 "a.py",
                 "def add(a, b): return a + 1  # sum",

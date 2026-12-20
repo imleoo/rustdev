@@ -47,6 +47,7 @@ pub fn take_events() -> Vec<TrayEvent> {
 
 pub struct Tray {
     icon: TrayIcon,
+    #[cfg(target_os = "linux")]
     show_item: MenuItem,
     id_show: MenuId,
     id_quit: MenuId,
@@ -85,6 +86,7 @@ pub fn build(tooltip: &str) -> Result<Tray> {
     };
     Ok(Tray {
         icon,
+        #[cfg(target_os = "linux")]
         show_item,
         id_show,
         id_quit,
@@ -102,9 +104,9 @@ impl Tray {
 
     /// 菜单事件 → 动作；不认识的事件忽略。
     pub fn action_for(&self, ev: &MenuEvent) -> Option<TrayAction> {
-        if ev.id == &self.id_show {
+        if ev.id == self.id_show {
             Some(TrayAction::Show)
-        } else if ev.id == &self.id_quit {
+        } else if ev.id == self.id_quit {
             Some(TrayAction::Quit)
         } else {
             None

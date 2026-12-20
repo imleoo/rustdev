@@ -6,8 +6,7 @@
 //!
 //! 与宿主机的通信走本地命名管道（`rd-host/src/ipc.rs`），仅限本机当前用户。
 
-use rd_host::ipc::{default_host_dir, pipe_name, HostReply, HostRequest, SpawnReply, SpawnRequest};
-
+#[cfg(windows)]
 const USAGE: &str = "usage: rd-spawn TOOL [--cwd DIR] [--rows N] [--cols N] [--pipe NAME]";
 
 fn main() {
@@ -28,6 +27,9 @@ fn main() {
 #[cfg(windows)]
 fn real_main() -> anyhow::Result<()> {
     use anyhow::Context;
+    use rd_host::ipc::{
+        default_host_dir, pipe_name, HostReply, HostRequest, SpawnReply, SpawnRequest,
+    };
     use std::io::ErrorKind;
     use tokio::net::windows::named_pipe::ClientOptions;
 

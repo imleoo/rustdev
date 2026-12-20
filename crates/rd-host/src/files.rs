@@ -1436,7 +1436,7 @@ mod tests {
         let (t, p) = project();
         // 新建文件
         create_file(&p, "src/new.rs").unwrap();
-        assert_eq!(std::fs::read(&p.join("src/new.rs")).unwrap(), b"");
+        assert_eq!(std::fs::read(p.join("src/new.rs")).unwrap(), b"");
         assert!(create_file(&p, "src/new.rs").is_err(), "重复创建被拒绝");
         assert!(create_file(&p, ".env").is_err(), "敏感名拒绝");
         assert!(create_file(&p, "../outside.txt").is_err(), "越界拒绝");

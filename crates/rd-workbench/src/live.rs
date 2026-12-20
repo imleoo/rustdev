@@ -16,6 +16,9 @@ use std::{
 /// 停止输入多久后才重新高亮。
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
+/// 后台高亮结果；内容已过期时为 `None`。
+type HighlightResult = Option<Vec<Vec<Run>>>;
+
 /// 一行被改动后，沿用旧高亮里仍然有效的部分：改动位置之前的段原样保留，之后的段按长度差平移，
 /// 恰好把改动区包在里面的段（在字符串、注释里打字）跟着伸缩；与改动区重叠的其余段丢掉，等重算。
 fn shift_runs(old: &str, new: &str, runs: &[Run]) -> Vec<Run> {
@@ -67,8 +70,8 @@ pub fn remap(old: &[String], old_hl: &[Vec<Run>], new: &[String]) -> Vec<Vec<Run
         .take_while(|&k| old[old.len() - 1 - k] == new[new.len() - 1 - k])
         .count();
     let mut out = vec![Vec::new(); new.len()];
-    for i in 0..prefix {
-        out[i] = old_hl.get(i).cloned().unwrap_or_default();
+    for (i, slot) in out.iter_mut().enumerate().take(prefix) {
+        *slot = old_hl.get(i).cloned().unwrap_or_default();
     }
     for k in 0..suffix {
         out[new.len() - 1 - k] = old_hl.get(old.len() - 1 - k).cloned().unwrap_or_default();
@@ -97,7 +100,7 @@ pub struct LiveHighlight {
     /// 高亮结果每更新一次加一；界面据此判断要不要重新排版
     version: u64,
     changed_at: Option<Instant>,
-    pending: Option<(u64, Receiver<Option<Vec<Vec<Run>>>>)>,
+    pending: Option<(u64, Receiver<HighlightResult>)>,
 }
 
 impl LiveHighlight {

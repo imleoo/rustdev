@@ -579,7 +579,7 @@ mod tests {
         let root = tmp("missing");
         let app = root.join("gone");
         repo(&app);
-        let reg = ProjectRegistry::from_dirs(&[app.clone()]);
+        let reg = ProjectRegistry::from_dirs(std::slice::from_ref(&app));
         let id = reg.list()[0].id.clone();
         std::fs::remove_dir_all(&app).unwrap();
         let p = reg.get(&id).unwrap();

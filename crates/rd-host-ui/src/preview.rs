@@ -111,6 +111,7 @@ fn percent_decode_path(s: &str) -> String {
 }
 
 /// 解析文档内相对资源引用，拒绝越界路径（`..` 逃逸项目根目录）和远程 URL。
+#[cfg(test)]
 pub fn resolve_local_asset(
     project_dir: &Path,
     doc_rel: &str,
@@ -1314,7 +1315,7 @@ flowchart LR
     fn dialog_windows_over_the_preview_make_the_native_webview_step_aside() {
         let ctx = egui::Context::default();
         let pane = Rect::from_min_size(egui::pos2(300.0, 100.0), egui::vec2(600.0, 500.0));
-        let mut run = |show: bool| {
+        let run = |show: bool| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,

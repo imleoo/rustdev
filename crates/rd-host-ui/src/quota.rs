@@ -254,7 +254,7 @@ fn recent_rollouts(root: &Path, max_files: usize) -> Vec<PathBuf> {
                             .collect()
                     })
                     .unwrap_or_default();
-                day.sort_by(|a, b| b.0.cmp(&a.0));
+                day.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
                 out.extend(day);
                 if out.len() >= max_files {
                     break 'scan;
@@ -262,7 +262,7 @@ fn recent_rollouts(root: &Path, max_files: usize) -> Vec<PathBuf> {
             }
         }
     }
-    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
     out.into_iter().take(max_files).map(|(_, p)| p).collect()
 }
 

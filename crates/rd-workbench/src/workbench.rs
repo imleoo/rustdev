@@ -29,6 +29,11 @@ use std::{
 const GIT_POLL: Duration = Duration::from_secs(3);
 const FILE_POLL: Duration = Duration::from_secs(1);
 
+/// 后台高亮结果；内容已过期时为 `None`。
+type HighlightResult = Option<Vec<Vec<Run>>>;
+/// 一次 Git 轮询的结果：改动列表与分支信息。
+type GitPoll = (Result<Vec<Change>, String>, git::Info);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
     Files,
@@ -233,7 +238,7 @@ pub struct Tab {
     /// 内容每变一次加一，高亮结果只在代数一致时采用
     generation: u64,
     hl_dirty: bool,
-    hl_pending: Option<(u64, Receiver<Option<Vec<Vec<Run>>>>)>,
+    hl_pending: Option<(u64, Receiver<HighlightResult>)>,
 }
 
 impl Tab {
@@ -323,7 +328,7 @@ struct GitState {
     error: Option<String>,
     version: u64,
     last_poll: Option<Instant>,
-    inflight: Option<(PathBuf, Receiver<(Result<Vec<Change>, String>, git::Info)>)>,
+    inflight: Option<(PathBuf, Receiver<GitPoll>)>,
 }
 
 /// 项目内容全局搜索命中。
@@ -808,7 +813,7 @@ impl Workbench {
         WorkspaceState {
             expanded: std::mem::take(&mut self.expanded),
             listings: std::mem::take(&mut self.listings),
-            git: std::mem::replace(&mut self.git, GitState::default()),
+            git: std::mem::take(&mut self.git),
             tabs: std::mem::take(&mut self.tabs),
             active: std::mem::replace(&mut self.active, 0),
             last_file_poll: std::mem::replace(&mut self.last_file_poll, Instant::now()),
@@ -843,7 +848,7 @@ impl Workbench {
         // 切回来时把上次记录的阅读位置交给编辑器消费一次
         for t in &mut self.tabs {
             if let Some(v) = self.views.get(&t.rel) {
-                t.restore_view = Some(v.clone());
+                t.restore_view = Some(*v);
             }
         }
     }
@@ -2558,7 +2563,7 @@ mod tests {
         // 粘贴类大改动单独成条，并清空重做
         e.undo(Some((5, 5)));
         assert_eq!(e.text, "one\n");
-        assert!(e.dirty() == false, "撤销回原文后不再是脏的");
+        assert!(!e.dirty(), "撤销回原文后不再是脏的");
         assert_eq!(e.redo.len(), 1);
         e.redo(Some((3, 3)));
         assert_eq!(e.text, "oneXY\n");

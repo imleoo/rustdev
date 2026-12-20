@@ -2,7 +2,9 @@ use crate::{ai_panel, fonts, panes, preview, quota, remote_ui, terminal, widgets
 use eframe::egui::{self, Color32, RichText};
 use rd_core::account::format_device_code;
 use rd_core::proto::{ExternalInfo, ExternalStatus};
-use rd_host::projects::{Project, ProjectRegistry, SavedProject};
+#[cfg(test)]
+use rd_host::projects::SavedProject;
+use rd_host::projects::{Project, ProjectRegistry};
 use rd_host::status::{now_unix, AccountState, EventKind, HostStatus, LinkState};
 use rd_workbench::{
     engine::Running,
@@ -2182,7 +2184,7 @@ impl App {
         }
         ctx.request_repaint_after(life - at.elapsed());
         let mut close = false;
-        egui::Area::new(egui::Id::new("global_toast"))
+        egui::Area::new(egui::Id::unique("global_toast"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -36.0])
             .show(ctx, |ui| {

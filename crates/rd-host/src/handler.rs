@@ -278,6 +278,7 @@ async fn switch_failed(conn: &mut MsgConn, version: u16, msg: String) -> Result<
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle(
     conn: &mut MsgConn,
     version: u16,
@@ -788,6 +789,7 @@ pub fn create_session_with_args(
 }
 
 /// 用已经取得的许可创建会话（接管：许可在结束原进程之前就拿到了）。
+#[allow(clippy::too_many_arguments)]
 pub fn create_session_reserved(
     mgr: &SessionManager,
     reservation: Reservation<'_>,

@@ -333,6 +333,7 @@ impl App {
     }
 
     /// 同步调用的场景（测试、没有读线程）：按键就是“此刻”采集的。
+    #[cfg(test)]
     pub fn on_key(&mut self, k: KeyEvent) {
         let now = self.frames.load(std::sync::atomic::Ordering::SeqCst);
         self.on_key_at(k, now);
@@ -429,6 +430,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub fn on_paste(&mut self, text: &str) {
         let now = self.frames.load(std::sync::atomic::Ordering::SeqCst);
         self.on_paste_at(text, now);
@@ -681,7 +683,7 @@ impl App {
         let start = self
             .wb
             .project_dir()
-            .or_else(|| rd_host::home_dir())
+            .or_else(rd_host::home_dir)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         match DirBrowser::new(&start) {

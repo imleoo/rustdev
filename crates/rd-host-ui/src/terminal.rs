@@ -373,13 +373,12 @@ pub fn show(
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
     let id = resp.id;
     let clicked = resp.clicked() || resp.drag_started();
-    if clicked {
-        resp.request_focus();
-    } else if active_focus
-        && !st.find_open
-        && st.pending_paste.is_none()
-        && !resp.has_focus()
-        && ui.ctx().memory(|m| m.focused().is_none())
+    if clicked
+        || (active_focus
+            && !st.find_open
+            && st.pending_paste.is_none()
+            && !resp.has_focus()
+            && ui.ctx().memory(|m| m.focused().is_none()))
     {
         resp.request_focus();
     }
@@ -637,6 +636,7 @@ fn handle_input(term: &mut TermCore, ui: &mut egui::Ui, st: &mut TermUiState) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint(
     term: &TermCore,
     ui: &egui::Ui,

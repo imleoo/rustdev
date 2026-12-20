@@ -438,7 +438,7 @@ fn find_codex_session(root: &Path, cwd: &Path, started: i64) -> Option<String> {
             }
         }
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
     let want = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut best_new: Option<(i64, String)> = None; // (与进程启动时间的差, id)
     let mut newest: Option<String> = None;
@@ -1241,7 +1241,7 @@ mod unix {
             if pid <= 1 || pid > i32::MAX as u32 {
                 return Err(Error::new(ErrorKind::InvalidInput, "invalid pid"));
             }
-            if !self.process(pid).is_some_and(|p| p.started == started) {
+            if self.process(pid).is_none_or(|p| p.started != started) {
                 return Err(Error::new(ErrorKind::NotFound, "进程已不存在或已被替换"));
             }
             // SAFETY: pid 已限定在 2..=i32::MAX，不会触及进程组；发送 SIGTERM 无内存安全问题。

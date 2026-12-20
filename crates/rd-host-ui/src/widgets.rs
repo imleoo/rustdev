@@ -27,12 +27,14 @@ fn one_line(
     max_width: f32,
     parts: &[(&str, FontId, Color32)],
 ) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap = egui::text::TextWrapping {
-        max_width: max_width.max(1.0),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping {
+            max_width: max_width.max(1.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        },
+        ..Default::default()
     };
     for (text, font, color) in parts {
         job.append(
@@ -1420,7 +1422,7 @@ mod tests {
 pub fn scrim(ctx: &egui::Context) -> bool {
     let rect = ctx.content_rect();
     let scrim = crate::theme::Palette::for_mode(ctx.global_style().visuals.dark_mode).scrim;
-    egui::Area::new(egui::Id::new("dialog_scrim"))
+    egui::Area::new(egui::Id::unique("dialog_scrim"))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
         .interactable(true)
@@ -1442,13 +1444,13 @@ pub fn escape_pressed(ctx: &egui::Context) -> bool {
 
 /// 终端里有一个多行粘贴在等确认时，终端每帧把它记在这里；应用把它当模态对话框（别的面板不得消费快捷键）。
 pub fn paste_pending_id() -> egui::Id {
-    egui::Id::new("rd-paste-pending")
+    egui::Id::unique("rd-paste-pending")
 }
 
 /// 模态对话框开着时，应用在帧首把所有键盘事件（包括 Esc）从输入里拿掉，免得底下的终端 / 编辑器收到；
 /// 其中的 Esc 换成这个标记，对话框的“Esc 取消”照样读得到。
 pub fn modal_escape_id() -> egui::Id {
-    egui::Id::new("rd-modal-escape")
+    egui::Id::unique("rd-modal-escape")
 }
 
 /// 对话框：居中的圆角卡片，上面是大标题，下面是 `body` 画的内容。`id` 要在整个程序里唯一。

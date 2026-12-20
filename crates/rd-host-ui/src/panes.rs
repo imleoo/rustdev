@@ -1584,7 +1584,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 let (changed, cursor, scroll) = code_editor_with_gutter(
                     &mut left_ui,
                     edit,
-                    egui::Id::new(("edit_split", rel.as_str())),
+                    egui::Id::unique(("edit_split", rel.as_str())),
                     &font,
                     dark,
                     base,
@@ -1661,7 +1661,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             let (changed, cursor, scroll) = code_editor_with_gutter(
                 ui,
                 edit,
-                egui::Id::new(("edit", rel.as_str())),
+                egui::Id::unique(("edit", rel.as_str())),
                 &font,
                 dark,
                 base,
@@ -1879,6 +1879,7 @@ fn apply_undo_keys(
 /// 使用 `TextEditOutput.galley.rows` 的真实行 y 坐标绘制行号，自动换行时也严丝合缝，并高亮当前光标行号。
 /// `view_id` 按文件身份生成（光标与滚动跟随文件而不是标签序号）；`restore_view` 是切换项目后要恢复的阅读位置，用一次就丢弃。
 /// 返回（内容是否变化，当前光标区间，纵向滚动偏移）供调用方回报阅读位置。
+#[allow(clippy::too_many_arguments)]
 fn code_editor_with_gutter(
     ui: &mut egui::Ui,
     edit: &mut rd_workbench::workbench::EditState,
@@ -2486,8 +2487,10 @@ mod tests {
 
         // 冲突是在 a.txt 上发生的，但现在活动标签是 b.txt：覆盖、重载都不能动 b
         for decision in [2u8, 1] {
-            let mut st = UiState::default();
-            st.conflict = Some((pid.clone(), "a.txt".into()));
+            let mut st = UiState {
+                conflict: Some((pid.clone(), "a.txt".into())),
+                ..Default::default()
+            };
             run_conflict_decision(&mut wb, &mut st, &(pid.clone(), "a.txt".into()), decision);
             assert_eq!(
                 std::fs::read_to_string(repo.join("b.txt")).unwrap(),
@@ -2540,14 +2543,16 @@ mod tests {
     #[test]
     fn escape_in_the_tree_name_box_cancels_instead_of_committing() {
         let ctx = egui::Context::default();
-        let mut st = UiState::default();
-        st.tree_edit = Some(TreeEdit {
-            kind: TreeEditKind::NewFile,
-            rel: String::new(),
-            draft: "half-typed".into(),
-            pid: None,
-        });
-        st.tree_edit_focus = true;
+        let mut st = UiState {
+            tree_edit: Some(TreeEdit {
+                kind: TreeEditKind::NewFile,
+                rel: String::new(),
+                draft: "half-typed".into(),
+                pid: None,
+            }),
+            tree_edit_focus: true,
+            ..Default::default()
+        };
         let run = |ctx: &egui::Context, st: &mut UiState, events: Vec<egui::Event>| {
             let mut commit = None;
             let mut cancel = false;
@@ -2593,14 +2598,16 @@ mod tests {
         let mut wb =
             Workbench::with_dirs(vec![a.clone(), b.clone()], true, std::sync::Arc::new(|| {}));
         let id_a = wb.active_project_id().map(str::to_string);
-        let mut st = UiState::default();
         // 在 A 里开始重命名 README.md，没按回车，就点了项目 B 的标签
-        st.tree_edit = Some(TreeEdit {
-            kind: TreeEditKind::Rename,
-            rel: "README.md".into(),
-            draft: "RENAMED.md".into(),
-            pid: id_a.clone(),
-        });
+        let mut st = UiState {
+            tree_edit: Some(TreeEdit {
+                kind: TreeEditKind::Rename,
+                rel: "README.md".into(),
+                draft: "RENAMED.md".into(),
+                pid: id_a.clone(),
+            }),
+            ..Default::default()
+        };
         wb.select(Some(1));
         apply_tree_edit(&mut wb, &mut st, "RENAMED.md".into());
         assert!(
@@ -2750,9 +2757,11 @@ mod tests {
         let mut wb = workbench_with_long_names("width");
         wb.toggle_dir("some");
         let ctx = egui::Context::default();
-        let mut st = UiState::default();
-        st.commit_msg = "一条很长的提交说明 ".repeat(20);
-        st.msg = Some(("一条很长的提示信息，不能把面板撑宽 ".repeat(5), true));
+        let mut st = UiState {
+            commit_msg: "一条很长的提交说明 ".repeat(20),
+            msg: Some(("一条很长的提示信息，不能把面板撑宽 ".repeat(5), true)),
+            ..Default::default()
+        };
         let mut worst: Vec<(f32, bool, f32, f32)> = vec![];
         for side0 in [Side::Files, Side::Git] {
             for w in [120.0_f32, 160.0, 200.0, 240.0, 320.0, 480.0, 700.0] {

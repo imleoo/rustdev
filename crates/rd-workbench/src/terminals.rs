@@ -416,9 +416,9 @@ impl Terminals {
                 self.taking = None;
                 self.ext_at = None; // 原进程没了，马上刷新列表
                 let cwd = self.take_cwd.take().unwrap_or_default();
-                let switched = !self
+                let switched = self
                     .take_started_on
-                    .is_some_and(|started_on| started_on != self.active_id());
+                    .is_none_or(|started_on| started_on == self.active_id());
                 match res {
                     // 等待期间用户已经主动切到别的会话（或关掉了当前的）：不替他切回来，但仍上报以便关联项目
                     Ok(s) if !switched => {

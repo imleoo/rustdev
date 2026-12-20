@@ -166,7 +166,7 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(l.parent.as_deref(), d.parent().map(|p| s(p)).as_deref());
+        assert_eq!(l.parent.as_deref(), d.parent().map(s).as_deref());
         assert!(!l.is_git && !l.truncated);
         let all = browse(&s(&d), true).unwrap();
         assert!(all.dirs.iter().any(|e| e.name == ".hidden"));

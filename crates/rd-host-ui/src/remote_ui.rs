@@ -2209,18 +2209,20 @@ mod tests {
     #[test]
     fn a_hidden_remote_dialog_is_not_a_modal() {
         let mut ui = RemoteUi::new(std::sync::Arc::new(|| {}));
-        let mut st = TabState::default();
-        st.picker = Some(Picker {
-            input: String::new(),
-            synced: String::new(),
-            hidden: false,
-            new_name: String::new(),
-            init_git: false,
-            pending_enter: None,
-            opening: false,
-            entering: None,
-            waiting_since: None,
-        });
+        let st = TabState {
+            picker: Some(Picker {
+                input: String::new(),
+                synced: String::new(),
+                hidden: false,
+                new_name: String::new(),
+                init_git: false,
+                pending_enter: None,
+                opening: false,
+                entering: None,
+                waiting_since: None,
+            }),
+            ..Default::default()
+        };
         ui.tabs.push(RemoteTab {
             entry: HostEntry {
                 id: vec![1],
@@ -2438,7 +2440,7 @@ mod tests {
         let until = |ui: &mut RemoteUi,
                      frame: &mut dyn FnMut(&mut RemoteUi),
                      what: &str,
-                     mut f: &mut dyn FnMut(&mut RemoteUi) -> bool| {
+                     f: &mut dyn FnMut(&mut RemoteUi) -> bool| {
             let end = Instant::now() + testkit::TMO;
             loop {
                 frame(ui);
