@@ -498,6 +498,17 @@ pub struct RemoteHost {
     pub term: Option<TermCore>,
     /// 等快照的会话：`Attached` 先到，整屏快照紧随其后
     pending_attach: Option<(u64, u16, u16)>,
+    /// 最近一次会话列表报告的挂接数。即使最终尺寸没变，中途的重排也需要整屏校正。
+    viewers: Option<u32>,
+    /// 上一次看到的本端终端尺寸；变化说明本端刚 fit 过并发出 ResizeTo。
+    seen_grid: Option<(u16, u16)>,
+    /// 本端刚调整尺寸时，宿主机在 ResizeTo 生效前发出的列表仍会报这个旧尺寸。
+    /// 在宿主机回报本端尺寸之前，报告旧尺寸的列表不能覆盖刚调好的窗口。
+    stale_size: Option<(u16, u16)>,
+    /// 列表可能在本端拖动窗口之前就已发出。尺寸不符时再查一次，以免用旧尺寸覆盖刚发出的 ResizeTo。
+    checking_grid: Option<(u16, u16)>,
+    /// 同会话重新取快照，不中断输入；先收到 Attached，再收到 Snapshot。
+    refresh_session: Option<u64>,
     /// 在途的换会话请求：发出时刻与期望挂接的会话（新建、接管时未知）。
     switching: Option<(Instant, Option<u64>)>,
     /// 忽略下一份快照（对应一个被忽略的迟到 Attached）。
@@ -537,6 +548,11 @@ impl RemoteHost {
             diffs: HashMap::new(),
             term: None,
             pending_attach: None,
+            viewers: None,
+            seen_grid: None,
+            stale_size: None,
+            checking_grid: None,
+            refresh_session: None,
             switching: None,
             skip_snapshot: false,
             dead: false,
@@ -797,6 +813,9 @@ impl RemoteHost {
 
     /// 仅摘除本机界面上当前展示的终端（不向对端发结束命令；关闭已结束会话标签时用）。
     pub fn clear_term(&mut self) {
+        if self.term.is_some() && self.pending_attach.take().is_some() {
+            self.skip_snapshot = true;
+        }
         self.term = None;
         self.term_tx = None;
     }
@@ -837,11 +856,55 @@ impl RemoteHost {
         }
     }
 
+    // 对端不会广播其他客户端的尺寸变化。按宿主机报告的尺寸取整屏，
+    // 不能只改解析器大小：之前的光标移动可能已经按错误的行列数落在了别处。
+    fn sync_shared_screen(&mut self, sessions: &[SessionInfo]) {
+        let Some(t) = self.term.as_ref() else { return };
+        if self.refresh_session.is_some() || self.pending_attach.is_some() || t.exited.is_some() {
+            return;
+        }
+        let Some(s) = sessions.iter().find(|s| s.id == t.session_id() && s.running) else {
+            return;
+        };
+        let reported = (s.rows, s.cols);
+        let grid = t.size();
+
+        // 本端面板刚 fit 过：宿主机在 ResizeTo 生效前发出的列表仍会报旧尺寸。
+        // 同一条连接上应答有序，看到本端尺寸就说明在途的旧列表都排完了。
+        if self.seen_grid != Some(grid) {
+            self.stale_size = self.seen_grid;
+            self.seen_grid = Some(grid);
+            self.checking_grid = None;
+        }
+        if self.stale_size == Some(reported) {
+            // 旧尺寸：再查一次，等宿主机回报本端刚发出的尺寸，不能用它覆盖刚调好的窗口。
+            self.send(ClientMsg::ListSessions);
+            return;
+        }
+        if reported == grid {
+            self.stale_size = None;
+        }
+
+        let changed = self.viewers.is_some_and(|n| n != s.attached);
+        let confirmed = self.checking_grid.take() == Some(grid);
+        if changed || (s.attached > 1 && reported != grid) {
+            if !confirmed {
+                self.checking_grid = Some(grid);
+                self.send(ClientMsg::ListSessions);
+                return;
+            }
+            self.refresh_session = Some(s.id);
+            self.send(ClientMsg::Attach { session: s.id, rows: s.rows, cols: s.cols });
+        }
+        self.viewers = Some(s.attached);
+    }
+
     fn apply(&mut self, m: HostMsg) {
         match m {
             HostMsg::Hello { .. } => {}
             HostMsg::Tools(t) => self.tools = crate::order_tools(t),
             HostMsg::Sessions(s) => {
+                self.sync_shared_screen(&s);
                 self.sessions = s;
                 self.sessions_loaded = true;
             }
@@ -951,6 +1014,17 @@ impl RemoteHost {
                 rows,
                 cols,
             } => {
+                // 宿主机串行应答挂接。刷新途中用户可能已切走，不能让旧回执消耗新的切换请求。
+                if let Some(id) = self.refresh_session.take() {
+                    if id == session && self.term.as_ref().is_some_and(|t| t.session_id() == id) {
+                        self.pending_attach = Some((session, rows, cols));
+                    } else {
+                        self.skip_snapshot = true;
+                    }
+                    return;
+                }
+                self.viewers = None;
+                self.checking_grid = None;
                 // 换了会话：旧终端丢掉（不结束会话），等紧随其后的快照
                 self.term = None;
                 self.term_tx = None;
@@ -969,6 +1043,12 @@ impl RemoteHost {
                     return;
                 }
                 if let Some((id, rows, cols)) = self.pending_attach.take() {
+                    if let Some(t) = self.term.as_mut().filter(|t| t.session_id() == id) {
+                        t.restore_remote(rows, cols, &bytes);
+                        self.seen_grid = Some((rows, cols));
+                        self.stale_size = None;
+                        return;
+                    }
                     self.switching = None;
                     let (tx, rx) = mpsc::channel();
                     let io = Arc::new(ConnIo {
@@ -985,6 +1065,9 @@ impl RemoteHost {
                         self.notify.clone(),
                     ));
                     self.term_tx = Some(tx);
+                    self.seen_grid = Some((rows, cols));
+                    self.stale_size = None;
+                    self.viewers = None;
                     self.send(ClientMsg::ListSessions);
                 } else if self.switching.is_none() {
                     // 没有在途的挂接却来了快照：宿主机因为本连接消费太慢丢弃了订阅，重新挂接后单独下发的整屏快照
@@ -1034,6 +1117,10 @@ impl RemoteHost {
             HostMsg::Opened { project } => self.opened = Some(project),
             HostMsg::Error(e) => self.notices.push((e, true)),
             HostMsg::SwitchFailed(e) => {
+                if self.refresh_session.take().is_some() {
+                    self.notices.push((e, true));
+                    return;
+                }
                 // 只有换会话自己的失败才解除“在途”：别的请求（读文件、git…）的错误不会让门控提前放开
                 self.switching = None;
                 self.notices.push((e, true));
@@ -1140,6 +1227,26 @@ mod tests {
                 id,
                 result: rd_core::proto::GitResult::Failed(why.into()),
             });
+        }
+        /// 到目前为止发出的全部请求（按发出顺序），顺便清空队列。
+        fn drain_sent(&mut self) -> Vec<ClientMsg> {
+            let mut out = vec![];
+            while let Ok(m) = self.sent.try_recv() {
+                out.push(m);
+            }
+            out
+        }
+    }
+
+    fn wire_session(id: u64, rows: u16, cols: u16, attached: u32) -> rd_core::proto::SessionInfo {
+        rd_core::proto::SessionInfo {
+            id,
+            name: "sh".into(),
+            rows,
+            cols,
+            running: true,
+            exit_code: None,
+            attached,
         }
     }
 
@@ -1252,6 +1359,227 @@ mod tests {
             .screen()
             .contents()
             .contains("first"));
+    }
+
+    /// 刚连上时宿主机发来的列表可能在本端 fit 之前就生成了，尺寸是旧的。
+    /// 旧尺寸不能触发 Attach 覆盖刚调好的窗口：先复查一次，复查回来一致就不动。
+    #[test]
+    fn a_stale_size_in_the_first_list_does_not_overwrite_the_fresh_window() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 16,
+            cols: 42,
+        });
+        f.h.apply(HostMsg::Snapshot(b"screen".to_vec()));
+        assert_eq!(f.h.term.as_ref().unwrap().size(), (16, 42));
+        f.drain_sent(); // 挂接后自动发的 ListSessions
+
+        // 基线：两个订阅者，尺寸与本地一致，记下 viewers。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 2)]));
+        assert!(f.drain_sent().is_empty(), "尺寸一致不该重新挂接");
+
+        // 旧列表：38×58 是本端 fit 成 16×42 之前的尺寸，订阅者没变。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 38, 58, 2)]));
+        let sent = f.drain_sent();
+        assert!(
+            sent.contains(&ClientMsg::ListSessions),
+            "尺寸不符要先复查：{sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|m| matches!(m, ClientMsg::Attach { .. })),
+            "不能用旧尺寸 Attach 覆盖刚调好的窗口：{sent:?}"
+        );
+        assert_eq!(f.h.term.as_ref().unwrap().size(), (16, 42));
+
+        // 复查回来：宿主机已按 ResizeTo 更新，尺寸与本地一致，不再挂接。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 2)]));
+        let sent = f.drain_sent();
+        assert!(
+            !sent.iter().any(|m| matches!(m, ClientMsg::Attach { .. })),
+            "复查一致后不该挂接：{sent:?}"
+        );
+        assert_eq!(f.h.term.as_ref().unwrap().size(), (16, 42));
+    }
+
+    /// 连上后本端 fit 到 16×42，宿主机在 ResizeTo 生效前连发两份 38×58 的旧列表。
+    /// 两份旧列表都不能把刚调好的窗口覆盖回旧尺寸。
+    #[test]
+    fn repeated_stale_size_lists_do_not_overwrite_the_fresh_window() {
+        let mut f = Fake::new();
+        // 挂接时宿主机报 38×58，本端面板 fit 成 16×42，已发出 ResizeTo。
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 38,
+            cols: 58,
+        });
+        f.h.apply(HostMsg::Snapshot(b"screen".to_vec()));
+        f.h.term.as_mut().unwrap().fit(16, 42);
+        assert_eq!(f.h.term.as_ref().unwrap().size(), (16, 42));
+        f.drain_sent();
+
+        // 两份在 ResizeTo 生效前生成的旧列表，尺寸都是 38×58。
+        for _ in 0..2 {
+            f.h.apply(HostMsg::Sessions(vec![wire_session(7, 38, 58, 2)]));
+            let sent = f.drain_sent();
+            assert!(
+                !sent.iter().any(|m| matches!(m, ClientMsg::Attach { .. })),
+                "旧尺寸不能重新挂接覆盖刚调好的窗口：{sent:?}"
+            );
+            assert_eq!(f.h.term.as_ref().unwrap().size(), (16, 42));
+        }
+    }
+
+    /// 复查后仍不一致说明是另一端真的改了尺寸：按新尺寸整屏重取，
+    /// 且不把本端面板尺寸(last_fit)改掉，避免跟着同步把窗口拉来拉去。
+    #[test]
+    fn a_confirmed_shared_size_change_refreshes_the_whole_screen() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 38,
+            cols: 58,
+        });
+        f.h.apply(HostMsg::Snapshot(b"screen".to_vec()));
+        f.drain_sent();
+        f.h.term.as_mut().unwrap().fit(38, 58);
+        assert_eq!(f.h.term.as_ref().unwrap().last_fit(), Some((38, 58)));
+        f.drain_sent();
+
+        // 手机弹键盘：列表报 16×42、挂接数 3。第一次不符先复查。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 3)]));
+        assert!(
+            f.drain_sent().contains(&ClientMsg::ListSessions),
+            "第一次不符先复查"
+        );
+        // 复查仍报 16×42：确认是真变化，按新尺寸重新挂接。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 3)]));
+        let sent = f.drain_sent();
+        assert!(
+            sent.contains(&ClientMsg::Attach {
+                session: 7,
+                rows: 16,
+                cols: 42
+            }),
+            "确认后按新尺寸重取快照：{sent:?}"
+        );
+        assert_eq!(f.h.refresh_session, Some(7));
+
+        // 宿主机回 Attached + 快照：原地覆盖，尺寸跟着变，本端面板尺寸不动。
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 16,
+            cols: 42,
+        });
+        f.h.apply(HostMsg::Snapshot(b"\x1b[2J\x1b[Hresized".to_vec()));
+        let t = f.h.term.as_ref().unwrap();
+        assert_eq!(t.size(), (16, 42));
+        assert_eq!(t.last_fit(), Some((38, 58)), "本端面板尺寸不随同步改变");
+        assert!(t.screen().contents().contains("resized"));
+        assert!(f.h.refresh_session.is_none());
+    }
+
+    /// 同步重取快照途中切到别的会话：宿主机串行先回的旧 Attached/快照
+    /// 不能把旧会话的终端装回来，也不能消耗切到新会话的在途请求。
+    #[test]
+    fn a_session_switch_during_a_sync_refresh_ignores_the_stale_snapshot() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 16,
+            cols: 42,
+        });
+        f.h.apply(HostMsg::Snapshot(b"seven".to_vec()));
+        f.drain_sent();
+
+        // 订阅者变化触发一次同步，两次列表后进入 refresh_session 在途。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 2)]));
+        f.drain_sent();
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 3)]));
+        assert!(f.drain_sent().contains(&ClientMsg::ListSessions));
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 3)]));
+        assert!(f
+            .drain_sent()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::Attach { session: 7, .. })));
+        assert_eq!(f.h.refresh_session, Some(7));
+
+        // 用户切到会话 8：旧终端冻结，切换请求发出。
+        f.h.attach(8, 24, 80);
+        assert!(f.h.term.is_none());
+        assert!(f
+            .drain_sent()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::Attach { session: 8, .. })));
+
+        // 宿主机串行先回同步的迟到回执：不能建出会话 7 的终端。
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 16,
+            cols: 42,
+        });
+        f.h.apply(HostMsg::Snapshot(b"stale seven".to_vec()));
+        assert_eq!(
+            f.h.attached_id(),
+            None,
+            "迟到的同步快照不能把会话 7 装回来"
+        );
+        assert!(
+            f.h.is_switching(),
+            "同步回执不能消耗切到会话 8 的在途请求"
+        );
+
+        // 再回切换的回执：正常挂上会话 8。
+        f.h.apply(HostMsg::Attached {
+            session: 8,
+            rows: 24,
+            cols: 80,
+        });
+        f.h.apply(HostMsg::Snapshot(b"eight".to_vec()));
+        assert_eq!(f.h.attached_id(), Some(8));
+        assert!(!f.h.is_switching());
+        let t = f.h.term.as_mut().unwrap();
+        t.pump();
+        let text = t.screen().contents();
+        assert!(text.contains("eight") && !text.contains("seven"), "{text:?}");
+    }
+
+    /// 同步刷新的 Attach 失败，不能解除用户正在进行的切换在途标记。
+    #[test]
+    fn a_failed_sync_refresh_does_not_release_the_pending_switch() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 16,
+            cols: 42,
+        });
+        f.h.apply(HostMsg::Snapshot(b"seven".to_vec()));
+        f.drain_sent();
+
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 2)]));
+        f.drain_sent();
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 3)]));
+        f.drain_sent();
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 16, 42, 3)]));
+        f.drain_sent();
+        assert_eq!(f.h.refresh_session, Some(7));
+
+        f.h.attach(8, 24, 80);
+        f.drain_sent();
+        assert!(f.h.is_switching());
+
+        // 刷新那条 Attach 失败：只记提示，不能清掉切到会话 8 的在途标记。
+        f.h.apply(HostMsg::SwitchFailed("attach failed".into()));
+        assert!(
+            f.h.is_switching(),
+            "刷新失败不能解除切会话的在途标记"
+        );
+        assert!(f.h.refresh_session.is_none());
+        assert!(f
+            .h
+            .take_notices()
+            .iter()
+            .any(|(m, err)| *err && m.contains("attach failed")));
     }
 
     #[test]

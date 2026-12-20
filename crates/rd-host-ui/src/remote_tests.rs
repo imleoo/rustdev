@@ -294,6 +294,28 @@ fn exercise_remote_tab(multiple_projects: bool) {
             (0..grid.1).all(|c| screen.cell(r, c).is_some_and(|cell| cell.contents() == "-"))
         })
     });
+    if multiple_projects {
+        // 先有两台桌面，再加入第三个订阅者。手机弹键盘改行数，最后退出。
+        let phone = session.attach(24, 42).unwrap();
+        local.pump();
+        local.fit(38, shared_cols);
+        for (rows, cols, viewers) in [(38, shared_cols, 3), (16, 42, 3), (38, shared_cols, 2)] {
+            if viewers == 2 {
+                session.detach(phone.sub_id);
+                local.pump();
+                local.fit(38, shared_cols);
+            } else if rows == 16 {
+                session.resize(rows, cols).unwrap();
+            }
+            frames_until(&ctx, &mut app, "第三端加入、改尺寸、离开后同步共享屏幕", |a| {
+                let h = a.remote_ui.host_mut().unwrap();
+                h.sessions.iter().any(|s| s.id == sid && s.attached == viewers)
+                    && h.term.as_ref().is_some_and(|t| t.size() == (rows, cols)
+                        && t.last_fit() == Some(grid))
+            });
+            assert_eq!((session.info().rows, session.info().cols), (rows, cols));
+        }
+    }
     // 重新打开文件，后面还要验证切回页签时恢复文件内容。
     let rows = tree_rows(&ctx, &mut app);
     click(&ctx, &mut app, rows[1].center());
