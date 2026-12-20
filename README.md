@@ -40,3 +40,7 @@ cd ../remote-console.wiki && git add -A && git commit -m "同步文档" && git p
 ```
 
 第一次需要先在 GitHub 仓库的 Wiki 标签页里手动创建任意一个页面，wiki 仓库才会出现。
+
+## 许可证
+
+本项目采用 **MIT OR Apache-2.0** 双许可证，可任选其一。详见 [`LICENSE-MIT`](LICENSE-MIT) 与 [`LICENSE-APACHE`](LICENSE-APACHE)。安全问题的上报方式见 [`SECURITY.md`](SECURITY.md)。

@@ -2,6 +2,7 @@
 name = "rd-workbench"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 description = "宿主机界面共用的逻辑：配置、启动、项目与文件树、Git 改动、终端会话；桌面界面与控制台界面各自只负责绘制"
 
 [features]

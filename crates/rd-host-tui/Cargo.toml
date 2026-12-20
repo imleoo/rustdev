@@ -2,6 +2,7 @@
 name = "rd-host-tui"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 description = "RustDev 宿主机的控制台界面（Linux / macOS 终端、SSH 里可用）：左侧项目文件与 Git 改动，中间查看文件，右侧 AI 工具终端"
 
 [dependencies]
