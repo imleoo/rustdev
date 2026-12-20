@@ -215,6 +215,17 @@ async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
 
 #[tokio::test]
 async fn fullscreen_app_is_restored_exactly_after_reattach() {
+    // The pager draws its prompt after the page body, possibly in a later PTY chunk.
+    fn at_top(t: &Term) -> bool {
+        let text = t.text();
+        text.contains("L001") && !text.contains("L300") && text.ends_with("RD-PAGER-PAGE")
+    }
+
+    fn at_end(t: &Term) -> bool {
+        let text = t.text();
+        text.contains("L300") && text.ends_with("RD-PAGER-END")
+    }
+
     let dir = std::env::temp_dir().join(format!("rd-less-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("doc.txt");
@@ -224,7 +235,10 @@ async fn fullscreen_app_is_restored_exactly_after_reattach() {
     std::fs::write(&file, body).unwrap();
 
     let m = SessionManager::new();
-    let mut sp = spec("less", &[file.to_str().unwrap()]);
+    let mut sp = spec(
+        "less",
+        &["-Ps?eRD-PAGER-END:RD-PAGER-PAGE.", file.to_str().unwrap()],
+    );
     sp.env = vec![
         ("LESSSECURE".into(), "1".into()),
         ("LESSHISTFILE".into(), "-".into()),
@@ -236,7 +250,7 @@ async fn fullscreen_app_is_restored_exactly_after_reattach() {
     let mut a = s.attach(24, 80).unwrap();
     let mut reference = Term::from_attach(&a);
     assert!(
-        pump(&mut a, &mut reference, 5, |t| t.text().contains("L001")).await,
+        pump(&mut a, &mut reference, 5, at_top).await,
         "{}",
         reference.text()
     );
@@ -247,7 +261,7 @@ async fn fullscreen_app_is_restored_exactly_after_reattach() {
 
     s.write_input(b"G").unwrap(); // 跳到文件末尾
     assert!(
-        pump(&mut a, &mut reference, 5, |t| t.text().contains("L300")).await,
+        pump(&mut a, &mut reference, 5, at_end).await,
         "{}",
         reference.text()
     );
@@ -270,20 +284,16 @@ async fn fullscreen_app_is_restored_exactly_after_reattach() {
     // 重连后继续操作：回到顶部，状态应连续
     s.write_input(b"g").unwrap();
     assert!(
-        pump(&mut b, &mut restored, 5, |t| t.text().contains("L001")
-            && !t.text().contains("L300"))
-        .await
+        pump(&mut b, &mut restored, 5, at_top).await,
+        "{}",
+        restored.text()
     );
     s.detach(b.sub_id);
 
     // 第三次连接仍能还原
     let c = s.attach(24, 80).unwrap();
     let t3 = Term::from_attach(&c);
-    assert!(
-        t3.text().contains("L001") && !t3.text().contains("L300"),
-        "{}",
-        t3.text()
-    );
+    assert!(at_top(&t3), "{}", t3.text());
 
     std::fs::remove_dir_all(dir).unwrap();
 }
