@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustDev: continue your AI coding session from your phone</title>
+<meta name="description" content="RustDev is open source. Your phone takes over CLI AI coding sessions (claude, codex, ...) running on your computer, end-to-end encrypted through a relay. Browse projects, review Git changes, edit Markdown. Rust core, Flutter mobile app.">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="../">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="../assets/icon.png" alt="">RustDev</a>
+    <nav class="main">
+      <a href="#features">Features</a>
+      <a href="#shots">Screenshots</a>
+      <a href="#how">How it works</a>
+      <a href="#start">Get started</a>
+      <a href="../">中文</a>
+      <a class="btn" href="https://github.com/imleoo/rustdev">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <span class="tag">Open source preview · MIT OR Apache-2.0</span>
+      <h1>Step away from the desk.<br>Your AI session keeps going.</h1>
+      <p class="lead">Your phone takes over the command-line AI tools running on your computer (claude, codex, codebuddy, agy), end-to-end encrypted through a relay server. Check progress, reply once, review the diff, then pick it up again at your desk. The server only forwards ciphertext.</p>
+      <div class="cta">
+        <a class="btn primary" href="#start">Get started</a>
+        <a class="btn" href="https://github.com/imleoo/rustdev">View source</a>
+      </div>
+      <p class="meta">Rust core · Flutter mobile app · desktop and terminal host UIs · self-hostable relay</p>
+    </div>
+    <div class="phones" aria-hidden="true">
+      <div class="phone p1"><img src="../assets/img/phone-hosts.webp" alt="" width="560" height="1212"></div>
+      <div class="phone p2"><img src="../assets/img/phone-terminal.webp" alt="" width="560" height="1212"></div>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>One session, shared by phone and computer</h2>
+    <p class="sub">Not a remote desktop, and not an AI app on your phone. The session keeps running on the host; the phone is just another window onto it.</p>
+    <div class="grid">
+      <div class="card"><h3>End-to-end encrypted</h3><p>Phone and host handshake with the Noise protocol, so the relay cannot read terminal content. Clients also pin the server public key and refuse a different server.</p></div>
+      <div class="card"><h3>Take over the same session</h3><p>Sessions started on the computer show up in the phone's list and can be attached to. Both sides can type; the host window decides the terminal size.</p></div>
+      <div class="card"><h3>Projects and Git changes</h3><p>Browse the file tree, see modified and untracked files, and read per-file diffs from the phone.</p></div>
+      <div class="card"><h3>Markdown editing</h3><p>Preview and source views. Saves carry a revision, so if the file changed on the host you choose between loading the new version and overwriting.</p></div>
+      <div class="card"><h3>Two host UIs</h3><p>A desktop UI (macOS, Windows, Linux) and a terminal UI that works over SSH. Both share one logic layer: device code, projects, Git changes, AI sessions.</p></div>
+      <div class="card"><h3>Self-hostable, with an ops console</h3><p>The relay is a single Rust binary: email-code login, per-email and per-IP rate limits, daily send caps, audit log, and an admin console bound to localhost.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="shots" class="alt">
+  <div class="wrap">
+    <h2>Screenshots</h2>
+    <p class="sub">All screens use demo data: example.com accounts and a sample repository. No real paths or device codes.</p>
+
+    <h3 class="group">Mobile app (Android)</h3>
+    <div class="shotrow">
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="../assets/img/phone-hosts.webp" alt="My hosts" width="560" height="1212"></div><figcaption><b>My hosts</b><br>Online state, fingerprints, add by code</figcaption></figure>
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="../assets/img/phone-sessions.webp" alt="Sessions" width="560" height="1212"></div><figcaption><b>Sessions</b><br>Attach to sessions already running</figcaption></figure>
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="../assets/img/phone-terminal.webp" alt="Terminal" width="560" height="1212"></div><figcaption><b>Terminal</b><br>Esc, Tab, Ctrl and arrow keys bar</figcaption></figure>
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="../assets/img/phone-changes.webp" alt="Git changes" width="560" height="1212"></div><figcaption><b>Git changes</b><br>Status and per-file diff</figcaption></figure>
+    </div>
+    <p class="note">Mobile images are the app's real pages rendered with demo data, not device screenshots; fonts and system bars differ slightly on a phone.</p>
+
+    <h3 class="group">Host: desktop UI</h3>
+    <figure class="shot wide"><div class="frame"><img loading="lazy" src="../assets/img/host-desktop.webp" alt="Desktop UI: files and Git, diff, AI session" width="1800" height="1125"></div><figcaption><b>Desktop UI</b>: project tabs, files and Git changes, a diff view, and the AI session on the right, shared with the phone. A real run of the Linux build of <code>rd-host-ui</code> on a virtual display; the macOS and Windows builds share the layout.</figcaption></figure>
+
+    <h3 class="group">Host: terminal UI</h3>
+    <figure class="shot wide"><div class="frame"><img loading="lazy" src="../assets/img/host-tui.webp" alt="Terminal UI with Git changes, diff and AI session" width="1800" height="786"></div><figcaption><b>Three panes</b>: files and Git on the left, a syntax-highlighted file or diff in the middle, the AI session on the right. This is a real <code>rd-host-tui</code> run.</figcaption></figure>
+
+    <h3 class="group">Self-hosting: ops console</h3>
+    <div class="two">
+      <figure class="shot"><div class="frame"><img loading="lazy" src="../assets/img/admin-overview.webp" alt="Ops console overview" width="1500" height="352"></div><figcaption><b>Overview</b>: accounts, devices, online count, daily mail and SMS usage against caps</figcaption></figure>
+      <figure class="shot"><div class="frame"><img loading="lazy" src="../assets/img/admin-users.webp" alt="Ops console users" width="1500" height="586"></div><figcaption><b>Users</b>: masked identifiers; suspend, restore, remove devices</figcaption></figure>
+    </div>
+    <figure class="shot wide"><div class="frame"><img loading="lazy" src="../assets/img/admin-audit.webp" alt="Ops console audit log" width="1500" height="750"></div><figcaption><b>Audit</b>: every code send, login and device change is recorded</figcaption></figure>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>How it works</h2>
+    <p class="sub">Both the host and the phone connect out to the relay. No public IP, port forwarding or VPN needed.</p>
+    <div class="flow">
+      <div class="node"><b>Phone app</b><span>Android, Flutter + Rust core</span></div>
+      <div class="arrow">Noise-encrypted<br>⇄ wss ⇄</div>
+      <div class="node mid"><b>Relay server</b><span>Forwards ciphertext; accounts, limits, audit</span></div>
+      <div class="arrow">Noise-encrypted<br>⇄ wss ⇄</div>
+      <div class="node"><b>Host</b><span>Your computer; runs and manages AI sessions</span></div>
+    </div>
+    <div class="steps">
+      <div class="card"><h3>Start the host</h3><p>Run the host program. It connects to the relay and shows an 8-digit device code.</p></div>
+      <div class="card"><h3>Sign in on the phone</h3><p>Log in with an email and a code. The first login creates the account.</p></div>
+      <div class="card"><h3>Claim the host</h3><p>Enter the device code in the app. Only phones and hosts under the same account are routed to each other; no manual key pairing.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="start" class="alt">
+  <div class="wrap">
+    <h2>Get started</h2>
+    <div class="warn">This is a <b>preview</b>. There are no prebuilt installers yet: build the host and the Android app from source. The protocol is still evolving, so use host and app from the same build.</div>
+
+    <h3 class="group">1. Pick a relay</h3>
+    <p class="sub" style="margin-bottom:8px">Self-hosting is recommended (docs below). You can also try this site's preview relay: open email sign-up, a global daily cap on verification emails, no availability guarantee.</p>
+    <div class="kv">
+      <span class="k">Server URL</span><span class="v">wss://b517.com/rustdev/ws</span><button data-copy="wss://b517.com/rustdev/ws">Copy</button>
+      <span class="k">Server public key</span><span class="v">230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66</span><button data-copy="230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66">Copy</button>
+    </div>
+    <p class="note">The key is pinned: clients only trust the server holding it. In the app, enter both under "Advanced" on the login page.</p>
+
+    <h3 class="group">2. Build and start the host</h3>
+<pre>git clone https://github.com/imleoo/rustdev.git &amp;&amp; cd rustdev
+# needs rustup; rust-toolchain.toml selects Rust 1.95 automatically
+cargo build --release -p rd-host-tui        # or -p rd-host-ui for the desktop UI
+./target/release/rd-host-tui \
+  --server wss://b517.com/rustdev/ws \
+  --pin 230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66</pre>
+    <p class="note">The device code appears at the top. The host only starts AI tools it has registered; it never accepts arbitrary commands.</p>
+
+    <h3 class="group">3. Mobile app and self-hosting</h3>
+    <p class="sub" style="margin-bottom:0">Building the Android app, deploying the relay, host setup and the user guide live in the repository docs (currently in Chinese):
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Design.md">Design &amp; build</a> ·
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Deployment.md">Self-host the relay</a> ·
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Host-Setup.md">Host setup</a> ·
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/User-Guide.md">User guide</a></p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Status</h2>
+    <p class="sub">What has been verified and what has not.</p>
+    <div class="grid">
+      <div class="card"><h3>Verified</h3><p>On a real Android device over the public internet: email login, adding a host by code, new sessions, terminal interaction, project browsing. macOS host. Relay accounts, rate limits and ops console. The full automated test suite.</p></div>
+      <div class="card"><h3>In progress</h3><p>Real-device acceptance of the Windows and Linux host UIs. Session takeover covers claude only. Markdown editing, landscape mode and the conflict dialog are not yet confirmed on a device.</p></div>
+      <div class="card"><h3>Known limits</h3><p>No iOS app. No backward-compatibility promise for the protocol yet. Open sign-up has no CAPTCHA; it relies on rate limits and daily caps.</p></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>RustDev · source under <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-APACHE">Apache-2.0</a>, at your option</div>
+    <div class="links">
+      <a href="https://github.com/imleoo/rustdev">GitHub</a>
+      <a href="https://github.com/imleoo/rustdev/security/policy">Report a vulnerability</a>
+      <a href="https://github.com/imleoo/rustdev/blob/main/THIRD-PARTY-NOTICES.md">Third-party notices</a>
+      <a href="../tools/">B517 AI tools</a>
+      <a href="../">中文</a>
+    </div>
+  </div>
+</footer>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>
