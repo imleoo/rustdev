@@ -1791,10 +1791,7 @@ mod tests {
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["config", "user.name", "t"]);
         git(&repo, &["config", "user.email", "t@t"]);
-        git(
-            &repo,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
+        git(&repo, &["remote", "add", "origin", "../remote.git"]);
         std::fs::write(repo.join("a.txt"), "old\n").unwrap();
         std::fs::write(repo.join("b.txt"), "bee\n").unwrap();
         git(&repo, &["add", "."]);
@@ -2566,10 +2563,7 @@ mod tests {
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["config", "user.name", "t"]);
         git(&repo, &["config", "user.email", "t@t"]);
-        git(
-            &repo,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
+        git(&repo, &["remote", "add", "origin", "../remote.git"]);
         std::fs::write(repo.join("a.txt"), "old\n").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "init"]);

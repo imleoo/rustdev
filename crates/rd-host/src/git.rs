@@ -655,7 +655,11 @@ mod tests {
     async fn odd_file_names_and_total_budget() {
         let d = repo("odd");
         std::fs::write(d.join("带 空格.txt"), "新增内容\n").unwrap();
-        std::fs::write(d.join("tab\tname.txt"), "tabbed\n").unwrap();
+        #[cfg(unix)]
+        let odd_name = "tab\tname.txt";
+        #[cfg(not(unix))]
+        let odd_name = "space name.txt";
+        std::fs::write(d.join(odd_name), "tabbed\n").unwrap();
         let (all, trunc) = diff(&d, None).await.unwrap();
         assert!(
             !trunc && all.contains("新增内容") && all.contains("tabbed"),

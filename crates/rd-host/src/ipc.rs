@@ -552,8 +552,16 @@ mod tests {
             other => panic!("expected err, got: {other:?}"),
         }
 
-        // 单实例唤醒：计数器增长，应答 Ok
+        // 无图形界面时不应假装已唤醒，也不应增加计数器。
         let before = state.status().show_requests;
+        assert_eq!(
+            ask(&name, &HostRequest::ShowWindow).await.unwrap(),
+            HostReply::NoUi
+        );
+        assert_eq!(state.status().show_requests, before);
+
+        // 图形界面附着后，单实例唤醒应答 Ok 并增加计数器。
+        state.set_ui_present(true);
         assert_eq!(
             ask(&name, &HostRequest::ShowWindow).await.unwrap(),
             HostReply::Ok

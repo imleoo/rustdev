@@ -22,7 +22,7 @@ jobs:
           cargo test -p rd-host -p rd-host-ui
           cargo check -p rd-workbench -p rd-host-tui --all-targets
           cargo test -p rd-workbench --lib
-          cargo test -p rd-host-tui --lib
+          cargo test -p rd-host-tui
       - name: Build zip installer
         env:
           RD_SERVER: ${{ secrets.RD_SERVER }}

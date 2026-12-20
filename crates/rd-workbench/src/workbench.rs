@@ -3076,10 +3076,7 @@ mod tests {
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["config", "user.name", "t"]);
         git(&repo, &["config", "user.email", "t@t"]);
-        git(
-            &repo,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
+        git(&repo, &["remote", "add", "origin", "../remote.git"]);
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         std::fs::write(repo.join("b.txt"), "2\n").unwrap();
         let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
