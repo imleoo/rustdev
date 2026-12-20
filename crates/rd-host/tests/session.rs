@@ -109,14 +109,34 @@ async fn output_streams_and_term_env_is_set() {
 #[tokio::test]
 async fn input_to_a_program_that_never_reads_does_not_block_the_caller() {
     let m = SessionManager::new();
-    let s = m
-        .create(
-            "deaf",
-            sh("stty raw -echo; sleep 1; echo late-output; exec sleep 60"),
-        )
-        .unwrap();
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rd-deaf-{}-{unique}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut sp = sh(
+        r#"stty raw -echo || exit 1
+printf 'input-ready\r\n'
+n=0
+while [ ! -f release ]; do
+    [ "$n" -lt 200 ] || exit 1
+    n=$((n + 1))
+    sleep 0.05
+done
+printf 'late-output\r\n'
+exec sleep 60"#,
+    );
+    sp.cwd = Some(dir.clone());
+    let s = m.create("deaf", sp).unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
+    // Wait until stty has disabled echo before filling the PTY input queue.
+    assert!(
+        pump(&mut a, &mut t, 5, |t| t.text().contains("input-ready")).await,
+        "{}",
+        t.text()
+    );
     let started = std::time::Instant::now();
     let chunk = vec![b'x'; 1024];
     let mut full = 0;
@@ -136,6 +156,8 @@ async fn input_to_a_program_that_never_reads_does_not_block_the_caller() {
         started.elapsed()
     );
     assert!(full > 0, "队列应当在写不出去时报满，而不是无限堆积");
+    // Release output after the pressure assertions, without sending another PTY input.
+    std::fs::write(dir.join("release"), b"").unwrap();
     // 压力已经施加完毕，程序此后才产生的输出仍然能收到
     assert!(
         pump(&mut a, &mut t, 8, |t| t.text().contains("late-output")).await,
@@ -147,6 +169,7 @@ async fn input_to_a_program_that_never_reads_does_not_block_the_caller() {
     // 进程退出后输入被拒绝（写线程随之释放），而不是继续排队
     let e = s.write_input(b"x").unwrap_err();
     assert!(format!("{e}").contains("exited"), "{e}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
