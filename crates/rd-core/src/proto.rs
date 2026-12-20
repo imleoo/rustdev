@@ -28,67 +28,145 @@ pub fn short_session_id(id: u64) -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    Hello { version: u16 },
+    Hello {
+        version: u16,
+    },
     ListSessions,
     /// 按工具名启动新会话并自动挂接；`tool` 必须在 host 的工具注册表里。
-    NewSession { tool: String, cwd: Option<String>, rows: u16, cols: u16 },
-    Attach { session: u64, rows: u16, cols: u16 },
+    NewSession {
+        tool: String,
+        cwd: Option<String>,
+        rows: u16,
+        cols: u16,
+    },
+    Attach {
+        session: u64,
+        rows: u16,
+        cols: u16,
+    },
     Detach,
     /// 写入当前挂接会话的输入字节。
     Input(Vec<u8>),
-    Resize { rows: u16, cols: u16 },
-    Kill { session: u64 },
+    Resize {
+        rows: u16,
+        cols: u16,
+    },
+    Kill {
+        session: u64,
+    },
     ListTools,
     /// 列出宿主机配置的根目录下的 git 项目。
     ListProjects,
     /// 列目录。`project` 是 [`ProjectInfo::id`]，`path` 是相对项目根的路径（空串表示项目根）。
-    ListDir { project: String, path: String },
-    ReadFile { project: String, path: String },
-    GitStatus { project: String },
+    ListDir {
+        project: String,
+        path: String,
+    },
+    ReadFile {
+        project: String,
+        path: String,
+    },
+    GitStatus {
+        project: String,
+    },
     /// `path` 为空则看整个项目相对 HEAD 的改动。
-    GitDiff { project: String, path: Option<String> },
+    GitDiff {
+        project: String,
+        path: Option<String>,
+    },
     /// 在项目目录里启动工具并自动挂接。
-    NewSessionInProject { tool: String, project: String, rows: u16, cols: u16 },
+    NewSessionInProject {
+        tool: String,
+        project: String,
+        rows: u16,
+        cols: u16,
+    },
     /// （协议演进只在枚举末尾追加变体，已有变体的序号不变。）
     /// 覆盖写入一个已存在的 Markdown 文件。`base_rev` 是读取时拿到的 [`HostMsg::File::rev`]，
     /// 宿主机上的文件在此之后被改过就拒绝（错误信息以 `conflict` 开头），避免盖掉别处的改动。
-    WriteFile { project: String, path: String, data: Vec<u8>, base_rev: String },
+    WriteFile {
+        project: String,
+        path: String,
+        data: Vec<u8>,
+        base_rev: String,
+    },
     /// 列出宿主机上正在运行、可以接管的 CLI 进程（协议版本 4 起）。
     ListExternal,
     /// 接管一个本机进程：结束它，再在宿主机的 PTY 里用该工具的 resume 命令继续同一个对话，并自动挂接。
     /// `pid` 与 `started` 必须取自 [`HostMsg::External`]；进程已不是当时那个（pid 被复用）则拒绝。
     /// 进程不处于空闲状态时需要 `force`。
-    Takeover { pid: u32, started: i64, force: bool, rows: u16, cols: u16 },
+    Takeover {
+        pid: u32,
+        started: i64,
+        force: bool,
+        rows: u16,
+        cols: u16,
+    },
     /// 列出宿主机上某个目录的子目录（只给名字，不给文件），用来选项目目录（协议版本 5 起）。
     /// `path` 为空表示用户主目录；否则必须是绝对路径。
-    BrowseDir { path: String, show_hidden: bool },
+    BrowseDir {
+        path: String,
+        show_hidden: bool,
+    },
     /// 把一个目录作为项目打开；`init_git` 为真且它还不是 git 仓库时先 `git init`。应答 `Opened` 再跟一条 `Projects`。
-    OpenProject { path: String, init_git: bool },
+    OpenProject {
+        path: String,
+        init_git: bool,
+    },
     /// 从宿主机的已打开项目里移除（只是不再列出，不删任何文件）。应答 `Projects`。
-    CloseProject { project: String },
+    CloseProject {
+        project: String,
+    },
     /// 在 `parent` 下新建一个子目录，应答对 `parent` 的 `Browse`（新目录已在其中）。
-    CreateDir { parent: String, name: String },
+    CreateDir {
+        parent: String,
+        name: String,
+    },
     /// 写入输入，并带上目标会话号（协议版本 6 起）。宿主机当前挂接的不是 `session`（刚切换走、迟到的输入）就丢弃，
     /// 不会写进别的会话。旧的 `Input` 没有目标，只给版本 4、5 的客户端用。
-    InputTo { session: u64, data: Vec<u8> },
+    InputTo {
+        session: u64,
+        data: Vec<u8>,
+    },
     /// 改尺寸，同样带目标会话号（协议版本 6 起）。
-    ResizeTo { session: u64, rows: u16, cols: u16 },
+    ResizeTo {
+        session: u64,
+        rows: u16,
+        cols: u16,
+    },
     /// 带请求编号的 git 请求（协议版本 6 起，桌面端用）：应答 [`HostMsg::GitReply`] 带回同一个编号，
     /// 客户端据此把应答对上请求（应答可能乱序、迟到、重复请求之间互相超越），不必靠“按序到达”的假设。
     /// 手机端和协议 4、5 的客户端仍用无编号的 `GitStatus` / `GitDiff`。
-    GitReq { id: u64, req: GitRequest },
+    GitReq {
+        id: u64,
+        req: GitRequest,
+    },
     /// 带“用户确认时看到的恢复对象”的接管（协议版本 6 起）：宿主机重新发现之后，`tool`、`cwd`、`session_id`
     /// 有任何一项和这里不一样（同目录另一个会话刚写过、推测变了），就在结束原进程之前拒绝（错误以 `changed` 开头）。
     /// 旧的 `Takeover` 没有这个核对，只给协议 4、5 的客户端用。
-    TakeoverChecked { pid: u32, started: i64, force: bool, rows: u16, cols: u16, tool: String, cwd: String, session_id: String },
+    TakeoverChecked {
+        pid: u32,
+        started: i64,
+        force: bool,
+        rows: u16,
+        cols: u16,
+        tool: String,
+        cwd: String,
+        session_id: String,
+    },
 }
 
 /// [`ClientMsg::GitReq`] 的内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GitRequest {
-    Status { project: String },
+    Status {
+        project: String,
+    },
     /// `path` 为空则看整个项目相对 HEAD 的改动。
-    Diff { project: String, path: Option<String> },
+    Diff {
+        project: String,
+        path: Option<String>,
+    },
 }
 
 /// [`HostMsg::GitReply`] 的内容。
@@ -163,31 +241,67 @@ pub struct ExternalInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostMsg {
-    Hello { version: u16 },
+    Hello {
+        version: u16,
+    },
     Sessions(Vec<SessionInfo>),
     Tools(Vec<String>),
-    Attached { session: u64, rows: u16, cols: u16 },
+    Attached {
+        session: u64,
+        rows: u16,
+        cols: u16,
+    },
     /// 整屏还原序列，客户端应直接写入终端（会重置屏幕状态）。
     Snapshot(Vec<u8>),
     Output(Vec<u8>),
-    Exited { session: u64, code: Option<i32> },
+    Exited {
+        session: u64,
+        code: Option<i32>,
+    },
     Detached,
     Error(String),
     Projects(Vec<ProjectInfo>),
-    Dir { project: String, path: String, entries: Vec<DirEntry> },
+    Dir {
+        project: String,
+        path: String,
+        entries: Vec<DirEntry>,
+    },
     /// 文件内容。二进制文件只返回大小，`data` 为空；超过上限则截断。
     /// `rev` 是完整内容的 SHA-256（hex），用于之后写回时检测冲突；二进制或被截断时为空，此时不可写回。
-    File { project: String, path: String, size: u64, truncated: bool, binary: bool, data: Vec<u8>, rev: String },
-    GitStatus { project: String, text: String },
-    GitDiff { project: String, path: Option<String>, text: String, truncated: bool },
+    File {
+        project: String,
+        path: String,
+        size: u64,
+        truncated: bool,
+        binary: bool,
+        data: Vec<u8>,
+        rev: String,
+    },
+    GitStatus {
+        project: String,
+        text: String,
+    },
+    GitDiff {
+        project: String,
+        path: Option<String>,
+        text: String,
+        truncated: bool,
+    },
     /// 写入成功，`rev` 是新内容的 SHA-256。
-    Written { project: String, path: String, size: u64, rev: String },
+    Written {
+        project: String,
+        path: String,
+        size: u64,
+        rev: String,
+    },
     /// `ListExternal` 的应答（协议版本 4 起）。
     External(Vec<ExternalInfo>),
     /// `BrowseDir` / `CreateDir` 的应答（协议版本 5 起）。
     Browse(BrowseListing),
     /// `OpenProject` 成功：项目 ID（随后会跟一条 `Projects`）。
-    Opened { project: String },
+    Opened {
+        project: String,
+    },
     /// 挂接、新建、接管会话失败（会话不存在、数量到上限、目录无效…）（协议版本 6 起，只发给协议 6 的客户端）。
     /// 和 `Error` 分开：客户端据此确定是它的切换请求失败了，不会把别的请求（读文件、git…）的错误误当成切换失败。
     SwitchFailed(String),
@@ -195,9 +309,17 @@ pub enum HostMsg {
     /// 每个 git 请求恰好得到一条应答：成功是 `GitStatus` / `GitDiff`，失败是它。客户端据此把失败对上请求
     /// （`diff` 区分是状态还是 diff，`path` 是 diff 的路径），不会再把 git 的失败当成别的请求的错误，
     /// 也不会因为失败没有应答而永远认为请求还在途。
-    GitFailed { project: String, path: Option<String>, diff: bool, message: String },
+    GitFailed {
+        project: String,
+        path: Option<String>,
+        diff: bool,
+        message: String,
+    },
     /// [`ClientMsg::GitReq`] 的应答，`id` 与请求相同。每个请求恰好一条应答，成功或失败（队列满被拒收时也是）。
-    GitReply { id: u64, result: GitResult },
+    GitReply {
+        id: u64,
+        result: GitResult,
+    },
 }
 
 /// 一个目录的内容。`path` 是规范化后的绝对路径，客户端只把它原样回传。
@@ -230,7 +352,10 @@ pub struct MsgConn {
 
 impl MsgConn {
     pub fn new(sc: SecureConn) -> Self {
-        Self { sc, buf: Vec::new() }
+        Self {
+            sc,
+            buf: Vec::new(),
+        }
     }
 
     pub async fn send<T: Serialize>(&mut self, msg: &T) -> Result<()> {
@@ -252,7 +377,8 @@ impl MsgConn {
                     bail!("peer sent oversized message: {len}");
                 }
                 if self.buf.len() >= 4 + len {
-                    let msg = postcard::from_bytes(&self.buf[4..4 + len]).map_err(|e| anyhow!("decode: {e}"));
+                    let msg = postcard::from_bytes(&self.buf[4..4 + len])
+                        .map_err(|e| anyhow!("decode: {e}"));
                     self.buf.drain(..4 + len);
                     return msg;
                 }
@@ -274,13 +400,43 @@ mod tests {
     #[test]
     fn messages_roundtrip_through_postcard() {
         let msgs = vec![
-            ClientMsg::Hello { version: PROTO_VERSION },
-            ClientMsg::NewSession { tool: "shell".into(), cwd: Some("/tmp".into()), rows: 24, cols: 80 },
+            ClientMsg::Hello {
+                version: PROTO_VERSION,
+            },
+            ClientMsg::NewSession {
+                tool: "shell".into(),
+                cwd: Some("/tmp".into()),
+                rows: 24,
+                cols: 80,
+            },
             ClientMsg::Input(vec![0, 1, 2, 255]),
-            ClientMsg::Resize { rows: 1, cols: 65535 },
-            ClientMsg::GitReq { id: u64::MAX, req: GitRequest::Diff { project: "p".into(), path: Some("a b/中.rs".into()) } },
-            ClientMsg::GitReq { id: 0, req: GitRequest::Status { project: "p".into() } },
-            ClientMsg::TakeoverChecked { pid: u32::MAX, started: i64::MIN, force: true, rows: 24, cols: 80, tool: "claude".into(), cwd: "/a b/中".into(), session_id: "s-1".into() },
+            ClientMsg::Resize {
+                rows: 1,
+                cols: 65535,
+            },
+            ClientMsg::GitReq {
+                id: u64::MAX,
+                req: GitRequest::Diff {
+                    project: "p".into(),
+                    path: Some("a b/中.rs".into()),
+                },
+            },
+            ClientMsg::GitReq {
+                id: 0,
+                req: GitRequest::Status {
+                    project: "p".into(),
+                },
+            },
+            ClientMsg::TakeoverChecked {
+                pid: u32::MAX,
+                started: i64::MIN,
+                force: true,
+                rows: 24,
+                cols: 80,
+                tool: "claude".into(),
+                cwd: "/a b/中".into(),
+                session_id: "s-1".into(),
+            },
         ];
         for m in msgs {
             let b = postcard::to_stdvec(&m).unwrap();
@@ -297,7 +453,14 @@ mod tests {
         }]);
         let b = postcard::to_stdvec(&h).unwrap();
         assert_eq!(postcard::from_bytes::<HostMsg>(&b).unwrap(), h);
-        for r in [GitResult::Status("M a".into()), GitResult::Diff { text: "d".into(), truncated: true }, GitResult::Failed("x".into())] {
+        for r in [
+            GitResult::Status("M a".into()),
+            GitResult::Diff {
+                text: "d".into(),
+                truncated: true,
+            },
+            GitResult::Failed("x".into()),
+        ] {
             let m = HostMsg::GitReply { id: 7, result: r };
             let b = postcard::to_stdvec(&m).unwrap();
             assert_eq!(postcard::from_bytes::<HostMsg>(&b).unwrap(), m);
@@ -367,11 +530,21 @@ mod tests {
     /// 表里原有的序号依然连续，测试照样通过。这里独立数一遍源码里的变体，表少一项就失败。
     fn declared_variants(enum_header: &str) -> usize {
         let src = include_str!("proto.rs");
-        let start = src.find(enum_header).unwrap_or_else(|| panic!("找不到 {enum_header}"));
+        let start = src
+            .find(enum_header)
+            .unwrap_or_else(|| panic!("找不到 {enum_header}"));
         let body = &src[start + enum_header.len()..];
         let body = &body[..body.find("\n}\n").expect("枚举没有结束")];
         // 变体是缩进恰好 4 格、以大写字母开头的行（字段在更深的缩进，注释以 / 开头）
-        body.lines().filter(|l| l.starts_with("    ") && l[4..].chars().next().is_some_and(|c| c.is_ascii_uppercase())).count()
+        body.lines()
+            .filter(|l| {
+                l.starts_with("    ")
+                    && l[4..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+            })
+            .count()
     }
 
     /// 每一个变体的序号都锁死：postcard 按序号编码，已经发布的变体换了位置，老客户端就会把消息当成别的消息解码；
@@ -382,67 +555,283 @@ mod tests {
         let client: Vec<(&str, ClientMsg)> = vec![
             ("Hello", ClientMsg::Hello { version: 1 }),
             ("ListSessions", ClientMsg::ListSessions),
-            ("NewSession", ClientMsg::NewSession { tool: e(), cwd: None, rows: 1, cols: 1 }),
-            ("Attach", ClientMsg::Attach { session: 1, rows: 1, cols: 1 }),
+            (
+                "NewSession",
+                ClientMsg::NewSession {
+                    tool: e(),
+                    cwd: None,
+                    rows: 1,
+                    cols: 1,
+                },
+            ),
+            (
+                "Attach",
+                ClientMsg::Attach {
+                    session: 1,
+                    rows: 1,
+                    cols: 1,
+                },
+            ),
             ("Detach", ClientMsg::Detach),
             ("Input", ClientMsg::Input(vec![])),
             ("Resize", ClientMsg::Resize { rows: 1, cols: 1 }),
             ("Kill", ClientMsg::Kill { session: 1 }),
             ("ListTools", ClientMsg::ListTools),
             ("ListProjects", ClientMsg::ListProjects),
-            ("ListDir", ClientMsg::ListDir { project: e(), path: e() }),
-            ("ReadFile", ClientMsg::ReadFile { project: e(), path: e() }),
+            (
+                "ListDir",
+                ClientMsg::ListDir {
+                    project: e(),
+                    path: e(),
+                },
+            ),
+            (
+                "ReadFile",
+                ClientMsg::ReadFile {
+                    project: e(),
+                    path: e(),
+                },
+            ),
             ("GitStatus", ClientMsg::GitStatus { project: e() }),
-            ("GitDiff", ClientMsg::GitDiff { project: e(), path: None }),
-            ("NewSessionInProject", ClientMsg::NewSessionInProject { tool: e(), project: e(), rows: 1, cols: 1 }),
-            ("WriteFile", ClientMsg::WriteFile { project: e(), path: e(), data: vec![], base_rev: e() }),
+            (
+                "GitDiff",
+                ClientMsg::GitDiff {
+                    project: e(),
+                    path: None,
+                },
+            ),
+            (
+                "NewSessionInProject",
+                ClientMsg::NewSessionInProject {
+                    tool: e(),
+                    project: e(),
+                    rows: 1,
+                    cols: 1,
+                },
+            ),
+            (
+                "WriteFile",
+                ClientMsg::WriteFile {
+                    project: e(),
+                    path: e(),
+                    data: vec![],
+                    base_rev: e(),
+                },
+            ),
             ("ListExternal", ClientMsg::ListExternal),
-            ("Takeover", ClientMsg::Takeover { pid: 1, started: 1, force: false, rows: 1, cols: 1 }),
-            ("BrowseDir", ClientMsg::BrowseDir { path: e(), show_hidden: false }),
-            ("OpenProject", ClientMsg::OpenProject { path: e(), init_git: false }),
+            (
+                "Takeover",
+                ClientMsg::Takeover {
+                    pid: 1,
+                    started: 1,
+                    force: false,
+                    rows: 1,
+                    cols: 1,
+                },
+            ),
+            (
+                "BrowseDir",
+                ClientMsg::BrowseDir {
+                    path: e(),
+                    show_hidden: false,
+                },
+            ),
+            (
+                "OpenProject",
+                ClientMsg::OpenProject {
+                    path: e(),
+                    init_git: false,
+                },
+            ),
             ("CloseProject", ClientMsg::CloseProject { project: e() }),
-            ("CreateDir", ClientMsg::CreateDir { parent: e(), name: e() }),
-            ("InputTo", ClientMsg::InputTo { session: 1, data: vec![] }),
-            ("ResizeTo", ClientMsg::ResizeTo { session: 1, rows: 1, cols: 1 }),
-            ("GitReq", ClientMsg::GitReq { id: 1, req: GitRequest::Status { project: e() } }),
-            ("TakeoverChecked", ClientMsg::TakeoverChecked { pid: 1, started: 1, force: false, rows: 1, cols: 1, tool: e(), cwd: e(), session_id: e() }),
+            (
+                "CreateDir",
+                ClientMsg::CreateDir {
+                    parent: e(),
+                    name: e(),
+                },
+            ),
+            (
+                "InputTo",
+                ClientMsg::InputTo {
+                    session: 1,
+                    data: vec![],
+                },
+            ),
+            (
+                "ResizeTo",
+                ClientMsg::ResizeTo {
+                    session: 1,
+                    rows: 1,
+                    cols: 1,
+                },
+            ),
+            (
+                "GitReq",
+                ClientMsg::GitReq {
+                    id: 1,
+                    req: GitRequest::Status { project: e() },
+                },
+            ),
+            (
+                "TakeoverChecked",
+                ClientMsg::TakeoverChecked {
+                    pid: 1,
+                    started: 1,
+                    force: false,
+                    rows: 1,
+                    cols: 1,
+                    tool: e(),
+                    cwd: e(),
+                    session_id: e(),
+                },
+            ),
         ];
         for (i, (name, m)) in client.iter().enumerate() {
-            assert_eq!(postcard::to_stdvec(m).unwrap()[0] as usize, i, "ClientMsg::{name} 的序号变了");
-            assert_eq!(client_index(m), i, "ClientMsg::{name} 在表里的位置与穷尽 match 不一致");
+            assert_eq!(
+                postcard::to_stdvec(m).unwrap()[0] as usize,
+                i,
+                "ClientMsg::{name} 的序号变了"
+            );
+            assert_eq!(
+                client_index(m),
+                i,
+                "ClientMsg::{name} 在表里的位置与穷尽 match 不一致"
+            );
         }
         // 表要列全：最大序号 + 1 就是变体总数（穷尽 match 保证没有比它更大的）
-        assert_eq!(client.len(), client.iter().map(|(_, m)| client_index(m)).max().unwrap() + 1, "ClientMsg 的表缺了变体");
-        assert_eq!(client.len(), declared_variants("pub enum ClientMsg {"), "ClientMsg 声明了变体，但上面的表没有列出（或相反）");
+        assert_eq!(
+            client.len(),
+            client.iter().map(|(_, m)| client_index(m)).max().unwrap() + 1,
+            "ClientMsg 的表缺了变体"
+        );
+        assert_eq!(
+            client.len(),
+            declared_variants("pub enum ClientMsg {"),
+            "ClientMsg 声明了变体，但上面的表没有列出（或相反）"
+        );
         let host: Vec<(&str, HostMsg)> = vec![
             ("Hello", HostMsg::Hello { version: 1 }),
             ("Sessions", HostMsg::Sessions(vec![])),
             ("Tools", HostMsg::Tools(vec![])),
-            ("Attached", HostMsg::Attached { session: 1, rows: 1, cols: 1 }),
+            (
+                "Attached",
+                HostMsg::Attached {
+                    session: 1,
+                    rows: 1,
+                    cols: 1,
+                },
+            ),
             ("Snapshot", HostMsg::Snapshot(vec![])),
             ("Output", HostMsg::Output(vec![])),
-            ("Exited", HostMsg::Exited { session: 1, code: None }),
+            (
+                "Exited",
+                HostMsg::Exited {
+                    session: 1,
+                    code: None,
+                },
+            ),
             ("Detached", HostMsg::Detached),
             ("Error", HostMsg::Error(e())),
             ("Projects", HostMsg::Projects(vec![])),
-            ("Dir", HostMsg::Dir { project: e(), path: e(), entries: vec![] }),
-            ("File", HostMsg::File { project: e(), path: e(), size: 0, truncated: false, binary: false, data: vec![], rev: e() }),
-            ("GitStatus", HostMsg::GitStatus { project: e(), text: e() }),
-            ("GitDiff", HostMsg::GitDiff { project: e(), path: None, text: e(), truncated: false }),
-            ("Written", HostMsg::Written { project: e(), path: e(), size: 0, rev: e() }),
+            (
+                "Dir",
+                HostMsg::Dir {
+                    project: e(),
+                    path: e(),
+                    entries: vec![],
+                },
+            ),
+            (
+                "File",
+                HostMsg::File {
+                    project: e(),
+                    path: e(),
+                    size: 0,
+                    truncated: false,
+                    binary: false,
+                    data: vec![],
+                    rev: e(),
+                },
+            ),
+            (
+                "GitStatus",
+                HostMsg::GitStatus {
+                    project: e(),
+                    text: e(),
+                },
+            ),
+            (
+                "GitDiff",
+                HostMsg::GitDiff {
+                    project: e(),
+                    path: None,
+                    text: e(),
+                    truncated: false,
+                },
+            ),
+            (
+                "Written",
+                HostMsg::Written {
+                    project: e(),
+                    path: e(),
+                    size: 0,
+                    rev: e(),
+                },
+            ),
             ("External", HostMsg::External(vec![])),
-            ("Browse", HostMsg::Browse(BrowseListing { path: e(), parent: None, home: e(), is_git: false, dirs: vec![], truncated: false })),
+            (
+                "Browse",
+                HostMsg::Browse(BrowseListing {
+                    path: e(),
+                    parent: None,
+                    home: e(),
+                    is_git: false,
+                    dirs: vec![],
+                    truncated: false,
+                }),
+            ),
             ("Opened", HostMsg::Opened { project: e() }),
             ("SwitchFailed", HostMsg::SwitchFailed(e())),
-            ("GitFailed", HostMsg::GitFailed { project: e(), path: None, diff: false, message: e() }),
-            ("GitReply", HostMsg::GitReply { id: 1, result: GitResult::Status(e()) }),
+            (
+                "GitFailed",
+                HostMsg::GitFailed {
+                    project: e(),
+                    path: None,
+                    diff: false,
+                    message: e(),
+                },
+            ),
+            (
+                "GitReply",
+                HostMsg::GitReply {
+                    id: 1,
+                    result: GitResult::Status(e()),
+                },
+            ),
         ];
         for (i, (name, m)) in host.iter().enumerate() {
-            assert_eq!(postcard::to_stdvec(m).unwrap()[0] as usize, i, "HostMsg::{name} 的序号变了");
-            assert_eq!(host_index(m), i, "HostMsg::{name} 在表里的位置与穷尽 match 不一致");
+            assert_eq!(
+                postcard::to_stdvec(m).unwrap()[0] as usize,
+                i,
+                "HostMsg::{name} 的序号变了"
+            );
+            assert_eq!(
+                host_index(m),
+                i,
+                "HostMsg::{name} 在表里的位置与穷尽 match 不一致"
+            );
         }
-        assert_eq!(host.len(), host.iter().map(|(_, m)| host_index(m)).max().unwrap() + 1, "HostMsg 的表缺了变体");
-        assert_eq!(host.len(), declared_variants("pub enum HostMsg {"), "HostMsg 声明了变体，但上面的表没有列出（或相反）");
+        assert_eq!(
+            host.len(),
+            host.iter().map(|(_, m)| host_index(m)).max().unwrap() + 1,
+            "HostMsg 的表缺了变体"
+        );
+        assert_eq!(
+            host.len(),
+            declared_variants("pub enum HostMsg {"),
+            "HostMsg 声明了变体，但上面的表没有列出（或相反）"
+        );
         // 已经发布的最后一个变体（协议 5）：之后的都是协议 6 才有的
         assert_eq!(client.iter().position(|(n, _)| *n == "CreateDir"), Some(21));
         assert_eq!(host.iter().position(|(n, _)| *n == "Opened"), Some(17));

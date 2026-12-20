@@ -38,11 +38,22 @@ mod imp {
     }
 
     pub fn delete_args() -> Vec<String> {
-        vec!["delete".into(), RUN_KEY.into(), "/v".into(), VALUE_NAME.into(), "/f".into()]
+        vec![
+            "delete".into(),
+            RUN_KEY.into(),
+            "/v".into(),
+            VALUE_NAME.into(),
+            "/f".into(),
+        ]
     }
 
     pub fn query_args() -> Vec<String> {
-        vec!["query".into(), RUN_KEY.into(), "/v".into(), VALUE_NAME.into()]
+        vec![
+            "query".into(),
+            RUN_KEY.into(),
+            "/v".into(),
+            VALUE_NAME.into(),
+        ]
     }
 
     fn run_reg(args: Vec<String>, raw: Option<usize>) -> Result<(bool, String)> {
@@ -56,8 +67,15 @@ mod imp {
                 cmd.arg(a);
             }
         }
-        let out = cmd.creation_flags(CREATE_NO_WINDOW).output().context("运行 reg.exe")?;
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let out = cmd
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .context("运行 reg.exe")?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         Ok((out.status.success(), text))
     }
 
@@ -95,11 +113,14 @@ mod imp {
         if enabled {
             let exe = std::env::current_exe().context("确定程序路径")?;
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).with_context(|| format!("创建 {} 失败", parent.display()))?;
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("创建 {} 失败", parent.display()))?;
             }
             let tmp = path.with_extension("plist.tmp");
-            std::fs::write(&tmp, macos_plist_contents(&exe)).with_context(|| format!("写入 {} 失败", tmp.display()))?;
-            std::fs::rename(&tmp, &path).with_context(|| format!("替换 {} 失败", path.display()))?;
+            std::fs::write(&tmp, macos_plist_contents(&exe))
+                .with_context(|| format!("写入 {} 失败", tmp.display()))?;
+            std::fs::rename(&tmp, &path)
+                .with_context(|| format!("替换 {} 失败", path.display()))?;
             Ok(())
         } else {
             match std::fs::remove_file(&path) {
@@ -112,8 +133,13 @@ mod imp {
 
     pub fn is_enabled(exe: &Path) -> bool {
         let Ok(path) = plist_path() else { return false };
-        let Ok(text) = std::fs::read_to_string(path) else { return false };
-        let needle = format!("<string>{}</string>", xml_escape(&exe.display().to_string()));
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        let needle = format!(
+            "<string>{}</string>",
+            xml_escape(&exe.display().to_string())
+        );
         text.contains(&needle)
     }
 }
@@ -139,11 +165,14 @@ mod imp {
         if enabled {
             let exe = std::env::current_exe().context("确定程序路径")?;
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).with_context(|| format!("创建 {} 失败", parent.display()))?;
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("创建 {} 失败", parent.display()))?;
             }
             let tmp = path.with_extension("desktop.tmp");
-            std::fs::write(&tmp, linux_desktop_contents(&exe)).with_context(|| format!("写入 {} 失败", tmp.display()))?;
-            std::fs::rename(&tmp, &path).with_context(|| format!("替换 {} 失败", path.display()))?;
+            std::fs::write(&tmp, linux_desktop_contents(&exe))
+                .with_context(|| format!("写入 {} 失败", tmp.display()))?;
+            std::fs::rename(&tmp, &path)
+                .with_context(|| format!("替换 {} 失败", path.display()))?;
             Ok(())
         } else {
             match std::fs::remove_file(&path) {
@@ -155,9 +184,16 @@ mod imp {
     }
 
     pub fn is_enabled(exe: &Path) -> bool {
-        let Ok(path) = desktop_path() else { return false };
-        let Ok(text) = std::fs::read_to_string(path) else { return false };
-        let needle = format!("Exec=\"{}\"", desktop_exec_escape(&exe.display().to_string()));
+        let Ok(path) = desktop_path() else {
+            return false;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        let needle = format!(
+            "Exec=\"{}\"",
+            desktop_exec_escape(&exe.display().to_string())
+        );
         text.lines().any(|l| l.trim() == needle)
     }
 }
@@ -174,7 +210,10 @@ pub fn is_enabled(exe: &Path) -> bool {
 
 #[allow(dead_code)]
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 #[allow(dead_code)]
@@ -201,7 +240,10 @@ fn macos_plist_contents(exe: &Path) -> String {
 
 #[allow(dead_code)]
 fn desktop_exec_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`").replace('$', "\\$")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('`', "\\`")
+        .replace('$', "\\$")
 }
 
 #[allow(dead_code)]

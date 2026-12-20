@@ -28,7 +28,9 @@ struct Term {
 
 impl Term {
     fn new(rows: u16, cols: u16) -> Self {
-        Self { p: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0) }
+        Self {
+            p: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0),
+        }
     }
     fn from_attach(a: &Attachment) -> Self {
         let mut t = Self::new(a.size.0, a.size.1);
@@ -44,7 +46,12 @@ impl Term {
 }
 
 /// 持续读取事件并喂给终端，直到条件满足或超时。
-async fn pump(att: &mut Attachment, term: &mut Term, secs: u64, done: impl Fn(&Term) -> bool) -> bool {
+async fn pump(
+    att: &mut Attachment,
+    term: &mut Term,
+    secs: u64,
+    done: impl Fn(&Term) -> bool,
+) -> bool {
     if done(term) {
         return true;
     }
@@ -75,7 +82,10 @@ async fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
 }
 
 fn max_tick(text: &str) -> u32 {
-    text.split_whitespace().filter_map(|w| w.strip_prefix("tick")?.parse().ok()).max().unwrap_or(0)
+    text.split_whitespace()
+        .filter_map(|w| w.strip_prefix("tick")?.parse().ok())
+        .max()
+        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -84,7 +94,14 @@ async fn output_streams_and_term_env_is_set() {
     let s = m.create("t", sh("echo hello-$TERM; sleep 5")).unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut t, 5, |t| t.text().contains("hello-xterm-256color")).await, "{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 5, |t| t
+            .text()
+            .contains("hello-xterm-256color"))
+        .await,
+        "{}",
+        t.text()
+    );
 }
 
 /// 程序不读输入、内核缓冲写满时，写输入也不能阻塞调用方（连接的消息循环）：队列满要明确报错，
@@ -92,7 +109,12 @@ async fn output_streams_and_term_env_is_set() {
 #[tokio::test]
 async fn input_to_a_program_that_never_reads_does_not_block_the_caller() {
     let m = SessionManager::new();
-    let s = m.create("deaf", sh("stty raw -echo; sleep 1; echo late-output; exec sleep 60")).unwrap();
+    let s = m
+        .create(
+            "deaf",
+            sh("stty raw -echo; sleep 1; echo late-output; exec sleep 60"),
+        )
+        .unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
     let started = std::time::Instant::now();
@@ -101,14 +123,25 @@ async fn input_to_a_program_that_never_reads_does_not_block_the_caller() {
     for _ in 0..2000 {
         if let Err(e) = s.write_input(&chunk) {
             // 第一次是“队列满”；之后输入暂停（见 `refusal_gate`），报的是暂停的原因
-            assert!(format!("{e}").contains("queue full") || format!("{e}").contains("input is paused"), "{e}");
+            assert!(
+                format!("{e}").contains("queue full") || format!("{e}").contains("input is paused"),
+                "{e}"
+            );
             full += 1;
         }
     }
-    assert!(started.elapsed() < Duration::from_secs(3), "写输入阻塞了调用方：{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "写输入阻塞了调用方：{:?}",
+        started.elapsed()
+    );
     assert!(full > 0, "队列应当在写不出去时报满，而不是无限堆积");
     // 压力已经施加完毕，程序此后才产生的输出仍然能收到
-    assert!(pump(&mut a, &mut t, 8, |t| t.text().contains("late-output")).await, "{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 8, |t| t.text().contains("late-output")).await,
+        "{}",
+        t.text()
+    );
     s.kill().unwrap();
     assert!(wait_until(5, || !s.is_running()).await, "结束会话没有生效");
     // 进程退出后输入被拒绝（写线程随之释放），而不是继续排队
@@ -123,13 +156,22 @@ async fn input_reaches_the_process() {
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
     s.write_input(b"ping-123\n").unwrap();
-    assert!(pump(&mut a, &mut t, 5, |t| t.text().contains("ping-123")).await, "{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 5, |t| t.text().contains("ping-123")).await,
+        "{}",
+        t.text()
+    );
 }
 
 #[tokio::test]
 async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
     let m = SessionManager::new();
-    let s = m.create("ticker", sh("i=0; while true; do i=$((i+1)); echo tick$i; sleep 0.1; done")).unwrap();
+    let s = m
+        .create(
+            "ticker",
+            sh("i=0; while true; do i=$((i+1)); echo tick$i; sleep 0.1; done"),
+        )
+        .unwrap();
 
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
@@ -144,7 +186,10 @@ async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
     let b = s.attach(24, 80).unwrap();
     let t2 = Term::from_attach(&b);
     let after = max_tick(&t2.text());
-    assert!(after >= before + 15, "断开期间的输出必须出现在快照里：断开时 {before}，重连快照 {after}");
+    assert!(
+        after >= before + 15,
+        "断开期间的输出必须出现在快照里：断开时 {before}，重连快照 {after}"
+    );
 }
 
 #[tokio::test]
@@ -152,40 +197,72 @@ async fn fullscreen_app_is_restored_exactly_after_reattach() {
     let dir = std::env::temp_dir().join(format!("rd-less-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("doc.txt");
-    let body: String = (1..=300).map(|i| format!("L{i:03} some text on this line\n")).collect();
+    let body: String = (1..=300)
+        .map(|i| format!("L{i:03} some text on this line\n"))
+        .collect();
     std::fs::write(&file, body).unwrap();
 
     let m = SessionManager::new();
     let mut sp = spec("less", &[file.to_str().unwrap()]);
-    sp.env = vec![("LESSSECURE".into(), "1".into()), ("LESSHISTFILE".into(), "-".into()), ("LESS".into(), "".into())];
+    sp.env = vec![
+        ("LESSSECURE".into(), "1".into()),
+        ("LESSHISTFILE".into(), "-".into()),
+        ("LESS".into(), "".into()),
+    ];
     let s = m.create("less", sp).unwrap();
 
     // 一直在线的参照终端：吃下全部输出
     let mut a = s.attach(24, 80).unwrap();
     let mut reference = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut reference, 5, |t| t.text().contains("L001")).await, "{}", reference.text());
-    assert!(reference.p.screen().alternate_screen(), "less 应使用备用屏幕");
+    assert!(
+        pump(&mut a, &mut reference, 5, |t| t.text().contains("L001")).await,
+        "{}",
+        reference.text()
+    );
+    assert!(
+        reference.p.screen().alternate_screen(),
+        "less 应使用备用屏幕"
+    );
 
     s.write_input(b"G").unwrap(); // 跳到文件末尾
-    assert!(pump(&mut a, &mut reference, 5, |t| t.text().contains("L300")).await, "{}", reference.text());
+    assert!(
+        pump(&mut a, &mut reference, 5, |t| t.text().contains("L300")).await,
+        "{}",
+        reference.text()
+    );
     s.detach(a.sub_id);
 
     // 重新连接：全新终端只拿快照
     let mut b = s.attach(24, 80).unwrap();
     let mut restored = Term::from_attach(&b);
-    assert_eq!(restored.text(), reference.text(), "快照还原的屏幕必须与一直在线的参照终端一致");
-    assert_eq!(restored.p.screen().cursor_position(), reference.p.screen().cursor_position());
+    assert_eq!(
+        restored.text(),
+        reference.text(),
+        "快照还原的屏幕必须与一直在线的参照终端一致"
+    );
+    assert_eq!(
+        restored.p.screen().cursor_position(),
+        reference.p.screen().cursor_position()
+    );
     assert!(restored.p.screen().alternate_screen());
 
     // 重连后继续操作：回到顶部，状态应连续
     s.write_input(b"g").unwrap();
-    assert!(pump(&mut b, &mut restored, 5, |t| t.text().contains("L001") && !t.text().contains("L300")).await);
+    assert!(
+        pump(&mut b, &mut restored, 5, |t| t.text().contains("L001")
+            && !t.text().contains("L300"))
+        .await
+    );
     s.detach(b.sub_id);
 
     // 第三次连接仍能还原
     let c = s.attach(24, 80).unwrap();
     let t3 = Term::from_attach(&c);
-    assert!(t3.text().contains("L001") && !t3.text().contains("L300"), "{}", t3.text());
+    assert!(
+        t3.text().contains("L001") && !t3.text().contains("L300"),
+        "{}",
+        t3.text()
+    );
 
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -193,22 +270,40 @@ async fn fullscreen_app_is_restored_exactly_after_reattach() {
 #[tokio::test]
 async fn resize_reaches_the_process() {
     let m = SessionManager::new();
-    let s = m.create("winch", sh("trap 'stty size' WINCH; stty size; while true; do sleep 0.1; done")).unwrap();
+    let s = m
+        .create(
+            "winch",
+            sh("trap 'stty size' WINCH; stty size; while true; do sleep 0.1; done"),
+        )
+        .unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut ta = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut ta, 5, |t| t.text().contains("24 80")).await, "{}", ta.text());
+    assert!(
+        pump(&mut a, &mut ta, 5, |t| t.text().contains("24 80")).await,
+        "{}",
+        ta.text()
+    );
 
     let mut b = s.attach(30, 100).unwrap(); // 与当前尺寸不同，触发 resize
     let mut tb = Term::from_attach(&b);
     assert_eq!(b.size, (30, 100));
-    assert!(pump(&mut b, &mut tb, 5, |t| t.text().contains("30 100")).await, "{}", tb.text());
+    assert!(
+        pump(&mut b, &mut tb, 5, |t| t.text().contains("30 100")).await,
+        "{}",
+        tb.text()
+    );
     assert_eq!((s.info().rows, s.info().cols), (30, 100));
 }
 
 #[tokio::test]
 async fn slow_consumer_is_dropped_without_blocking_the_session() {
     let m = SessionManager::new();
-    let s = m.create("flood", sh("yes abc | head -c 4000000; echo FLOOD-DONE; sleep 30")).unwrap();
+    let s = m
+        .create(
+            "flood",
+            sh("yes abc | head -c 4000000; echo FLOOD-DONE; sleep 30"),
+        )
+        .unwrap();
 
     let mut slow = s.attach(24, 80).unwrap(); // 故意不读
     let mut fast = s.attach(24, 80).unwrap();
@@ -253,7 +348,10 @@ async fn exit_is_reported_live_and_to_late_attachers() {
     let mut late = s.attach(24, 80).unwrap();
     assert_eq!(late.exited, Some(Some(3)));
     assert!(Term::from_attach(&late).text().contains("bye"));
-    assert!(late.events.recv().await.is_none(), "已结束会话不再有实时事件");
+    assert!(
+        late.events.recv().await.is_none(),
+        "已结束会话不再有实时事件"
+    );
     assert_eq!(s.info().exit_code, Some(3));
 }
 
@@ -283,15 +381,38 @@ async fn screen_mode_follows_the_program_into_and_out_of_the_alternate_screen() 
     let m = SessionManager::new();
 
     // 仍在备用屏幕：快照必须让客户端进入备用屏幕
-    let alt = m.create("alt", sh("printf '\\033[?1049h\\033[HALT-SCREEN'; sleep 30")).unwrap();
-    assert!(wait_until(5, || { Term::from_attach(&alt.attach(24, 80).unwrap()).text().contains("ALT-SCREEN") }).await);
+    let alt = m
+        .create(
+            "alt",
+            sh("printf '\\033[?1049h\\033[HALT-SCREEN'; sleep 30"),
+        )
+        .unwrap();
+    assert!(
+        wait_until(5, || {
+            Term::from_attach(&alt.attach(24, 80).unwrap())
+                .text()
+                .contains("ALT-SCREEN")
+        })
+        .await
+    );
     let t = Term::from_attach(&alt.attach(24, 80).unwrap());
     assert!(t.p.screen().alternate_screen(), "客户端应处于备用屏幕");
 
     // 已退出备用屏幕：快照必须让客户端回到主屏幕，且看到主屏幕内容
     let main = m.create("main", sh("printf '\\033[?1049h\\033[HALT-SCREEN'; sleep 0.5; printf '\\033[?1049lMAIN-SCREEN'; sleep 30")).unwrap();
-    assert!(wait_until(5, || { Term::from_attach(&main.attach(24, 80).unwrap()).text().contains("MAIN-SCREEN") }).await);
+    assert!(
+        wait_until(5, || {
+            Term::from_attach(&main.attach(24, 80).unwrap())
+                .text()
+                .contains("MAIN-SCREEN")
+        })
+        .await
+    );
     let t = Term::from_attach(&main.attach(24, 80).unwrap());
     assert!(!t.p.screen().alternate_screen(), "客户端应回到主屏幕");
-    assert!(t.text().contains("MAIN-SCREEN") && !t.text().contains("ALT-SCREEN"), "{}", t.text());
+    assert!(
+        t.text().contains("MAIN-SCREEN") && !t.text().contains("ALT-SCREEN"),
+        "{}",
+        t.text()
+    );
 }

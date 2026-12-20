@@ -12,7 +12,10 @@ pub enum LinkState {
     Connecting,
     Connected,
     /// 连接失败或断开，`retry_secs` 秒后重试
-    Offline { error: String, retry_secs: u64 },
+    Offline {
+        error: String,
+        retry_secs: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +78,14 @@ pub struct HostStatus {
 
 impl Default for HostStatus {
     fn default() -> Self {
-        Self { link: LinkState::Connecting, account: AccountState::Unknown, code: None, devices: vec![], events: VecDeque::new(), show_requests: 0 }
+        Self {
+            link: LinkState::Connecting,
+            account: AccountState::Unknown,
+            code: None,
+            devices: vec![],
+            events: VecDeque::new(),
+            show_requests: 0,
+        }
     }
 }
 
@@ -84,7 +94,10 @@ impl HostStatus {
         if self.events.len() >= MAX_EVENTS {
             self.events.pop_front();
         }
-        self.events.push_back(Event { at_unix: now_unix(), kind });
+        self.events.push_back(Event {
+            at_unix: now_unix(),
+            kind,
+        });
     }
 }
 
@@ -98,5 +111,8 @@ pub enum HostCmd {
 }
 
 pub fn now_unix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }

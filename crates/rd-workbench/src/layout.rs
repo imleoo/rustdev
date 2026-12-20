@@ -53,8 +53,14 @@ pub struct Breakpoints {
     pub medium: f32,
 }
 
-pub const GUI_BREAKPOINTS: Breakpoints = Breakpoints { wide: 1100.0, medium: 720.0 };
-pub const TUI_BREAKPOINTS: Breakpoints = Breakpoints { wide: 150.0, medium: 90.0 };
+pub const GUI_BREAKPOINTS: Breakpoints = Breakpoints {
+    wide: 1100.0,
+    medium: 720.0,
+};
+pub const TUI_BREAKPOINTS: Breakpoints = Breakpoints {
+    wide: 150.0,
+    medium: 90.0,
+};
 
 pub fn mode(width: f32, bp: Breakpoints) -> Mode {
     if width >= bp.wide {
@@ -98,12 +104,29 @@ mod tests {
         for m in [Mode::Wide, Mode::Medium, Mode::Narrow] {
             for f in Pane::ALL {
                 let v = visible(m, f);
-                assert!(v.contains(&f) || (m == Mode::Medium && f == Pane::Terminal && v.contains(&Pane::Terminal)), "{m:?} {f:?} {v:?}");
-                assert!(v.windows(2).all(|w| Pane::ALL.iter().position(|p| *p == w[0]) < Pane::ALL.iter().position(|p| *p == w[1])), "保持从左到右的顺序");
+                assert!(
+                    v.contains(&f)
+                        || (m == Mode::Medium
+                            && f == Pane::Terminal
+                            && v.contains(&Pane::Terminal)),
+                    "{m:?} {f:?} {v:?}"
+                );
+                assert!(
+                    v.windows(2)
+                        .all(|w| Pane::ALL.iter().position(|p| *p == w[0])
+                            < Pane::ALL.iter().position(|p| *p == w[1])),
+                    "保持从左到右的顺序"
+                );
             }
         }
-        assert_eq!(visible(Mode::Medium, Pane::Explorer), [Pane::Explorer, Pane::Viewer]);
-        assert_eq!(visible(Mode::Medium, Pane::Terminal), [Pane::Viewer, Pane::Terminal]);
+        assert_eq!(
+            visible(Mode::Medium, Pane::Explorer),
+            [Pane::Explorer, Pane::Viewer]
+        );
+        assert_eq!(
+            visible(Mode::Medium, Pane::Terminal),
+            [Pane::Viewer, Pane::Terminal]
+        );
         assert_eq!(visible(Mode::Narrow, Pane::Viewer), [Pane::Viewer]);
     }
 

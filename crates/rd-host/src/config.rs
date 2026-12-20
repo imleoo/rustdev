@@ -41,7 +41,11 @@ pub struct ToolRegistry {
 /// Windows 上可执行文件的扩展名（来自 `PATHEXT`，缺省 `.COM;.EXE;.BAT;.CMD`），统一成带点的大写。
 pub fn default_pathext() -> Vec<String> {
     let raw = std::env::var("PATHEXT").unwrap_or_default();
-    let list: Vec<String> = raw.split(';').map(|e| e.trim().to_ascii_uppercase()).filter(|e| e.starts_with('.') && e.len() > 1).collect();
+    let list: Vec<String> = raw
+        .split(';')
+        .map(|e| e.trim().to_ascii_uppercase())
+        .filter(|e| e.starts_with('.') && e.len() > 1)
+        .collect();
     if list.is_empty() {
         vec![".COM".into(), ".EXE".into(), ".BAT".into(), ".CMD".into()]
     } else {
@@ -60,9 +64,21 @@ pub fn windows_candidates(name: &str, pathext: &[String]) -> Vec<String> {
 
 /// 在目录列表里按平台规则查找可执行文件。`is_exec` 判断某个路径是不是可执行文件，
 /// 单独传进来是为了在没有 Windows 的机器上也能测试 Windows 的查找规则。
-pub fn which_in(name: &str, dirs: &[PathBuf], windows: bool, pathext: &[String], is_exec: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    let names = if windows { windows_candidates(name, pathext) } else { vec![name.to_string()] };
-    dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| is_exec(p))
+pub fn which_in(
+    name: &str,
+    dirs: &[PathBuf],
+    windows: bool,
+    pathext: &[String],
+    is_exec: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let names = if windows {
+        windows_candidates(name, pathext)
+    } else {
+        vec![name.to_string()]
+    };
+    dirs.iter()
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| is_exec(p))
 }
 
 /// 在 PATH 中查找可执行文件。
@@ -73,19 +89,30 @@ pub fn which(name: &str) -> Option<PathBuf> {
         return is_executable(&p).then_some(p);
     }
     let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
-    which_in(name, &dirs, cfg!(windows), &default_pathext(), &is_executable)
+    which_in(
+        name,
+        &dirs,
+        cfg!(windows),
+        &default_pathext(),
+        &is_executable,
+    )
 }
 
 #[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    p.is_file() && std::fs::metadata(p).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    p.is_file()
+        && std::fs::metadata(p)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
 }
 
 /// Windows 没有可执行权限位，看扩展名是否在 `PATHEXT` 里。
 #[cfg(not(unix))]
 fn is_executable(p: &Path) -> bool {
-    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy().to_ascii_uppercase()));
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy().to_ascii_uppercase()));
     p.is_file() && ext.is_some_and(|e| default_pathext().contains(&e))
 }
 
@@ -93,7 +120,9 @@ fn is_executable(p: &Path) -> bool {
 /// Windows 上 `.cmd`、`.bat`（npm 装的命令常是这种垫片）不能当可执行文件直接创建进程，要交给 `cmd.exe /d /c`。
 pub fn launch_command(path: &Path, windows: bool) -> (String, Vec<String>) {
     let p = path.to_string_lossy().into_owned();
-    let is_script = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let is_script = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
     if windows && is_script {
         ("cmd.exe".into(), vec!["/d".into(), "/c".into(), p])
     } else {
@@ -102,7 +131,11 @@ pub fn launch_command(path: &Path, windows: bool) -> (String, Vec<String>) {
 }
 
 fn tool(program: impl Into<String>, args: Vec<String>) -> Tool {
-    Tool { program: program.into(), args, env: HashMap::new() }
+    Tool {
+        program: program.into(),
+        args,
+        env: HashMap::new(),
+    }
 }
 
 /// 把 claude、codex 等“有就登记”的命令加进来；`which` 找不到时再看 `fallback` 兜底探测。
@@ -133,15 +166,26 @@ fn default_fallback(windows: bool) -> impl Fn(&str) -> Option<PathBuf> {
         if !(windows && name == "agy") {
             return None;
         }
-        let p = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute())?.join("agy").join("bin").join("agy.exe");
+        let p = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())?
+            .join("agy")
+            .join("bin")
+            .join("agy.exe");
         is_executable(&p).then_some(p)
     }
 }
 
 /// Unix 的内置工具：`shell` 是用户的登录 shell。
-fn builtin_unix(shell_env: Option<String>, which: &dyn Fn(&str) -> Option<PathBuf>, fallback: &dyn Fn(&str) -> Option<PathBuf>) -> BTreeMap<String, Tool> {
+fn builtin_unix(
+    shell_env: Option<String>,
+    which: &dyn Fn(&str) -> Option<PathBuf>,
+    fallback: &dyn Fn(&str) -> Option<PathBuf>,
+) -> BTreeMap<String, Tool> {
     let mut tools = BTreeMap::new();
-    let shell = shell_env.filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let shell = shell_env
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
     tools.insert("shell".into(), tool(shell, vec!["-l".into()]));
     add_found(&mut tools, which, false, fallback);
     tools
@@ -149,10 +193,18 @@ fn builtin_unix(shell_env: Option<String>, which: &dyn Fn(&str) -> Option<PathBu
 
 /// Windows 的内置工具：`powershell`（优先 PowerShell 7 的 `pwsh`，没有就用系统自带的 5.1）、`cmd`，
 /// `shell` 是它们里首选的那个的别名。不加 `-ExecutionPolicy Bypass`：那是替用户关掉一项安全设置。
-fn builtin_windows(comspec: Option<String>, which: &dyn Fn(&str) -> Option<PathBuf>, fallback: &dyn Fn(&str) -> Option<PathBuf>) -> BTreeMap<String, Tool> {
+fn builtin_windows(
+    comspec: Option<String>,
+    which: &dyn Fn(&str) -> Option<PathBuf>,
+    fallback: &dyn Fn(&str) -> Option<PathBuf>,
+) -> BTreeMap<String, Tool> {
     let mut tools = BTreeMap::new();
-    let ps = which("pwsh").or_else(|| which("powershell")).map(|p| tool(p.to_string_lossy(), vec!["-NoLogo".into()]));
-    let cmd = comspec.filter(|s| !s.is_empty()).unwrap_or_else(|| "cmd.exe".into());
+    let ps = which("pwsh")
+        .or_else(|| which("powershell"))
+        .map(|p| tool(p.to_string_lossy(), vec!["-NoLogo".into()]));
+    let cmd = comspec
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "cmd.exe".into());
     let cmd_tool = tool(cmd, vec![]);
     if let Some(ps) = &ps {
         tools.insert("powershell".into(), ps.clone());
@@ -181,7 +233,12 @@ impl ToolRegistry {
     pub fn with_toml(mut self, text: &str) -> Result<Self> {
         let cfg: FileConfig = toml::from_str(text).context("parse tools config")?;
         for (name, tool) in cfg.tools {
-            if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            if name.is_empty()
+                || name.len() > 64
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
                 bail!("invalid tool name {name:?}: use 1-64 chars of [A-Za-z0-9_-]");
             }
             if tool.program.trim().is_empty() {
@@ -193,12 +250,15 @@ impl ToolRegistry {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         Self::builtin().with_toml(&text)
     }
 
     pub fn from_tools(tools: impl IntoIterator<Item = (String, Tool)>) -> Self {
-        Self { tools: tools.into_iter().collect() }
+        Self {
+            tools: tools.into_iter().collect(),
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<&Tool> {
@@ -239,18 +299,33 @@ env = { X = "1" }
             )
             .unwrap();
         assert_eq!(r.get("shell").unwrap().program, "/bin/sh");
-        assert!(r.get("shell").unwrap().args.is_empty(), "同名条目整体被配置文件替换");
+        assert!(
+            r.get("shell").unwrap().args.is_empty(),
+            "同名条目整体被配置文件替换"
+        );
         let t = r.get("my-tool_1").unwrap();
-        assert_eq!((t.program.as_str(), t.args.clone()), ("echo", vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(
+            (t.program.as_str(), t.args.clone()),
+            ("echo", vec!["a".to_string(), "b".to_string()])
+        );
         assert_eq!(t.env.get("X").map(String::as_str), Some("1"));
     }
 
     #[test]
     fn rejects_bad_names_and_empty_program() {
-        assert!(ToolRegistry::builtin().with_toml("[tools.\"a b\"]\nprogram = \"x\"").is_err());
-        assert!(ToolRegistry::builtin().with_toml("[tools.\"../x\"]\nprogram = \"x\"").is_err());
-        assert!(ToolRegistry::builtin().with_toml("[tools.ok]\nprogram = \"  \"").is_err());
-        assert!(ToolRegistry::builtin().with_toml("[tools.ok]").is_err(), "缺少 program");
+        assert!(ToolRegistry::builtin()
+            .with_toml("[tools.\"a b\"]\nprogram = \"x\"")
+            .is_err());
+        assert!(ToolRegistry::builtin()
+            .with_toml("[tools.\"../x\"]\nprogram = \"x\"")
+            .is_err());
+        assert!(ToolRegistry::builtin()
+            .with_toml("[tools.ok]\nprogram = \"  \"")
+            .is_err());
+        assert!(
+            ToolRegistry::builtin().with_toml("[tools.ok]").is_err(),
+            "缺少 program"
+        );
         assert!(ToolRegistry::builtin().with_toml("not toml").is_err());
     }
 
@@ -275,10 +350,21 @@ env = { X = "1" }
 
     #[test]
     fn windows_candidates_add_each_pathext_unless_one_is_already_there() {
-        assert_eq!(windows_candidates("claude", &ext()), vec!["claude.COM", "claude.EXE", "claude.BAT", "claude.CMD"]);
-        assert_eq!(windows_candidates("codex.cmd", &ext()), vec!["codex.cmd"], "已带扩展名（大小写不论）就不再补");
+        assert_eq!(
+            windows_candidates("claude", &ext()),
+            vec!["claude.COM", "claude.EXE", "claude.BAT", "claude.CMD"]
+        );
+        assert_eq!(
+            windows_candidates("codex.cmd", &ext()),
+            vec!["codex.cmd"],
+            "已带扩展名（大小写不论）就不再补"
+        );
         assert_eq!(windows_candidates("CODEX.EXE", &ext()), vec!["CODEX.EXE"]);
-        assert_eq!(windows_candidates("node.js", &ext()).len(), 4, ".js 不在 PATHEXT 里，照常补扩展名");
+        assert_eq!(
+            windows_candidates("node.js", &ext()).len(),
+            4,
+            ".js 不在 PATHEXT 里，照常补扩展名"
+        );
     }
 
     #[test]
@@ -288,24 +374,68 @@ env = { X = "1" }
         let found = which_in("codex", &dirs, true, &ext(), &exists(&["/b/codex.CMD"]));
         assert_eq!(found, Some(PathBuf::from("/b/codex.CMD")));
         // 前面的目录优先；同一目录里 PATHEXT 靠前的扩展名优先
-        let found = which_in("x", &dirs, true, &ext(), &exists(&["/a/x.CMD", "/a/x.EXE", "/b/x.EXE"]));
+        let found = which_in(
+            "x",
+            &dirs,
+            true,
+            &ext(),
+            &exists(&["/a/x.CMD", "/a/x.EXE", "/b/x.EXE"]),
+        );
         assert_eq!(found, Some(PathBuf::from("/a/x.EXE")));
         // Unix：不补扩展名
-        assert_eq!(which_in("codex", &dirs, false, &ext(), &exists(&["/b/codex.CMD"])), None);
-        assert_eq!(which_in("codex", &dirs, false, &ext(), &exists(&["/b/codex"])), Some(PathBuf::from("/b/codex")));
+        assert_eq!(
+            which_in("codex", &dirs, false, &ext(), &exists(&["/b/codex.CMD"])),
+            None
+        );
+        assert_eq!(
+            which_in("codex", &dirs, false, &ext(), &exists(&["/b/codex"])),
+            Some(PathBuf::from("/b/codex"))
+        );
         assert_eq!(which_in("nothing", &dirs, true, &ext(), &exists(&[])), None);
     }
 
     #[test]
     fn cmd_and_bat_shims_go_through_cmd_exe_on_windows_only() {
-        assert_eq!(launch_command(Path::new("C:\\Users\\a\\AppData\\Roaming\\npm\\codex.cmd"), true), ("cmd.exe".to_string(), vec!["/d".to_string(), "/c".to_string(), "C:\\Users\\a\\AppData\\Roaming\\npm\\codex.cmd".to_string()]));
-        assert_eq!(launch_command(Path::new("C:\\tools\\run.BAT"), true).0, "cmd.exe", "扩展名大小写不论");
-        assert_eq!(launch_command(Path::new("C:\\Users\\a\\.local\\bin\\claude.exe"), true), ("C:\\Users\\a\\.local\\bin\\claude.exe".to_string(), vec![]), ".exe 直接启动");
-        assert_eq!(launch_command(Path::new("/opt/x/codex.cmd"), false), ("/opt/x/codex.cmd".to_string(), vec![]), "非 Windows 不包装");
+        assert_eq!(
+            launch_command(
+                Path::new("C:\\Users\\a\\AppData\\Roaming\\npm\\codex.cmd"),
+                true
+            ),
+            (
+                "cmd.exe".to_string(),
+                vec![
+                    "/d".to_string(),
+                    "/c".to_string(),
+                    "C:\\Users\\a\\AppData\\Roaming\\npm\\codex.cmd".to_string()
+                ]
+            )
+        );
+        assert_eq!(
+            launch_command(Path::new("C:\\tools\\run.BAT"), true).0,
+            "cmd.exe",
+            "扩展名大小写不论"
+        );
+        assert_eq!(
+            launch_command(Path::new("C:\\Users\\a\\.local\\bin\\claude.exe"), true),
+            ("C:\\Users\\a\\.local\\bin\\claude.exe".to_string(), vec![]),
+            ".exe 直接启动"
+        );
+        assert_eq!(
+            launch_command(Path::new("/opt/x/codex.cmd"), false),
+            ("/opt/x/codex.cmd".to_string(), vec![]),
+            "非 Windows 不包装"
+        );
     }
 
-    fn fake_which(found: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<PathBuf> {
-        move |name: &str| found.iter().find(|(n, _)| *n == name).map(|(_, p)| PathBuf::from(p))
+    fn fake_which(
+        found: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Option<PathBuf> {
+        move |name: &str| {
+            found
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, p)| PathBuf::from(p))
+        }
     }
 
     /// 不做任何兜底探测，保持测试不依赖真机装了什么。
@@ -315,12 +445,26 @@ env = { X = "1" }
 
     #[test]
     fn windows_builtin_prefers_pwsh_then_windows_powershell_then_cmd() {
-        let t = builtin_windows(Some("C:\\Windows\\System32\\cmd.exe".into()), &fake_which(&[("pwsh", "C:\\PS7\\pwsh.exe"), ("powershell", "C:\\WINDOWS\\powershell.exe")]), &no_fallback());
+        let t = builtin_windows(
+            Some("C:\\Windows\\System32\\cmd.exe".into()),
+            &fake_which(&[
+                ("pwsh", "C:\\PS7\\pwsh.exe"),
+                ("powershell", "C:\\WINDOWS\\powershell.exe"),
+            ]),
+            &no_fallback(),
+        );
         assert_eq!(t["shell"], t["powershell"]);
-        assert_eq!((t["shell"].program.as_str(), t["shell"].args.clone()), ("C:\\PS7\\pwsh.exe", vec!["-NoLogo".to_string()]));
+        assert_eq!(
+            (t["shell"].program.as_str(), t["shell"].args.clone()),
+            ("C:\\PS7\\pwsh.exe", vec!["-NoLogo".to_string()])
+        );
         assert_eq!(t["cmd"].program, "C:\\Windows\\System32\\cmd.exe");
 
-        let t = builtin_windows(None, &fake_which(&[("powershell", "C:\\WINDOWS\\powershell.exe")]), &no_fallback());
+        let t = builtin_windows(
+            None,
+            &fake_which(&[("powershell", "C:\\WINDOWS\\powershell.exe")]),
+            &no_fallback(),
+        );
         assert_eq!(t["shell"].program, "C:\\WINDOWS\\powershell.exe");
 
         // 没有任何 PowerShell：shell 退回 cmd，且不登记 powershell
@@ -331,44 +475,91 @@ env = { X = "1" }
 
     #[test]
     fn windows_builtin_never_asks_powershell_to_bypass_the_execution_policy() {
-        let t = builtin_windows(None, &fake_which(&[("pwsh", "C:\\PS7\\pwsh.exe")]), &no_fallback());
+        let t = builtin_windows(
+            None,
+            &fake_which(&[("pwsh", "C:\\PS7\\pwsh.exe")]),
+            &no_fallback(),
+        );
         for tool in t.values() {
             let joined = tool.args.join(" ").to_ascii_lowercase();
-            assert!(!joined.contains("executionpolicy") && !joined.contains("bypass"), "{tool:?}");
+            assert!(
+                !joined.contains("executionpolicy") && !joined.contains("bypass"),
+                "{tool:?}"
+            );
         }
     }
 
     #[test]
     fn windows_builtin_starts_claude_exe_directly_and_wraps_codex_cmd() {
-        let t = builtin_windows(None, &fake_which(&[("claude", "C:\\u\\.local\\bin\\claude.exe"), ("codex", "C:\\u\\npm\\codex.cmd")]), &no_fallback());
-        assert_eq!((t["claude"].program.as_str(), t["claude"].args.len()), ("C:\\u\\.local\\bin\\claude.exe", 0));
+        let t = builtin_windows(
+            None,
+            &fake_which(&[
+                ("claude", "C:\\u\\.local\\bin\\claude.exe"),
+                ("codex", "C:\\u\\npm\\codex.cmd"),
+            ]),
+            &no_fallback(),
+        );
+        assert_eq!(
+            (t["claude"].program.as_str(), t["claude"].args.len()),
+            ("C:\\u\\.local\\bin\\claude.exe", 0)
+        );
         assert_eq!(t["codex"].program, "cmd.exe");
         assert_eq!(t["codex"].args, vec!["/d", "/c", "C:\\u\\npm\\codex.cmd"]);
         let none = builtin_windows(None, &fake_which(&[]), &no_fallback());
-        assert!(!none.contains_key("claude") && !none.contains_key("codex"), "找不到就不登记");
+        assert!(
+            !none.contains_key("claude") && !none.contains_key("codex"),
+            "找不到就不登记"
+        );
     }
 
     #[test]
     fn unix_builtin_is_unchanged() {
-        let t = builtin_unix(Some("/bin/zsh".into()), &fake_which(&[("claude", "/home/u/.local/bin/claude")]), &no_fallback());
-        assert_eq!((t["shell"].program.as_str(), t["shell"].args.clone()), ("/bin/zsh", vec!["-l".to_string()]));
-        assert_eq!(t["claude"].program, "claude", "Unix 上沿用命令名，由 PTY 按 PATH 解析");
+        let t = builtin_unix(
+            Some("/bin/zsh".into()),
+            &fake_which(&[("claude", "/home/u/.local/bin/claude")]),
+            &no_fallback(),
+        );
+        assert_eq!(
+            (t["shell"].program.as_str(), t["shell"].args.clone()),
+            ("/bin/zsh", vec!["-l".to_string()])
+        );
+        assert_eq!(
+            t["claude"].program, "claude",
+            "Unix 上沿用命令名，由 PTY 按 PATH 解析"
+        );
         assert!(!t.contains_key("powershell") && !t.contains_key("cmd"));
-        assert_eq!(builtin_unix(None, &fake_which(&[]), &no_fallback())["shell"].program, "/bin/sh");
+        assert_eq!(
+            builtin_unix(None, &fake_which(&[]), &no_fallback())["shell"].program,
+            "/bin/sh"
+        );
     }
 
     #[test]
     fn windows_builtin_starts_codebuddy_cmd_shim_via_which() {
-        let t = builtin_windows(None, &fake_which(&[("codebuddy", "C:\\u\\npm\\codebuddy.cmd")]), &no_fallback());
-        assert_eq!(t["codebuddy"].program, "cmd.exe", "npm 的 .cmd 垫片与其他命令一样包 cmd.exe");
-        assert_eq!(t["codebuddy"].args, vec!["/d", "/c", "C:\\u\\npm\\codebuddy.cmd"]);
+        let t = builtin_windows(
+            None,
+            &fake_which(&[("codebuddy", "C:\\u\\npm\\codebuddy.cmd")]),
+            &no_fallback(),
+        );
+        assert_eq!(
+            t["codebuddy"].program, "cmd.exe",
+            "npm 的 .cmd 垫片与其他命令一样包 cmd.exe"
+        );
+        assert_eq!(
+            t["codebuddy"].args,
+            vec!["/d", "/c", "C:\\u\\npm\\codebuddy.cmd"]
+        );
     }
 
     #[test]
     fn agy_misses_which_but_fallback_finds_the_localappdata_exe() {
         let fb = fake_which(&[("agy", "C:\\u\\AppData\\Local\\agy\\bin\\agy.exe")]);
         let t = builtin_windows(None, &fake_which(&[]), &fb);
-        assert_eq!((t["agy"].program.as_str(), t["agy"].args.len()), ("C:\\u\\AppData\\Local\\agy\\bin\\agy.exe", 0), "兜底找到的 .exe 直接启动，不包 cmd");
+        assert_eq!(
+            (t["agy"].program.as_str(), t["agy"].args.len()),
+            ("C:\\u\\AppData\\Local\\agy\\bin\\agy.exe", 0),
+            "兜底找到的 .exe 直接启动，不包 cmd"
+        );
 
         // which 命中时优先于兜底
         let t = builtin_windows(None, &fake_which(&[("agy", "C:\\other\\agy.exe")]), &fb);
@@ -376,7 +567,10 @@ env = { X = "1" }
 
         // 两处都找不到就不登记
         let t = builtin_windows(None, &fake_which(&[]), &no_fallback());
-        assert!(!t.contains_key("agy") && !t.contains_key("codebuddy"), "找不到就不登记");
+        assert!(
+            !t.contains_key("agy") && !t.contains_key("codebuddy"),
+            "找不到就不登记"
+        );
     }
 
     #[test]
@@ -384,8 +578,14 @@ env = { X = "1" }
         let fb = default_fallback(true);
         assert_eq!(fb("claude"), None, "只给 agy 兜底");
         assert_eq!(fb("codebuddy"), None);
-        let expected = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("agy").join("bin").join("agy.exe")).filter(|p| is_executable(p));
-        assert_eq!(fb("agy"), expected, "agy 兜底指向 LOCALAPPDATA 下的固定位置，装了才有");
+        let expected = std::env::var_os("LOCALAPPDATA")
+            .map(|d| PathBuf::from(d).join("agy").join("bin").join("agy.exe"))
+            .filter(|p| is_executable(p));
+        assert_eq!(
+            fb("agy"),
+            expected,
+            "agy 兜底指向 LOCALAPPDATA 下的固定位置，装了才有"
+        );
 
         #[cfg(unix)]
         assert_eq!(default_fallback(false)("agy"), None, "Unix 上不兜底");

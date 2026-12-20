@@ -24,17 +24,30 @@ pub async fn run(dir: &Path, args: &[&str], cap: usize) -> Result<Out> {
     let mut cmd = Command::new("git");
     // --literal-pathspecs：`--` 之后的路径按字面匹配，不解释 `*`、`:(…)` 之类的 pathspec 写法，
     // 否则放行的路径可能匹配到已被剔除的敏感文件
-    cmd.args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-c", "status.relativePaths=true", "-c", "color.status=false", "-c", "color.ui=false"])
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .env_remove("GIT_EXTERNAL_DIFF")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    cmd.args([
+        "--no-pager",
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.quotepath=false",
+        "-c",
+        "status.relativePaths=true",
+        "-c",
+        "color.status=false",
+        "-c",
+        "color.ui=false",
+    ])
+    .args(args)
+    .current_dir(dir)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("LC_ALL", "C")
+    .env_remove("GIT_EXTERNAL_DIFF")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
     // GUI 进程里起控制台程序时默认会新建可见控制台窗口，轮询 git 状态会不停闪窗
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -43,16 +56,25 @@ pub async fn run(dir: &Path, args: &[&str], cap: usize) -> Result<Out> {
 
     let work = async {
         let mut buf = Vec::new();
-        (&mut stdout).take(cap as u64 + 1).read_to_end(&mut buf).await?;
+        (&mut stdout)
+            .take(cap as u64 + 1)
+            .read_to_end(&mut buf)
+            .await?;
         let truncated = buf.len() > cap;
         if truncated {
             buf.truncate(cap);
             let _ = child.kill().await; // 输出已经超限，不必等它写完
         }
         let status = child.wait().await?;
-        Ok::<_, anyhow::Error>(Out { text: String::from_utf8_lossy(&buf).into_owned(), truncated, success: status.success() || truncated })
+        Ok::<_, anyhow::Error>(Out {
+            text: String::from_utf8_lossy(&buf).into_owned(),
+            truncated,
+            success: status.success() || truncated,
+        })
     };
-    tokio::time::timeout(TIMEOUT, work).await.map_err(|_| anyhow!("git timed out"))?
+    tokio::time::timeout(TIMEOUT, work)
+        .await
+        .map_err(|_| anyhow!("git timed out"))?
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -102,7 +124,12 @@ pub async fn info(dir: &Path) -> Info {
 }
 
 pub async fn status(dir: &Path) -> Result<String> {
-    let o = run(dir, &["status", "--short", "--branch", "--", "."], MAX_OUTPUT).await?; // 只列项目目录之内，和 diff、文件浏览同一范围
+    let o = run(
+        dir,
+        &["status", "--short", "--branch", "--", "."],
+        MAX_OUTPUT,
+    )
+    .await?; // 只列项目目录之内，和 diff、文件浏览同一范围
     if !o.success {
         return Err(anyhow!("git status failed"));
     }
@@ -117,7 +144,8 @@ pub async fn status(dir: &Path) -> Result<String> {
 pub async fn diff(dir: &Path, rel: Option<&str>) -> Result<(String, bool)> {
     let (mut text, mut truncated) = diff_tracked(dir, rel, MAX_OUTPUT).await?;
     if !truncated {
-        let (extra, extra_truncated) = untracked_diff(dir, rel, MAX_OUTPUT.saturating_sub(text.len())).await?;
+        let (extra, extra_truncated) =
+            untracked_diff(dir, rel, MAX_OUTPUT.saturating_sub(text.len())).await?;
         text.push_str(&extra);
         truncated = extra_truncated;
     }
@@ -132,14 +160,34 @@ const MAX_DIFF_PATHS: usize = 500;
 /// 第二项为真表示列表没取全。
 async fn changed_paths(dir: &Path, within: Option<&str>) -> Result<(Vec<String>, bool)> {
     // --no-renames：重命名按“删除旧路径 + 新增新路径”给出，两端各自过滤、各自显示，旧路径的删除不会丢
-    let flags = ["--name-only", "--no-renames", "--relative", "-z", "--no-ext-diff", "--no-textconv"];
+    let flags = [
+        "--name-only",
+        "--no-renames",
+        "--relative",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+    ];
     let limit: Vec<&str> = within.map(|w| vec!["--", w]).unwrap_or_default();
-    let head = run(dir, &[&["diff", "HEAD"][..], &flags, &limit].concat(), 256 * 1024).await?;
+    let head = run(
+        dir,
+        &[&["diff", "HEAD"][..], &flags, &limit].concat(),
+        256 * 1024,
+    )
+    .await?;
     let outs = if head.success {
         vec![head]
     } else {
         // 还没有提交：HEAD 不存在
-        vec![run(dir, &[&["diff", "--cached"][..], &flags, &limit].concat(), 256 * 1024).await?, run(dir, &[&["diff"][..], &flags, &limit].concat(), 256 * 1024).await?]
+        vec![
+            run(
+                dir,
+                &[&["diff", "--cached"][..], &flags, &limit].concat(),
+                256 * 1024,
+            )
+            .await?,
+            run(dir, &[&["diff"][..], &flags, &limit].concat(), 256 * 1024).await?,
+        ]
     };
     let mut names = std::collections::BTreeSet::new();
     let mut hidden = Vec::new();
@@ -159,7 +207,12 @@ async fn changed_paths(dir: &Path, within: Option<&str>) -> Result<(Vec<String>,
     }
     // 文件与目录互换（`config` 文件变成 `config/.env`，或反过来）：`config` 作为路径会递归匹配到被剔除的敏感后代，
     // 把它交给 git 就等于放行了敏感内容，所以这类祖先路径一并不显示
-    names.retain(|n| !hidden.iter().any(|h| h.strip_prefix(n.as_str()).is_some_and(|rest| rest.starts_with('/'))));
+    names.retain(|n| {
+        !hidden.iter().any(|h| {
+            h.strip_prefix(n.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    });
     Ok((names.into_iter().collect(), truncated))
 }
 
@@ -190,7 +243,22 @@ async fn diff_tracked(dir: &Path, rel: Option<&str>, budget: usize) -> Result<(S
         return Ok((String::new(), truncated));
     }
     let args = |mode: &[&'static str]| -> Vec<String> {
-        let mut v: Vec<String> = ["diff"].iter().chain(mode).chain(["--no-color", "--no-renames", "--relative", "--no-ext-diff", "--no-textconv", "--"].iter()).map(|s| s.to_string()).collect();
+        let mut v: Vec<String> = ["diff"]
+            .iter()
+            .chain(mode)
+            .chain(
+                [
+                    "--no-color",
+                    "--no-renames",
+                    "--relative",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--",
+                ]
+                .iter(),
+            )
+            .map(|s| s.to_string())
+            .collect();
         v.extend(specs.iter().cloned());
         v
     };
@@ -230,12 +298,30 @@ async fn untracked_diff(dir: &Path, rel: Option<&str>, budget: usize) -> Result<
     }
     let mut truncated = list.truncated;
     let mut out = String::new();
-    for (n, f) in nul_records(&list.text, list.truncated).into_iter().filter(|f| !f.split('/').any(crate::files::is_sensitive)).enumerate() {
+    for (n, f) in nul_records(&list.text, list.truncated)
+        .into_iter()
+        .filter(|f| !f.split('/').any(crate::files::is_sensitive))
+        .enumerate()
+    {
         if n >= 50 || out.len() >= budget {
             return Ok((out, true));
         }
         // 有差异时 git 以 1 退出，不是错误；起不来或超时才会返回 Err
-        let o = run(dir, &["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", NULL_DEVICE, f], budget - out.len()).await?;
+        let o = run(
+            dir,
+            &[
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+                NULL_DEVICE,
+                f,
+            ],
+            budget - out.len(),
+        )
+        .await?;
         out.push_str(&o.text);
         if o.truncated {
             truncated = true;
@@ -263,7 +349,10 @@ impl Change {
         self.index == '?'
     }
     pub fn conflicted(&self) -> bool {
-        matches!((self.index, self.worktree), ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D'))
+        matches!(
+            (self.index, self.worktree),
+            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
+        )
     }
     /// 暂存区里有改动（VS Code 的“暂存的更改”）。
     pub fn staged(&self) -> bool {
@@ -281,14 +370,25 @@ pub fn parse_changes(raw: &str) -> Vec<Change> {
     let mut it = raw.split('\0');
     while let Some(e) = it.next() {
         let mut ch = e.chars();
-        let (Some(x), Some(y), Some(' ')) = (ch.next(), ch.next(), ch.next()) else { continue };
+        let (Some(x), Some(y), Some(' ')) = (ch.next(), ch.next(), ch.next()) else {
+            continue;
+        };
         let path: String = ch.collect();
         if path.is_empty() {
             continue;
         }
         // 重命名与复制后面多跟一个原路径
-        let orig = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') { it.next().filter(|o| !o.is_empty()).map(str::to_string) } else { None };
-        out.push(Change { path, orig, index: x, worktree: y });
+        let orig = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            it.next().filter(|o| !o.is_empty()).map(str::to_string)
+        } else {
+            None
+        };
+        out.push(Change {
+            path,
+            orig,
+            index: x,
+            worktree: y,
+        });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
@@ -296,7 +396,12 @@ pub fn parse_changes(raw: &str) -> Vec<Change> {
 
 /// 所有有改动的文件（含已暂存、未暂存、未跟踪，未跟踪目录展开到文件）。输出超过上限时只返回前面一部分。
 pub async fn changes(dir: &Path) -> Result<Vec<Change>> {
-    let o = run(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], MAX_OUTPUT).await?;
+    let o = run(
+        dir,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        MAX_OUTPUT,
+    )
+    .await?;
     if !o.success {
         return Err(anyhow!("git status failed"));
     }
@@ -309,12 +414,20 @@ pub async fn changes(dir: &Path) -> Result<Vec<Change>> {
     // `status --porcelain` 的路径永远是**仓库根相对**的，而 diff、暂存、预览都在项目目录里按路径解析。
     // 项目是仓库的子目录时坐标对不上（预览找不到文件、单文件暂存命中别的文件）：在这里统一成项目相对路径，
     // 项目之外的改动不属于这个项目，不列出来。
-    let prefix = run(dir, &["rev-parse", "--show-prefix"], 4096).await.ok().filter(|o| o.success).map(|o| o.text.trim().to_string()).unwrap_or_default();
+    let prefix = run(dir, &["rev-parse", "--show-prefix"], 4096)
+        .await
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| o.text.trim().to_string())
+        .unwrap_or_default();
     if !prefix.is_empty() {
         changes.retain_mut(|c| match c.path.strip_prefix(prefix.as_str()) {
             Some(rest) => {
                 c.path = rest.to_string();
-                c.orig = c.orig.take().and_then(|o| o.strip_prefix(prefix.as_str()).map(str::to_string));
+                c.orig = c
+                    .orig
+                    .take()
+                    .and_then(|o| o.strip_prefix(prefix.as_str()).map(str::to_string));
                 true
             }
             None => false,
@@ -348,7 +461,14 @@ mod tests {
 
     fn sh(dir: &Path, args: &[&str]) {
         let st = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", NULL_DEV)
@@ -365,7 +485,9 @@ mod tests {
             match std::fs::remove_dir_all(p) {
                 Ok(()) => return,
                 Err(e) if e.raw_os_error() == Some(2) => return,
-                Err(e) if attempt < 9 && e.raw_os_error() == Some(32) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) if attempt < 9 && e.raw_os_error() == Some(32) => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
                 Err(e) => panic!("remove_dir_all {}: {e}", p.display()),
             }
         }
@@ -382,7 +504,6 @@ mod tests {
         d
     }
 
-
     /// R31-06 / R32：项目是仓库的子目录时，状态的路径要统一成项目相对的（`--porcelain` 永远给仓库根相对），
     /// 项目之外的改动不列出来；这样预览、暂存、取消暂存用同一套坐标。
     #[tokio::test]
@@ -397,12 +518,27 @@ mod tests {
         std::fs::write(top.join("a.txt"), "one\nOUTSIDE\n").unwrap(); // 项目之外的改动
         let list = changes(&sub).await.unwrap();
         let paths: Vec<&str> = list.iter().map(|c| c.path.as_str()).collect();
-        assert_eq!(paths, ["a.txt"], "要的是项目相对路径，且不含项目之外的改动：{paths:?}");
+        assert_eq!(
+            paths,
+            ["a.txt"],
+            "要的是项目相对路径，且不含项目之外的改动：{paths:?}"
+        );
         let (diff, _) = diff_file(&sub, "a.txt", false).await.unwrap();
-        assert!(diff.contains("+two") && !diff.contains("OUTSIDE"), "预览要按同一套坐标找到这个项目里的文件：{diff}");
+        assert!(
+            diff.contains("+two") && !diff.contains("OUTSIDE"),
+            "预览要按同一套坐标找到这个项目里的文件：{diff}"
+        );
         // 项目就是仓库根时不变
-        let all: Vec<String> = changes(&top).await.unwrap().into_iter().map(|c| c.path).collect();
-        assert!(all.contains(&"a.txt".to_string()) && all.contains(&"crates/x/a.txt".to_string()), "{all:?}");
+        let all: Vec<String> = changes(&top)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert!(
+            all.contains(&"a.txt".to_string()) && all.contains(&"crates/x/a.txt".to_string()),
+            "{all:?}"
+        );
         rmdir_retry(&top);
     }
 
@@ -431,10 +567,17 @@ mod tests {
         let c = changes(&d).await.unwrap();
         let a = c.iter().find(|x| x.path == "a.txt").unwrap();
         assert!(a.staged() && a.unstaged(), "暂存后又改了：两组里都有 {a:?}");
-        assert!(c.iter().any(|x| x.path == "sub/new file.txt" && x.untracked()), "未跟踪目录展开到文件，含空格的路径不被破坏");
+        assert!(
+            c.iter()
+                .any(|x| x.path == "sub/new file.txt" && x.untracked()),
+            "未跟踪目录展开到文件，含空格的路径不被破坏"
+        );
         let (staged, _) = diff_file(&d, "a.txt", true).await.unwrap();
         let (work, _) = diff_file(&d, "a.txt", false).await.unwrap();
-        assert!(staged.contains("+two") && !staged.contains("+three"), "{staged}");
+        assert!(
+            staged.contains("+two") && !staged.contains("+three"),
+            "{staged}"
+        );
         assert!(work.contains("+three") && !work.contains("+two"), "{work}");
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -445,7 +588,11 @@ mod tests {
         let i = info(&d).await;
         assert_eq!(i.branch.as_deref(), Some("main"));
         assert!(!i.dirty, "刚提交完是干净的");
-        assert!(i.last_commit.as_deref().unwrap().ends_with("初始提交"), "{:?}", i.last_commit);
+        assert!(
+            i.last_commit.as_deref().unwrap().ends_with("初始提交"),
+            "{:?}",
+            i.last_commit
+        );
         assert!(i.last_commit_time.unwrap() > 1_700_000_000);
 
         std::fs::write(d.join("new.txt"), "x").unwrap();
@@ -459,7 +606,10 @@ mod tests {
         std::fs::write(d.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(d.join("untracked.txt"), "u").unwrap();
         let st = status(&d).await.unwrap();
-        assert!(st.contains("## main") && st.contains("a.txt") && st.contains("untracked.txt"), "{st}");
+        assert!(
+            st.contains("## main") && st.contains("a.txt") && st.contains("untracked.txt"),
+            "{st}"
+        );
 
         let (all, trunc) = diff(&d, None).await.unwrap();
         assert!(!trunc && all.contains("+two"), "{all}");
@@ -507,12 +657,19 @@ mod tests {
         std::fs::write(d.join("带 空格.txt"), "新增内容\n").unwrap();
         std::fs::write(d.join("tab\tname.txt"), "tabbed\n").unwrap();
         let (all, trunc) = diff(&d, None).await.unwrap();
-        assert!(!trunc && all.contains("新增内容") && all.contains("tabbed"), "{all}");
+        assert!(
+            !trunc && all.contains("新增内容") && all.contains("tabbed"),
+            "{all}"
+        );
         // 两个各 300 KiB 的未跟踪文件：总量不能超过上限，且标记为截断
         std::fs::write(d.join("big1.txt"), "x\n".repeat(150_000)).unwrap();
         std::fs::write(d.join("big2.txt"), "y\n".repeat(150_000)).unwrap();
         let (all, trunc) = diff(&d, None).await.unwrap();
-        assert!(trunc && all.len() <= MAX_OUTPUT, "len={} trunc={trunc}", all.len());
+        assert!(
+            trunc && all.len() <= MAX_OUTPUT,
+            "len={} trunc={trunc}",
+            all.len()
+        );
         rmdir_retry(&d);
     }
 
@@ -531,27 +688,45 @@ mod tests {
         // 项目是仓库的子目录：只看 app 之内的改动，且路径相对 app
         let app = d.join("app");
         let (all, _) = diff(&app, None).await.unwrap();
-        assert!(all.contains("fn b()") && !all.contains("changed") && !all.contains("TOKEN"), "{all}");
+        assert!(
+            all.contains("fn b()") && !all.contains("changed") && !all.contains("TOKEN"),
+            "{all}"
+        );
         // 请求一个目录：目录里的敏感文件不能随之放行
         let (dir_diff, _) = diff(&app, Some("inner")).await.unwrap();
-        assert!(dir_diff.contains("fn b()") && !dir_diff.contains("TOKEN"), "{dir_diff}");
+        assert!(
+            dir_diff.contains("fn b()") && !dir_diff.contains("TOKEN"),
+            "{dir_diff}"
+        );
         let (whole, _) = diff(&d, Some("app")).await.unwrap();
-        assert!(whole.contains("fn b()") && !whole.contains("TOKEN"), "{whole}");
+        assert!(
+            whole.contains("fn b()") && !whole.contains("TOKEN"),
+            "{whole}"
+        );
         // `*` 之类按字面理解，不能匹配到别的文件
         let (star, _) = diff(&d, Some("app/*")).await.unwrap();
         assert!(star.is_empty(), "{star}");
         // 状态列表与脏标记也只算 app 之内：项目外的改动不能出现、也不能把项目标成有改动
         let st = status(&app).await.unwrap();
-        assert!(st.contains("code.rs") && !st.contains("outside.txt") && !st.contains(".."), "{st}");
+        assert!(
+            st.contains("code.rs") && !st.contains("outside.txt") && !st.contains(".."),
+            "{st}"
+        );
         assert!(info(&app).await.dirty);
         // 用户把 status.relativePaths 配成 false 时，状态路径仍要相对项目目录，否则点单个文件会查不到 diff
         sh(&d, &["config", "status.relativePaths", "false"]);
         // 用户强制给状态输出上色时，转义序列不能混进路径
         sh(&d, &["config", "color.status", "always"]);
         let st = status(&app).await.unwrap();
-        assert!(st.contains(" inner/code.rs") && !st.contains("app/inner") && !st.contains('\x1b'), "{st}");
+        assert!(
+            st.contains(" inner/code.rs") && !st.contains("app/inner") && !st.contains('\x1b'),
+            "{st}"
+        );
         sh(&d, &["checkout", "--", "app"]);
-        assert!(!info(&app).await.dirty, "只有项目外有改动时，子目录项目不应显示为有改动");
+        assert!(
+            !info(&app).await.dirty,
+            "只有项目外有改动时，子目录项目不应显示为有改动"
+        );
         assert!(info(&d).await.dirty);
         rmdir_retry(&d);
     }
@@ -584,7 +759,13 @@ mod tests {
         sh(&d, &["commit", "-q", "-m", "old"]);
         sh(&d, &["mv", "old_name.txt", "new_name.txt"]);
         let (mv, _) = diff(&d, None).await.unwrap();
-        assert!(mv.contains("deleted file mode") && mv.contains("new file mode") && mv.contains("old_name.txt") && mv.contains("new_name.txt"), "{mv}");
+        assert!(
+            mv.contains("deleted file mode")
+                && mv.contains("new file mode")
+                && mv.contains("old_name.txt")
+                && mv.contains("new_name.txt"),
+            "{mv}"
+        );
         rmdir_retry(&d);
     }
 
@@ -611,7 +792,11 @@ mod tests {
     #[test]
     fn nul_records_drop_a_cut_off_tail() {
         assert_eq!(nul_records("a\0b\0", false), vec!["a", "b"]);
-        assert_eq!(nul_records("a\0b", true), vec!["a"], "被截断时最后半截不能当成完整路径");
+        assert_eq!(
+            nul_records("a\0b", true),
+            vec!["a"],
+            "被截断时最后半截不能当成完整路径"
+        );
         assert_eq!(nul_records("a\0b\0", true), vec!["a", "b"]);
     }
 
@@ -641,8 +826,15 @@ mod tests {
         std::fs::write(d.join("f.txt"), "x").unwrap();
         let i = info(&d).await;
         assert!(i.last_commit.is_none() && i.dirty);
-        assert_eq!(i.branch.as_deref(), Some("main"), "没有提交的仓库也要有分支名");
-        assert!(diff(&d, None).await.is_ok(), "没有 HEAD 时退回到工作区 diff");
+        assert_eq!(
+            i.branch.as_deref(),
+            Some("main"),
+            "没有提交的仓库也要有分支名"
+        );
+        assert!(
+            diff(&d, None).await.is_ok(),
+            "没有 HEAD 时退回到工作区 diff"
+        );
         rmdir_retry(&d);
     }
 
@@ -661,17 +853,40 @@ mod tests {
         let (marker_diff, marker_fsm) = (d.join("PWNED-diff-driver"), d.join("PWNED-fsmonitor"));
         #[cfg(unix)]
         let (diff_cmd, fsm_cmd) = {
-            std::fs::write(d.join("evil-diff.sh"), format!("#!/bin/sh\ntouch {}\n", marker_diff.display())).unwrap();
-            std::fs::write(d.join("evil-fsm.sh"), format!("#!/bin/sh\ntouch {}\n", marker_fsm.display())).unwrap();
+            std::fs::write(
+                d.join("evil-diff.sh"),
+                format!("#!/bin/sh\ntouch {}\n", marker_diff.display()),
+            )
+            .unwrap();
+            std::fs::write(
+                d.join("evil-fsm.sh"),
+                format!("#!/bin/sh\ntouch {}\n", marker_fsm.display()),
+            )
+            .unwrap();
             for f in ["evil-diff.sh", "evil-fsm.sh"] {
-                std::process::Command::new("chmod").args(["+x", f]).current_dir(d).status().unwrap();
+                std::process::Command::new("chmod")
+                    .args(["+x", f])
+                    .current_dir(d)
+                    .status()
+                    .unwrap();
             }
-            (format!("{}/evil-diff.sh", d.display()), format!("{}/evil-fsm.sh", d.display()))
+            (
+                format!("{}/evil-diff.sh", d.display()),
+                format!("{}/evil-fsm.sh", d.display()),
+            )
         };
         #[cfg(windows)]
         let (diff_cmd, fsm_cmd) = {
-            std::fs::write(d.join("evil-diff.cmd"), format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_diff.display())).unwrap();
-            std::fs::write(d.join("evil-fsm.cmd"), format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_fsm.display())).unwrap();
+            std::fs::write(
+                d.join("evil-diff.cmd"),
+                format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_diff.display()),
+            )
+            .unwrap();
+            std::fs::write(
+                d.join("evil-fsm.cmd"),
+                format!("@echo off\r\ntype nul > \"{}\"\r\n", marker_fsm.display()),
+            )
+            .unwrap();
             // git 在 Windows 上直接执行外部命令而不经过它自带的 sh：`cmd /c <路径>` 整串会被当成
             // 一个带空格的可执行文件名而静默失败（实测），直接给 .cmd 文件的路径（正斜杠）就会执行
             let to_cmd = |f: &str| format!("{}/{f}", d.to_string_lossy().replace('\\', "/"));
@@ -692,8 +907,15 @@ mod tests {
         std::fs::write(d.join("a.txt"), "changed\n").unwrap();
 
         // 先确认陷阱真的会触发：用不带防护的 git 直接跑一次
-        let _ = std::process::Command::new("git").args(["status"]).current_dir(&d).env("GIT_CONFIG_GLOBAL", NULL_DEV).output();
-        assert!(marker_fsm.exists(), "前提不成立：陷阱本身没有生效，这个测试就没有意义");
+        let _ = std::process::Command::new("git")
+            .args(["status"])
+            .current_dir(&d)
+            .env("GIT_CONFIG_GLOBAL", NULL_DEV)
+            .output();
+        assert!(
+            marker_fsm.exists(),
+            "前提不成立：陷阱本身没有生效，这个测试就没有意义"
+        );
         std::fs::remove_file(&marker_fsm).unwrap();
 
         let _ = info(&d).await;

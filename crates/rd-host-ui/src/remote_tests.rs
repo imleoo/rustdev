@@ -9,13 +9,25 @@ use rd_workbench::{
 use std::sync::atomic::Ordering;
 
 fn frame(ctx: &egui::Context, app: &mut App, extra: Vec<egui::Event>) {
-    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events: extra, ..Default::default() };
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 900.0),
+        )),
+        events: extra,
+        ..Default::default()
+    };
     let mut out = ctx.run_ui(input, |ui| app.layout(ui, None));
     out.textures_delta.clear();
 }
 
 /// 一直画帧，直到条件成立。
-fn frames_until(ctx: &egui::Context, app: &mut App, what: &str, mut f: impl FnMut(&mut App) -> bool) {
+fn frames_until(
+    ctx: &egui::Context,
+    app: &mut App,
+    what: &str,
+    mut f: impl FnMut(&mut App) -> bool,
+) {
     let end = Instant::now() + TMO;
     loop {
         frame(ctx, app, vec![]);
@@ -29,7 +41,12 @@ fn frames_until(ctx: &egui::Context, app: &mut App, what: &str, mut f: impl FnMu
 
 fn click(ctx: &egui::Context, app: &mut App, pos: egui::Pos2) {
     let m = egui::Modifiers::NONE;
-    let ev = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: m };
+    let ev = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: m,
+    };
     frame(ctx, app, vec![egui::Event::PointerMoved(pos)]);
     frame(ctx, app, vec![ev(true)]);
     frame(ctx, app, vec![ev(false)]);
@@ -39,7 +56,10 @@ fn click(ctx: &egui::Context, app: &mut App, pos: egui::Pos2) {
 fn tree_rows(ctx: &egui::Context, app: &mut App) -> Vec<egui::Rect> {
     let _ = widgets::probe::take();
     frame(ctx, app, vec![]);
-    let mut rows: Vec<_> = widgets::probe::take().into_iter().filter(|r| (r.height() - widgets::ROW_H).abs() < 0.5 && r.min.x < 300.0 && r.min.y > 60.0).collect();
+    let mut rows: Vec<_> = widgets::probe::take()
+        .into_iter()
+        .filter(|r| (r.height() - widgets::ROW_H).abs() < 0.5 && r.min.x < 300.0 && r.min.y > 60.0)
+        .collect();
     rows.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
     rows.dedup_by(|a, b| a.min.y == b.min.y);
     rows
@@ -49,7 +69,14 @@ fn tree_rows(ctx: &egui::Context, app: &mut App) -> Vec<egui::Rect> {
 fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
     let w = testkit::world("gui");
     let cfg = w.dir.join("cfg");
-    settings::Settings { server: w.url.clone(), pin: String::new(), auto_start: false, ..settings::Settings::default() }.save(&cfg).unwrap();
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
     let ctx = egui::Context::default();
     let mut app = App::with_dir(&ctx, cfg);
     app.show_host = false;
@@ -68,12 +95,21 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
 
     // 连上之后界面自己去要项目与根目录
     frames_until(&ctx, &mut app, "项目与根目录", |a| {
-        let Some(h) = a.remote_ui.host_mut() else { return false };
-        h.status == Status::Ready && h.projects_loaded && h.dirs.values().any(|d| d.iter().any(|e| e.name == "README.md"))
+        let Some(h) = a.remote_ui.host_mut() else {
+            return false;
+        };
+        h.status == Status::Ready
+            && h.projects_loaded
+            && h.dirs
+                .values()
+                .any(|d| d.iter().any(|e| e.name == "README.md"))
     });
     let (pid, root) = {
         let h = app.remote_ui.host_mut().unwrap();
-        (h.projects[0].id.clone(), h.dirs.keys().next().cloned().unwrap())
+        (
+            h.projects[0].id.clone(),
+            h.dirs.keys().next().cloned().unwrap(),
+        )
     };
     assert_eq!(root, (pid.clone(), String::new()));
 
@@ -81,61 +117,174 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
     let rows = tree_rows(&ctx, &mut app);
     assert!(rows.len() >= 2, "文件树应有 src 和 README.md：{rows:?}");
     click(&ctx, &mut app, rows[0].center());
-    frames_until(&ctx, &mut app, "src 目录列表", |a| a.remote_ui.host_mut().unwrap().dirs.contains_key(&(pid.clone(), "src".into())));
+    frames_until(&ctx, &mut app, "src 目录列表", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .dirs
+            .contains_key(&(pid.clone(), "src".into()))
+    });
     let rows = tree_rows(&ctx, &mut app);
     assert!(rows.len() >= 3, "展开 src 后多出 main.rs：{rows:?}");
     // 顺序：src / src/main.rs / README.md
     click(&ctx, &mut app, rows[2].center());
-    frames_until(&ctx, &mut app, "README 内容", |a| a.remote_ui.open_in_tab().is_some_and(|(_, p)| p == "README.md") && a.remote_ui.host_mut().unwrap().files.contains_key(&(pid.clone(), "README.md".into())));
+    frames_until(&ctx, &mut app, "README 内容", |a| {
+        a.remote_ui
+            .open_in_tab()
+            .is_some_and(|(_, p)| p == "README.md")
+            && a.remote_ui
+                .host_mut()
+                .unwrap()
+                .files
+                .contains_key(&(pid.clone(), "README.md".into()))
+    });
 
     // 会话：新建、终端适配到右栏大小、输入、收到输出
-    app.remote_ui.host_mut().unwrap().new_session("sh", Some(&pid), 24, 80);
-    frames_until(&ctx, &mut app, "终端出现", |a| a.remote_ui.host_mut().unwrap().term.is_some());
-    frames_until(&ctx, &mut app, "提示符", |a| a.remote_ui.host_mut().unwrap().term.as_ref().unwrap().screen().contents().contains("RD>"));
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .new_session("sh", Some(&pid), 24, 80);
+    frames_until(&ctx, &mut app, "终端出现", |a| {
+        a.remote_ui.host_mut().unwrap().term.is_some()
+    });
+    frames_until(&ctx, &mut app, "提示符", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .term
+            .as_ref()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains("RD>")
+    });
     let sid = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
-    app.remote_ui.host_mut().unwrap().term.as_mut().unwrap().send(b"echo gui-$((6*7))\n");
-    frames_until(&ctx, &mut app, "命令输出", |a| a.remote_ui.host_mut().unwrap().term.as_ref().unwrap().screen().contents().lines().any(|l| l.trim() == "gui-42"));
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .term
+        .as_mut()
+        .unwrap()
+        .send(b"echo gui-$((6*7))\n");
+    frames_until(&ctx, &mut app, "命令输出", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .term
+            .as_ref()
+            .unwrap()
+            .screen()
+            .contents()
+            .lines()
+            .any(|l| l.trim() == "gui-42")
+    });
     // 终端控件按右栏大小改了对端 PTY 的尺寸（不再是新建时的 24x80）
-    let (rows_n, cols_n) = app.remote_ui.host_mut().unwrap().term.as_ref().unwrap().size();
+    let (rows_n, cols_n) = app
+        .remote_ui
+        .host_mut()
+        .unwrap()
+        .term
+        .as_ref()
+        .unwrap()
+        .size();
     assert_ne!((rows_n, cols_n), (24, 80));
-    app.remote_ui.host_mut().unwrap().send(rd_core::proto::ClientMsg::ListSessions);
-    frames_until(&ctx, &mut app, "对端尺寸", |a| a.remote_ui.host_mut().unwrap().sessions.iter().any(|s| s.id == sid && (s.rows, s.cols) == (rows_n, cols_n)));
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .send(rd_core::proto::ClientMsg::ListSessions);
+    frames_until(&ctx, &mut app, "对端尺寸", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .sessions
+            .iter()
+            .any(|s| s.id == sid && (s.rows, s.cols) == (rows_n, cols_n))
+    });
 
     // 右栏顶部是会话标签条：一个会话一个标签。点标签切到那个会话，× 只弹确认、不直接结束、也不切换
     let first = sid;
-    app.remote_ui.host_mut().unwrap().new_session("sh", Some(&pid), 24, 80);
-    frames_until(&ctx, &mut app, "第二个会话挂上", |a| a.remote_ui.host_mut().unwrap().attached_id().is_some_and(|id| id != first));
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .new_session("sh", Some(&pid), 24, 80);
+    frames_until(&ctx, &mut app, "第二个会话挂上", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .attached_id()
+            .is_some_and(|id| id != first)
+    });
     let second = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
-    app.remote_ui.host_mut().unwrap().send(rd_core::proto::ClientMsg::ListSessions);
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .send(rd_core::proto::ClientMsg::ListSessions);
     frames_until(&ctx, &mut app, "两个会话都在列表里", |a| {
-        let ids: Vec<u64> = a.remote_ui.host_mut().unwrap().sessions.iter().map(|s| s.id).collect();
+        let ids: Vec<u64> = a
+            .remote_ui
+            .host_mut()
+            .unwrap()
+            .sessions
+            .iter()
+            .map(|s| s.id)
+            .collect();
         ids.contains(&first) && ids.contains(&second)
     });
     let session_tabs = |ctx: &egui::Context, app: &mut App| {
         let _ = widgets::probe::take();
         frame(ctx, app, vec![]);
-        let mut tabs: Vec<_> = widgets::probe::take().into_iter().filter(|r| (r.height() - widgets::SESSION_TAB_H).abs() < 0.5).collect();
+        let mut tabs: Vec<_> = widgets::probe::take()
+            .into_iter()
+            .filter(|r| (r.height() - widgets::SESSION_TAB_H).abs() < 0.5)
+            .collect();
         tabs.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         tabs
     };
     let tabs = session_tabs(&ctx, &mut app);
     assert_eq!(tabs.len(), 2, "两个会话两个标签：{tabs:?}");
-    assert!(tabs.iter().all(|t| t.min.x > 700.0), "标签在右栏顶部，不在左栏或中栏：{tabs:?}");
-    let order: Vec<u64> = app.remote_ui.host_mut().unwrap().sessions.iter().map(|s| s.id).collect();
+    assert!(
+        tabs.iter().all(|t| t.min.x > 700.0),
+        "标签在右栏顶部，不在左栏或中栏：{tabs:?}"
+    );
+    let order: Vec<u64> = app
+        .remote_ui
+        .host_mut()
+        .unwrap()
+        .sessions
+        .iter()
+        .map(|s| s.id)
+        .collect();
     let tab_of = |id: u64| tabs[order.iter().position(|x| *x == id).unwrap()];
     click(&ctx, &mut app, tab_of(first).center());
-    frames_until(&ctx, &mut app, "点标签切回第一个会话", |a| a.remote_ui.host_mut().unwrap().attached_id() == Some(first));
+    frames_until(&ctx, &mut app, "点标签切回第一个会话", |a| {
+        a.remote_ui.host_mut().unwrap().attached_id() == Some(first)
+    });
     let close_of = |r: egui::Rect| egui::pos2(r.right() - 14.0, r.center().y);
     click(&ctx, &mut app, close_of(tab_of(second)));
     assert_eq!(app.remote_ui.kill_confirm(), Some(second), "点 × 先弹确认");
-    assert_eq!(app.remote_ui.host_mut().unwrap().attached_id(), Some(first), "点别的标签的 × 不会顺带切过去");
-    assert!(app.remote_ui.host_mut().unwrap().sessions.iter().any(|s| s.id == second), "确认之前不结束进程");
+    assert_eq!(
+        app.remote_ui.host_mut().unwrap().attached_id(),
+        Some(first),
+        "点别的标签的 × 不会顺带切过去"
+    );
+    assert!(
+        app.remote_ui
+            .host_mut()
+            .unwrap()
+            .sessions
+            .iter()
+            .any(|s| s.id == second),
+        "确认之前不结束进程"
+    );
 
     // 切回本机：远程标签不再激活，连接放掉，本机界面照常（对端会话还在）
     app.remote_ui.deactivate();
     frame(&ctx, &mut app, vec![]);
     assert!(!app.remote_ui.is_active());
-    assert!(app.remote_ui.host_mut().is_none(), "切回本机就释放与 server 的连接");
+    assert!(
+        app.remote_ui.host_mut().is_none(),
+        "切回本机就释放与 server 的连接"
+    );
     assert!(w.dir.join("demo").exists());
     let _ = std::fs::remove_dir_all(&w.dir);
 }
@@ -144,7 +293,14 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
 fn the_connect_dialog_draws_while_logged_out_and_shows_a_wrong_code_error() {
     let w = testkit::world("dlg");
     let cfg = w.dir.join("cfg");
-    settings::Settings { server: w.url.clone(), pin: String::new(), auto_start: false, ..settings::Settings::default() }.save(&cfg).unwrap();
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
     let ctx = egui::Context::default();
     let mut app = App::with_dir(&ctx, cfg);
     app.show_host = false;
@@ -152,16 +308,35 @@ fn the_connect_dialog_draws_while_logged_out_and_shows_a_wrong_code_error() {
     app.remote_ui.open_picker();
     assert!(app.remote_ui.has_dialog());
     // 全新的客户端密钥不属于任何账号：打开面板时自动查询，结束后是未登录
-    frames_until(&ctx, &mut app, "查询账号结束", |a| a.remote_ui.remote().is_some_and(|r| r.view().busy.is_none() && r.view().hosts_loaded));
-    assert_eq!(app.remote_ui.remote().unwrap().view().login, rd_workbench::remote::Login::LoggedOut);
+    frames_until(&ctx, &mut app, "查询账号结束", |a| {
+        a.remote_ui
+            .remote()
+            .is_some_and(|r| r.view().busy.is_none() && r.view().hosts_loaded)
+    });
+    assert_eq!(
+        app.remote_ui.remote().unwrap().view().login,
+        rd_workbench::remote::Login::LoggedOut
+    );
     // 发了验证码但填错：界面显示错误，仍然未登录，面板还开着
     w.clock.0.fetch_add(61, Ordering::SeqCst);
     app.remote_ui.remote().unwrap().send_code(EMAIL.into());
-    frames_until(&ctx, &mut app, "验证码已发出", |a| a.remote_ui.remote().is_some_and(|r| r.view().code_sent.is_some()));
-    app.remote_ui.remote().unwrap().verify(EMAIL.into(), "000000".into());
-    frames_until(&ctx, &mut app, "错误显示在面板里", |a| a.remote_ui.dialog_error().is_some());
+    frames_until(&ctx, &mut app, "验证码已发出", |a| {
+        a.remote_ui
+            .remote()
+            .is_some_and(|r| r.view().code_sent.is_some())
+    });
+    app.remote_ui
+        .remote()
+        .unwrap()
+        .verify(EMAIL.into(), "000000".into());
+    frames_until(&ctx, &mut app, "错误显示在面板里", |a| {
+        a.remote_ui.dialog_error().is_some()
+    });
     assert!(app.remote_ui.dialog_error().unwrap().contains("验证码"));
     assert!(app.remote_ui.has_dialog());
-    assert_eq!(app.remote_ui.remote().unwrap().view().login, rd_workbench::remote::Login::LoggedOut);
+    assert_eq!(
+        app.remote_ui.remote().unwrap().view().login,
+        rd_workbench::remote::Login::LoggedOut
+    );
     let _ = std::fs::remove_dir_all(&w.dir);
 }

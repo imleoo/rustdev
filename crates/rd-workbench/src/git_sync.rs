@@ -51,7 +51,10 @@ impl GitKey {
     fn request(&self) -> GitRequest {
         match self {
             GitKey::Status(p) => GitRequest::Status { project: p.clone() },
-            GitKey::Diff(p, path) => GitRequest::Diff { project: p.clone(), path: path.clone() },
+            GitKey::Diff(p, path) => GitRequest::Diff {
+                project: p.clone(),
+                path: path.clone(),
+            },
         }
     }
 }
@@ -139,7 +142,9 @@ impl GitSync {
     pub fn load(&self, key: &GitKey) -> Load {
         match self.flights.get(key) {
             Some(f) if f.latest.is_some() => Load::Loading,
-            Some(Flight { failed: Some(e), .. }) => Load::Failed(e.clone()),
+            Some(Flight {
+                failed: Some(e), ..
+            }) => Load::Failed(e.clone()),
             _ => Load::Loading,
         }
     }
@@ -153,9 +158,14 @@ impl GitSync {
     pub fn note(&self, key: &GitKey) -> Option<String> {
         let f = self.flights.get(key)?;
         if f.latest.is_some() {
-            return f.sent.filter(|t| t.elapsed() >= SLOW).map(|_| "刷新很久没有应答，下面可能不是最新的".to_string());
+            return f
+                .sent
+                .filter(|t| t.elapsed() >= SLOW)
+                .map(|_| "刷新很久没有应答，下面可能不是最新的".to_string());
         }
-        f.failed.as_ref().map(|e| format!("刷新失败，下面可能不是最新的：{e}"))
+        f.failed
+            .as_ref()
+            .map(|e| format!("刷新失败，下面可能不是最新的：{e}"))
     }
 
     /// 编号 `id` 的请求是为哪份内容发的（还在等应答的才有）。
@@ -176,7 +186,11 @@ impl GitSync {
         let again = std::mem::take(&mut f.again);
         let was_failure = f.failed.is_some();
         let follow_up = again.then(|| self.start(&key));
-        Some(Settled { key, failed: was_failure, follow_up })
+        Some(Settled {
+            key,
+            failed: was_failure,
+            follow_up,
+        })
     }
 
     /// 项目被关闭：它名下的记账全部清掉，迟到的应答随之失效。
@@ -231,11 +245,18 @@ mod tests {
         let first = g.ensure(&k, false).1;
         let a = id(first);
         for _ in 0..500 {
-            assert_eq!(g.ensure(&k, false), (Load::Loading, None), "每帧调用不能每帧发请求");
+            assert_eq!(
+                g.ensure(&k, false),
+                (Load::Loading, None),
+                "每帧调用不能每帧发请求"
+            );
         }
         assert!(g.on_reply(a, Some("not a repo".into())).is_some());
         for _ in 0..500 {
-            assert_eq!(g.ensure(&k, false), (Load::Failed("not a repo".into()), None));
+            assert_eq!(
+                g.ensure(&k, false),
+                (Load::Failed("not a repo".into()), None)
+            );
             assert_eq!(g.poll(&k), None, "失败后不自动重发");
         }
         let b = id(g.request(&k));
@@ -270,10 +291,17 @@ mod tests {
         let b = id(g.request(&k));
         assert_ne!(a, b);
         // B 先到，失败
-        assert!(g.on_reply(b, Some("too many pending requests".into())).is_some());
+        assert!(g
+            .on_reply(b, Some("too many pending requests".into()))
+            .is_some());
         // A 迟到的成功：被忽略
         assert_eq!(g.on_reply(a, None), None, "被取代的请求的应答必须忽略");
-        assert!(g.note(&k).is_some_and(|n| n.contains("too many pending requests")), "{:?}", g.note(&k));
+        assert!(
+            g.note(&k)
+                .is_some_and(|n| n.contains("too many pending requests")),
+            "{:?}",
+            g.note(&k)
+        );
         assert_eq!(g.poll(&k), None, "失败状态下后台轮询不能恢复");
         assert_eq!(g.pending_len(), 0);
     }
@@ -287,8 +315,22 @@ mod tests {
             g.age(&k, STUCK + Duration::from_secs(1));
             let b = id(g.request(&k));
             let (first, second) = if a_first { (a, b) } else { (b, a) };
-            let _ = g.on_reply(first, if first == b { None } else { Some("old failure".into()) });
-            let _ = g.on_reply(second, if second == b { None } else { Some("old failure".into()) });
+            let _ = g.on_reply(
+                first,
+                if first == b {
+                    None
+                } else {
+                    Some("old failure".into())
+                },
+            );
+            let _ = g.on_reply(
+                second,
+                if second == b {
+                    None
+                } else {
+                    Some("old failure".into())
+                },
+            );
             assert_eq!(g.note(&k), None, "a_first={a_first}：以 B 的成功为准");
             assert_eq!(g.load(&k), Load::Loading);
             assert!(g.is_idle(&k));
@@ -328,7 +370,10 @@ mod tests {
         let b = id(g.poll(&q));
         assert!(g.on_reply(b, Some("q failed".into())).is_some());
         assert_eq!(g.load(&p), Load::Loading, "p 仍在途");
-        assert_eq!(g.note(&q).as_deref().map(|n| n.contains("q failed")), Some(true));
+        assert_eq!(
+            g.note(&q).as_deref().map(|n| n.contains("q failed")),
+            Some(true)
+        );
         assert!(g.on_reply(a, None).is_some());
         assert_eq!(g.note(&p), None);
     }
@@ -378,7 +423,18 @@ mod tests {
         let (i1, r1) = g.poll(&status()).unwrap();
         let (i2, r2) = g.poll(&diff()).unwrap();
         assert_ne!(i1, i2);
-        assert_eq!(r1, GitRequest::Status { project: "p".into() });
-        assert_eq!(r2, GitRequest::Diff { project: "p".into(), path: Some("a.rs".into()) });
+        assert_eq!(
+            r1,
+            GitRequest::Status {
+                project: "p".into()
+            }
+        );
+        assert_eq!(
+            r2,
+            GitRequest::Diff {
+                project: "p".into(),
+                path: Some("a.rs".into())
+            }
+        );
     }
 }

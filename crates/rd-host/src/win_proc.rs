@@ -7,12 +7,14 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, FALSE, HANDLE},
     System::{
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject,
-            SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{
-            GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+            GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess,
+            WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
             PROCESS_TERMINATE,
         },
     },
@@ -52,7 +54,8 @@ impl Job {
             )
         };
         if ok == FALSE {
-            return Err(std::io::Error::last_os_error()).context("SetInformationJobObject(KILL_ON_JOB_CLOSE)");
+            return Err(std::io::Error::last_os_error())
+                .context("SetInformationJobObject(KILL_ON_JOB_CLOSE)");
         }
         Ok(())
     }
@@ -68,11 +71,16 @@ impl Job {
             )
         };
         if process.is_null() {
-            return Err(std::io::Error::last_os_error()).with_context(|| format!("OpenProcess({pid})"));
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("OpenProcess({pid})"));
         }
         // SAFETY: 两个句柄都有效，assign 不转移所有权。
         let ok = unsafe { AssignProcessToJobObject(self.handle, process) };
-        let err = if ok == FALSE { Some(std::io::Error::last_os_error()) } else { None };
+        let err = if ok == FALSE {
+            Some(std::io::Error::last_os_error())
+        } else {
+            None
+        };
         // SAFETY: process 由上面的 OpenProcess 获得，尚未关闭。
         unsafe { CloseHandle(process) };
         if let Some(e) = err {
@@ -175,9 +183,16 @@ pub fn process_started_io(pid: u32) -> std::io::Result<Option<i64>> {
     let Some(h) = h else {
         let e = std::io::Error::last_os_error();
         // ERROR_INVALID_PARAMETER = 87：这个 PID 已经不存在
-        return if e.raw_os_error() == Some(87) { Ok(None) } else { Err(e) };
+        return if e.raw_os_error() == Some(87) {
+            Ok(None)
+        } else {
+            Err(e)
+        };
     };
-    let mut created = windows_sys::Win32::Foundation::FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut created = windows_sys::Win32::Foundation::FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     let mut exit = created;
     let mut kernel = created;
     let mut user = created;
@@ -216,13 +231,20 @@ pub fn process_running(pid: u32) -> Option<bool> {
 /// 带创建时间复核的结束进程：防止 PID 被复用后误杀别的进程。
 pub fn terminate_checked(pid: u32, started: i64) -> std::io::Result<()> {
     let Some(actual) = process_started(pid) else {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "process not found or access denied"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "process not found or access denied",
+        ));
     };
     if actual != started {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "process identity changed"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "process identity changed",
+        ));
     }
-    let h = open_process(pid, PROCESS_TERMINATE)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, "cannot open process"))?;
+    let h = open_process(pid, PROCESS_TERMINATE).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "cannot open process")
+    })?;
     // SAFETY: h 有效；TerminateProcess 接受任意退出码。
     let ok = unsafe { TerminateProcess(h, 1) };
     let err = std::io::Error::last_os_error();
@@ -257,7 +279,15 @@ pub fn same_user(pid: u32) -> bool {
         }
         let mut buf = vec![0u8; needed as usize];
         // SAFETY: buf 足够大，GetTokenInformation 写入 TOKEN_USER。
-        let ok = unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut _, needed, &mut needed) };
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr() as *mut _,
+                needed,
+                &mut needed,
+            )
+        };
         close_handle(token);
         if ok == FALSE {
             return None;
@@ -280,12 +310,19 @@ pub fn same_user(pid: u32) -> bool {
 
     let current = token_sid(unsafe { GetCurrentProcess() });
     let Some(current) = current else { return false };
-    let Some(proc) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
+    let Some(proc) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+        return false;
+    };
     let other = token_sid(proc);
     close_handle(proc);
     let Some(other) = other else { return false };
     // SAFETY: 两个缓冲区都是合法 SID 字节。
-    unsafe { EqualSid(current.as_ptr() as *mut core::ffi::c_void, other.as_ptr() as *mut core::ffi::c_void) != FALSE }
+    unsafe {
+        EqualSid(
+            current.as_ptr() as *mut core::ffi::c_void,
+            other.as_ptr() as *mut core::ffi::c_void,
+        ) != FALSE
+    }
 }
 
 /// 供外部模块使用的小型错误构造。

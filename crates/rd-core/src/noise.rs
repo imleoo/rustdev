@@ -21,16 +21,22 @@ pub struct Identity {
 impl Identity {
     pub fn generate() -> Result<Self> {
         let kp = snow::Builder::new(XX.parse()?).generate_keypair()?;
-        Ok(Self { private: kp.private, public: kp.public })
+        Ok(Self {
+            private: kp.private,
+            public: kp.public,
+        })
     }
 
     /// 从文件读取密钥（两行 hex：私钥、公钥），不存在则生成并以 0600 写入。
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if path.exists() {
-            let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("read {}", path.display()))?;
             let mut lines = text.lines();
-            let private = hex::decode(lines.next().unwrap_or("").trim()).context("private key is not valid hex")?;
-            let public = hex::decode(lines.next().unwrap_or("").trim()).context("public key is not valid hex")?;
+            let private = hex::decode(lines.next().unwrap_or("").trim())
+                .context("private key is not valid hex")?;
+            let public = hex::decode(lines.next().unwrap_or("").trim())
+                .context("public key is not valid hex")?;
             if private.len() != 32 || public.len() != 32 {
                 return Err(anyhow!("key file must hold two 32-byte hex lines"));
             }
@@ -40,7 +46,10 @@ impl Identity {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        write_private(path, format!("{}\n{}\n", hex::encode(&id.private), id.public_hex()).as_bytes())?;
+        write_private(
+            path,
+            format!("{}\n{}\n", hex::encode(&id.private), id.public_hex()).as_bytes(),
+        )?;
         Ok(id)
     }
 
@@ -57,7 +66,11 @@ impl Identity {
 fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
     f.write_all(data)?;
     Ok(())
 }
@@ -78,12 +91,16 @@ impl Handshake {
         if let Some(r) = remote_static {
             b = b.remote_public_key(r)?;
         }
-        Ok(Self { st: b.build_initiator()? })
+        Ok(Self {
+            st: b.build_initiator()?,
+        })
     }
 
     pub fn responder(params: &str, id: &Identity) -> Result<Self> {
         let b = snow::Builder::new(params.parse()?).local_private_key(id.private())?;
-        Ok(Self { st: b.build_responder()? })
+        Ok(Self {
+            st: b.build_responder()?,
+        })
     }
 
     pub fn my_turn(&self) -> bool {
@@ -113,7 +130,9 @@ impl Handshake {
     }
 
     pub fn into_transport(self) -> Result<Transport> {
-        Ok(Transport { st: self.st.into_transport_mode()? })
+        Ok(Transport {
+            st: self.st.into_transport_mode()?,
+        })
     }
 }
 

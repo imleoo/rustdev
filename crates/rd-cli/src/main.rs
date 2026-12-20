@@ -24,7 +24,13 @@ struct Args {
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
-    let mut a = Args { server: String::new(), host: vec![], key: "cli.key".into(), pin: None, tool: "shell".into() };
+    let mut a = Args {
+        server: String::new(),
+        host: vec![],
+        key: "cli.key".into(),
+        pin: None,
+        tool: "shell".into(),
+    };
     while let Some(k) = it.next() {
         let mut val = || it.next().with_context(|| format!("{k} needs a value"));
         match k.as_str() {
@@ -70,7 +76,13 @@ async fn smoke(a: &Args, id: &Identity) -> Result<()> {
     if let HostMsg::Tools(t) = m.recv::<HostMsg>().await? {
         println!("tools: {}", t.join(", "));
     }
-    m.send(&ClientMsg::NewSession { tool: a.tool.clone(), cwd: None, rows: 24, cols: 80 }).await?;
+    m.send(&ClientMsg::NewSession {
+        tool: a.tool.clone(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await?;
 
     let marker = "rd-smoke-42";
     let mut screen = vec![];
@@ -79,20 +91,30 @@ async fn smoke(a: &Args, id: &Identity) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(left, m.recv::<HostMsg>()).await.context("timed out waiting for output")?? {
+        match tokio::time::timeout(left, m.recv::<HostMsg>())
+            .await
+            .context("timed out waiting for output")??
+        {
             HostMsg::Attached { session: s, .. } => session = Some(s),
             HostMsg::Snapshot(b) | HostMsg::Output(b) => {
                 screen.extend(b);
                 // 提示符出现后再发命令；终端里会回显命令本身，所以要等"算出的结果"而非命令文本
                 if !sent && !screen.is_empty() {
                     if let Some(session) = session {
-                        m.send(&ClientMsg::InputTo { session, data: b"echo rd-smoke-$((6*7))\n".to_vec() }).await?;
+                        m.send(&ClientMsg::InputTo {
+                            session,
+                            data: b"echo rd-smoke-$((6*7))\n".to_vec(),
+                        })
+                        .await?;
                     }
                     sent = true;
                 }
                 let text = String::from_utf8_lossy(&screen);
                 if text.lines().any(|l| l.trim() == marker) {
-                    println!("round trip ok: command output \"{marker}\" received after {:?}", started.elapsed());
+                    println!(
+                        "round trip ok: command output \"{marker}\" received after {:?}",
+                        started.elapsed()
+                    );
                     break;
                 }
             }

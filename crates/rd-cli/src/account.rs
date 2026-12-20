@@ -21,7 +21,11 @@ const T: Duration = Duration::from_secs(20);
 
 fn show(r: &CtlReply) -> Result<()> {
     match r {
-        CtlReply::Error { code, retry_after_secs, .. } => bail!("{}", describe_error(*code, *retry_after_secs)),
+        CtlReply::Error {
+            code,
+            retry_after_secs,
+            ..
+        } => bail!("{}", describe_error(*code, *retry_after_secs)),
         other => {
             println!("{other:#?}");
             Ok(())
@@ -54,13 +58,29 @@ pub async fn run(mut it: impl Iterator<Item = String>) -> Result<()> {
     let need = |v: Option<String>, n: &str| v.with_context(|| format!("--{n} is required"));
 
     match cmd.as_str() {
-        "send-code" => show(&ctl_call(&mut link, &CtlRequest::SendCode { target: need(target, "target")? }, T).await?)?,
+        "send-code" => show(
+            &ctl_call(
+                &mut link,
+                &CtlRequest::SendCode {
+                    target: need(target, "target")?,
+                },
+                T,
+            )
+            .await?,
+        )?,
         "login" => {
             let target = need(target, "target")?;
             let code = match code {
                 Some(c) => c,
                 None => {
-                    let r = ctl_call(&mut link, &CtlRequest::SendCode { target: target.clone() }, T).await?;
+                    let r = ctl_call(
+                        &mut link,
+                        &CtlRequest::SendCode {
+                            target: target.clone(),
+                        },
+                        T,
+                    )
+                    .await?;
                     show(&r)?;
                     eprintln!("请输入收到的验证码：");
                     let mut line = String::new();
@@ -68,13 +88,33 @@ pub async fn run(mut it: impl Iterator<Item = String>) -> Result<()> {
                     line.trim().to_string()
                 }
             };
-            show(&ctl_call(&mut link, &CtlRequest::Verify { target, code, device_name: name, kind: DeviceKind::Phone }, T).await?)?
+            show(
+                &ctl_call(
+                    &mut link,
+                    &CtlRequest::Verify {
+                        target,
+                        code,
+                        device_name: name,
+                        kind: DeviceKind::Phone,
+                    },
+                    T,
+                )
+                .await?,
+            )?
         }
         "whoami" => show(&ctl_call(&mut link, &CtlRequest::Whoami, T).await?)?,
         "devices" => match ctl_call(&mut link, &CtlRequest::ListDevices, T).await? {
             CtlReply::Devices(d) => {
                 for v in d {
-                    println!("{} {:<6} {:<8} {} {}  {}", &hex::encode(&v.id)[..16], format!("{:?}", v.kind), if v.online { "在线" } else { "离线" }, v.fingerprint, if v.is_self { "(本机)" } else { "" }, v.name);
+                    println!(
+                        "{} {:<6} {:<8} {} {}  {}",
+                        &hex::encode(&v.id)[..16],
+                        format!("{:?}", v.kind),
+                        if v.online { "在线" } else { "离线" },
+                        v.fingerprint,
+                        if v.is_self { "(本机)" } else { "" },
+                        v.name
+                    );
                 }
             }
             other => show(&other)?,
@@ -82,15 +122,32 @@ pub async fn run(mut it: impl Iterator<Item = String>) -> Result<()> {
         "logout" => show(&ctl_call(&mut link, &CtlRequest::Logout, T).await?)?,
         "rename" | "remove" => {
             let prefix = need(id, "id")?;
-            let CtlReply::Devices(d) = ctl_call(&mut link, &CtlRequest::ListDevices, T).await? else { bail!("无法列出设备（尚未登录？）") };
-            let hits: Vec<_> = d.iter().filter(|v| hex::encode(&v.id).starts_with(&prefix)).collect();
-            let [one] = hits.as_slice() else { bail!("前缀 {prefix} 匹配到 {} 台设备，需要恰好 1 台", hits.len()) };
-            let req = if cmd == "rename" { CtlRequest::RenameDevice { id: one.id.clone(), name } } else { CtlRequest::RemoveDevice { id: one.id.clone() } };
+            let CtlReply::Devices(d) = ctl_call(&mut link, &CtlRequest::ListDevices, T).await?
+            else {
+                bail!("无法列出设备（尚未登录？）")
+            };
+            let hits: Vec<_> = d
+                .iter()
+                .filter(|v| hex::encode(&v.id).starts_with(&prefix))
+                .collect();
+            let [one] = hits.as_slice() else {
+                bail!("前缀 {prefix} 匹配到 {} 台设备，需要恰好 1 台", hits.len())
+            };
+            let req = if cmd == "rename" {
+                CtlRequest::RenameDevice {
+                    id: one.id.clone(),
+                    name,
+                }
+            } else {
+                CtlRequest::RemoveDevice { id: one.id.clone() }
+            };
             show(&ctl_call(&mut link, &req, T).await?)?
         }
         "enroll" => {
             let r = ctl_call(&mut link, &CtlRequest::HostEnroll { name }, T).await?;
-            let CtlReply::HostCode { code, ttl_secs } = &r else { return show(&r) };
+            let CtlReply::HostCode { code, ttl_secs } = &r else {
+                return show(&r);
+            };
             println!("设备码：{code}（{} 分钟内有效）\n请在已登录的 App 里选择“添加宿主机”并输入该码。等待认领……", ttl_secs / 60);
             let wait = Duration::from_secs(*ttl_secs as u64 + 5);
             let reply = tokio::time::timeout(wait, async {
@@ -108,7 +165,16 @@ pub async fn run(mut it: impl Iterator<Item = String>) -> Result<()> {
                 other => show(&other)?,
             }
         }
-        "claim" => show(&ctl_call(&mut link, &CtlRequest::ClaimHost { code: need(code, "code")? }, T).await?)?,
+        "claim" => show(
+            &ctl_call(
+                &mut link,
+                &CtlRequest::ClaimHost {
+                    code: need(code, "code")?,
+                },
+                T,
+            )
+            .await?,
+        )?,
         _ => bail!("{USAGE}"),
     }
     Ok(())

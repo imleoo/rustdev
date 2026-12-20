@@ -21,12 +21,34 @@ const MAX_VISITED: usize = 20_000;
 const MAX_PROJECTS: usize = 300;
 /// 扫描时跳过的目录：体量大、不会是项目，或者是系统目录。
 const SKIP: &[&str] = &[
-    "node_modules", "target", "venv", "__pycache__", "build", "dist", "Library", "Applications", "Pictures", "Movies", "Music", ".Trash",
+    "node_modules",
+    "target",
+    "venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "Library",
+    "Applications",
+    "Pictures",
+    "Movies",
+    "Music",
+    ".Trash",
 ];
 /// Windows 用户目录下不可能是项目的系统目录（家目录自动发现时避免浪费访问预算）。
 const SKIP_WINDOWS: &[&str] = &[
-    "appdata", "$recycle.bin", "system volume information", "windows", "program files", "program files (x86)", "programdata", "recovery",
-    "perflogs", "msocache", "$windows.~bt", "$windows.~ws", "documents and settings",
+    "appdata",
+    "$recycle.bin",
+    "system volume information",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "recovery",
+    "perflogs",
+    "msocache",
+    "$windows.~bt",
+    "$windows.~ws",
+    "documents and settings",
 ];
 
 /// 扫描时是否跳过这个目录名；纯函数，方便在 macOS 上验证 Windows 规则。
@@ -45,22 +67,34 @@ fn is_skipped_dir(name: &str, windows: bool) -> bool {
 fn dir_key(p: &Path) -> String {
     let c = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let s = c.to_string_lossy().into_owned();
-    if cfg!(windows) { s.to_ascii_lowercase() } else { s }
+    if cfg!(windows) {
+        s.to_ascii_lowercase()
+    } else {
+        s
+    }
 }
 
 /// 扫描时是否应该跳过这个目录项：Windows 上跳过目录联接/符号链接（重解析点），防止越出根目录。
 fn is_link_dir(path: &Path) -> bool {
     #[cfg(unix)]
     {
-        std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(true)
+        std::fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
     }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        let mut w: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut w: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         // SAFETY: w 以 NUL 结尾。
-        let attrs = unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w.as_mut_ptr()) };
-        attrs == u32::MAX || (attrs & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        let attrs =
+            unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w.as_mut_ptr()) };
+        attrs == u32::MAX
+            || (attrs & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -100,7 +134,10 @@ fn rel_string(rel: &Path) -> String {
     if rel.as_os_str().is_empty() {
         ".".into()
     } else {
-        rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
     }
 }
 
@@ -140,10 +177,18 @@ impl ProjectRegistry {
             }
             let raw = PathBuf::from(&s.path);
             let dir = raw.canonicalize().unwrap_or(raw);
-            if list.iter().any(|p| p.id == s.id || dir_key(&p.dir) == dir_key(&dir)) {
+            if list
+                .iter()
+                .any(|p| p.id == s.id || dir_key(&p.dir) == dir_key(&dir))
+            {
                 continue;
             }
-            list.push(Project { id: s.id.clone(), name: name_of(&dir), rel: ".".into(), dir });
+            list.push(Project {
+                id: s.id.clone(),
+                name: name_of(&dir),
+                rel: ".".into(),
+                dir,
+            });
         }
         Arc::new(Self {
             inner: RwLock::new(list),
@@ -185,26 +230,43 @@ impl ProjectRegistry {
     }
 
     pub fn discovery_roots(&self) -> Vec<PathBuf> {
-        self.discovery_roots.read().map(|v| v.clone()).unwrap_or_default()
+        self.discovery_roots
+            .read()
+            .map(|v| v.clone())
+            .unwrap_or_default()
     }
 
     pub fn saved(&self) -> Vec<SavedProject> {
-        self.list().into_iter().map(|p| SavedProject { id: p.id, path: p.dir.to_string_lossy().into_owned() }).collect()
+        self.list()
+            .into_iter()
+            .map(|p| SavedProject {
+                id: p.id,
+                path: p.dir.to_string_lossy().into_owned(),
+            })
+            .collect()
     }
 
     /// 打开一个目录并加入注册表；已经在列表里就返回已有项目（规范化路径去重）。
     pub fn open(&self, path: &Path) -> Result<Project> {
-        let dir = path.canonicalize().with_context(|| format!("project directory {}", path.display()))?;
+        let dir = path
+            .canonicalize()
+            .with_context(|| format!("project directory {}", path.display()))?;
         if !dir.is_dir() {
             bail!("not a directory: {}", path.display());
         }
         {
-            let guard = self.inner.read().map_err(|_| anyhow!("project registry poisoned"))?;
+            let guard = self
+                .inner
+                .read()
+                .map_err(|_| anyhow!("project registry poisoned"))?;
             if let Some(existing) = guard.iter().find(|p| dir_key(&p.dir) == dir_key(&dir)) {
                 return Ok(existing.clone());
             }
         }
-        let mut guard = self.inner.write().map_err(|_| anyhow!("project registry poisoned"))?;
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| anyhow!("project registry poisoned"))?;
         if let Some(existing) = guard.iter().find(|p| dir_key(&p.dir) == dir_key(&dir)) {
             return Ok(existing.clone());
         }
@@ -212,7 +274,12 @@ impl ProjectRegistry {
         while guard.iter().any(|p| p.id == id) {
             id = new_id()?;
         }
-        let project = Project { id, name: name_of(&dir), rel: ".".into(), dir };
+        let project = Project {
+            id,
+            name: name_of(&dir),
+            rel: ".".into(),
+            dir,
+        };
         guard.push(project.clone());
         Ok(project)
     }
@@ -237,7 +304,9 @@ impl ProjectRegistry {
     /// 把被关掉的项目放回去（本机还有未保存的修改，不能让别处的关闭把工作区冲掉），并在同一把锁里返回放回后的完整列表：
     /// 放回与读取之间没有空隙，别处的再次关闭不会让调用方拿到一份缺项目的列表。已经在列表里的不重复放。
     pub fn restore_and_list(&self, ps: Vec<Project>) -> Vec<Project> {
-        let Ok(mut g) = self.inner.write() else { return Vec::new() };
+        let Ok(mut g) = self.inner.write() else {
+            return Vec::new();
+        };
         for p in ps {
             if !g.iter().any(|x| x.id == p.id) {
                 g.push(p);
@@ -256,9 +325,13 @@ impl ProjectRegistry {
     /// \`d:根序号:相对路径\` 是自动发现的 git 仓库；其余是显式打开的项目 ID。
     pub fn resolve(&self, id: &str) -> Result<PathBuf> {
         if let Some(rest) = id.strip_prefix("d:") {
-            let (ri, rel) = rest.split_once(':').ok_or_else(|| anyhow!("bad project id"))?;
+            let (ri, rel) = rest
+                .split_once(':')
+                .ok_or_else(|| anyhow!("bad project id"))?;
             let roots = self.discovery_roots();
-            let root = roots.get(ri.parse::<usize>().map_err(|_| anyhow!("bad project id"))?).ok_or_else(|| anyhow!("unknown project"))?;
+            let root = roots
+                .get(ri.parse::<usize>().map_err(|_| anyhow!("bad project id"))?)
+                .ok_or_else(|| anyhow!("unknown project"))?;
             let mut dir = root.canonicalize().context("project root")?;
             let root_real = dir.clone();
             for c in Path::new(rel).components() {
@@ -294,16 +367,29 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Project> {
                 return out;
             }
             if is_repo(&dir) {
-                let rel = dir.strip_prefix(root).unwrap_or(Path::new("")).to_path_buf();
+                let rel = dir
+                    .strip_prefix(root)
+                    .unwrap_or(Path::new(""))
+                    .to_path_buf();
                 let rel_s = rel_string(&rel);
-                let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| rel_s.clone());
-                out.push(Project { id: format!("{ri}:{rel_s}"), name, rel: rel_s, dir });
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| rel_s.clone());
+                out.push(Project {
+                    id: format!("{ri}:{rel_s}"),
+                    name,
+                    rel: rel_s,
+                    dir,
+                });
                 continue;
             }
             if depth >= MAX_DEPTH {
                 continue;
             }
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if is_skipped_dir(&name, cfg!(windows)) {
@@ -323,18 +409,29 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Project> {
 /// 取每个远端可见项目的 git 摘要：显式打开的项目 + 自动发现根目录下的 git 仓库。
 /// 同一目录只出现一次，显式打开的项目优先；缺失目录与 git 调用失败不返回给远端。
 pub async fn list(registry: Arc<ProjectRegistry>) -> Vec<ProjectInfo> {
-    let opened: Vec<Project> = registry.list().into_iter().filter(|p| !p.missing()).collect();
+    let opened: Vec<Project> = registry
+        .list()
+        .into_iter()
+        .filter(|p| !p.missing())
+        .collect();
     let roots = registry.discovery_roots();
     let scanned = if roots.is_empty() {
         Vec::new()
     } else {
-        tokio::task::spawn_blocking(move || scan(&roots)).await.unwrap_or_default()
+        tokio::task::spawn_blocking(move || scan(&roots))
+            .await
+            .unwrap_or_default()
     };
     let mut seen: HashSet<String> = opened.iter().map(|p| dir_key(&p.dir)).collect();
     let mut projects = opened;
     for p in scanned {
         if seen.insert(dir_key(&p.dir)) {
-            projects.push(Project { id: format!("d:{}", p.id), name: p.name, rel: p.rel, dir: p.dir });
+            projects.push(Project {
+                id: format!("d:{}", p.id),
+                name: p.name,
+                rel: p.rel,
+                dir: p.dir,
+            });
         }
     }
     let gate = Arc::new(Semaphore::new(6));
@@ -360,7 +457,11 @@ pub async fn list(registry: Arc<ProjectRegistry>) -> Vec<ProjectInfo> {
         out.push(i);
     }
     // 最近有提交的排前面，没有提交时间的排后面
-    out.sort_by(|a, b| b.last_commit_time.cmp(&a.last_commit_time).then_with(|| a.name.cmp(&b.name)));
+    out.sort_by(|a, b| {
+        b.last_commit_time
+            .cmp(&a.last_commit_time)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     out
 }
 
@@ -386,7 +487,13 @@ mod tests {
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]
         {
-            let ok = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).status().unwrap().success();
+            let ok = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap()
+                .success();
             assert!(ok, "mklink /J {} -> {}", link.display(), target.display());
         }
     }
@@ -403,7 +510,10 @@ mod tests {
         repo(&root.join(".hidden/h"));
         repo(&root.join("a/nested-inside-repo")); // 仓库内部的嵌套仓库不单独列出
         std::fs::create_dir_all(root.join("plain/dir")).unwrap();
-        let ids: Vec<String> = scan(std::slice::from_ref(&root)).into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = scan(std::slice::from_ref(&root))
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
         assert_eq!(ids, vec!["0:a", "0:g1/g2/c", "0:group/b"]);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -418,7 +528,10 @@ mod tests {
         repo(&other.join("secret-repo"));
         let root2 = tmp("links");
         link_dir(&other, &root2.join("link"));
-        assert!(scan(std::slice::from_ref(&root2)).is_empty(), "不跟随链接目录");
+        assert!(
+            scan(std::slice::from_ref(&root2)).is_empty(),
+            "不跟随链接目录"
+        );
         for d in [root, other, root2] {
             std::fs::remove_dir_all(d).unwrap();
         }
@@ -433,8 +546,15 @@ mod tests {
 
         let p = reg.open(&app).unwrap();
         assert_eq!((p.name.as_str(), p.rel.as_str()), ("app", "."));
-        assert!(!p.id.contains(root.to_str().unwrap()), "项目 ID 不得包含绝对路径");
-        assert_eq!(reg.open(&app).unwrap().id, p.id, "同一目录重复打开返回同一项目");
+        assert!(
+            !p.id.contains(root.to_str().unwrap()),
+            "项目 ID 不得包含绝对路径"
+        );
+        assert_eq!(
+            reg.open(&app).unwrap().id,
+            p.id,
+            "同一目录重复打开返回同一项目"
+        );
         assert_eq!(reg.resolve(&p.id).unwrap(), app.canonicalize().unwrap());
         assert!(reg.resolve("0:app").is_err());
         assert!(reg.resolve("missing").is_err());
@@ -491,7 +611,10 @@ mod tests {
         let d = out.iter().find(|p| p.name == "repo").unwrap();
         assert!(d.id.starts_with("d:"), "发现的项目用 d: 前缀 ID：{}", d.id);
         assert_eq!(d.rel_path, "repo");
-        assert_eq!(reg.resolve(&d.id).unwrap(), discovered_dir.canonicalize().unwrap());
+        assert_eq!(
+            reg.resolve(&d.id).unwrap(),
+            discovered_dir.canonicalize().unwrap()
+        );
         assert!(reg.resolve("d:0:../outside").is_err());
         assert!(reg.resolve("d:1:repo").is_err());
         assert!(out.iter().any(|p| p.id == opened.id && p.rel_path == "."));
@@ -512,10 +635,12 @@ mod tests {
         assert!(is_skipped_dir("$Recycle.Bin", true));
         assert!(is_skipped_dir("System Volume Information", true));
         assert!(is_skipped_dir("Program Files (x86)", true));
-        assert!(!is_skipped_dir("AppData", false), "Unix 上同名目录可能是普通项目");
+        assert!(
+            !is_skipped_dir("AppData", false),
+            "Unix 上同名目录可能是普通项目"
+        );
         assert!(!is_skipped_dir("my-project", true));
         assert!(is_skipped_dir(".hidden", true) && is_skipped_dir(".hidden", false));
         assert!(is_skipped_dir("node_modules", true) && is_skipped_dir("node_modules", false));
     }
-
 }

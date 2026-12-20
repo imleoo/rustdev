@@ -21,7 +21,10 @@ pub fn is_sensitive(name: &str) -> bool {
 }
 
 /// Windows 保留的设备名。无论带不带扩展名都是设备（`aux.md` 也是 `AUX`），不是普通文件。
-const WINDOWS_RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+const WINDOWS_RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 
 /// 这个名字在 Windows 上是否可能绕过按名字的过滤。平台无关，所以在没有 Windows 的机器上也能测。
 ///
@@ -33,10 +36,18 @@ pub fn is_windows_unsafe_name(name: &str) -> bool {
     if name.ends_with('.') || name.ends_with(' ') {
         return true;
     }
-    if name.chars().any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*')) {
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
         return true;
     }
-    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
     WINDOWS_RESERVED.contains(&stem.as_str())
 }
 
@@ -117,12 +128,17 @@ pub fn safe_join(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     }
     let root = project_dir.canonicalize().context("project directory")?;
     let joined = root.join(&clean);
-    let real = joined.canonicalize().map_err(|_| anyhow!("no such file or directory"))?;
+    let real = joined
+        .canonicalize()
+        .map_err(|_| anyhow!("no such file or directory"))?;
     if !real.starts_with(&root) {
         bail!("path escapes the project");
     }
     // canonicalize 之后的路径也要再查一遍敏感名称：符号链接可能指向项目内的敏感文件
-    if real.strip_prefix(&root).ok().is_some_and(|r| r.components().any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))) {
+    if real.strip_prefix(&root).ok().is_some_and(|r| {
+        r.components()
+            .any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))
+    }) {
         bail!("access to this path is not allowed");
     }
     Ok(real)
@@ -133,7 +149,11 @@ pub fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
         bail!("not a directory");
     }
     let mut out = Vec::new();
-    for e in std::fs::read_dir(dir).context("read directory")?.flatten().take(MAX_ENTRIES * 2) {
+    for e in std::fs::read_dir(dir)
+        .context("read directory")?
+        .flatten()
+        .take(MAX_ENTRIES * 2)
+    {
         let name = e.file_name().to_string_lossy().into_owned();
         if is_sensitive(&name) {
             continue;
@@ -144,13 +164,21 @@ pub fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
             name,
             is_dir: md.is_dir(),
             size: if md.is_file() { md.len() } else { 0 },
-            modified: md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64),
+            modified: md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64),
         });
         if out.len() >= MAX_ENTRIES {
             break;
         }
     }
-    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     Ok(out)
 }
 
@@ -178,20 +206,41 @@ pub fn read_file(path: &Path, max: usize) -> Result<FileData> {
     let size = md.len();
     let mut f = std::fs::File::open(path).context("open")?;
     let mut buf = Vec::with_capacity((size as usize).min(max + 1));
-    f.by_ref().take(max as u64 + 1).read_to_end(&mut buf).context("read")?;
+    f.by_ref()
+        .take(max as u64 + 1)
+        .read_to_end(&mut buf)
+        .context("read")?;
     let binary = buf[..buf.len().min(BINARY_SNIFF)].contains(&0);
     if binary {
-        return Ok(FileData { size, truncated: false, binary: true, data: vec![], rev: String::new() });
+        return Ok(FileData {
+            size,
+            truncated: false,
+            binary: true,
+            data: vec![],
+            rev: String::new(),
+        });
     }
     let truncated = buf.len() > max;
     buf.truncate(max);
-    let rev = if truncated { String::new() } else { rev_of(&buf) };
-    Ok(FileData { size, truncated, binary: false, data: buf, rev })
+    let rev = if truncated {
+        String::new()
+    } else {
+        rev_of(&buf)
+    };
+    Ok(FileData {
+        size,
+        truncated,
+        binary: false,
+        data: buf,
+        rev,
+    })
 }
 
 /// 允许从手机写回的文件类型。写入面越窄越好：目前只有 Markdown。
 pub fn is_writable_name(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown"))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown"))
 }
 
 /// 覆盖写入一个已存在的 Markdown 文件，返回（新大小，新 rev）。
@@ -209,13 +258,23 @@ fn write_text(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)>
 
 /// 手机协议的写入入口：**路径在这里校验**（项目根身份 + 相对路径 + 不跟随链接逃出项目），再写 Markdown。
 /// 不接受调用方事先算好的路径：以前调用方要记得先 `safe_join`，忘了就是任意路径写入。
-pub fn save_markdown(project_dir: &Path, rel: &str, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+pub fn save_markdown(
+    project_dir: &Path,
+    rel: &str,
+    data: &[u8],
+    base_rev: &str,
+) -> Result<(u64, String)> {
     let real = safe_join(project_dir, rel)?;
     write_text(&real, data, base_rev)
 }
 
 /// 本机界面的写入入口（不限扩展名）：同样在这里校验路径。**不能**接到手机协议上。
-pub fn save_local(project_dir: &Path, rel: &str, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
+pub fn save_local(
+    project_dir: &Path,
+    rel: &str,
+    data: &[u8],
+    base_rev: &str,
+) -> Result<(u64, String)> {
     let real = safe_join(project_dir, rel)?;
     write_checked(&real, data, base_rev)
 }
@@ -231,7 +290,13 @@ fn write_local(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)
 
 /// 校验一个新名字：非空、不是 `.`/`..`、不带路径分隔符、不是敏感名（含 Windows 设备名与结尾点/空格）。
 fn check_new_name(name: &str, windows: bool) -> Result<()> {
-    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains('\0') {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
         bail!("invalid name");
     }
     if is_sensitive_for(name, windows) {
@@ -270,34 +335,61 @@ fn join_new_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     // 目标还不存在，所以找到**已经存在的最深祖先**，解析它的真实路径，必须仍在项目内、且不经过敏感名称。
     let mut ancestor = joined.as_path();
     while ancestor.symlink_metadata().is_err() {
-        ancestor = ancestor.parent().ok_or_else(|| anyhow!("path escapes the project"))?;
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| anyhow!("path escapes the project"))?;
     }
-    let real = ancestor.canonicalize().map_err(|_| anyhow!("no such file or directory"))?;
+    let real = ancestor
+        .canonicalize()
+        .map_err(|_| anyhow!("no such file or directory"))?;
     if !real.starts_with(&root) {
         bail!("path escapes the project");
     }
-    if real.strip_prefix(&root).ok().is_some_and(|r| r.components().any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))) {
+    if real.strip_prefix(&root).ok().is_some_and(|r| {
+        r.components()
+            .any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))
+    }) {
         bail!("access to this path is not allowed");
     }
     // 目标自己若已存在，沿真实祖先重建路径（让后面的“已存在”检查看到真实情况）
     let rest = joined.strip_prefix(ancestor).unwrap_or(Path::new(""));
-    Ok(if rest.as_os_str().is_empty() { real } else { real.join(rest) })
+    Ok(if rest.as_os_str().is_empty() {
+        real
+    } else {
+        real.join(rest)
+    })
 }
 
 /// 在项目内新建空文件。父目录必须已存在，目标已存在（或是指向任何东西的链接）时拒绝。
 pub fn create_file(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     let path = join_new_path(project_dir, rel)?;
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("invalid name"))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("invalid name"))?;
     check_new_name(name, cfg!(windows))?;
     // `create_new`：检查和创建之间别处冒出同名文件时失败，而不是把它截断
-    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { anyhow!("already exists: {rel}") } else { anyhow::Error::new(e).context("create file") })?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow!("already exists: {rel}")
+            } else {
+                anyhow::Error::new(e).context("create file")
+            }
+        })?;
     Ok(path)
 }
 
 /// 在项目内新建目录（`a/b/c` 会把中间目录一起建出来）。目标已存在时拒绝。
 pub fn create_dir(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     let path = join_new_path(project_dir, rel)?;
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("invalid name"))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("invalid name"))?;
     check_new_name(name, cfg!(windows))?;
     if path.symlink_metadata().is_ok() {
         bail!("already exists: {rel}");
@@ -330,17 +422,28 @@ pub fn entry_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
             _ => bail!("path must be relative and stay inside the project"),
         }
     }
-    let Some(last) = names.pop() else { bail!("the project root cannot be changed") };
+    let Some(last) = names.pop() else {
+        bail!("the project root cannot be changed")
+    };
     let root = project_dir.canonicalize().context("project directory")?;
-    let parent = names.iter().fold(root.clone(), |p, n| p.join(n)).canonicalize().map_err(|_| anyhow!("no such file or directory"))?;
+    let parent = names
+        .iter()
+        .fold(root.clone(), |p, n| p.join(n))
+        .canonicalize()
+        .map_err(|_| anyhow!("no such file or directory"))?;
     if !parent.starts_with(&root) {
         bail!("path escapes the project");
     }
-    if parent.strip_prefix(&root).ok().is_some_and(|r| r.components().any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))) {
+    if parent.strip_prefix(&root).ok().is_some_and(|r| {
+        r.components()
+            .any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))
+    }) {
         bail!("access to this path is not allowed");
     }
     let entry = parent.join(last);
-    entry.symlink_metadata().map_err(|_| anyhow!("no such file or directory"))?;
+    entry
+        .symlink_metadata()
+        .map_err(|_| anyhow!("no such file or directory"))?;
     Ok(entry)
 }
 
@@ -390,21 +493,22 @@ pub fn rename_entry(project_dir: &Path, rel: &str, new_name: &str) -> Result<Pat
 #[cfg(windows)]
 mod win_files {
     use super::*;
-    use std::os::windows::{
-        fs::OpenOptionsExt,
-        io::AsRawHandle,
-    };
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::{
         Foundation::{FILETIME, HANDLE},
         Storage::FileSystem::{
-            GetFileInformationByHandle, ReplaceFileW, SetFileAttributesW, SetFileTime, BY_HANDLE_FILE_INFORMATION,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_ATTRIBUTES, REPLACEFILE_WRITE_THROUGH,
+            GetFileInformationByHandle, ReplaceFileW, SetFileAttributesW, SetFileTime,
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_WRITE_ATTRIBUTES, REPLACEFILE_WRITE_THROUGH,
         },
     };
 
     fn wide(path: &Path) -> Vec<u16> {
         use std::os::windows::ffi::OsStrExt;
-        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     pub fn file_identity(path: &Path) -> Result<(u64, u64)> {
@@ -439,14 +543,27 @@ mod win_files {
         if unsafe { GetFileInformationByHandle(f.as_raw_handle() as HANDLE, &mut info) } == 0 {
             return None;
         }
-        Some(Meta { attrs: info.dwFileAttributes, creation: info.ftCreationTime })
+        Some(Meta {
+            attrs: info.dwFileAttributes,
+            creation: info.ftCreationTime,
+        })
     }
 
     pub fn apply_meta(path: &Path, meta: &Meta) {
         // 用 FILE_WRITE_ATTRIBUTES 打开：即使目标是只读文件也能改创建时间
-        if let Ok(f) = std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).open(path) {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .open(path)
+        {
             // SAFETY: 句柄有效，created 是合法 FILETIME；其余时间传空表示不改。
-            unsafe { SetFileTime(f.as_raw_handle() as HANDLE, &meta.creation, std::ptr::null(), std::ptr::null()) };
+            unsafe {
+                SetFileTime(
+                    f.as_raw_handle() as HANDLE,
+                    &meta.creation,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            };
         }
         let w = wide(path);
         // SAFETY: w 以 NUL 结尾。
@@ -460,7 +577,14 @@ mod win_files {
         for attempt in 0..8u64 {
             // SAFETY: 两个路径字符串都以 NUL 结尾且指向有效内存；无备份、无排除/保留列表。
             let ok = unsafe {
-                ReplaceFileW(wpath.as_ptr(), wtmp.as_ptr(), std::ptr::null(), REPLACEFILE_WRITE_THROUGH, std::ptr::null(), std::ptr::null())
+                ReplaceFileW(
+                    wpath.as_ptr(),
+                    wtmp.as_ptr(),
+                    std::ptr::null(),
+                    REPLACEFILE_WRITE_THROUGH,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
             };
             if ok != 0 {
                 return Ok(());
@@ -470,11 +594,14 @@ mod win_files {
             last = Some(e);
             match code {
                 // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION / ERROR_ACCESS_DENIED：文件可能正被其他程序占用
-                Some(32) | Some(33) | Some(5) if attempt < 7 => std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1))),
+                Some(32) | Some(33) | Some(5) if attempt < 7 => {
+                    std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1)))
+                }
                 _ => break,
             }
         }
-        Err(last.unwrap_or_else(|| std::io::Error::other("ReplaceFileW failed"))).context("replace file (ReplaceFileW)")
+        Err(last.unwrap_or_else(|| std::io::Error::other("ReplaceFileW failed")))
+            .context("replace file (ReplaceFileW)")
     }
 }
 
@@ -491,7 +618,13 @@ pub struct EntryId {
 pub fn entry_identity(project_dir: &Path, rel: &str) -> Result<EntryId> {
     let path = entry_path(project_dir, rel)?;
     let meta = path.symlink_metadata().context("stat")?;
-    let kind = if meta.file_type().is_symlink() { 2 } else if meta.is_dir() { 1 } else { 0 };
+    let kind = if meta.file_type().is_symlink() {
+        2
+    } else if meta.is_dir() {
+        1
+    } else {
+        0
+    };
     #[cfg(unix)]
     let id = {
         use std::os::unix::fs::MetadataExt;
@@ -520,7 +653,9 @@ pub fn delete_entry(project_dir: &Path, rel: &str) -> Result<()> {
     let meta = path.symlink_metadata().context("stat")?;
     if meta.file_type().is_symlink() {
         // Unix 的符号链接用 remove_file；Windows 的目录链接 / 连接点要用 remove_dir（都只删链接本身）
-        return std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path)).context("delete link");
+        return std::fs::remove_file(&path)
+            .or_else(|_| std::fs::remove_dir(&path))
+            .context("delete link");
     }
     if meta.is_dir() {
         std::fs::remove_dir_all(&path).context("delete directory")
@@ -554,14 +689,20 @@ fn write_checked(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, Strin
     if cur.binary || cur.truncated || cur.rev != base_rev {
         bail!("conflict: the file changed on the host since it was opened");
     }
-    let dir = path.parent().ok_or_else(|| anyhow!("no parent directory"))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow!("no parent directory"))?;
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).map_err(|e| anyhow!("random: {e}"))?;
     let tmp = dir.join(format!(".rd-write-{}.tmp", hex::encode(nonce)));
     #[cfg(windows)]
     let win_meta = win_files::read_meta(path);
     let result = (|| -> Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).context("create temp file")?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .context("create temp file")?;
         f.write_all(data).context("write")?;
         f.sync_all().context("sync")?;
         drop(f); // ReplaceFileW 需要目标临时文件已关闭
@@ -599,7 +740,13 @@ mod tests {
         symlink(target, link).unwrap();
         #[cfg(windows)]
         {
-            let ok = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).status().unwrap().success();
+            let ok = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap()
+                .success();
             assert!(ok, "mklink /J {} -> {}", link.display(), target.display());
         }
     }
@@ -649,8 +796,15 @@ mod tests {
                     })
                 })
                 .collect();
-            let wins = hs.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
-            assert_eq!(wins, 1, "同一基础版本并发写入，只能有一个成功（第 {round} 轮）");
+            let wins = hs
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .filter(|ok| *ok)
+                .count();
+            assert_eq!(
+                wins, 1,
+                "同一基础版本并发写入，只能有一个成功（第 {round} 轮）"
+            );
         }
     }
 
@@ -659,13 +813,32 @@ mod tests {
         let (_t, p) = project();
         let rs = p.join("src/main.rs");
         let rev = read_file(&rs, MAX_READ).unwrap().rev;
-        assert!(write_text(&rs, b"fn x() {}\n", &rev).unwrap_err().to_string().contains("only .md"), "手机入口仍然拒绝 .rs");
-        assert_eq!(std::fs::read_to_string(&rs).unwrap(), "fn main() {}\n", "被拒绝时文件没有被动过");
+        assert!(
+            write_text(&rs, b"fn x() {}\n", &rev)
+                .unwrap_err()
+                .to_string()
+                .contains("only .md"),
+            "手机入口仍然拒绝 .rs"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&rs).unwrap(),
+            "fn main() {}\n",
+            "被拒绝时文件没有被动过"
+        );
         let (_, new_rev) = write_local(&rs, b"fn x() {}\n", &rev).unwrap();
         assert_eq!(std::fs::read_to_string(&rs).unwrap(), "fn x() {}\n");
         assert_eq!(new_rev, rev_of(b"fn x() {}\n"));
-        assert!(write_local(&rs, b"y", &rev).unwrap_err().to_string().contains("conflict"), "旧 rev 仍然报冲突");
-        assert!(write_local(&rs, b"a\0b", &new_rev).is_err(), "拒绝二进制内容");
+        assert!(
+            write_local(&rs, b"y", &rev)
+                .unwrap_err()
+                .to_string()
+                .contains("conflict"),
+            "旧 rev 仍然报冲突"
+        );
+        assert!(
+            write_local(&rs, b"a\0b", &new_rev).is_err(),
+            "拒绝二进制内容"
+        );
     }
 
     #[test]
@@ -673,14 +846,24 @@ mod tests {
         let (_t, p) = project();
         assert!(safe_join(&p, "").unwrap().ends_with("proj"));
         assert!(safe_join(&p, ".").unwrap().ends_with("proj"));
-        assert!(safe_join(&p, "src/main.rs").unwrap().ends_with("src/main.rs"));
+        assert!(safe_join(&p, "src/main.rs")
+            .unwrap()
+            .ends_with("src/main.rs"));
         assert!(safe_join(&p, "./src/./main.rs").is_ok());
     }
 
     #[test]
     fn rejects_traversal_absolute_and_nul() {
         let (_t, p) = project();
-        for bad in ["..", "../outside.txt", "src/../../outside.txt", "/etc/passwd", "src/../..", "a\0b", "src/main.rs/../../../outside.txt"] {
+        for bad in [
+            "..",
+            "../outside.txt",
+            "src/../../outside.txt",
+            "/etc/passwd",
+            "src/../..",
+            "a\0b",
+            "src/main.rs/../../../outside.txt",
+        ] {
             assert!(safe_join(&p, bad).is_err(), "应拒绝：{bad:?}");
         }
     }
@@ -699,20 +882,35 @@ mod tests {
 
         // 重命名：改的是链接的名字，目标原来的名字还在
         let moved = rename_entry(&p, "link-to-dir", "renamed-link").unwrap();
-        assert!(moved.symlink_metadata().unwrap().file_type().is_symlink(), "改名之后它还是链接");
-        assert!(p.join("keep/inner/data.txt").exists() && !p.join("link-to-dir").exists(), "目标被改名了，或链接还在原处");
+        assert!(
+            moved.symlink_metadata().unwrap().file_type().is_symlink(),
+            "改名之后它还是链接"
+        );
+        assert!(
+            p.join("keep/inner/data.txt").exists() && !p.join("link-to-dir").exists(),
+            "目标被改名了，或链接还在原处"
+        );
 
         // 删除：只删链接
         delete_entry(&p, "renamed-link").unwrap();
-        assert!(p.join("keep/inner/data.txt").exists(), "链接指向的目录被删了");
+        assert!(
+            p.join("keep/inner/data.txt").exists(),
+            "链接指向的目录被删了"
+        );
         delete_entry(&p, "link-to-file").unwrap();
         assert!(p.join("README.md").exists(), "链接指向的文件被删了");
         delete_entry(&p, "link-to-root").unwrap();
-        assert!(p.join("README.md").exists() && p.join("keep").exists(), "指向项目根的链接清空了整个项目");
+        assert!(
+            p.join("README.md").exists() && p.join("keep").exists(),
+            "指向项目根的链接清空了整个项目"
+        );
 
         // 项目根自己、路径中间的外部链接都不是可以改动的条目
         for bad in ["", ".", "./"] {
-            assert!(delete_entry(&p, bad).is_err() && rename_entry(&p, bad, "x").is_err(), "项目根不能被改动：{bad:?}");
+            assert!(
+                delete_entry(&p, bad).is_err() && rename_entry(&p, bad, "x").is_err(),
+                "项目根不能被改动：{bad:?}"
+            );
         }
         assert!(p.join("README.md").exists());
     }
@@ -725,19 +923,28 @@ mod tests {
     fn no_mutation_entry_point_reaches_outside_the_project() {
         fn snapshot(dir: &Path) -> Vec<String> {
             fn walk(d: &Path, prefix: &str, out: &mut Vec<String>) {
-                let mut names: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()).collect();
+                let mut names: Vec<_> = std::fs::read_dir(d)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
                 names.sort();
                 for n in names {
                     let p = d.join(&n);
                     let label = format!("{prefix}/{}", n.to_string_lossy());
                     let md = std::fs::symlink_metadata(&p).unwrap();
                     if md.file_type().is_symlink() {
-                        out.push(format!("{label} -> {}", std::fs::read_link(&p).unwrap().display()));
+                        out.push(format!(
+                            "{label} -> {}",
+                            std::fs::read_link(&p).unwrap().display()
+                        ));
                     } else if md.is_dir() {
                         out.push(format!("{label}/"));
                         walk(&p, &label, out);
                     } else {
-                        out.push(format!("{label} = {:?}", std::fs::read_to_string(&p).unwrap_or_default()));
+                        out.push(format!(
+                            "{label} = {:?}",
+                            std::fs::read_to_string(&p).unwrap_or_default()
+                        ));
                     }
                 }
             }
@@ -748,7 +955,11 @@ mod tests {
         // 每个会改磁盘的入口都在这里：对同一个 rel 全部试一遍
         let mutate = |p: &Path, rel: &str| {
             // 最坏情况：调用方带着**正确的** rev（直接读真实文件算出，不经任何校验），拦不拦得住只看入口自己的路径校验
-            let rev = |r: &str| std::fs::read(p.join(r)).map(|d| rev_of(&d)).unwrap_or_default();
+            let rev = |r: &str| {
+                std::fs::read(p.join(r))
+                    .map(|d| rev_of(&d))
+                    .unwrap_or_default()
+            };
             let _ = save_markdown(p, rel, b"PWNED\n", &rev(rel));
             let _ = save_local(p, rel, b"PWNED\n", &rev(rel));
             let _ = create_file(p, rel);
@@ -786,13 +997,25 @@ mod tests {
             abs.as_str(),
         ] {
             mutate(&proj, rel);
-            assert_eq!(snapshot(&outside), before, "rel={rel:?}：项目外的目录被改了");
-            assert_eq!(std::fs::read_to_string(t.0.join("outside.txt")).unwrap(), outside_file, "rel={rel:?}：项目外的文件被改了");
+            assert_eq!(
+                snapshot(&outside),
+                before,
+                "rel={rel:?}：项目外的目录被改了"
+            );
+            assert_eq!(
+                std::fs::read_to_string(t.0.join("outside.txt")).unwrap(),
+                outside_file,
+                "rel={rel:?}：项目外的文件被改了"
+            );
         }
         // 链接本身是项目里的东西：改名 / 删除只动链接，不动目标
         for rel in ["dirlink", "filelink.md", "src/deeplink"] {
             mutate(&proj, rel);
-            assert!(!outside.join("f.md").is_symlink() && std::fs::read_to_string(outside.join("f.md")).unwrap() == "outside f\n", "rel={rel:?}：目标被动了");
+            assert!(
+                !outside.join("f.md").is_symlink()
+                    && std::fs::read_to_string(outside.join("f.md")).unwrap() == "outside f\n",
+                "rel={rel:?}：目标被动了"
+            );
             assert!(std::fs::read_to_string(outside.join("deep/g.md")).unwrap() == "outside g\n");
         }
     }
@@ -819,8 +1042,14 @@ mod tests {
         std::fs::rename(p.join("f.txt"), p.join("f-old.txt")).unwrap();
         put("f.txt", "new file");
         assert!(delete_entry_expecting(&p, "f.txt", &id).is_err());
-        assert_eq!(std::fs::read_to_string(p.join("f.txt")).unwrap(), "new file");
-        assert_eq!(std::fs::read_to_string(p.join("f-old.txt")).unwrap(), "old file");
+        assert_eq!(
+            std::fs::read_to_string(p.join("f.txt")).unwrap(),
+            "new file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.join("f-old.txt")).unwrap(),
+            "old file"
+        );
 
         // 2. 文件 → 非空目录
         put("g.txt", "old");
@@ -860,7 +1089,10 @@ mod tests {
         assert!(create_file(&p, "link/new.md").is_err(), "文件建到了项目外");
         assert!(create_dir(&p, "link/sub").is_err(), "目录建到了项目外");
         assert!(create_dir(&p, "link/sub/deeper").is_err());
-        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "项目外的目录里多了东西");
+        assert!(
+            std::fs::read_dir(&outside).unwrap().next().is_none(),
+            "项目外的目录里多了东西"
+        );
         // 指向项目内部的链接：落点仍在项目里，允许
         std::fs::create_dir_all(p.join("real")).unwrap();
         symlink(p.join("real"), p.join("alias")).unwrap();
@@ -871,7 +1103,10 @@ mod tests {
         std::fs::write(p.join("keep.txt"), "precious").unwrap();
         let e = create_file(&p, "keep.txt").unwrap_err().to_string();
         assert!(e.contains("already exists"), "{e}");
-        assert_eq!(std::fs::read_to_string(p.join("keep.txt")).unwrap(), "precious");
+        assert_eq!(
+            std::fs::read_to_string(p.join("keep.txt")).unwrap(),
+            "precious"
+        );
     }
 
     #[cfg(unix)]
@@ -893,8 +1128,14 @@ mod tests {
     fn linked_directories_cannot_escape_the_project() {
         let (t, p) = project();
         link_dir(&t.0, &p.join("link-to-parent"));
-        assert!(safe_join(&p, "link-to-parent/outside.txt").is_err(), "经链接读到项目外的文件");
-        assert!(safe_join(&p, "link-to-parent").is_err(), "链接本身指向项目外");
+        assert!(
+            safe_join(&p, "link-to-parent/outside.txt").is_err(),
+            "经链接读到项目外的文件"
+        );
+        assert!(
+            safe_join(&p, "link-to-parent").is_err(),
+            "链接本身指向项目外"
+        );
         // 指向项目内部的链接是允许的
         link_dir(&p.join("src"), &p.join("link-inside"));
         assert!(safe_join(&p, "link-inside/main.rs").is_ok());
@@ -906,10 +1147,31 @@ mod tests {
         for bad in [".env", "server.pem", ".git", ".git/config", "src/../.env"] {
             assert!(safe_join(&p, bad).is_err(), "应拒绝：{bad:?}");
         }
-        for n in [".ENV", ".env.local", "my.KEY", "id_rsa", "id_rsa.pub", "id_ed25519", ".ssh", ".aws", ".npmrc", "credentials.json", ".git"] {
+        for n in [
+            ".ENV",
+            ".env.local",
+            "my.KEY",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_ed25519",
+            ".ssh",
+            ".aws",
+            ".npmrc",
+            "credentials.json",
+            ".git",
+        ] {
             assert!(is_sensitive(n), "{n}");
         }
-        for n in ["environment.rs", "keyboard.rs", "README.md", "monkey", "src", ".github", ".gitignore", "pem.rs"] {
+        for n in [
+            "environment.rs",
+            "keyboard.rs",
+            "README.md",
+            "monkey",
+            "src",
+            ".github",
+            ".gitignore",
+            "pem.rs",
+        ] {
             assert!(!is_sensitive(n), "不应误伤：{n}");
         }
     }
@@ -918,7 +1180,10 @@ mod tests {
     fn sensitive_names_are_denied_even_through_links() {
         let (_t, p) = project();
         link_dir(&p.join(".git"), &p.join("innocent-name"));
-        assert!(safe_join(&p, "innocent-name/config").is_err(), "经链接访问敏感目录也必须拒绝");
+        assert!(
+            safe_join(&p, "innocent-name/config").is_err(),
+            "经链接访问敏感目录也必须拒绝"
+        );
     }
 
     #[cfg(unix)]
@@ -926,15 +1191,29 @@ mod tests {
     fn sensitive_names_are_denied_even_through_symlinks() {
         let (_t, p) = project();
         symlink(p.join(".env"), p.join("innocent-name")).unwrap();
-        assert!(safe_join(&p, "innocent-name").is_err(), "指向敏感文件的链接也必须拒绝");
+        assert!(
+            safe_join(&p, "innocent-name").is_err(),
+            "指向敏感文件的链接也必须拒绝"
+        );
     }
 
     #[test]
     fn listing_hides_sensitive_entries_sorts_and_does_not_follow_links() {
         let (t, p) = project();
         link_dir(&t.0, &p.join("zz-link"));
-        let names: Vec<_> = list_dir(&p).unwrap().into_iter().map(|e| (e.name, e.is_dir)).collect();
-        assert_eq!(names, vec![("src".into(), true), ("README.md".into(), false), ("zz-link".into(), false)]);
+        let names: Vec<_> = list_dir(&p)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.name, e.is_dir))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("src".into(), true),
+                ("README.md".into(), false),
+                ("zz-link".into(), false)
+            ]
+        );
         assert!(list_dir(&p.join("README.md")).is_err());
     }
 
@@ -942,7 +1221,10 @@ mod tests {
     fn reads_text_truncates_big_files_and_flags_binary() {
         let (_t, p) = project();
         let f = read_file(&p.join("README.md"), MAX_READ).unwrap();
-        assert_eq!((f.data.as_slice(), f.truncated, f.binary, f.size), (&b"hello\n"[..], false, false, 6));
+        assert_eq!(
+            (f.data.as_slice(), f.truncated, f.binary, f.size),
+            (&b"hello\n"[..], false, false, 6)
+        );
 
         std::fs::write(p.join("big.txt"), vec![b'a'; 5000]).unwrap();
         let f = read_file(&p.join("big.txt"), 1000).unwrap();
@@ -952,9 +1234,15 @@ mod tests {
         let f = read_file(&p.join("blob.bin"), MAX_READ).unwrap();
         assert!(f.binary && f.data.is_empty() && f.size == 4);
 
-        assert!(read_file(&p.join("src"), MAX_READ).is_err(), "目录不是普通文件");
+        assert!(
+            read_file(&p.join("src"), MAX_READ).is_err(),
+            "目录不是普通文件"
+        );
         if cfg!(unix) {
-            assert!(read_file(Path::new("/dev/null"), MAX_READ).is_err(), "设备文件被拒绝");
+            assert!(
+                read_file(Path::new("/dev/null"), MAX_READ).is_err(),
+                "设备文件被拒绝"
+            );
         }
     }
 
@@ -973,9 +1261,20 @@ mod tests {
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
         let (size, new_rev) = write_text(&f, "# 新标题\n正文\n".as_bytes(), &rev(&f)).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "# 新标题\n正文\n");
-        assert_eq!((size, new_rev.clone()), ("# 新标题\n正文\n".len() as u64, rev(&f)));
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
-        let left: Vec<_> = std::fs::read_dir(&proj).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".rd-write")).collect();
+        assert_eq!(
+            (size, new_rev.clone()),
+            ("# 新标题\n正文\n".len() as u64, rev(&f))
+        );
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let left: Vec<_> = std::fs::read_dir(&proj)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".rd-write"))
+            .collect();
         assert!(left.is_empty(), "不应留下临时文件：{left:?}");
         // 用新 rev 可以连续保存
         write_text(&f, b"again\n", &new_rev).unwrap();
@@ -989,9 +1288,19 @@ mod tests {
         std::fs::write(&f, "someone else edited\n").unwrap();
         let e = write_text(&f, b"mine\n", &opened).unwrap_err().to_string();
         assert!(e.starts_with("conflict"), "{e}");
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "someone else edited\n", "冲突时不得改动文件");
-        assert!(write_text(&f, b"mine\n", "").unwrap_err().to_string().starts_with("conflict"));
-        assert!(write_text(&f, b"mine\n", "deadbeef").unwrap_err().to_string().starts_with("conflict"));
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "someone else edited\n",
+            "冲突时不得改动文件"
+        );
+        assert!(write_text(&f, b"mine\n", "")
+            .unwrap_err()
+            .to_string()
+            .starts_with("conflict"));
+        assert!(write_text(&f, b"mine\n", "deadbeef")
+            .unwrap_err()
+            .to_string()
+            .starts_with("conflict"));
     }
 
     #[test]
@@ -1023,7 +1332,10 @@ mod tests {
         let opened = read_file(&big, MAX_READ).unwrap();
         assert!(opened.truncated && opened.rev.is_empty());
         assert!(write_text(&big, b"short", &opened.rev).is_err());
-        assert!(write_text(&big, b"short", &rev_of(&opened.data)).is_err(), "拿截断内容的 rev 也不行");
+        assert!(
+            write_text(&big, b"short", &rev_of(&opened.data)).is_err(),
+            "拿截断内容的 rev 也不行"
+        );
         assert_eq!(std::fs::metadata(&big).unwrap().len(), MAX_READ as u64 + 10);
     }
 
@@ -1039,16 +1351,30 @@ mod tests {
         assert!(safe_join(&proj, "link.md").is_err(), "指向项目外的链接");
         assert!(safe_join(&proj, ".git/notes.md").is_err());
         assert!(safe_join(&proj, ".env").is_err());
-        assert_eq!(std::fs::read_to_string(t.0.join("outside.md")).unwrap(), "outside\n");
+        assert_eq!(
+            std::fs::read_to_string(t.0.join("outside.md")).unwrap(),
+            "outside\n"
+        );
     }
 
     // ---- Windows 路径规则：纯函数，在没有 Windows 的机器上也能测 ----
 
     #[test]
     fn windows_swallows_trailing_dots_and_spaces_so_those_names_are_unsafe() {
-        for bad in [".env ", ".env.", ".env..", ".git ", "id_rsa.", "README.md ", "x. "] {
+        for bad in [
+            ".env ",
+            ".env.",
+            ".env..",
+            ".git ",
+            "id_rsa.",
+            "README.md ",
+            "x. ",
+        ] {
             assert!(is_windows_unsafe_name(bad), "{bad:?}");
-            assert!(is_sensitive_for(bad, true), "{bad:?} 在 Windows 上必须被拒绝");
+            assert!(
+                is_sensitive_for(bad, true),
+                "{bad:?} 在 Windows 上必须被拒绝"
+            );
         }
         // 同一个名字在 Unix 上是另一个普通文件，不能误伤
         assert!(!is_sensitive_for("README.md ", false));
@@ -1059,19 +1385,45 @@ mod tests {
 
     #[test]
     fn ntfs_alternate_data_streams_and_illegal_characters_are_refused_on_windows() {
-        for bad in ["note.md:secret", ".env::$DATA", "a:b", "x<y", "x>y", "x\"y", "x|y", "x?y", "x*y", "bell\x07"] {
+        for bad in [
+            "note.md:secret",
+            ".env::$DATA",
+            "a:b",
+            "x<y",
+            "x>y",
+            "x\"y",
+            "x|y",
+            "x?y",
+            "x*y",
+            "bell\x07",
+        ] {
             assert!(is_windows_unsafe_name(bad), "{bad:?}");
             assert!(is_sensitive_for(bad, true));
         }
-        assert!(!is_sensitive_for("a:b.md", false), "Unix 上冒号是合法字符，不能隐藏这样的文件");
+        assert!(
+            !is_sensitive_for("a:b.md", false),
+            "Unix 上冒号是合法字符，不能隐藏这样的文件"
+        );
     }
 
     #[test]
     fn windows_device_names_are_refused_with_or_without_extension_and_in_any_case() {
-        for bad in ["CON", "con", "Nul", "AUX", "aux.md", "NUL.txt", "com1", "COM9.log", "lpt1", "LPT9.md", "prn.", "con ", "Aux .md"] {
+        for bad in [
+            "CON", "con", "Nul", "AUX", "aux.md", "NUL.txt", "com1", "COM9.log", "lpt1", "LPT9.md",
+            "prn.", "con ", "Aux .md",
+        ] {
             assert!(is_windows_unsafe_name(bad), "{bad:?}");
         }
-        for ok in ["console", "auxiliary.md", "com10", "com0", "lpt", "null.md", "icon.png", "NUL_x"] {
+        for ok in [
+            "console",
+            "auxiliary.md",
+            "com10",
+            "com0",
+            "lpt",
+            "null.md",
+            "icon.png",
+            "NUL_x",
+        ] {
             assert!(!is_windows_unsafe_name(ok), "{ok:?} 不是设备名");
         }
         assert!(is_sensitive_for("aux.md", true) && !is_sensitive_for("aux.md", false));
@@ -1088,7 +1440,10 @@ mod tests {
         assert!(create_file(&p, "src/new.rs").is_err(), "重复创建被拒绝");
         assert!(create_file(&p, ".env").is_err(), "敏感名拒绝");
         assert!(create_file(&p, "../outside.txt").is_err(), "越界拒绝");
-        assert!(create_file(&p, "sub/inner.txt").is_err(), "父目录不存在时报错");
+        assert!(
+            create_file(&p, "sub/inner.txt").is_err(),
+            "父目录不存在时报错"
+        );
         if cfg!(windows) {
             assert!(create_file(&p, "aux.md").is_err(), "Windows 设备名拒绝");
         }
@@ -1099,9 +1454,18 @@ mod tests {
         // 重命名
         let moved = rename_entry(&p, "src/new.rs", "renamed.rs").unwrap();
         assert!(moved.ends_with("src/renamed.rs"));
-        assert!(rename_entry(&p, "src/renamed.rs", ".env").is_err(), "重命名成敏感名被拒绝");
-        assert!(rename_entry(&p, "src/renamed.rs", "main.rs").is_err(), "目标已存在拒绝");
-        assert!(rename_entry(&p, "nope.rs", "x.rs").is_err(), "来源不存在拒绝");
+        assert!(
+            rename_entry(&p, "src/renamed.rs", ".env").is_err(),
+            "重命名成敏感名被拒绝"
+        );
+        assert!(
+            rename_entry(&p, "src/renamed.rs", "main.rs").is_err(),
+            "目标已存在拒绝"
+        );
+        assert!(
+            rename_entry(&p, "nope.rs", "x.rs").is_err(),
+            "来源不存在拒绝"
+        );
         // 删除
         delete_entry(&p, "src/renamed.rs").unwrap();
         assert!(!p.join("src/renamed.rs").exists());
@@ -1111,16 +1475,36 @@ mod tests {
         assert!(!p.join("docs").exists(), "目录整体删除");
         assert!(delete_entry(&p, "gone.txt").is_err(), "不存在的路径报错");
         // 项目外的文件安然无恙
-        assert_eq!(std::fs::read_to_string(t.0.join("outside.txt")).unwrap(), "outside secret\n");
+        assert_eq!(
+            std::fs::read_to_string(t.0.join("outside.txt")).unwrap(),
+            "outside secret\n"
+        );
     }
 
     #[test]
     fn existing_sensitive_rules_are_unchanged_on_both_platforms() {
         for windows in [false, true] {
-            for n in [".env", ".ENV", ".env.local", "server.pem", "my.KEY", "id_rsa", ".ssh", ".aws", ".git", "credentials.json"] {
+            for n in [
+                ".env",
+                ".ENV",
+                ".env.local",
+                "server.pem",
+                "my.KEY",
+                "id_rsa",
+                ".ssh",
+                ".aws",
+                ".git",
+                "credentials.json",
+            ] {
                 assert!(is_sensitive_for(n, windows), "{n} windows={windows}");
             }
-            for n in ["README.md", "src", "environment.md", "keyboard.md", "main.rs"] {
+            for n in [
+                "README.md",
+                "src",
+                "environment.md",
+                "keyboard.md",
+                "main.rs",
+            ] {
                 assert!(!is_sensitive_for(n, windows), "{n} windows={windows}");
             }
         }
@@ -1135,4 +1519,3 @@ mod tests {
         }
     }
 }
-

@@ -26,19 +26,35 @@ pub enum DeviceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CtlRequest {
     /// 向手机号或邮箱发验证码。`target` 含 `@` 视为邮箱，否则视为手机号。
-    SendCode { target: String },
+    SendCode {
+        target: String,
+    },
     /// 校验验证码并把本设备登记到该手机号或邮箱的账号（新账号按注册策略自动创建）
-    Verify { target: String, code: String, device_name: String, kind: DeviceKind },
+    Verify {
+        target: String,
+        code: String,
+        device_name: String,
+        kind: DeviceKind,
+    },
     Whoami,
     ListDevices,
-    RenameDevice { id: Vec<u8>, name: String },
-    RemoveDevice { id: Vec<u8> },
+    RenameDevice {
+        id: Vec<u8>,
+        name: String,
+    },
+    RemoveDevice {
+        id: Vec<u8>,
+    },
     /// 退出登录：删除本设备的登记
     Logout,
     /// 宿主机申请设备码，等待已登录的手机认领
-    HostEnroll { name: String },
+    HostEnroll {
+        name: String,
+    },
     /// 已登录的手机输入宿主机上显示的设备码，把宿主机加入自己的账号
-    ClaimHost { code: String },
+    ClaimHost {
+        code: String,
+    },
     /// 注销账号：删除账号、全部设备登记与登录索引。不可恢复
     DeleteAccount,
 }
@@ -91,15 +107,29 @@ pub struct DeviceView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CtlReply {
     Ok,
-    CodeSent { resend_after_secs: u32 },
-    LoggedIn { account: AccountView, new_account: bool },
+    CodeSent {
+        resend_after_secs: u32,
+    },
+    LoggedIn {
+        account: AccountView,
+        new_account: bool,
+    },
     Account(AccountView),
     Devices(Vec<DeviceView>),
-    HostCode { code: String, ttl_secs: u32 },
+    HostCode {
+        code: String,
+        ttl_secs: u32,
+    },
     /// 推送给等待中的宿主机：已被某账号认领
-    HostEnrolled { account: AccountView },
+    HostEnrolled {
+        account: AccountView,
+    },
     Claimed(DeviceView),
-    Error { code: CtlError, message: String, retry_after_secs: u32 },
+    Error {
+        code: CtlError,
+        message: String,
+        retry_after_secs: u32,
+    },
 }
 
 impl CtlRequest {
@@ -121,7 +151,11 @@ impl CtlReply {
         postcard::from_bytes(b).context("decode CtlReply")
     }
     pub fn error(code: CtlError, message: &str) -> Self {
-        Self::Error { code, message: message.into(), retry_after_secs: 0 }
+        Self::Error {
+            code,
+            message: message.into(),
+            retry_after_secs: 0,
+        }
     }
 }
 
@@ -129,7 +163,11 @@ impl CtlReply {
 /// 两端显示同一个公钥时必须得到同样的字符串，供用户人工核对。
 pub fn fingerprint(public: &[u8]) -> String {
     let d = Sha256::digest(public);
-    d[..12].chunks(2).map(hex::encode).collect::<Vec<_>>().join("-")
+    d[..12]
+        .chunks(2)
+        .map(hex::encode)
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// 设备码按 4 位一组显示：`12345678` -> `1234 5678`。长度不是 8 位数字时原样返回。
@@ -145,7 +183,10 @@ pub fn format_device_code(code: &str) -> String {
 pub fn clean_device_name(name: &str) -> Option<String> {
     let n = name.trim();
     let len = n.chars().count();
-    (1..=MAX_DEVICE_NAME).contains(&len).then_some(()).filter(|_| !n.chars().any(char::is_control))?;
+    (1..=MAX_DEVICE_NAME)
+        .contains(&len)
+        .then_some(())
+        .filter(|_| !n.chars().any(char::is_control))?;
     Some(n.to_string())
 }
 
@@ -153,9 +194,15 @@ static NEXT_REQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 /// 在已连接的链路上发一条账号控制请求并等待应答。期间收到的其他帧被丢弃，
 /// 所以只适合专门用来做账号操作的链路，或在没有别的流量时使用。
-pub async fn ctl_call(link: &mut Link, req: &CtlRequest, timeout: std::time::Duration) -> Result<CtlReply> {
+pub async fn ctl_call(
+    link: &mut Link,
+    req: &CtlRequest,
+    timeout: std::time::Duration,
+) -> Result<CtlReply> {
     let id = NEXT_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    link.tx.send(Frame::new(FrameType::Ctl, id, req.encode()?)).await?;
+    link.tx
+        .send(Frame::new(FrameType::Ctl, id, req.encode()?))
+        .await?;
     tokio::time::timeout(timeout, async {
         loop {
             let f = link.rx.recv().await.ok_or_else(|| anyhow!("link closed"))?;
@@ -170,7 +217,11 @@ pub async fn ctl_call(link: &mut Link, req: &CtlRequest, timeout: std::time::Dur
 
 /// 把服务端错误转成给人看的中文提示。
 pub fn describe_error(code: CtlError, retry_after_secs: u32) -> String {
-    let wait = if retry_after_secs > 0 { format!("，请 {retry_after_secs} 秒后再试") } else { String::new() };
+    let wait = if retry_after_secs > 0 {
+        format!("，请 {retry_after_secs} 秒后再试")
+    } else {
+        String::new()
+    };
     match code {
         CtlError::BadRequest => "请求不合法".into(),
         CtlError::InvalidPhone => "手机号格式不正确".into(),
@@ -196,9 +247,18 @@ mod tests {
 
     #[test]
     fn messages_roundtrip() {
-        let r = CtlRequest::Verify { target: "+15035550100".into(), code: "123456".into(), device_name: "平板".into(), kind: DeviceKind::Phone };
+        let r = CtlRequest::Verify {
+            target: "+15035550100".into(),
+            code: "123456".into(),
+            device_name: "平板".into(),
+            kind: DeviceKind::Phone,
+        };
         assert_eq!(CtlRequest::decode(&r.encode().unwrap()).unwrap(), r);
-        let p = CtlReply::Error { code: CtlError::RateLimited, message: "x".into(), retry_after_secs: 30 };
+        let p = CtlReply::Error {
+            code: CtlError::RateLimited,
+            message: "x".into(),
+            retry_after_secs: 30,
+        };
         assert_eq!(CtlReply::decode(&p.encode().unwrap()).unwrap(), p);
     }
 
@@ -220,7 +280,10 @@ mod tests {
 
     #[test]
     fn device_name_rules() {
-        assert_eq!(clean_device_name("  我的平板 ").as_deref(), Some("我的平板"));
+        assert_eq!(
+            clean_device_name("  我的平板 ").as_deref(),
+            Some("我的平板")
+        );
         assert!(clean_device_name("").is_none());
         assert!(clean_device_name("   ").is_none());
         assert!(clean_device_name("a\nb").is_none());

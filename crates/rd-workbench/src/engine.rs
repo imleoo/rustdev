@@ -5,8 +5,13 @@
 
 use crate::settings::{self, Settings};
 use anyhow::{Context, Result};
-use rd_host::{config::ToolRegistry, projects::ProjectRegistry, run_forever, status::HostStatus, HostState};
-use std::{path::{Path, PathBuf}, sync::Arc};
+use rd_host::{
+    config::ToolRegistry, projects::ProjectRegistry, run_forever, status::HostStatus, HostState,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::runtime::Runtime;
 
 pub struct Running {
@@ -17,12 +22,22 @@ pub struct Running {
 
 impl Running {
     /// 按配置启动。失败（密钥读不了、目录不可写等）直接返回错误。
-    pub fn start(dir: &Path, s: &Settings, projects: Arc<ProjectRegistry>, on_change: impl Fn() + Send + 'static) -> Result<Self> {
+    pub fn start(
+        dir: &Path,
+        s: &Settings,
+        projects: Arc<ProjectRegistry>,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("创建 {} 失败", dir.display()))?;
         let (id, key_lock) = rd_host::load_host_identity(&settings::key_path(dir))?;
         let tools = Arc::new(ToolRegistry::builtin());
         let state = HostState::new(Arc::new(id), tools, projects).with_device_name(&s.device_name);
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("rd-host").build().context("创建运行时失败")?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("rd-host")
+            .build()
+            .context("创建运行时失败")?;
         let mut rx = state.subscribe();
         rt.spawn(async move {
             // 状态一变就通知界面重绘
@@ -35,7 +50,11 @@ impl Running {
             rd_host::local::spawn_default(state.mgr.clone(), state.tools.clone());
         }
         rt.spawn(run_forever(s.server.clone(), s.pin_bytes(), state.clone()));
-        Ok(Self { rt, state, _key_lock: key_lock })
+        Ok(Self {
+            rt,
+            state,
+            _key_lock: key_lock,
+        })
     }
 
     pub fn status(&self) -> HostStatus {
@@ -63,10 +82,17 @@ impl Running {
 
     /// 创建会话：ConPTY 创建与读线程都在运行时里做，不占 UI 线程；结果经 `on_done` 送回 UI。
     /// 行列取手机端常规值，客户端挂接时会按需 resize。
-    pub fn create_session(&self, tool: String, cwd: Option<PathBuf>, on_done: impl FnOnce(anyhow::Result<u64>) + Send + 'static) {
+    pub fn create_session(
+        &self,
+        tool: String,
+        cwd: Option<PathBuf>,
+        on_done: impl FnOnce(anyhow::Result<u64>) + Send + 'static,
+    ) {
         let (mgr, tools) = (self.state.mgr.clone(), self.state.tools.clone());
         self.rt.spawn(async move {
-            let r = rd_host::handler::create_session(&mgr, &tools, &tool, cwd, 24, 100).map(|s| s.id).map_err(anyhow::Error::msg);
+            let r = rd_host::handler::create_session(&mgr, &tools, &tool, cwd, 24, 100)
+                .map(|s| s.id)
+                .map_err(anyhow::Error::msg);
             on_done(r);
         });
     }

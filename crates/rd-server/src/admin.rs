@@ -35,7 +35,11 @@ pub struct AdminOpts {
 
 impl AdminOpts {
     pub fn new(listener: TcpListener, token: String) -> Self {
-        Self { listener, token, allowed_hosts: vec![] }
+        Self {
+            listener,
+            token,
+            allowed_hosts: vec![],
+        }
     }
 }
 
@@ -69,18 +73,32 @@ struct GateEntry {
 impl AuthGate {
     /// 来源被锁定则返回还要等多久。
     fn locked(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
-        self.entries.get(&ip).and_then(|e| e.locked_until).and_then(|u| u.checked_duration_since(now)).filter(|d| !d.is_zero())
+        self.entries
+            .get(&ip)
+            .and_then(|e| e.locked_until)
+            .and_then(|u| u.checked_duration_since(now))
+            .filter(|d| !d.is_zero())
     }
 
     /// 记一次失败；这一次触发了锁定则返回 true。
     fn fail(&mut self, ip: IpAddr, now: Instant) -> bool {
-        self.entries.retain(|_, e| e.locked_until.is_some_and(|u| u > now) || now < e.window_start + WINDOW);
+        self.entries.retain(|_, e| {
+            e.locked_until.is_some_and(|u| u > now) || now < e.window_start + WINDOW
+        });
         if self.entries.len() >= MAX_TRACKED {
             self.entries.clear();
         }
-        let e = self.entries.entry(ip).or_insert(GateEntry { fails: 0, window_start: now, locked_until: None });
+        let e = self.entries.entry(ip).or_insert(GateEntry {
+            fails: 0,
+            window_start: now,
+            locked_until: None,
+        });
         if now >= e.window_start + WINDOW {
-            *e = GateEntry { fails: 0, window_start: now, locked_until: None };
+            *e = GateEntry {
+                fails: 0,
+                window_start: now,
+                locked_until: None,
+            };
         }
         e.fails += 1;
         if e.fails >= MAX_FAILS && e.locked_until.is_none_or(|u| u <= now) {
@@ -105,9 +123,22 @@ const APP_JS: &str = include_str!("admin_ui/app.js");
 
 pub async fn serve(hub: Arc<Hub>, opts: AdminOpts) -> anyhow::Result<()> {
     anyhow::ensure!(opts.token.len() >= 24, "admin token too short");
-    anyhow::ensure!(opts.listener.local_addr()?.ip().is_loopback(), "the admin interface may only listen on a loopback address");
-    let allowed_hosts = opts.allowed_hosts.iter().map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
-    let st = Arc::new(AdminState { hub, token: opts.token, allowed_hosts, gate: Mutex::new(AuthGate::default()) });
+    anyhow::ensure!(
+        opts.listener.local_addr()?.ip().is_loopback(),
+        "the admin interface may only listen on a loopback address"
+    );
+    let allowed_hosts = opts
+        .allowed_hosts
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    let st = Arc::new(AdminState {
+        hub,
+        token: opts.token,
+        allowed_hosts,
+        gate: Mutex::new(AuthGate::default()),
+    });
     let api = Router::new()
         .route("/overview", get(overview))
         .route("/users", get(users))
@@ -120,12 +151,25 @@ pub async fn serve(hub: Arc<Hub>, opts: AdminOpts) -> anyhow::Result<()> {
         .route("/backup", post(backup))
         .layer(middleware::from_fn_with_state(st.clone(), guard));
     let app = Router::new()
-        .route("/", get(|| async { asset("text/html; charset=utf-8", INDEX_HTML) }))
-        .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", APP_JS) }))
-        .route("/metrics", get(metrics).layer(middleware::from_fn_with_state(st.clone(), guard)))
+        .route(
+            "/",
+            get(|| async { asset("text/html; charset=utf-8", INDEX_HTML) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async { asset("text/javascript; charset=utf-8", APP_JS) }),
+        )
+        .route(
+            "/metrics",
+            get(metrics).layer(middleware::from_fn_with_state(st.clone(), guard)),
+        )
         .nest("/api", api)
         .with_state(st);
-    axum::serve(opts.listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    axum::serve(
+        opts.listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -134,7 +178,10 @@ fn asset(ctype: &'static str, body: &'static str) -> Response {
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
@@ -145,13 +192,24 @@ fn asset(ctype: &'static str, body: &'static str) -> Response {
 
 /// Host 是否放行：环回名，或运营者显式配置的域名。其他一律拒绝（防 DNS 重绑定）。
 fn host_allowed(h: &HeaderMap, allowed: &[String]) -> bool {
-    let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false };
-    let name = host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(n, _)| n).to_ascii_lowercase();
+    let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let name = host
+        .rsplit_once(':')
+        .filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(host, |(n, _)| n)
+        .to_ascii_lowercase();
     matches!(name.as_str(), "127.0.0.1" | "localhost" | "[::1]") || allowed.contains(&name)
 }
 
 /// 认证：Host 白名单、按来源 IP 的失败限流、令牌常量时间比较。
-async fn guard(State(st): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+async fn guard(
+    State(st): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
     if !host_allowed(req.headers(), &st.allowed_hosts) {
         return (StatusCode::FORBIDDEN, "bad host").into_response();
     }
@@ -159,31 +217,57 @@ async fn guard(State(st): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Re
     let ip = crate::client_ip(peer, req.headers());
     if let Some(wait) = st.gate.lock().unwrap().locked(ip, Instant::now()) {
         let mut r = (StatusCode::TOO_MANY_REQUESTS, "too many failed attempts").into_response();
-        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
+        r.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from(wait.as_secs().max(1)),
+        );
         return r;
     }
-    let given = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
     if !bool::from(given.as_bytes().ct_eq(st.token.as_bytes())) {
         if st.gate.lock().unwrap().fail(ip, Instant::now()) {
-            tracing::warn!("admin: {MAX_FAILS} failed token attempts from {ip}, locked for {}s", LOCK.as_secs());
+            tracing::warn!(
+                "admin: {MAX_FAILS} failed token attempts from {ip}, locked for {}s",
+                LOCK.as_secs()
+            );
         }
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
     st.gate.lock().unwrap().ok(ip);
     let mut r = next.run(req).await;
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
 
 fn accounts(st: &AdminState) -> Result<&Arc<crate::accounts::Accounts>, Response> {
-    st.hub.accounts.as_ref().ok_or_else(|| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "accounts are not enabled"}))).into_response())
+    st.hub.accounts.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "accounts are not enabled"})),
+        )
+            .into_response()
+    })
 }
 
 fn fail(e: AdminError) -> Response {
     match e {
-        AdminError::NotFound => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
-        AdminError::Invalid(m) => (StatusCode::BAD_REQUEST, Json(json!({"error": m}))).into_response(),
-        AdminError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "internal error"}))).into_response(),
+        AdminError::NotFound => {
+            (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
+        }
+        AdminError::Invalid(m) => {
+            (StatusCode::BAD_REQUEST, Json(json!({"error": m}))).into_response()
+        }
+        AdminError::Internal => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "internal error"})),
+        )
+            .into_response(),
     }
 }
 
@@ -212,7 +296,14 @@ struct UsersQuery {
 async fn users(State(st): S, Query(q): Query<UsersQuery>) -> Response {
     let a = acc!(st);
     let hub = st.hub.clone();
-    let (total, rows) = a.list_users(q.q.as_deref(), q.offset.unwrap_or(0), q.limit.unwrap_or(50), &|d: &[u8]| hub.is_online(d)).await;
+    let (total, rows) = a
+        .list_users(
+            q.q.as_deref(),
+            q.offset.unwrap_or(0),
+            q.limit.unwrap_or(50),
+            &|d: &[u8]| hub.is_online(d),
+        )
+        .await;
     Json(json!({"total": total, "users": rows})).into_response()
 }
 
@@ -251,14 +342,20 @@ struct Confirm {
 async fn delete_user(State(st): S, Path(id): Path<u64>, Query(c): Query<Confirm>) -> Response {
     let a = acc!(st);
     if c.confirm != Some(id) {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "add ?confirm=<id> to delete an account"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "add ?confirm=<id> to delete an account"})),
+        )
+            .into_response();
     }
     done(&st, a.admin_delete_user(id).await).await
 }
 
 async fn remove_device(State(st): S, Path(id): Path<String>) -> Response {
     let a = acc!(st);
-    let Ok(dev) = hex::decode(&id) else { return fail(AdminError::Invalid("device id must be hex".into())) };
+    let Ok(dev) = hex::decode(&id) else {
+        return fail(AdminError::Invalid("device id must be hex".into()));
+    };
     done(&st, a.admin_remove_device(&dev).await).await
 }
 
@@ -317,29 +414,110 @@ async fn metrics(State(st): S) -> Response {
             out.push_str(&format!("{name}{labels} {v}\n"));
         }
     };
-    put("rustdev_uptime_seconds", "Seconds since start", "gauge", vec![(String::new(), m.started.elapsed().as_secs())]);
-    put("rustdev_online_devices_now", "Devices connected right now", "gauge", vec![(String::new(), hub.devices.lock().unwrap().len() as u64)]);
-    put("rustdev_active_routes", "Established device-to-device connections", "gauge", vec![(String::new(), hub.conns.lock().unwrap().len() as u64)]);
-    put("rustdev_device_connections_total", "Authenticated device connections", "counter", vec![(String::new(), m.device_connections.load(Ordering::Relaxed))]);
+    put(
+        "rustdev_uptime_seconds",
+        "Seconds since start",
+        "gauge",
+        vec![(String::new(), m.started.elapsed().as_secs())],
+    );
+    put(
+        "rustdev_online_devices_now",
+        "Devices connected right now",
+        "gauge",
+        vec![(String::new(), hub.devices.lock().unwrap().len() as u64)],
+    );
+    put(
+        "rustdev_active_routes",
+        "Established device-to-device connections",
+        "gauge",
+        vec![(String::new(), hub.conns.lock().unwrap().len() as u64)],
+    );
+    put(
+        "rustdev_device_connections_total",
+        "Authenticated device connections",
+        "counter",
+        vec![(String::new(), m.device_connections.load(Ordering::Relaxed))],
+    );
     put(
         "rustdev_routes_total",
         "Route requests by result",
         "counter",
-        vec![("{result=\"ok\"}".into(), m.routes_ok.load(Ordering::Relaxed)), ("{result=\"denied\"}".into(), m.routes_denied.load(Ordering::Relaxed))],
+        vec![
+            (
+                "{result=\"ok\"}".into(),
+                m.routes_ok.load(Ordering::Relaxed),
+            ),
+            (
+                "{result=\"denied\"}".into(),
+                m.routes_denied.load(Ordering::Relaxed),
+            ),
+        ],
     );
-    put("rustdev_ctl_requests_total", "Account control requests received", "counter", vec![(String::new(), m.ctl_requests.load(Ordering::Relaxed))]);
-    put("rustdev_ctl_rate_limited_total", "Account control requests rejected by the per-connection limiter", "counter", vec![(String::new(), m.ctl_rate_limited.load(Ordering::Relaxed))]);
+    put(
+        "rustdev_ctl_requests_total",
+        "Account control requests received",
+        "counter",
+        vec![(String::new(), m.ctl_requests.load(Ordering::Relaxed))],
+    );
+    put(
+        "rustdev_ctl_rate_limited_total",
+        "Account control requests rejected by the per-connection limiter",
+        "counter",
+        vec![(String::new(), m.ctl_rate_limited.load(Ordering::Relaxed))],
+    );
     if let Some(a) = &hub.accounts {
         let o = a.overview(&|d: &[u8]| hub.is_online(d)).await;
-        put("rustdev_users", "Registered accounts", "gauge", vec![(String::new(), o.users as u64)]);
-        put("rustdev_users_suspended", "Suspended accounts", "gauge", vec![(String::new(), o.suspended_users as u64)]);
-        put("rustdev_registered_devices", "Registered devices by kind", "gauge", vec![("{kind=\"host\"}".into(), o.hosts as u64), ("{kind=\"phone\"}".into(), o.phones as u64)]);
-        put("rustdev_registered_devices_online", "Registered devices currently online", "gauge", vec![(String::new(), o.online_devices as u64)]);
-        put("rustdev_codes_sent_24h", "Verification codes sent in the rolling 24h window", "gauge", vec![("{channel=\"sms\"}".into(), o.sms_sent_24h as u64), ("{channel=\"email\"}".into(), o.email_sent_24h as u64)]);
-        put("rustdev_codes_daily_cap", "Configured rolling 24h cap", "gauge", vec![("{channel=\"sms\"}".into(), o.sms_daily_cap as u64), ("{channel=\"email\"}".into(), o.email_daily_cap as u64)]);
+        put(
+            "rustdev_users",
+            "Registered accounts",
+            "gauge",
+            vec![(String::new(), o.users as u64)],
+        );
+        put(
+            "rustdev_users_suspended",
+            "Suspended accounts",
+            "gauge",
+            vec![(String::new(), o.suspended_users as u64)],
+        );
+        put(
+            "rustdev_registered_devices",
+            "Registered devices by kind",
+            "gauge",
+            vec![
+                ("{kind=\"host\"}".into(), o.hosts as u64),
+                ("{kind=\"phone\"}".into(), o.phones as u64),
+            ],
+        );
+        put(
+            "rustdev_registered_devices_online",
+            "Registered devices currently online",
+            "gauge",
+            vec![(String::new(), o.online_devices as u64)],
+        );
+        put(
+            "rustdev_codes_sent_24h",
+            "Verification codes sent in the rolling 24h window",
+            "gauge",
+            vec![
+                ("{channel=\"sms\"}".into(), o.sms_sent_24h as u64),
+                ("{channel=\"email\"}".into(), o.email_sent_24h as u64),
+            ],
+        );
+        put(
+            "rustdev_codes_daily_cap",
+            "Configured rolling 24h cap",
+            "gauge",
+            vec![
+                ("{channel=\"sms\"}".into(), o.sms_daily_cap as u64),
+                ("{channel=\"email\"}".into(), o.email_daily_cap as u64),
+            ],
+        );
     }
     let mut r = out.into_response();
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; version=0.0.4"));
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; version=0.0.4"),
+    );
     r
 }
 
@@ -360,7 +538,9 @@ mod tests {
         }
         assert!(g.fail(ip(1), t0), "第 {MAX_FAILS} 次触发锁定");
         assert_eq!(g.locked(ip(1), t0), Some(LOCK));
-        assert!(g.locked(ip(1), t0 + LOCK - Duration::from_secs(1)).is_some());
+        assert!(g
+            .locked(ip(1), t0 + LOCK - Duration::from_secs(1))
+            .is_some());
         assert!(g.locked(ip(1), t0 + LOCK).is_none(), "到点解锁");
         assert!(g.locked(ip(2), t0).is_none(), "别的来源不受影响");
     }
@@ -373,7 +553,9 @@ mod tests {
         }
         // 窗口过后再失败一次：重新计数，不锁定
         assert!(!g.fail(ip(1), t0 + WINDOW + Duration::from_secs(1)));
-        assert!(g.locked(ip(1), t0 + WINDOW + Duration::from_secs(1)).is_none());
+        assert!(g
+            .locked(ip(1), t0 + WINDOW + Duration::from_secs(1))
+            .is_none());
     }
 
     #[test]
@@ -403,7 +585,16 @@ mod tests {
     fn host_matching_is_exact_and_case_insensitive() {
         let mut h = HeaderMap::new();
         let allowed = vec!["ops.example.com".to_string()];
-        for (host, want) in [("ops.example.com", true), ("OPS.example.com:443", true), ("127.0.0.1:18444", true), ("localhost", true), ("[::1]:1", true), ("ops.example.com.evil", false), ("evil.com", false), ("", false)] {
+        for (host, want) in [
+            ("ops.example.com", true),
+            ("OPS.example.com:443", true),
+            ("127.0.0.1:18444", true),
+            ("localhost", true),
+            ("[::1]:1", true),
+            ("ops.example.com.evil", false),
+            ("evil.com", false),
+            ("", false),
+        ] {
             h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
             assert_eq!(host_allowed(&h, &allowed), want, "{host:?}");
         }

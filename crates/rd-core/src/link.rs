@@ -46,7 +46,10 @@ impl Link {
             while !hs.finished() {
                 if hs.my_turn() {
                     let m = hs.write(&[])?;
-                    sink.send(Message::Binary(Frame::new(FrameType::Auth, 0, m).encode().into())).await?;
+                    sink.send(Message::Binary(
+                        Frame::new(FrameType::Auth, 0, m).encode().into(),
+                    ))
+                    .await?;
                 } else {
                     let f = next_frame(&mut stream).await?;
                     if f.ftype != FrameType::Auth {
@@ -55,7 +58,8 @@ impl Link {
                     hs.read(&f.payload)?;
                 }
             }
-            hs.remote_static().ok_or_else(|| anyhow!("server did not present a static key"))
+            hs.remote_static()
+                .ok_or_else(|| anyhow!("server did not present a static key"))
         })
         .await
         .map_err(|_| anyhow!("auth handshake timed out"))??;
@@ -95,14 +99,20 @@ impl Link {
         });
         tokio::spawn(pump_frames(stream, IDLE_TIMEOUT, in_tx));
 
-        Ok(Link { tx: LinkTx(out_tx), rx: in_rx, server_key })
+        Ok(Link {
+            tx: LinkTx(out_tx),
+            rx: in_rx,
+            server_key,
+        })
     }
 }
 
 /// 把收到的帧转给上层；超过 `idle` 没有任何帧、读出错或上层不再接收时结束，上层会看到通道关闭并重连。
 async fn pump_frames<S>(mut stream: S, idle: Duration, in_tx: mpsc::Sender<Frame>)
 where
-    S: futures_util::Stream<Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    S: futures_util::Stream<
+            Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>,
+        > + Unpin,
 {
     while let Ok(Ok(f)) = tokio::time::timeout(idle, next_frame(&mut stream)).await {
         if in_tx.send(f).await.is_err() {
@@ -113,7 +123,9 @@ where
 
 async fn next_frame<S>(stream: &mut S) -> Result<Frame>
 where
-    S: futures_util::Stream<Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    S: futures_util::Stream<
+            Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>,
+        > + Unpin,
 {
     loop {
         match stream.next().await {
@@ -144,8 +156,15 @@ mod tests {
     async fn silent_half_open_connection_is_detected_by_the_idle_deadline() {
         let (tx, mut rx) = mpsc::channel::<Frame>(4);
         // 永远没有数据的流：模拟链路单向中断，连错误都不会有
-        let silent = futures_util::stream::pending::<std::result::Result<Message, tokio_tungstenite::tungstenite::Error>>();
-        tokio::time::timeout(Duration::from_secs(5), pump_frames(silent, Duration::from_millis(50), tx)).await.expect("应在空闲期限后自行结束");
+        let silent = futures_util::stream::pending::<
+            std::result::Result<Message, tokio_tungstenite::tungstenite::Error>,
+        >();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            pump_frames(silent, Duration::from_millis(50), tx),
+        )
+        .await
+        .expect("应在空闲期限后自行结束");
         assert!(rx.recv().await.is_none(), "上层要看到通道关闭才会重连");
     }
 }

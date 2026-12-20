@@ -5,9 +5,9 @@
 //! - 全屏 TUI（claude / codex / vim）重连后立刻正确显示，不依赖程序响应 resize；
 //! - 慢客户端只需断开重连，不会因丢帧而失步。
 
-use anyhow::{anyhow, Context, Result};
 #[cfg(unix)]
 use crate::ptyio;
+use anyhow::{anyhow, Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::{
     borrow::Cow,
@@ -63,7 +63,10 @@ struct StartupQuery {
 impl StartupQuery {
     /// 只有 Windows 的 ConPTY 会发这条查询，其他平台一开始就已判定：一律原样放行。
     fn new() -> Self {
-        Self { held: Vec::new(), settled: !cfg!(windows) }
+        Self {
+            held: Vec::new(),
+            settled: !cfg!(windows),
+        }
     }
 
     /// 返回要转发给客户端的字节，以及是否刚刚确认这是启动查询（需要代答）。
@@ -73,7 +76,11 @@ impl StartupQuery {
         }
         let mut buf = std::mem::take(&mut self.held);
         buf.extend_from_slice(chunk);
-        let common = buf.iter().zip(CURSOR_QUERY).take_while(|(a, b)| a == b).count();
+        let common = buf
+            .iter()
+            .zip(CURSOR_QUERY)
+            .take_while(|(a, b)| a == b)
+            .count();
         if common == CURSOR_QUERY.len() {
             self.settled = true;
             return (Cow::Owned(buf[CURSOR_QUERY.len()..].to_vec()), true);
@@ -193,7 +200,12 @@ impl State {
     }
 
     /// [`State::enqueue`]；`between` 在“记账已经加上、还没入队”的那一刻调用，测试用它制造写线程收尾清零的交错。
-    fn enqueue_with(&self, data: &[u8], limit: bool, between: impl FnOnce()) -> Result<(), Enqueue> {
+    fn enqueue_with(
+        &self,
+        data: &[u8],
+        limit: bool,
+        between: impl FnOnce(),
+    ) -> Result<(), Enqueue> {
         use std::sync::atomic::Ordering::Relaxed;
         use std::sync::mpsc::TrySendError;
         let tx = self.input.as_ref().ok_or(Enqueue::Exited)?;
@@ -268,7 +280,12 @@ fn nz(v: u16) -> NonZeroU16 {
 }
 
 fn pty_size(rows: u16, cols: u16) -> PtySize {
-    PtySize { rows: rows.max(1), cols: cols.max(1), pixel_width: 0, pixel_height: 0 }
+    PtySize {
+        rows: rows.max(1),
+        cols: cols.max(1),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 /// 子进程已退出：记下退出码并通知订阅者；之后订阅者不再收到事件。
@@ -318,7 +335,9 @@ impl Session {
     /// - 等待线程：未启动成功则仍由 [`ChildGuard`] 回收
     pub fn spawn(id: u64, name: &str, spec: SpawnSpec) -> Result<Arc<Session>> {
         let (rows, cols) = (spec.rows.max(1), spec.cols.max(1));
-        let pair = native_pty_system().openpty(pty_size(rows, cols)).context("open pty")?;
+        let pair = native_pty_system()
+            .openpty(pty_size(rows, cols))
+            .context("open pty")?;
 
         let mut cmd = CommandBuilder::new(&spec.program);
         cmd.args(&spec.args);
@@ -332,7 +351,10 @@ impl Session {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
-        let child = pair.slave.spawn_command(cmd).with_context(|| format!("spawn {}", spec.program))?;
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .with_context(|| format!("spawn {}", spec.program))?;
         // 必须丢弃 slave 端，否则子进程退出后 master 读不到 EOF
         drop(pair.slave);
         // 从这一刻起子进程已经在跑：任何后续失败都由守卫结束并回收它
@@ -347,13 +369,17 @@ impl Session {
             let job = Arc::new(crate::win_proc::Job::new().context("create job")?);
             job.kill_on_close().context("configure job")?;
             guard.attach_job(job.clone());
-            job.assign(pid).with_context(|| format!("assign pid {pid} to job"))?;
+            job.assign(pid)
+                .with_context(|| format!("assign pid {pid} to job"))?;
             job
         };
 
         // portable-pty 只在 Unix 上提供终端设备名；Windows 的 ConPTY 没有，也不需要（外部会话发现按 Job 后代排除）
         #[cfg(unix)]
-        let tty = pair.master.tty_name().and_then(|p| p.to_str().map(|s| s.strip_prefix("/dev/").unwrap_or(s).to_string()));
+        let tty = pair.master.tty_name().and_then(|p| {
+            p.to_str()
+                .map(|s| s.strip_prefix("/dev/").unwrap_or(s).to_string())
+        });
         #[cfg(not(unix))]
         let tty: Option<String> = None;
 
@@ -365,13 +391,22 @@ impl Session {
         // Unix：自己复制主端描述符做可取消的读写（见 ptyio）；Windows：用 portable-pty 的读写器
         #[cfg(unix)]
         let (reader_file, writer_file) = {
-            let fd = pair.master.as_raw_fd().ok_or_else(|| anyhow!("pty master has no fd"))?;
-            let (r, w) = (ptyio::dup_fd(fd).context("dup pty reader")?, ptyio::dup_fd(fd).context("dup pty writer")?);
+            let fd = pair
+                .master
+                .as_raw_fd()
+                .ok_or_else(|| anyhow!("pty master has no fd"))?;
+            let (r, w) = (
+                ptyio::dup_fd(fd).context("dup pty reader")?,
+                ptyio::dup_fd(fd).context("dup pty writer")?,
+            );
             ptyio::set_nonblocking(fd).context("set pty nonblocking")?;
             (r, w)
         };
         #[cfg(windows)]
-        let (mut reader, mut writer): (Box<dyn std::io::Read + Send>, Box<dyn std::io::Write + Send>) = (
+        let (mut reader, mut writer): (
+            Box<dyn std::io::Read + Send>,
+            Box<dyn std::io::Write + Send>,
+        ) = (
             pair.master.try_clone_reader().context("clone pty reader")?,
             pair.master.take_writer().context("take pty writer")?,
         );
@@ -447,7 +482,9 @@ impl Session {
                         s.parser.process(chunk);
                         s.last_output = Instant::now();
                         // 队列满或对端已关闭：丢弃该订阅者，PTY 读取继续
-                        s.subs.retain(|_, tx| tx.try_send(SessionEvent::Output(chunk.to_vec())).is_ok());
+                        s.subs.retain(|_, tx| {
+                            tx.try_send(SessionEvent::Output(chunk.to_vec())).is_ok()
+                        });
                     };
                     let mut on_chunk = |chunk: &[u8]| {
                         let (data, reply) = startup.feed(chunk);
@@ -460,7 +497,9 @@ impl Session {
                     #[cfg(unix)]
                     {
                         // 对端关闭（读到 EOF）时，把扣下的半截查询也放出去；被停止则不再处理
-                        if ptyio::read_loop(&reader_file, &stop, &mut on_chunk) == ptyio::ReadEnd::Eof {
+                        if ptyio::read_loop(&reader_file, &stop, &mut on_chunk)
+                            == ptyio::ReadEnd::Eof
+                        {
                             let rest = startup.flush();
                             if !rest.is_empty() {
                                 forward(&st, &rest);
@@ -494,9 +533,13 @@ impl Session {
             std::thread::Builder::new()
                 .name(format!("pty-wait-{id}"))
                 .spawn(move || {
-                    let Some(mut child) = slot.lock().unwrap().take() else { return };
+                    let Some(mut child) = slot.lock().unwrap().take() else {
+                        return;
+                    };
                     #[cfg(unix)]
-                    settle_exit(&st, pid, &done_rx, DRAIN_AFTER_EXIT, &stop, move || child.wait().ok().map(|status| status.exit_code() as i32));
+                    settle_exit(&st, pid, &done_rx, DRAIN_AFTER_EXIT, &stop, move || {
+                        child.wait().ok().map(|status| status.exit_code() as i32)
+                    });
                     // Windows：子进程退出后 ConPTY 的输出管道不会关闭，读取线程读不到 EOF，所以由这里等进程句柄
                     #[cfg(windows)]
                     {
@@ -517,7 +560,12 @@ impl Session {
         }
 
         guard.disarm();
-        Ok(Arc::new(Session { id, name: name.to_string(), tty, state }))
+        Ok(Arc::new(Session {
+            id,
+            name: name.to_string(),
+            tty,
+            state,
+        }))
     }
 
     /// 挂接：在同一把锁内取快照并登记订阅，保证快照与后续实时输出之间既无缺口也无重复。
@@ -534,7 +582,11 @@ impl Session {
         // 先让客户端进入或离开备用屏幕，再还原内容，否则全屏程序会画到主屏幕上并污染它。
         let screen = s.parser.screen();
         let mut snapshot: Vec<u8> = Vec::new();
-        snapshot.extend_from_slice(if screen.alternate_screen() { b"\x1b[?1049h" } else { b"\x1b[?1049l" });
+        snapshot.extend_from_slice(if screen.alternate_screen() {
+            b"\x1b[?1049h"
+        } else {
+            b"\x1b[?1049l"
+        });
         snapshot.extend_from_slice(screen.state_formatted().as_bytes());
         let (tx, events) = mpsc::channel(SUB_QUEUE);
         let sub_id = s.next_sub;
@@ -543,7 +595,13 @@ impl Session {
         if exited.is_none() {
             s.subs.insert(sub_id, tx);
         }
-        Ok(Attachment { sub_id, snapshot, size: s.size, exited, events })
+        Ok(Attachment {
+            sub_id,
+            snapshot,
+            size: s.size,
+            exited,
+            events,
+        })
     }
 
     pub fn detach(&self, sub_id: u64) {
@@ -572,13 +630,20 @@ impl Session {
         };
         s.refusal_seq += 1;
         let seq = s.refusal_seq;
-        s.refused = Some(Refusal { seq, why: format!("{why}") });
+        s.refused = Some(Refusal {
+            seq,
+            why: format!("{why}"),
+        });
         Err(why)
     }
 
     /// 排在队列里、还没写进终端的输入字节数（诊断与测试用）。
     pub fn pending_input_bytes(&self) -> usize {
-        self.state.lock().unwrap().queued.load(std::sync::atomic::Ordering::Relaxed)
+        self.state
+            .lock()
+            .unwrap()
+            .queued
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// 最近一次被拒绝的输入的原因；没有未确认的拒绝为 `None`。
@@ -602,7 +667,13 @@ impl Session {
         if s.exit.is_some() || s.size == (rows, cols) {
             return Ok(());
         }
-        tracing::debug!("session {} resize {:?} -> {:?}（{} 个挂接）", self.id, s.size, (rows, cols), s.subs.len());
+        tracing::debug!(
+            "session {} resize {:?} -> {:?}（{} 个挂接）",
+            self.id,
+            s.size,
+            (rows, cols),
+            s.subs.len()
+        );
         s.resize_pty(rows, cols)?;
         s.parser.set_size(nz(rows), nz(cols));
         s.size = (rows, cols);
@@ -623,14 +694,16 @@ impl Session {
     /// 信号发不出去、或强杀之后组里仍有成员：不会当成成功，原因见 [`Session::termination_failure`]，记录保留，可以再次调用。
     #[cfg(unix)]
     pub fn kill_with_grace(&self, grace: Duration) -> Result<()> {
-        begin_group_kill(&self.state, grace, format!("pty-kill-{}", self.id)).map_err(|e| anyhow!("kill: {e}"))
+        begin_group_kill(&self.state, grace, format!("pty-kill-{}", self.id))
+            .map_err(|e| anyhow!("kill: {e}"))
     }
 
     /// Windows：先向 PTY 写一个 Ctrl-C 让程序有机会收尾；`grace` 后 Job 里还有进程就 `TerminateJobObject`
     /// 结束整棵树。Job 清空才算收尾，失败原因见 [`Session::termination_failure`]。
     #[cfg(windows)]
     pub fn kill_with_grace(&self, grace: Duration) -> Result<()> {
-        begin_job_kill(&self.state, grace, format!("pty-kill-{}", self.id)).map_err(|e| anyhow!("kill: {e}"))
+        begin_job_kill(&self.state, grace, format!("pty-kill-{}", self.id))
+            .map_err(|e| anyhow!("kill: {e}"))
     }
 
     /// 结束并等它真的结束（最多 `grace` 加几秒）；返回是否已经结束。会阻塞调用线程，只给退出流程用。
@@ -671,7 +744,13 @@ impl Session {
     /// Windows：这个会话 Job 里当前所有 PID（含首进程与后代），用于外部工具发现时排除宿主机自己的会话。
     #[cfg(windows)]
     pub fn job_pids(&self) -> Vec<u32> {
-        self.state.lock().unwrap().job.as_ref().map(|j| j.process_ids()).unwrap_or_default()
+        self.state
+            .lock()
+            .unwrap()
+            .job
+            .as_ref()
+            .map(|j| j.process_ids())
+            .unwrap_or_default()
     }
 
     #[cfg(not(windows))]
@@ -793,7 +872,11 @@ fn begin_group_kill(st: &Arc<Mutex<State>>, grace: Duration, name: String) -> st
     s.escalating = true;
     drop(s);
     let st2 = st.clone();
-    if std::thread::Builder::new().name(name).spawn(move || escalate_kill(st2)).is_err() {
+    if std::thread::Builder::new()
+        .name(name)
+        .spawn(move || escalate_kill(st2))
+        .is_err()
+    {
         let _ = send_group_signal(group, libc::SIGKILL);
         st.lock().unwrap().escalating = false;
     }
@@ -809,7 +892,10 @@ fn send_group_signal(group: u32, sig: libc::c_int) -> std::io::Result<()> {
     // 不可能是这些；真出现了说明组号记错了，宁可报错也不能把宿主机自己（或整个容器）带走。
     // SAFETY: getpgrp 没有参数，只读。
     if group <= 1 || group > i32::MAX as u32 || group as libc::pid_t == unsafe { libc::getpgrp() } {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("refusing to signal process group {group}")));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to signal process group {group}"),
+        ));
     }
     #[cfg(test)]
     tests_support::record_signal(group, sig);
@@ -829,7 +915,10 @@ fn send_group_signal(group: u32, sig: libc::c_int) -> std::io::Result<()> {
 #[cfg(unix)]
 fn group_is_gone(group: u32) -> bool {
     // SAFETY: 信号 0 只检查组是否存在。
-    unsafe { libc::killpg(group as libc::pid_t, 0) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
+    unsafe {
+        libc::killpg(group as libc::pid_t, 0) != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
 }
 
 /// 阻塞到进程退出，但**不回收**（留着僵尸）：这样“进程已退出”与“PID 可能被复用”之间没有空档，
@@ -839,7 +928,14 @@ fn wait_exited_without_reaping(pid: u32) -> bool {
     loop {
         // SAFETY: 全零的 siginfo_t 是合法的初始值，waitid 只往里写。
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
         if r == 0 {
             return true;
         }
@@ -877,8 +973,13 @@ fn escalate_kill(st: Arc<Mutex<State>>) {
             }
             if killed_at.is_some_and(|t| now.duration_since(t) >= s.give_up) {
                 let secs = s.give_up.as_secs_f32();
-                let detail = sigkill_error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default();
-                s.kill_failed = Some(format!("process group {group} still has members {secs:.0}s after SIGKILL{detail}"));
+                let detail = sigkill_error
+                    .as_deref()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default();
+                s.kill_failed = Some(format!(
+                    "process group {group} still has members {secs:.0}s after SIGKILL{detail}"
+                ));
                 s.kill_deadline = None;
                 s.escalating = false;
                 return;
@@ -934,7 +1035,11 @@ fn begin_job_kill(st: &Arc<Mutex<State>>, grace: Duration, name: String) -> anyh
     s.escalating = true;
     drop(s);
     let st2 = st.clone();
-    if std::thread::Builder::new().name(name).spawn(move || escalate_job_kill(st2)).is_err() {
+    if std::thread::Builder::new()
+        .name(name)
+        .spawn(move || escalate_job_kill(st2))
+        .is_err()
+    {
         let _ = job.terminate(1);
         st.lock().unwrap().escalating = false;
     }
@@ -1055,7 +1160,9 @@ impl Drop for ChildGuard {
             let end = Instant::now() + Duration::from_secs(5);
             loop {
                 match child.try_wait() {
-                    Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                    Ok(None) if Instant::now() < end => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
                     _ => break,
                 }
             }
@@ -1065,7 +1172,11 @@ impl Drop for ChildGuard {
 
 /// 队列字节记账的减法：饱和，不会下溢（写线程收尾清零与入队失败的回滚可能交错）。
 fn sub_queued(counter: &std::sync::atomic::AtomicUsize, n: usize) {
-    let _ = counter.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |v| Some(v.saturating_sub(n)));
+    let _ = counter.fetch_update(
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+        |v| Some(v.saturating_sub(n)),
+    );
 }
 
 #[cfg(test)]
@@ -1080,11 +1191,18 @@ pub(crate) mod tests_support {
     static SENT: std::sync::Mutex<Vec<(u32, i32)>> = std::sync::Mutex::new(Vec::new());
     #[cfg(unix)]
     pub fn record_signal(group: u32, sig: i32) {
-        SENT.lock().unwrap_or_else(|e| e.into_inner()).push((group, sig));
+        SENT.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((group, sig));
     }
     #[cfg(unix)]
     pub fn signals_sent_to(group: u32) -> Vec<i32> {
-        SENT.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(g, _)| *g == group).map(|(_, s)| *s).collect()
+        SENT.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(g, _)| *g == group)
+            .map(|(_, s)| *s)
+            .collect()
     }
 }
 
@@ -1130,7 +1248,12 @@ impl SessionManager {
             .map_or(0, |d| d.as_millis() as u64)
             & ((1 << 39) - 1);
         Self {
-            reg: Mutex::new(Registry { sessions: HashMap::new(), closed: false, inflight: 0, abandoned: false }),
+            reg: Mutex::new(Registry {
+                sessions: HashMap::new(),
+                closed: false,
+                inflight: 0,
+                abandoned: false,
+            }),
             idle: std::sync::Condvar::new(),
             next: AtomicU64::new((boot << rd_core::proto::SESSION_SEQ_BITS) | 1),
         }
@@ -1184,7 +1307,12 @@ impl SessionManager {
     }
 
     /// 用许可创建会话。拿到许可后即使 shutdown 已开始也照常建成，shutdown 会等在途创建完成再清点。
-    pub fn create_reserved(&self, reservation: Reservation<'_>, name: &str, spec: SpawnSpec) -> Result<Arc<Session>> {
+    pub fn create_reserved(
+        &self,
+        reservation: Reservation<'_>,
+        name: &str,
+        spec: SpawnSpec,
+    ) -> Result<Arc<Session>> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let s = Session::spawn(id, name, spec)?;
         {
@@ -1206,7 +1334,14 @@ impl SessionManager {
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
-        let mut v: Vec<_> = self.reg.lock().unwrap().sessions.values().map(|s| s.info()).collect();
+        let mut v: Vec<_> = self
+            .reg
+            .lock()
+            .unwrap()
+            .sessions
+            .values()
+            .map(|s| s.info())
+            .collect();
         v.sort_by_key(|i| i.id);
         v
     }
@@ -1237,7 +1372,14 @@ impl SessionManager {
     /// 已经结束的会话已经放掉了 PTY（历史画面还留着），名字随时会被别的终端复用（macOS 上连续创建会反复分到同一个名字）：
     /// 它们不能再排除，否则复用这个名字的外部工具永远发现不了、接管不了。
     pub fn ttys(&self) -> Vec<String> {
-        self.reg.lock().unwrap().sessions.values().filter(|s| s.is_running()).filter_map(|s| s.tty.clone()).collect()
+        self.reg
+            .lock()
+            .unwrap()
+            .sessions
+            .values()
+            .filter(|s| s.is_running())
+            .filter_map(|s| s.tty.clone())
+            .collect()
     }
 
     /// 宿主机自己会话占用的进程 PID（Windows 用 Job 的活动进程列表；Unix 外部发现靠 tty 排除）。
@@ -1272,27 +1414,40 @@ impl SessionManager {
     /// 关闭会话时先发结束信号，进程可能还要几秒才走，记录留着，宿主机退出时的 [`SessionManager::shutdown`] 仍管得到它。
     /// 结束失败（信号发不出去、强杀后仍有成员，见 [`Session::termination_failure`]）或等了 [`REMOVE_WAIT`] 还没结束：
     /// **保留记录**并调用 `on_failed` 把原因交给界面，用户可以再次结束。
-    pub fn remove_when_ended(self: &Arc<Self>, id: u64, on_failed: impl FnOnce(String) + Send + 'static) {
+    pub fn remove_when_ended(
+        self: &Arc<Self>,
+        id: u64,
+        on_failed: impl FnOnce(String) + Send + 'static,
+    ) {
         let this = self.clone();
-        let _ = std::thread::Builder::new().name(format!("pty-remove-{id}")).spawn(move || {
-            let deadline = Instant::now() + REMOVE_WAIT;
-            loop {
-                let Some(s) = this.get(id) else { return };
-                if s.is_settled() {
-                    this.remove(id);
-                    return;
+        let _ = std::thread::Builder::new()
+            .name(format!("pty-remove-{id}"))
+            .spawn(move || {
+                let deadline = Instant::now() + REMOVE_WAIT;
+                loop {
+                    let Some(s) = this.get(id) else { return };
+                    if s.is_settled() {
+                        this.remove(id);
+                        return;
+                    }
+                    if let Some(why) = s.termination_failure() {
+                        on_failed(format!(
+                            "会话 #{} 没能结束：{why}",
+                            rd_core::proto::short_session_id(id)
+                        ));
+                        return;
+                    }
+                    if Instant::now() >= deadline {
+                        on_failed(format!(
+                            "会话 #{} 等了 {} 秒还没有结束",
+                            rd_core::proto::short_session_id(id),
+                            REMOVE_WAIT.as_secs()
+                        ));
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
                 }
-                if let Some(why) = s.termination_failure() {
-                    on_failed(format!("会话 #{} 没能结束：{why}", rd_core::proto::short_session_id(id)));
-                    return;
-                }
-                if Instant::now() >= deadline {
-                    on_failed(format!("会话 #{} 等了 {} 秒还没有结束", rd_core::proto::short_session_id(id), REMOVE_WAIT.as_secs()));
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        });
+            });
     }
 
     /// 宿主机退出时结束全部会话并移除：
@@ -1343,7 +1498,11 @@ impl SessionManager {
         }
         // 收尾的期限从这里重新计：新结束的会话也要有完整的宽限期与强杀等待
         let deadline = Instant::now() + grace + KILL_GIVE_UP_WAIT + Duration::from_secs(3);
-        while seen.iter().any(|s| !s.is_settled() && s.termination_failure().is_none()) && Instant::now() < deadline {
+        while seen
+            .iter()
+            .any(|s| !s.is_settled() && s.termination_failure().is_none())
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         let left = seen.iter().filter(|s| !s.is_settled()).count() + unfinished;
@@ -1358,7 +1517,10 @@ mod tests {
 
     /// 未判定的状态，与平台无关（Windows 上 `new()` 就是这样，其他平台上要显式构造才能测匹配规则）。
     fn pending() -> StartupQuery {
-        StartupQuery { held: Vec::new(), settled: false }
+        StartupQuery {
+            held: Vec::new(),
+            settled: false,
+        }
     }
 
     /// 手工搭一个只有状态、没有真实 PTY 的会话状态。
@@ -1392,7 +1554,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exit_clears_the_pid_at_once_then_waits_only_a_bounded_time_for_output() {
-        let child = std::process::Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let st = bare_state(Some(pid));
         let (_reader_still_running, done) = std::sync::mpsc::channel::<()>();
@@ -1401,19 +1566,36 @@ mod tests {
             let st = st.clone();
             std::thread::spawn(move || {
                 let mut child = child;
-                settle_exit(&st, Some(pid), &done, drain, &std::sync::atomic::AtomicBool::new(false), move || child.wait().ok().and_then(|s| s.code()))
+                settle_exit(
+                    &st,
+                    Some(pid),
+                    &done,
+                    drain,
+                    &std::sync::atomic::AtomicBool::new(false),
+                    move || child.wait().ok().and_then(|s| s.code()),
+                )
             })
         };
         let t0 = Instant::now();
         while st.lock().unwrap().pid.is_some() {
-            assert!(t0.elapsed() < Duration::from_secs(5), "进程退出后 PID 一直没有清掉");
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "进程退出后 PID 一直没有清掉"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(st.lock().unwrap().exit.is_none(), "PID 清掉时还在等输出，不该已经报告结束");
+        assert!(
+            st.lock().unwrap().exit.is_none(),
+            "PID 清掉时还在等输出，不该已经报告结束"
+        );
         assert!(t0.elapsed() < drain, "PID 要在等输出之前就清掉");
         worker.join().unwrap();
         assert!(t0.elapsed() >= drain, "读取线程没结束时要等满 drain");
-        assert!(t0.elapsed() < drain + Duration::from_secs(3), "等输出不能超过 drain：{:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < drain + Duration::from_secs(3),
+            "等输出不能超过 drain：{:?}",
+            t0.elapsed()
+        );
         assert_eq!(st.lock().unwrap().exit, Some(Some(7)));
     }
 
@@ -1421,13 +1603,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exit_is_reported_at_once_when_the_reader_is_already_done() {
-        let mut child = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let st = bare_state(Some(pid));
         let (done_tx, done) = std::sync::mpsc::channel::<()>();
         drop(done_tx);
         let t0 = Instant::now();
-        settle_exit(&st, Some(pid), &done, Duration::from_secs(30), &std::sync::atomic::AtomicBool::new(false), move || child.wait().ok().and_then(|s| s.code()));
+        settle_exit(
+            &st,
+            Some(pid),
+            &done,
+            Duration::from_secs(30),
+            &std::sync::atomic::AtomicBool::new(false),
+            move || child.wait().ok().and_then(|s| s.code()),
+        );
         assert!(t0.elapsed() < Duration::from_secs(5), "读完输出后不该再等");
         assert_eq!(st.lock().unwrap().exit, Some(Some(0)));
     }
@@ -1449,7 +1641,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn escalation_never_signals_an_unrelated_process_when_no_group_is_pending() {
-        let mut bystander = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut bystander = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         let st = bare_state(None);
         {
             let mut s = st.lock().unwrap();
@@ -1457,7 +1652,10 @@ mod tests {
             s.kill_deadline = Some(Instant::now()); // 期限已到：如果它还要发信号，现在就会发
         }
         escalate_kill(st.clone());
-        assert!(bystander.try_wait().unwrap().is_none(), "没有待处理的结束，升级线程却发了信号");
+        assert!(
+            bystander.try_wait().unwrap().is_none(),
+            "没有待处理的结束，升级线程却发了信号"
+        );
         assert!(!st.lock().unwrap().escalating);
         let _ = bystander.kill();
         let _ = bystander.wait();
@@ -1482,7 +1680,10 @@ mod tests {
         escalate_kill(st.clone());
         assert!(t0.elapsed() < Duration::from_secs(2));
         let s = st.lock().unwrap();
-        assert!(s.group.is_none() && !s.escalating && s.kill_deadline.is_none(), "清空的组要收尾");
+        assert!(
+            s.group.is_none() && !s.escalating && s.kill_deadline.is_none(),
+            "清空的组要收尾"
+        );
     }
 
     /// 进程组里还有成员、期限已到：整组 SIGKILL，成员被带走，之后收尾。
@@ -1491,7 +1692,11 @@ mod tests {
     fn escalation_kills_the_whole_group_once_the_deadline_passes() {
         use std::os::unix::process::CommandExt;
         // 自成一组的 sleep（组号 = 它自己的 PID），就像会话首进程
-        let mut member = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let mut member = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let group = member.id();
         let st = bare_state(None);
         {
@@ -1510,7 +1715,10 @@ mod tests {
             if member.try_wait().unwrap().is_some() {
                 break;
             }
-            assert!(t0.elapsed() < Duration::from_secs(5), "到期后整组没有被 SIGKILL");
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "到期后整组没有被 SIGKILL"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         worker.join().unwrap();
@@ -1540,7 +1748,10 @@ mod tests {
     fn a_group_that_survives_sigkill_is_reported_after_the_give_up_time() {
         use std::os::unix::process::CommandExt;
         let _g = tests_support::serial();
-        let mut zombie = std::process::Command::new("true").process_group(0).spawn().unwrap();
+        let mut zombie = std::process::Command::new("true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let group = zombie.id();
         // 等它退出成僵尸（不回收）
         wait_until_zombie(group); // 已经退出成僵尸、没有回收
@@ -1576,25 +1787,50 @@ mod tests {
     fn killing_a_group_that_holds_only_an_unreaped_zombie_is_not_a_failure() {
         use std::os::unix::process::CommandExt;
         let _g = tests_support::serial();
-        let mut zombie = std::process::Command::new("true").process_group(0).spawn().unwrap();
+        let mut zombie = std::process::Command::new("true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let group = zombie.id();
         wait_until_zombie(group); // 已经退出成僵尸、没有回收
         let st = bare_state(None);
         st.lock().unwrap().group = Some(group);
-        begin_group_kill(&st, Duration::from_secs(5), "t".into()).expect("SIGHUP 的 EPERM 不能作为错误返回");
+        begin_group_kill(&st, Duration::from_secs(5), "t".into())
+            .expect("SIGHUP 的 EPERM 不能作为错误返回");
         {
             let s = st.lock().unwrap();
-            assert!(s.kill_failed.is_none(), "不能因为僵尸组的 EPERM 立即判失败：{:?}", s.kill_failed);
+            assert!(
+                s.kill_failed.is_none(),
+                "不能因为僵尸组的 EPERM 立即判失败：{:?}",
+                s.kill_failed
+            );
             assert!(s.escalating, "照常升级");
         }
         // 已经在升级中再 kill（第二个客户端、shutdown）：不重发信号、不失败，只缩短期限
         begin_group_kill(&st, Duration::from_millis(100), "t".into()).unwrap();
-        assert_eq!(tests_support::signals_sent_to(group).iter().filter(|s| **s == libc::SIGHUP).count(), 1, "SIGHUP 只发一次：{:?}", tests_support::signals_sent_to(group));
+        assert_eq!(
+            tests_support::signals_sent_to(group)
+                .iter()
+                .filter(|s| **s == libc::SIGHUP)
+                .count(),
+            1,
+            "SIGHUP 只发一次：{:?}",
+            tests_support::signals_sent_to(group)
+        );
         assert!(st.lock().unwrap().kill_failed.is_none());
-        assert!(st.lock().unwrap().kill_deadline.is_some_and(|d| d <= Instant::now() + Duration::from_millis(200)), "期限被缩短");
+        assert!(
+            st.lock()
+                .unwrap()
+                .kill_deadline
+                .is_some_and(|d| d <= Instant::now() + Duration::from_millis(200)),
+            "期限被缩短"
+        );
         // 回收僵尸：组空了，升级线程收尾，没有任何失败残留
         zombie.wait().unwrap();
-        assert!(wait_for(8, || st.lock().unwrap().group.is_none()), "回收之后组应当被判定清空");
+        assert!(
+            wait_for(8, || st.lock().unwrap().group.is_none()),
+            "回收之后组应当被判定清空"
+        );
         let s = st.lock().unwrap();
         assert!(s.kill_failed.is_none() && !s.escalating);
     }
@@ -1616,7 +1852,11 @@ mod tests {
         settle_group_after_exit(&st);
         {
             let s = st.lock().unwrap();
-            assert!(s.group.is_none() && s.kill_failed.is_none() && s.kill_deadline.is_none(), "{:?}", s.kill_failed);
+            assert!(
+                s.group.is_none() && s.kill_failed.is_none() && s.kill_deadline.is_none(),
+                "{:?}",
+                s.kill_failed
+            );
         }
     }
 
@@ -1637,7 +1877,19 @@ mod tests {
         #[cfg(unix)]
         {
             let m = SessionManager::new();
-            let s = m.create("cat", SpawnSpec { program: "sh".into(), args: vec!["-c".into(), "exec cat".into()], cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap();
+            let s = m
+                .create(
+                    "cat",
+                    SpawnSpec {
+                        program: "sh".into(),
+                        args: vec!["-c".into(), "exec cat".into()],
+                        cwd: None,
+                        env: vec![],
+                        rows: 24,
+                        cols: 80,
+                    },
+                )
+                .unwrap();
             assert!(!m.close_if_idle());
             assert!(m.reserve(16).is_ok(), "没关成，仍然能创建");
             s.kill_with_grace(Duration::from_millis(100)).unwrap();
@@ -1660,10 +1912,20 @@ mod tests {
             s.kill_failed = Some("earlier failure".into());
         }
         begin_group_kill(&st, Duration::from_secs(3), "t".into()).unwrap();
-        assert!(tests_support::signals_sent_to(gone).is_empty(), "组已空，不能再按这个号发任何信号：{:?}", tests_support::signals_sent_to(gone));
+        assert!(
+            tests_support::signals_sent_to(gone).is_empty(),
+            "组已空，不能再按这个号发任何信号：{:?}",
+            tests_support::signals_sent_to(gone)
+        );
         let s = st.lock().unwrap();
-        assert!(s.group.is_none() && s.kill_failed.is_none(), "组已空：放弃组号并清掉旧失败");
-        assert!(!s.escalating && s.kill_deadline.is_none(), "没有信号可发，不能进入升级");
+        assert!(
+            s.group.is_none() && s.kill_failed.is_none(),
+            "组已空：放弃组号并清掉旧失败"
+        );
+        assert!(
+            !s.escalating && s.kill_deadline.is_none(),
+            "没有信号可发，不能进入升级"
+        );
     }
 
     /// 失败（强杀后组里仍有成员）之后的重试：升级线程放弃时清掉了已经过期的期限，重试传入的宽限期按新的算，
@@ -1673,7 +1935,10 @@ mod tests {
     fn a_retry_after_a_failure_gets_its_own_grace_period() {
         use std::os::unix::process::CommandExt;
         let _g = tests_support::serial();
-        let mut zombie = std::process::Command::new("true").process_group(0).spawn().unwrap();
+        let mut zombie = std::process::Command::new("true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let group = zombie.id();
         wait_until_zombie(group); // 已经退出成僵尸、没有回收
         let st = bare_state(None);
@@ -1683,7 +1948,10 @@ mod tests {
             s.give_up = Duration::from_millis(200);
         }
         begin_group_kill(&st, Duration::from_millis(50), "t".into()).unwrap();
-        assert!(wait_for(5, || st.lock().unwrap().kill_failed.is_some()), "没回收的僵尸：到 give_up 之后应当报失败");
+        assert!(
+            wait_for(5, || st.lock().unwrap().kill_failed.is_some()),
+            "没回收的僵尸：到 give_up 之后应当报失败"
+        );
         {
             let s = st.lock().unwrap();
             assert!(s.kill_deadline.is_none(), "放弃时要清掉已经过期的期限");
@@ -1694,7 +1962,11 @@ mod tests {
         {
             let s = st.lock().unwrap();
             assert!(s.kill_failed.is_none(), "重试开始时清掉旧的失败");
-            assert!(s.kill_deadline.is_some_and(|d| d > Instant::now() + Duration::from_secs(2)), "重试的宽限期被旧期限吃掉了");
+            assert!(
+                s.kill_deadline
+                    .is_some_and(|d| d > Instant::now() + Duration::from_secs(2)),
+                "重试的宽限期被旧期限吃掉了"
+            );
         }
         zombie.wait().unwrap();
         assert!(wait_for(8, || st.lock().unwrap().group.is_none()));
@@ -1709,19 +1981,29 @@ mod tests {
         let queued = st.lock().unwrap().queued.clone();
         st.lock().unwrap().input = Some(tx);
         drop(rx); // 写线程已经收尾：之后入队一定因通道断开而失败
-        // 真实的交错：入队已经把记账加上，写线程收尾 `queued.store(0)` 恰好发生在入队失败的回滚之前——
-        // 回滚再用普通减法就会绕回 usize::MAX 附近
+                  // 真实的交错：入队已经把记账加上，写线程收尾 `queued.store(0)` 恰好发生在入队失败的回滚之前——
+                  // 回滚再用普通减法就会绕回 usize::MAX 附近
         let q2 = queued.clone();
-        let e = st.lock().unwrap().enqueue_with(&[0u8; 100], true, move || q2.store(0, std::sync::atomic::Ordering::Relaxed));
+        let e = st.lock().unwrap().enqueue_with(&[0u8; 100], true, move || {
+            q2.store(0, std::sync::atomic::Ordering::Relaxed)
+        });
         assert!(matches!(e, Err(Enqueue::Closed)));
-        assert_eq!(queued.load(std::sync::atomic::Ordering::Relaxed), 0, "回滚不能下溢");
+        assert_eq!(
+            queued.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "回滚不能下溢"
+        );
         // 正常情况（没有交错）也回到 0
         let e = st.lock().unwrap().enqueue(&[0u8; 100], true);
         assert!(matches!(e, Err(Enqueue::Closed)));
         assert_eq!(queued.load(std::sync::atomic::Ordering::Relaxed), 0);
         // 直接制造“回滚时计数已经被清零”：回滚用饱和减，不会绕回 usize::MAX
         sub_queued(&queued, 100);
-        assert_eq!(queued.load(std::sync::atomic::Ordering::Relaxed), 0, "已经是 0 再减也不能下溢");
+        assert_eq!(
+            queued.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "已经是 0 再减也不能下溢"
+        );
         queued.store(30, std::sync::atomic::Ordering::Relaxed);
         sub_queued(&queued, 100);
         assert_eq!(queued.load(std::sync::atomic::Ordering::Relaxed), 0);
@@ -1738,12 +2020,21 @@ mod tests {
         let stop_seen_by_reap = std::sync::atomic::AtomicBool::new(true);
         settle_exit(&st, Some(1), &done, Duration::from_secs(30), &stop, || {
             // 回收（阻塞到进程退出）发生的时候，读写线程还不能被停掉
-            stop_seen_by_reap.store(stop.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+            stop_seen_by_reap.store(
+                stop.load(std::sync::atomic::Ordering::Relaxed),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             std::thread::sleep(Duration::from_millis(200));
             Some(3)
         });
-        assert!(!stop_seen_by_reap.load(std::sync::atomic::Ordering::Relaxed), "进程还没确认退出，不能先停读写线程");
-        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "回收之后要收尾");
+        assert!(
+            !stop_seen_by_reap.load(std::sync::atomic::Ordering::Relaxed),
+            "进程还没确认退出，不能先停读写线程"
+        );
+        assert!(
+            stop.load(std::sync::atomic::Ordering::Relaxed),
+            "回收之后要收尾"
+        );
         assert_eq!(st.lock().unwrap().exit, Some(Some(3)));
     }
 
@@ -1752,7 +2043,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_exit_is_reported_only_after_the_reader_has_stopped() {
-        let mut child = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let st = bare_state(Some(pid));
         let (reader_alive, done) = std::sync::mpsc::channel::<()>();
@@ -1768,10 +2062,20 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(250));
                 // 读取线程结束的这一刻，退出还不能已经被报告
-                assert!(st.lock().unwrap().exit.is_none(), "读取线程还在收尾，退出事件不能已经发出");
+                assert!(
+                    st.lock().unwrap().exit.is_none(),
+                    "读取线程还在收尾，退出事件不能已经发出"
+                );
             })
         };
-        settle_exit(&st, Some(pid), &done, Duration::from_millis(100), &stop, move || child.wait().ok().and_then(|s| s.code()));
+        settle_exit(
+            &st,
+            Some(pid),
+            &done,
+            Duration::from_millis(100),
+            &stop,
+            move || child.wait().ok().and_then(|s| s.code()),
+        );
         reader.join().unwrap();
         assert_eq!(st.lock().unwrap().exit, Some(Some(0)));
     }
@@ -1784,11 +2088,20 @@ mod tests {
         let (_reader_alive, done) = std::sync::mpsc::channel::<()>();
         let stop = std::sync::atomic::AtomicBool::new(false);
         let t0 = Instant::now();
-        settle_exit(&st, Some(1), &done, Duration::from_secs(30), &stop, || Some(9));
-        assert!(t0.elapsed() < Duration::from_secs(5), "没拿到退出状态时不能等排空期：{:?}", t0.elapsed());
+        settle_exit(&st, Some(1), &done, Duration::from_secs(30), &stop, || {
+            Some(9)
+        });
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "没拿到退出状态时不能等排空期：{:?}",
+            t0.elapsed()
+        );
         assert_eq!(st.lock().unwrap().exit, Some(Some(9)));
         assert!(st.lock().unwrap().pid.is_none());
-        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "收尾要让读写线程停下");
+        assert!(
+            stop.load(std::sync::atomic::Ordering::Relaxed),
+            "收尾要让读写线程停下"
+        );
     }
 
     #[test]
@@ -1809,16 +2122,26 @@ mod tests {
         let mut q = pending();
         assert_eq!(q.feed(b"\x1b[6n"), (Cow::<[u8]>::Owned(vec![]), true));
         // 之后的任何内容原样转发，哪怕又是同一条查询（那是子程序自己发的，应由客户端回应）
-        assert_eq!(q.feed(b"\x1b[6n hello"), (Cow::<[u8]>::Borrowed(b"\x1b[6n hello"), false));
+        assert_eq!(
+            q.feed(b"\x1b[6n hello"),
+            (Cow::<[u8]>::Borrowed(b"\x1b[6n hello"), false)
+        );
         // 紧跟在同一批里的其余内容照常转发
         let mut q = pending();
-        assert_eq!(q.feed(b"\x1b[6nnext"), (Cow::<[u8]>::Owned(b"next".to_vec()), true));
+        assert_eq!(
+            q.feed(b"\x1b[6nnext"),
+            (Cow::<[u8]>::Owned(b"next".to_vec()), true)
+        );
     }
 
     #[test]
     fn startup_cursor_query_split_across_reads_is_matched() {
         let mut q = pending();
-        assert_eq!(q.feed(b"\x1b"), (Cow::<[u8]>::Borrowed(&[]), false), "相符的前缀先扣下");
+        assert_eq!(
+            q.feed(b"\x1b"),
+            (Cow::<[u8]>::Borrowed(&[]), false),
+            "相符的前缀先扣下"
+        );
         assert_eq!(q.feed(b"[6"), (Cow::<[u8]>::Borrowed(&[]), false));
         assert_eq!(q.feed(b"n"), (Cow::<[u8]>::Owned(vec![]), true));
     }
@@ -1828,8 +2151,14 @@ mod tests {
         // 不是查询：扣下的前缀连同新字节一起放行
         let mut q = pending();
         assert_eq!(q.feed(b"\x1b"), (Cow::<[u8]>::Borrowed(&[]), false));
-        assert_eq!(q.feed(b"[?1049h\x1b[H"), (Cow::<[u8]>::Owned(b"\x1b[?1049h\x1b[H".to_vec()), false));
-        assert_eq!(q.feed(b"\x1b[6n"), (Cow::<[u8]>::Borrowed(b"\x1b[6n"), false));
+        assert_eq!(
+            q.feed(b"[?1049h\x1b[H"),
+            (Cow::<[u8]>::Owned(b"\x1b[?1049h\x1b[H".to_vec()), false)
+        );
+        assert_eq!(
+            q.feed(b"\x1b[6n"),
+            (Cow::<[u8]>::Borrowed(b"\x1b[6n"), false)
+        );
 
         let mut q = pending();
         assert_eq!(q.feed(b"hello"), (Cow::<[u8]>::Borrowed(b"hello"), false));
@@ -1847,7 +2176,10 @@ mod tests {
     #[test]
     fn other_platforms_never_hold_back_output() {
         let mut q = StartupQuery::new();
-        assert_eq!(q.feed(b"\x1b[6n"), (Cow::<[u8]>::Borrowed(b"\x1b[6n"), false));
+        assert_eq!(
+            q.feed(b"\x1b[6n"),
+            (Cow::<[u8]>::Borrowed(b"\x1b[6n"), false)
+        );
         assert_eq!(q.flush(), Cow::<[u8]>::Owned(vec![]));
     }
 }

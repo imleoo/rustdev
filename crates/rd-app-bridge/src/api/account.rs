@@ -48,19 +48,35 @@ pub struct AccountStatus {
 
 impl From<rd_core::account::AccountView> for AccountInfo {
     fn from(a: rd_core::account::AccountView) -> Self {
-        Self { contact: a.contact, created: a.created as i64 }
+        Self {
+            contact: a.contact,
+            created: a.created as i64,
+        }
     }
 }
 
 impl From<DeviceView> for AccountDevice {
     fn from(d: DeviceView) -> Self {
-        Self { id_hex: hex::encode(&d.id), name: d.name, is_host: d.kind == DeviceKind::Host, fingerprint: d.fingerprint, online: d.online, is_self: d.is_self, added: d.added as i64 }
+        Self {
+            id_hex: hex::encode(&d.id),
+            name: d.name,
+            is_host: d.kind == DeviceKind::Host,
+            fingerprint: d.fingerprint,
+            online: d.online,
+            is_self: d.is_self,
+            added: d.added as i64,
+        }
     }
 }
 
 /// 发一条请求。服务端错误转成面向用户的中文提示；`NotLoggedIn` 保留为特殊错误文本供调用方识别。
 async fn call(p: AccountParams, req: CtlRequest) -> Result<CtlReply> {
-    let pin = match p.server_pin_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let pin = match p
+        .server_pin_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(s) => {
             let v = hex::decode(s).context("server pin is not valid hex")?;
             if v.len() != 32 {
@@ -80,7 +96,11 @@ async fn call(p: AccountParams, req: CtlRequest) -> Result<CtlReply> {
         .await
         .map_err(|e| anyhow!("account task failed: {e}"))??;
     match reply {
-        CtlReply::Error { code, retry_after_secs, .. } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
+        CtlReply::Error {
+            code,
+            retry_after_secs,
+            ..
+        } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
         ok => Ok(ok),
     }
 }
@@ -92,8 +112,14 @@ fn unexpected(r: CtlReply) -> anyhow::Error {
 /// 当前设备是否已登录。没登录是正常状态，不当作错误；网络等问题才会抛出。
 pub async fn account_status(params: AccountParams) -> Result<AccountStatus> {
     match call_raw_status(params).await? {
-        Some(a) => Ok(AccountStatus { logged_in: true, account: Some(a) }),
-        None => Ok(AccountStatus { logged_in: false, account: None }),
+        Some(a) => Ok(AccountStatus {
+            logged_in: true,
+            account: Some(a),
+        }),
+        None => Ok(AccountStatus {
+            logged_in: false,
+            account: None,
+        }),
     }
 }
 
@@ -116,8 +142,23 @@ pub async fn account_send_code(params: AccountParams, target: String) -> Result<
 }
 
 /// 校验验证码并登录；新手机号或邮箱会自动注册。
-pub async fn account_verify(params: AccountParams, target: String, code: String, device_name: String) -> Result<AccountInfo> {
-    match call(params, CtlRequest::Verify { target, code, device_name, kind: DeviceKind::Phone }).await? {
+pub async fn account_verify(
+    params: AccountParams,
+    target: String,
+    code: String,
+    device_name: String,
+) -> Result<AccountInfo> {
+    match call(
+        params,
+        CtlRequest::Verify {
+            target,
+            code,
+            device_name,
+            kind: DeviceKind::Phone,
+        },
+    )
+    .await?
+    {
         CtlReply::LoggedIn { account, .. } => Ok(account.into()),
         other => Err(unexpected(other)),
     }
@@ -146,15 +187,34 @@ fn dev_id(id_hex: &str) -> Result<Vec<u8>> {
     Ok(v)
 }
 
-pub async fn account_rename_device(params: AccountParams, id_hex: String, name: String) -> Result<()> {
-    match call(params, CtlRequest::RenameDevice { id: dev_id(&id_hex)?, name }).await? {
+pub async fn account_rename_device(
+    params: AccountParams,
+    id_hex: String,
+    name: String,
+) -> Result<()> {
+    match call(
+        params,
+        CtlRequest::RenameDevice {
+            id: dev_id(&id_hex)?,
+            name,
+        },
+    )
+    .await?
+    {
         CtlReply::Ok => Ok(()),
         other => Err(unexpected(other)),
     }
 }
 
 pub async fn account_remove_device(params: AccountParams, id_hex: String) -> Result<()> {
-    match call(params, CtlRequest::RemoveDevice { id: dev_id(&id_hex)? }).await? {
+    match call(
+        params,
+        CtlRequest::RemoveDevice {
+            id: dev_id(&id_hex)?,
+        },
+    )
+    .await?
+    {
         CtlReply::Ok => Ok(()),
         other => Err(unexpected(other)),
     }

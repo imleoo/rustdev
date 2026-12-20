@@ -8,7 +8,11 @@ fn candidates() -> Vec<std::path::PathBuf> {
     // Linux：先问 fontconfig，适配各发行版的不同安装路径
     #[cfg(target_os = "linux")]
     {
-        if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{file}"]).arg(":lang=zh").output() {
+        if let Ok(o) = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}"])
+            .arg(":lang=zh")
+            .output()
+        {
             if o.status.success() {
                 let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
                 if !p.is_empty() {
@@ -20,9 +24,17 @@ fn candidates() -> Vec<std::path::PathBuf> {
     // Windows：系统盘可能不是 C:，从 %SystemRoot% 取
     #[cfg(windows)]
     {
-        let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
         let fonts = root.join("Fonts");
-        for name in ["msyh.ttc", "msyhl.ttc", "simhei.ttf", "simsun.ttc", "msyhbd.ttc"] {
+        for name in [
+            "msyh.ttc",
+            "msyhl.ttc",
+            "simhei.ttf",
+            "simsun.ttc",
+            "msyhbd.ttc",
+        ] {
             out.push(fonts.join(name));
         }
     }
@@ -55,9 +67,13 @@ fn candidates() -> Vec<std::path::PathBuf> {
 pub fn install_cjk(ctx: &egui::Context) -> bool {
     let mut ok = false;
     for path in candidates() {
-        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
         let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("cjk".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts
+            .font_data
+            .insert("cjk".into(), Arc::new(egui::FontData::from_owned(bytes)));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             // 放在最后当后备：英文数字仍用 egui 自带字体，汉字落到这个字体
             fonts.families.entry(family).or_default().push("cjk".into());

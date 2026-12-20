@@ -5,7 +5,9 @@
 
 use crate::{edit::TextBuffer, keys};
 use ratatui::{
-    crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
+    crossterm::event::{
+        KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
     layout::{Position, Rect},
     widgets::ListState,
 };
@@ -30,7 +32,9 @@ pub struct DirBrowser {
 
 impl DirBrowser {
     pub fn new(dir: &std::path::Path) -> Result<Self, String> {
-        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = dir
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
         if !dir.is_dir() {
             return Err(format!("not a directory: {}", dir.display()));
         }
@@ -45,7 +49,11 @@ impl DirBrowser {
                 dirs.push(e.path());
             }
         }
-        dirs.sort_by_key(|d| d.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
+        dirs.sort_by_key(|d| {
+            d.file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        });
         Ok(Self { dir, dirs, sel: 0 })
     }
 
@@ -54,7 +62,11 @@ impl DirBrowser {
     }
 
     pub fn offset(&self) -> usize {
-        if self.parent().is_some() { 2 } else { 1 }
+        if self.parent().is_some() {
+            2
+        } else {
+            1
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -65,7 +77,15 @@ impl DirBrowser {
 impl Popup {
     /// 确认类弹窗：退出、关闭有改动的项目、放弃修改、接管进程、推送、保存冲突。
     pub fn needs_sight(&self) -> bool {
-        matches!(self, Popup::ConfirmQuit | Popup::ConfirmCloseProject { .. } | Popup::ConfirmDiscard | Popup::ConfirmTakeover(_) | Popup::Push | Popup::Conflict)
+        matches!(
+            self,
+            Popup::ConfirmQuit
+                | Popup::ConfirmCloseProject { .. }
+                | Popup::ConfirmDiscard
+                | Popup::ConfirmTakeover(_)
+                | Popup::Push
+                | Popup::Conflict
+        )
     }
 }
 
@@ -78,7 +98,10 @@ pub enum Popup {
     /// 打开项目目录：输入路径或 ~ 开头的路径
     OpenProject(String),
     /// 关闭有未保存修改的项目：s 保存并关闭，y 放弃并关闭，Esc 取消
-    ConfirmCloseProject { id: String, name: String },
+    ConfirmCloseProject {
+        id: String,
+        name: String,
+    },
     ConfirmQuit,
     /// 提交说明输入（Enter 提交，Alt-Enter 换行，Esc 取消）
     Commit(String),
@@ -151,7 +174,12 @@ impl App {
         let registry = ProjectRegistry::from_saved(&settings.projects);
         // 控制台界面没有导入对话框：旧版根目录配置在启动时扫描一次并全部导入
         if !settings.legacy_roots.is_empty() {
-            let roots: Vec<PathBuf> = settings.legacy_roots.iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+            let roots: Vec<PathBuf> = settings
+                .legacy_roots
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .collect();
             for p in rd_host::projects::scan(&roots) {
                 let _ = registry.open(&p.dir);
             }
@@ -202,7 +230,12 @@ impl App {
     }
 
     pub fn start(&mut self, notify: Notify) -> anyhow::Result<()> {
-        self.running = Some(Running::start(&self.dir, &self.settings, self.projects.clone(), move || notify())?);
+        self.running = Some(Running::start(
+            &self.dir,
+            &self.settings,
+            self.projects.clone(),
+            move || notify(),
+        )?);
         Ok(())
     }
 
@@ -211,7 +244,11 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.has_unsaved() || self.running.as_ref().is_some_and(|r| r.running_sessions() > 0 || !r.status().devices.is_empty())
+        self.has_unsaved()
+            || self
+                .running
+                .as_ref()
+                .is_some_and(|r| r.running_sessions() > 0 || !r.status().devices.is_empty())
     }
 
     /// 停止宿主机。有会话没能结束时返回告警文字（同时放进 `message`）：退出终端界面时界面不会再重绘，
@@ -249,7 +286,10 @@ impl App {
     pub fn git_items(&mut self) -> Vec<GitItem> {
         let (staged, unstaged) = self.wb.change_groups();
         let mut v = Vec::new();
-        for (title, list, is_staged) in [(self.t("暂存的更改", "Staged Changes"), staged, true), (self.t("更改", "Changes"), unstaged, false)] {
+        for (title, list, is_staged) in [
+            (self.t("暂存的更改", "Staged Changes"), staged, true),
+            (self.t("更改", "Changes"), unstaged, false),
+        ] {
             if list.is_empty() {
                 continue;
             }
@@ -257,7 +297,10 @@ impl App {
             v.extend(list.into_iter().map(|c| GitItem::Change(c, is_staged)));
         }
         clamp(&mut self.git, v.len());
-        if matches!(self.git.selected().and_then(|i| v.get(i)), Some(GitItem::Header(_))) {
+        if matches!(
+            self.git.selected().and_then(|i| v.get(i)),
+            Some(GitItem::Header(_))
+        ) {
             move_sel(&mut self.git, &v, 1);
         }
         v
@@ -267,7 +310,8 @@ impl App {
 
     // 已结束的会话仍挂接以便回看输出，但不能再接收输入。
     pub fn terminal_running(&self) -> bool {
-        self.terms.active_id()
+        self.terms
+            .active_id()
             .and_then(|id| self.running.as_ref()?.state.mgr.get(id))
             .is_some_and(|session| session.is_running())
     }
@@ -284,7 +328,8 @@ impl App {
 
     /// 一个主循环帧画完并刷新到终端之后调用。
     pub fn frame_flushed(&self) {
-        self.frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.frames
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// 同步调用的场景（测试、没有读线程）：按键就是“此刻”采集的。
@@ -338,7 +383,10 @@ impl App {
 
     /// 当前弹窗若是“按一下键就会做危险事”的确认框，返回它的种类。
     fn confirm_kind(&self) -> Option<std::mem::Discriminant<Popup>> {
-        self.popup.as_ref().filter(|p| p.needs_sight()).map(std::mem::discriminant)
+        self.popup
+            .as_ref()
+            .filter(|p| p.needs_sight())
+            .map(std::mem::discriminant)
     }
 
     fn dispatch_key(&mut self, k: KeyEvent) {
@@ -436,7 +484,13 @@ impl App {
             '1' => self.focus = Pane::Explorer,
             '2' => self.focus = Pane::Viewer,
             '3' => self.focus = Pane::Terminal,
-            'g' => self.side = if self.side == Side::Files { Side::Git } else { Side::Files },
+            'g' => {
+                self.side = if self.side == Side::Files {
+                    Side::Git
+                } else {
+                    Side::Files
+                }
+            }
             't' => self.new_session(),
             'o' => self.next_tool(),
             'n' => self.cycle_session(1),
@@ -481,8 +535,13 @@ impl App {
         self.terms.ensure_tool(&host);
         let cwd = self.wb.project_dir();
         let project_id = self.wb.active_project_id().map(str::to_string);
-        let project = self.wb.active_project_id().and_then(|id| self.wb.project_by_id(id)).map(|p| p.name.clone());
-        self.terms.create_in(TermSlot::Ai, &host, cwd, project, project_id);
+        let project = self
+            .wb
+            .active_project_id()
+            .and_then(|id| self.wb.project_by_id(id))
+            .map(|p| p.name.clone());
+        self.terms
+            .create_in(TermSlot::Ai, &host, cwd, project, project_id);
         self.message = self.terms.error.clone();
         if self.terms.error.is_none() {
             self.focus = Pane::Terminal;
@@ -490,7 +549,9 @@ impl App {
     }
 
     fn next_tool(&mut self) {
-        let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else { return };
+        let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
+            return;
+        };
         let names = Terminals::tool_names(&host);
         if let Some(i) = names.iter().position(|n| *n == self.terms.tool) {
             self.terms.tool = names[(i + 1) % names.len()].clone();
@@ -500,20 +561,37 @@ impl App {
     }
 
     fn cycle_session(&mut self, d: i64) {
-        let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else { return };
+        let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
+            return;
+        };
         let list = self.sessions_in_project(&host);
         if list.is_empty() {
             return;
         }
-        let cur = self.terms.active_id().and_then(|id| list.iter().position(|s| s.id == id)).unwrap_or(0) as i64;
+        let cur = self
+            .terms
+            .active_id()
+            .and_then(|id| list.iter().position(|s| s.id == id))
+            .unwrap_or(0) as i64;
         let next = (cur + d).rem_euclid(list.len() as i64) as usize;
         self.terms.attach(list[next].id, &host);
     }
 
     fn close_session(&mut self) {
-        let (Some(host), Some(id)) = (self.running.as_ref().map(|r| r.state.clone()), self.terms.active_id()) else { return };
+        let (Some(host), Some(id)) = (
+            self.running.as_ref().map(|r| r.state.clone()),
+            self.terms.active_id(),
+        ) else {
+            return;
+        };
         if let Some(e) = self.terms.close(id, &host) {
-            self.message = Some(format!("{}：{e}", self.t("结束会话失败，记录已保留", "Failed to end the session; record kept")));
+            self.message = Some(format!(
+                "{}：{e}",
+                self.t(
+                    "结束会话失败，记录已保留",
+                    "Failed to end the session; record kept"
+                )
+            ));
         }
     }
 
@@ -530,7 +608,8 @@ impl App {
     /// 项目在 TUI 里的未保存判断：当前编辑器缓冲里的改动还没同步进工作台时也要算上。
     pub(crate) fn project_dirty(&self, id: &str) -> bool {
         // 编辑缓冲的脏稿只算它自己所属的那个项目（不是“当前项目”）：缓冲和工作区分家之后不能算到别的项目头上
-        let editor_dirty = self.editing.as_ref().is_some_and(|(pid, _)| pid == id) && self.editor.as_ref().is_some_and(|e| e.dirty);
+        let editor_dirty = self.editing.as_ref().is_some_and(|(pid, _)| pid == id)
+            && self.editor.as_ref().is_some_and(|e| e.dirty);
         editor_dirty || self.wb.project_has_unsaved(id)
     }
 
@@ -547,7 +626,11 @@ impl App {
         let mut path = PathBuf::from(trimmed);
         if trimmed == "~" || trimmed.starts_with("~/") {
             if let Some(home) = rd_host::home_dir() {
-                path = if trimmed == "~" { home } else { home.join(&trimmed[2..]) };
+                path = if trimmed == "~" {
+                    home
+                } else {
+                    home.join(&trimmed[2..])
+                };
             }
         }
         match self.wb.open_dir(&path) {
@@ -557,10 +640,17 @@ impl App {
                 self.editing = None;
                 self.tree.select(Some(0));
                 self.popup = None;
-                self.message = Some(format!("{}：{}", self.t("已打开项目", "Opened project"), p.name));
+                self.message = Some(format!(
+                    "{}：{}",
+                    self.t("已打开项目", "Opened project"),
+                    p.name
+                ));
             }
             Err(e) => {
-                self.message = Some(format!("{}：{e:#}", self.t("无法打开目录", "Cannot open folder")));
+                self.message = Some(format!(
+                    "{}：{e:#}",
+                    self.t("无法打开目录", "Cannot open folder")
+                ));
             }
         }
     }
@@ -579,7 +669,11 @@ impl App {
                 self.tree.select(Some(0));
             }
             self.popup = None;
-            self.message = Some(format!("{}：{}", self.t("已关闭项目", "Closed project"), p.name));
+            self.message = Some(format!(
+                "{}：{}",
+                self.t("已关闭项目", "Closed project"),
+                p.name
+            ));
         }
     }
 
@@ -592,14 +686,24 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."));
         match DirBrowser::new(&start) {
             Ok(b) => self.popup = Some(Popup::BrowseProject(b)),
-            Err(e) => self.message = Some(format!("{}：{e}", self.t("无法读取目录", "Cannot read folder"))),
+            Err(e) => {
+                self.message = Some(format!(
+                    "{}：{e}",
+                    self.t("无法读取目录", "Cannot read folder")
+                ))
+            }
         }
     }
 
     fn browse_to(&mut self, dir: &std::path::Path) {
         match DirBrowser::new(dir) {
             Ok(b) => self.popup = Some(Popup::BrowseProject(b)),
-            Err(e) => self.message = Some(format!("{}：{e}", self.t("无法读取目录", "Cannot read folder"))),
+            Err(e) => {
+                self.message = Some(format!(
+                    "{}：{e}",
+                    self.t("无法读取目录", "Cannot read folder")
+                ))
+            }
         }
     }
 
@@ -613,7 +717,9 @@ impl App {
                 let parent = b.parent();
                 match k.code {
                     KeyCode::Up | KeyCode::Char('k') => b.sel = b.sel.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => b.sel = (b.sel + 1).min(b.len().saturating_sub(1)),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        b.sel = (b.sel + 1).min(b.len().saturating_sub(1))
+                    }
                     KeyCode::Enter => {
                         if b.sel == 0 {
                             choose = Some(b.dir.clone());
@@ -651,8 +757,12 @@ impl App {
                     KeyCode::Backspace => {
                         input.pop();
                     }
-                    KeyCode::Char('u' | 'U') if k.modifiers.contains(KeyModifiers::CONTROL) => input.clear(),
-                    KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => input.push(c),
+                    KeyCode::Char('u' | 'U') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                        input.clear()
+                    }
+                    KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                        input.push(c)
+                    }
                     _ => {}
                 }
                 return;
@@ -660,7 +770,9 @@ impl App {
             Some(Popup::ConfirmCloseProject { id, .. }) => {
                 // 打开这个确认的是 `d` / `x`：放弃用不重叠的 `y`，长按 `d` 的重复（普通终端里和第一次按键没有区别）不能放弃修改；
                 // Ctrl / Alt 组合不算（Ctrl-D 是“文件结束”，不是确认）
-                if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                if k.modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                {
                     return;
                 }
                 match k.code {
@@ -673,8 +785,15 @@ impl App {
                         if failed.is_empty() {
                             self.close_project_now(&id); // 当前项目的编辑缓冲由它清理；关别的项目不碰当前缓冲
                         } else {
-                            let detail = failed.into_iter().map(|(rel, e)| format!("{rel}: {e}")).collect::<Vec<_>>().join("; ");
-                            self.message = Some(format!("{}：{detail}", self.t("保存失败，项目未关闭", "Save failed; project not closed")));
+                            let detail = failed
+                                .into_iter()
+                                .map(|(rel, e)| format!("{rel}: {e}"))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            self.message = Some(format!(
+                                "{}：{detail}",
+                                self.t("保存失败，项目未关闭", "Save failed; project not closed")
+                            ));
                             self.popup = None;
                         }
                     }
@@ -694,12 +813,21 @@ impl App {
                     KeyCode::Enter => {
                         let m = msg.clone();
                         if m.trim().is_empty() {
-                            self.message = Some(self.t("提交说明不能为空", "The commit message is empty").into());
+                            self.message = Some(
+                                self.t("提交说明不能为空", "The commit message is empty")
+                                    .into(),
+                            );
                         } else if self.wb.git_commit(m) {
                             self.popup = None;
                             self.message = None;
                         } else if self.wb.commit_base_pending() {
-                            self.message = Some(self.t("正在读取暂存区，请再按一次 Enter", "Reading the index, press Enter again").into());
+                            self.message = Some(
+                                self.t(
+                                    "正在读取暂存区，请再按一次 Enter",
+                                    "Reading the index, press Enter again",
+                                )
+                                .into(),
+                            );
                         }
                     }
                     KeyCode::Backspace => {
@@ -739,7 +867,12 @@ impl App {
                             self.sync_editor_text();
                             match self.wb.save_edit(true) {
                                 SaveResult::Saved => self.after_saved(),
-                                SaveResult::Conflict => self.message = Some(self.t("仍然冲突，请重试", "Still conflicting, try again").into()),
+                                SaveResult::Conflict => {
+                                    self.message = Some(
+                                        self.t("仍然冲突，请重试", "Still conflicting, try again")
+                                            .into(),
+                                    )
+                                }
                                 SaveResult::Error(e) => self.message = Some(e),
                             }
                         } else {
@@ -771,7 +904,9 @@ impl App {
                 let n = self.terms.externals().len();
                 match k.code {
                     KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1).min(n.saturating_sub(1)),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *sel = (*sel + 1).min(n.saturating_sub(1))
+                    }
                     KeyCode::Enter => {
                         let info = self.terms.externals().get(*sel).cloned();
                         match info.map(|i| (assess(&i), i)) {
@@ -788,7 +923,10 @@ impl App {
             Some(Popup::ConfirmTakeover(info)) => {
                 if matches!(k.code, KeyCode::Char('y' | 'Y')) {
                     let info = info.clone();
-                    if let (Some(host), Assess::Takeable { caveats }) = (self.running.as_ref().map(|r| r.state.clone()), assess(&info)) {
+                    if let (Some(host), Assess::Takeable { caveats }) = (
+                        self.running.as_ref().map(|r| r.state.clone()),
+                        assess(&info),
+                    ) {
                         // 有风险时用户已经在弹窗里看过并按了 y，才带 force
                         self.terms.take_over(&host, &info, !caveats.is_empty());
                         self.focus = Pane::Terminal;
@@ -805,8 +943,12 @@ impl App {
         match (&mut self.popup, k.code) {
             (Some(Popup::ConfirmQuit), KeyCode::Char('y' | 'Y')) => self.quit = true,
             (Some(Popup::ConfirmQuit), _) => self.popup = None, // 提示写的是“其他键取消”，就真的取消
-            (Some(Popup::Projects(i)), KeyCode::Up | KeyCode::Char('k')) => *i = i.saturating_sub(1),
-            (Some(Popup::Projects(i)), KeyCode::Down | KeyCode::Char('j')) => *i = (*i + 1).min(n_projects.saturating_sub(1)),
+            (Some(Popup::Projects(i)), KeyCode::Up | KeyCode::Char('k')) => {
+                *i = i.saturating_sub(1)
+            }
+            (Some(Popup::Projects(i)), KeyCode::Down | KeyCode::Char('j')) => {
+                *i = (*i + 1).min(n_projects.saturating_sub(1))
+            }
             (Some(Popup::Projects(_)), KeyCode::Char('a' | 'A' | 'o' | 'O')) => {
                 self.open_project_browser();
             }
@@ -831,7 +973,8 @@ impl App {
                     self.tree.select(Some(0));
                 }
             }
-            (_, KeyCode::Esc | KeyCode::Char('q' | 'n' | 'N' | '?')) | (Some(Popup::Status | Popup::Help), KeyCode::Enter) => self.popup = None,
+            (_, KeyCode::Esc | KeyCode::Char('q' | 'n' | 'N' | '?'))
+            | (Some(Popup::Status | Popup::Help), KeyCode::Enter) => self.popup = None,
             _ => {}
         }
     }
@@ -851,7 +994,9 @@ impl App {
                     move_by(&mut self.tree, rows.len(), delta);
                     return;
                 }
-                let Some(row) = self.tree.selected().and_then(|i| rows.get(i)) else { return };
+                let Some(row) = self.tree.selected().and_then(|i| rows.get(i)) else {
+                    return;
+                };
                 match k.code {
                     KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
                         if row.is_dir {
@@ -862,7 +1007,9 @@ impl App {
                             self.focus = Pane::Viewer;
                         }
                     }
-                    KeyCode::Left | KeyCode::Char('h') if row.is_dir && row.expanded => self.wb.toggle_dir(&row.rel),
+                    KeyCode::Left | KeyCode::Char('h') if row.is_dir && row.expanded => {
+                        self.wb.toggle_dir(&row.rel)
+                    }
                     _ => {}
                 }
             }
@@ -886,7 +1033,9 @@ impl App {
                     // 空格：已暂存的取消暂存，未暂存的暂存
                     KeyCode::Char(' ') => {
                         if let Some(GitItem::Change(c, staged)) = sel {
-                            let paths: Vec<String> = std::iter::once(c.path.clone()).chain(c.orig.clone()).collect();
+                            let paths: Vec<String> = std::iter::once(c.path.clone())
+                                .chain(c.orig.clone())
+                                .collect();
                             if *staged {
                                 self.wb.git_unstage(paths);
                             } else {
@@ -902,7 +1051,13 @@ impl App {
                     }
                     KeyCode::Char('c') => {
                         if self.wb.change_groups().0.is_empty() {
-                            self.message = Some(self.t("没有已暂存的更改：先用空格暂存", "Nothing staged: press Space on a file first").into());
+                            self.message = Some(
+                                self.t(
+                                    "没有已暂存的更改：先用空格暂存",
+                                    "Nothing staged: press Space on a file first",
+                                )
+                                .into(),
+                            );
                         } else {
                             self.wb.begin_commit(); // 记下此刻的暂存内容 / 分支 / HEAD：提交只作用在用户看到的这一份
                             self.open_scoped(Popup::Commit(String::new()));
@@ -919,7 +1074,12 @@ impl App {
     }
 
     fn viewer_key(&mut self, k: KeyEvent) {
-        let page = self.rects.iter().find(|(p, _)| *p == Pane::Viewer).map_or(10, |(_, r)| r.height.saturating_sub(4) as usize).max(1);
+        let page = self
+            .rects
+            .iter()
+            .find(|(p, _)| *p == Pane::Viewer)
+            .map_or(10, |(_, r)| r.height.saturating_sub(4) as usize)
+            .max(1);
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.scroll.0 = self.scroll.0.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll.0 += 1,
@@ -949,7 +1109,8 @@ impl App {
         }
         let n = self.wb.tabs().len() as i64;
         if n > 0 {
-            self.wb.set_active((self.wb.active() as i64 + d).rem_euclid(n) as usize);
+            self.wb
+                .set_active((self.wb.active() as i64 + d).rem_euclid(n) as usize);
             self.scroll = (0, 0);
         }
     }
@@ -958,7 +1119,13 @@ impl App {
     fn guard_unsaved(&mut self) -> bool {
         match &self.editor {
             Some(e) if e.dirty => {
-                self.message = Some(self.t("有未保存的修改：Ctrl-S 保存，或 Esc 放弃", "Unsaved changes: Ctrl-S to save, Esc to discard").into());
+                self.message = Some(
+                    self.t(
+                        "有未保存的修改：Ctrl-S 保存，或 Esc 放弃",
+                        "Unsaved changes: Ctrl-S to save, Esc to discard",
+                    )
+                    .into(),
+                );
                 false
             }
             Some(_) => {
@@ -974,10 +1141,19 @@ impl App {
     fn begin_edit(&mut self) {
         match self.wb.begin_edit() {
             Ok(()) => {
-                let text = self.wb.active_tab().and_then(|t| t.edit.as_ref()).map(|e| e.text.clone()).unwrap_or_default();
+                let text = self
+                    .wb
+                    .active_tab()
+                    .and_then(|t| t.edit.as_ref())
+                    .map(|e| e.text.clone())
+                    .unwrap_or_default();
                 let buf = TextBuffer::from_text(&text);
                 self.live_rev = buf.rev;
-                self.editing = self.wb.active_project_id().map(str::to_string).zip(self.wb.active_tab().map(|t| t.rel.clone()));
+                self.editing = self
+                    .wb
+                    .active_project_id()
+                    .map(str::to_string)
+                    .zip(self.wb.active_tab().map(|t| t.rel.clone()));
                 self.editor = Some(buf);
                 self.message = None;
             }
@@ -990,7 +1166,10 @@ impl App {
         if !self.editor_targets_active_tab() {
             return;
         }
-        if let (Some(buf), Some(edit)) = (&self.editor, self.wb.active_tab_mut().and_then(|t| t.edit.as_mut())) {
+        if let (Some(buf), Some(edit)) = (
+            &self.editor,
+            self.wb.active_tab_mut().and_then(|t| t.edit.as_mut()),
+        ) {
             edit.text = buf.to_text();
         }
     }
@@ -1013,7 +1192,10 @@ impl App {
 
     /// 打开一个带项目范围的弹窗，并记下此刻的活动项目和项目列表。
     pub(crate) fn open_scoped(&mut self, p: Popup) {
-        self.popup_scope = Some((self.wb.active_project_id().map(str::to_string), self.wb.projects().iter().map(|p| p.id.clone()).collect()));
+        self.popup_scope = Some((
+            self.wb.active_project_id().map(str::to_string),
+            self.wb.projects().iter().map(|p| p.id.clone()).collect(),
+        ));
         self.popup = Some(p);
     }
 
@@ -1023,12 +1205,16 @@ impl App {
     /// 返回是否关掉了一个弹窗（调用方据此丢掉这次输入）。
     pub fn validate_popup(&mut self) -> bool {
         let list_matters = matches!(self.popup, Some(Popup::Projects(_)));
-        if !matches!(self.popup, Some(Popup::Commit(_) | Popup::Push | Popup::Projects(_))) {
+        if !matches!(
+            self.popup,
+            Some(Popup::Commit(_) | Popup::Push | Popup::Projects(_))
+        ) {
             return false;
         }
         let now_active = self.wb.active_project_id().map(str::to_string);
         let ok = self.popup_scope.as_ref().is_some_and(|(pid, ids)| {
-            *pid == now_active && (!list_matters || ids.iter().eq(self.wb.projects().iter().map(|p| &p.id)))
+            *pid == now_active
+                && (!list_matters || ids.iter().eq(self.wb.projects().iter().map(|p| &p.id)))
         });
         if ok {
             return false;
@@ -1036,7 +1222,13 @@ impl App {
         self.popup = None;
         self.popup_scope = None;
         self.drop_queued_input();
-        self.message = Some(self.t("项目已变化，这个弹窗已关闭", "The project changed; the popup was closed").into());
+        self.message = Some(
+            self.t(
+                "项目已变化，这个弹窗已关闭",
+                "The project changed; the popup was closed",
+            )
+            .into(),
+        );
         true
     }
 
@@ -1052,7 +1244,10 @@ impl App {
 
     /// 编辑缓冲是不是属于当前项目的当前文件。
     fn editor_targets_active_tab(&self) -> bool {
-        self.editing.as_ref().is_some_and(|(id, rel)| self.wb.active_project_id() == Some(id.as_str()) && self.wb.active_tab().is_some_and(|t| &t.rel == rel))
+        self.editing.as_ref().is_some_and(|(id, rel)| {
+            self.wb.active_project_id() == Some(id.as_str())
+                && self.wb.active_tab().is_some_and(|t| &t.rel == rel)
+        })
     }
 
     fn after_saved(&mut self) {
@@ -1063,7 +1258,12 @@ impl App {
     }
 
     fn editor_key(&mut self, k: KeyEvent) {
-        let page = self.rects.iter().find(|(p, _)| *p == Pane::Viewer).map_or(10, |(_, r)| r.height.saturating_sub(4) as usize).max(1);
+        let page = self
+            .rects
+            .iter()
+            .find(|(p, _)| *p == Pane::Viewer)
+            .map_or(10, |(_, r)| r.height.saturating_sub(4) as usize)
+            .max(1);
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('s') {
             if !self.editor_targets_active_tab() {
@@ -1090,7 +1290,9 @@ impl App {
         }
         let Some(e) = &mut self.editor else { return };
         match k.code {
-            KeyCode::Char(c) if !ctrl && !k.modifiers.contains(KeyModifiers::ALT) => e.insert_char(c),
+            KeyCode::Char(c) if !ctrl && !k.modifiers.contains(KeyModifiers::ALT) => {
+                e.insert_char(c)
+            }
             KeyCode::Enter => e.enter(),
             KeyCode::Tab => e.insert_str("    "),
             KeyCode::Backspace => e.backspace(),
@@ -1128,7 +1330,10 @@ impl App {
     }
 
     /// 当前项目可见的会话：属于活动项目的，加上来源不明的（手机等创建的），以及当前挂接的。
-    pub fn sessions_in_project(&self, host: &rd_host::HostState) -> Vec<rd_host::session::SessionInfo> {
+    pub fn sessions_in_project(
+        &self,
+        host: &rd_host::HostState,
+    ) -> Vec<rd_host::session::SessionInfo> {
         let active = self.terms.active_id();
         let pid = self.wb.active_project_id();
         Terminals::sessions(host)
@@ -1147,12 +1352,19 @@ impl App {
             if !cwd.is_empty() {
                 let dir = PathBuf::from(&cwd);
                 if dir.is_dir() {
-                    let opened = if should_switch { self.wb.open_dir(&dir) } else { self.projects.open(&dir) };
+                    let opened = if should_switch {
+                        self.wb.open_dir(&dir)
+                    } else {
+                        self.projects.open(&dir)
+                    };
                     match opened {
                         Ok(proj) => {
-                            self.terms.bind_project(sid, proj.id.clone(), proj.name.clone(), dir);
+                            self.terms
+                                .bind_project(sid, proj.id.clone(), proj.name.clone(), dir);
                             self.persist_projects();
-                            if should_switch && self.wb.active_project_id() != Some(proj.id.as_str()) {
+                            if should_switch
+                                && self.wb.active_project_id() != Some(proj.id.as_str())
+                            {
                                 if let Some(i) = self.wb.project_index(&proj.id) {
                                     self.wb.select(Some(i));
                                 }
@@ -1177,19 +1389,39 @@ impl App {
             return;
         }
         self.seen_project = target.clone();
-        let project_of = |terms: &Terminals, id: u64| terms.meta(id).and_then(|m| m.project_id.clone());
-        let current = self.terms.active_id().map(|id| (id, project_of(&self.terms, id)));
+        let project_of =
+            |terms: &Terminals, id: u64| terms.meta(id).and_then(|m| m.project_id.clone());
+        let current = self
+            .terms
+            .active_id()
+            .map(|id| (id, project_of(&self.terms, id)));
         // 当前会话所属项目已经被别处关掉：继续留在终端里，不能在用户看着它的把会话摘掉
-        if current.as_ref().and_then(|(_, p)| p.as_deref()).is_some_and(|pid| self.wb.project_index(pid).is_none()) {
+        if current
+            .as_ref()
+            .and_then(|(_, p)| p.as_deref())
+            .is_some_and(|pid| self.wb.project_index(pid).is_none())
+        {
             return;
         }
-        let sessions: Vec<(u64, Option<String>)> = self.terms.sessions_for(&host, TermSlot::Ai).iter().map(|s| (s.id, project_of(&self.terms, s.id))).collect();
+        let sessions: Vec<(u64, Option<String>)> = self
+            .terms
+            .sessions_for(&host, TermSlot::Ai)
+            .iter()
+            .map(|s| (s.id, project_of(&self.terms, s.id)))
+            .collect();
         // 同桌面端 ai_follow：当前会话已属于目标项目就不动；目标项目有会话挂最新的；否则摘掉属于别的项目的会话；来源不明的会话不动
         let Some(target) = target else { return };
-        if current.as_ref().is_some_and(|(_, p)| p.as_deref() == Some(target.as_str())) {
+        if current
+            .as_ref()
+            .is_some_and(|(_, p)| p.as_deref() == Some(target.as_str()))
+        {
             return;
         }
-        if let Some(&(id, _)) = sessions.iter().filter(|(_, p)| p.as_deref() == Some(target.as_str())).max_by_key(|(id, _)| *id) {
+        if let Some(&(id, _)) = sessions
+            .iter()
+            .filter(|(_, p)| p.as_deref() == Some(target.as_str()))
+            .max_by_key(|(id, _)| *id)
+        {
             self.terms.attach_in(TermSlot::Ai, id, &host);
             return;
         }
@@ -1210,7 +1442,9 @@ impl App {
                 self.popup = Some(p);
             }
         }
-        let Some(r) = self.wb.last_op.take() else { return };
+        let Some(r) = self.wb.last_op.take() else {
+            return;
+        };
         if !r.ok || r.title == "push" {
             let shown = Popup::Output(r.title, r.ok, r.output);
             // 用户正在输入提交说明、或面对一个确认框：结果不能把它顶掉（输入会丢、确认框会换成别的内容）。先记着，提示一句，弹窗关了再显示
@@ -1230,13 +1464,26 @@ impl App {
             return;
         }
         let pos = Position::new(m.column, m.row);
-        let Some(pane) = self.rects.iter().find(|(_, r)| r.contains(pos)).map(|(p, _)| *p) else { return };
+        let Some(pane) = self
+            .rects
+            .iter()
+            .find(|(_, r)| r.contains(pos))
+            .map(|(p, _)| *p)
+        else {
+            return;
+        };
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => self.focus = pane,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 match pane {
-                    Pane::Viewer => self.scroll.0 = if up { self.scroll.0.saturating_sub(3) } else { self.scroll.0 + 3 },
+                    Pane::Viewer => {
+                        self.scroll.0 = if up {
+                            self.scroll.0.saturating_sub(3)
+                        } else {
+                            self.scroll.0 + 3
+                        }
+                    }
                     Pane::Terminal => {
                         if let Some(t) = self.terms.active() {
                             t.scroll(if up { 3 } else { -3 });

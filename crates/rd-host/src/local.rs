@@ -14,11 +14,14 @@ use crate::{
     handler::{create_session, next_event, to_wire, Current},
     session::{Session, SessionEvent, SessionManager},
 };
-use anyhow::{anyhow, bail, Result};
 #[cfg(unix)]
 use anyhow::Context;
+use anyhow::{anyhow, bail, Result};
 use rd_core::proto::{ClientMsg, HostMsg, MAX_MSG, PROTO_VERSION};
 use serde::{de::DeserializeOwned, Serialize};
+#[cfg(windows)]
+use std::path::Path;
+use std::sync::Arc;
 #[cfg(unix)]
 use std::{
     os::unix::{
@@ -27,9 +30,6 @@ use std::{
     },
     path::{Path, PathBuf},
 };
-#[cfg(windows)]
-use std::path::Path;
-use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(unix)]
 use tokio::net::UnixListener;
@@ -59,12 +59,20 @@ fn prepare_dir(dir: &Path) -> Result<()> {
                 bail!("{} 不属于当前用户", dir.display());
             }
             if m.mode() & 0o077 != 0 {
-                bail!("{} 权限为 {:o}，组或其他用户可访问；请先 chmod 700", dir.display(), m.mode() & 0o777);
+                bail!(
+                    "{} 权限为 {:o}，组或其他用户可访问；请先 chmod 700",
+                    dir.display(),
+                    m.mode() & 0o777
+                );
             }
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(|| format!("创建 {} 失败", dir.display()))?;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .with_context(|| format!("创建 {} 失败", dir.display()))?;
             // 递归创建时父目录也按 0700 建出；已存在的父目录不动，所以再校验一次最终目录
             prepare_dir(dir)
         }
@@ -75,7 +83,9 @@ fn prepare_dir(dir: &Path) -> Result<()> {
 /// 绑定本机通道。残留的旧 socket（没有进程在监听）会被清理；已有 host 在监听则报错，不会顶掉它。
 #[cfg(unix)]
 pub fn bind(path: &Path) -> Result<UnixListener> {
-    let dir = path.parent().ok_or_else(|| anyhow!("socket 路径没有父目录"))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow!("socket 路径没有父目录"))?;
     prepare_dir(dir)?;
     match std::fs::symlink_metadata(path) {
         Ok(m) => {
@@ -85,13 +95,16 @@ pub fn bind(path: &Path) -> Result<UnixListener> {
             if StdUnixStream::connect(path).is_ok() {
                 bail!("{} 上已有 host 在监听", path.display());
             }
-            std::fs::remove_file(path).with_context(|| format!("清理旧 socket {} 失败", path.display()))?;
+            std::fs::remove_file(path)
+                .with_context(|| format!("清理旧 socket {} 失败", path.display()))?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e).with_context(|| format!("读取 {} 失败", path.display())),
     }
-    let listener = UnixListener::bind(path).with_context(|| format!("绑定 {} 失败", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).context("设置 socket 权限失败")?;
+    let listener =
+        UnixListener::bind(path).with_context(|| format!("绑定 {} 失败", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .context("设置 socket 权限失败")?;
     Ok(listener)
 }
 
@@ -115,12 +128,19 @@ pub fn spawn_default(mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) {
 }
 
 #[cfg(windows)]
-async fn serve_windows(name: String, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) -> Result<()> {
+async fn serve_windows(
+    name: String,
+    mgr: Arc<SessionManager>,
+    tools: Arc<ToolRegistry>,
+) -> Result<()> {
     use std::os::windows::io::AsRawHandle;
     use tokio::net::windows::named_pipe::ServerOptions;
     use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&name)?;
     if let Err(e) = crate::ipc::restrict_dacl_to_current_user(&server) {
         tracing::warn!("local pipe {name}: could not restrict DACL to the current user: {e}");
     }
@@ -129,13 +149,17 @@ async fn serve_windows(name: String, mgr: Arc<SessionManager>, tools: Arc<ToolRe
         let raw = pipe.as_raw_handle();
         let mut pid: u32 = 0;
         // SAFETY: raw 是有效的命名管道服务端句柄，pid 写入栈变量。
-        let ok = unsafe { GetNamedPipeClientProcessId(raw as windows_sys::Win32::Foundation::HANDLE, &mut pid) } != 0;
+        let ok = unsafe {
+            GetNamedPipeClientProcessId(raw as windows_sys::Win32::Foundation::HANDLE, &mut pid)
+        } != 0;
         ok && pid != 0 && crate::win_proc::same_user(pid)
     };
     tracing::info!("local channel listening on {name}");
     loop {
         server.connect().await?;
-        let next = ServerOptions::new().reject_remote_clients(true).create(&name)?;
+        let next = ServerOptions::new()
+            .reject_remote_clients(true)
+            .create(&name)?;
         let old = std::mem::replace(&mut server, next);
         if !verify_peer(&old) {
             tracing::warn!("local channel: rejected client from another user");
@@ -223,7 +247,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> LocalConn<S> {
                     bail!("peer sent oversized message: {len}");
                 }
                 if self.buf.len() >= 4 + len {
-                    let msg = postcard::from_bytes(&self.buf[4..4 + len]).map_err(|e| anyhow!("decode: {e}"));
+                    let msg = postcard::from_bytes(&self.buf[4..4 + len])
+                        .map_err(|e| anyhow!("decode: {e}"));
                     self.buf.drain(..4 + len);
                     return msg;
                 }
@@ -238,11 +263,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> LocalConn<S> {
     }
 }
 
-async fn serve_conn<S: AsyncRead + AsyncWrite + Unpin>(mut conn: LocalConn<S>, mgr: Arc<SessionManager>, tools: Arc<ToolRegistry>) -> Result<()> {
+async fn serve_conn<S: AsyncRead + AsyncWrite + Unpin>(
+    mut conn: LocalConn<S>,
+    mgr: Arc<SessionManager>,
+    tools: Arc<ToolRegistry>,
+) -> Result<()> {
     match conn.recv::<ClientMsg>().await? {
-        ClientMsg::Hello { version } if version == PROTO_VERSION => conn.send(&HostMsg::Hello { version: PROTO_VERSION }).await?,
+        ClientMsg::Hello { version } if version == PROTO_VERSION => {
+            conn.send(&HostMsg::Hello {
+                version: PROTO_VERSION,
+            })
+            .await?
+        }
         _ => {
-            let _ = conn.send(&HostMsg::Error(format!("expected Hello with version {PROTO_VERSION}"))).await;
+            let _ = conn
+                .send(&HostMsg::Error(format!(
+                    "expected Hello with version {PROTO_VERSION}"
+                )))
+                .await;
             bail!("bad hello");
         }
     }
@@ -277,15 +315,28 @@ async fn message_loop<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// 订阅通道被关闭：本连接太慢被丢弃则重新挂接并下发快照；会话已结束则通知退出。
-async fn resync_or_finish<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut LocalConn<S>, cur: &mut Option<Current>) -> Result<()> {
+async fn resync_or_finish<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut LocalConn<S>,
+    cur: &mut Option<Current>,
+) -> Result<()> {
     let Some(c) = cur.take() else { return Ok(()) };
     let info = c.session.info();
     if !info.running {
-        return conn.send(&HostMsg::Exited { session: info.id, code: info.exit_code }).await;
+        return conn
+            .send(&HostMsg::Exited {
+                session: info.id,
+                code: info.exit_code,
+            })
+            .await;
     }
     let att = c.session.attach(c.size.0, c.size.1)?;
     conn.send(&HostMsg::Snapshot(att.snapshot)).await?;
-    *cur = Some(Current { session: c.session, sub_id: att.sub_id, events: att.events, size: att.size });
+    *cur = Some(Current {
+        session: c.session,
+        sub_id: att.sub_id,
+        events: att.events,
+        size: att.size,
+    });
     Ok(())
 }
 
@@ -300,11 +351,29 @@ async fn attach_to<S: AsyncRead + AsyncWrite + Unpin>(
         old.session.detach(old.sub_id);
     }
     let att = session.attach(rows, cols)?;
-    conn.send(&HostMsg::Attached { session: session.id, rows: att.size.0, cols: att.size.1 }).await?;
+    conn.send(&HostMsg::Attached {
+        session: session.id,
+        rows: att.size.0,
+        cols: att.size.1,
+    })
+    .await?;
     conn.send(&HostMsg::Snapshot(att.snapshot)).await?;
     match att.exited {
-        Some(code) => conn.send(&HostMsg::Exited { session: session.id, code }).await?,
-        None => *cur = Some(Current { session, sub_id: att.sub_id, events: att.events, size: att.size }),
+        Some(code) => {
+            conn.send(&HostMsg::Exited {
+                session: session.id,
+                code,
+            })
+            .await?
+        }
+        None => {
+            *cur = Some(Current {
+                session,
+                sub_id: att.sub_id,
+                events: att.events,
+                size: att.size,
+            })
+        }
     }
     Ok(())
 }
@@ -320,8 +389,18 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
     match msg {
         ClientMsg::Hello { .. } => conn.send(&err("duplicate Hello")).await?,
         ClientMsg::ListTools => conn.send(&HostMsg::Tools(tools.names())).await?,
-        ClientMsg::ListSessions => conn.send(&HostMsg::Sessions(mgr.list_for_clients().into_iter().map(to_wire).collect())).await?,
-        ClientMsg::NewSession { tool, cwd, rows, cols } => {
+        ClientMsg::ListSessions => {
+            conn.send(&HostMsg::Sessions(
+                mgr.list_for_clients().into_iter().map(to_wire).collect(),
+            ))
+            .await?
+        }
+        ClientMsg::NewSession {
+            tool,
+            cwd,
+            rows,
+            cols,
+        } => {
             let cwd = match cwd {
                 None => None,
                 Some(p) => match std::fs::canonicalize(&p) {
@@ -334,7 +413,11 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
                 Err(e) => conn.send(&HostMsg::Error(e)).await?,
             }
         }
-        ClientMsg::Attach { session, rows, cols } => match mgr.get(session) {
+        ClientMsg::Attach {
+            session,
+            rows,
+            cols,
+        } => match mgr.get(session) {
             Some(s) => attach_to(conn, cur, s, rows, cols).await?,
             None => conn.send(&err("no such session")).await?,
         },
@@ -359,7 +442,11 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
         }
-        ClientMsg::ResizeTo { session, rows, cols } => {
+        ClientMsg::ResizeTo {
+            session,
+            rows,
+            cols,
+        } => {
             if let Some(c) = cur.as_mut().filter(|c| c.session.id == session) {
                 match c.session.resize(rows, cols) {
                     Ok(()) => c.size = (rows.max(1), cols.max(1)),
@@ -398,7 +485,10 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         | ClientMsg::BrowseDir { .. }
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }
-        | ClientMsg::CreateDir { .. } => conn.send(&err("not available on the local channel")).await?,
+        | ClientMsg::CreateDir { .. } => {
+            conn.send(&err("not available on the local channel"))
+                .await?
+        }
     }
     Ok(())
 }
@@ -410,7 +500,14 @@ mod tests {
 
     fn test_tools() -> Arc<ToolRegistry> {
         let mut tools = std::collections::BTreeMap::new();
-        tools.insert("shell".to_string(), Tool { program: "sh".into(), args: vec![], env: Default::default() });
+        tools.insert(
+            "shell".to_string(),
+            Tool {
+                program: "sh".into(),
+                args: vec![],
+                env: Default::default(),
+            },
+        );
         Arc::new(ToolRegistry::from_tools(tools))
     }
 
@@ -421,7 +518,11 @@ mod tests {
         let mgr = Arc::new(SessionManager::new());
         tokio::spawn(serve_conn(LocalConn::new(server), mgr, test_tools()));
         let mut c = LocalConn::new(client);
-        c.send(&ClientMsg::Hello { version: PROTO_VERSION }).await.unwrap();
+        c.send(&ClientMsg::Hello {
+            version: PROTO_VERSION,
+        })
+        .await
+        .unwrap();
         match c.recv::<HostMsg>().await.unwrap() {
             HostMsg::Hello { version } => assert_eq!(version, PROTO_VERSION),
             other => panic!("unexpected handshake: {other:?}"),
@@ -433,7 +534,12 @@ mod tests {
         }
         c.send(&ClientMsg::ListSessions).await.unwrap();
         assert!(matches!(c.recv::<HostMsg>().await.unwrap(), HostMsg::Sessions(v) if v.is_empty()));
-        c.send(&ClientMsg::ListDir { project: "p".into(), path: "".into() }).await.unwrap();
+        c.send(&ClientMsg::ListDir {
+            project: "p".into(),
+            path: "".into(),
+        })
+        .await
+        .unwrap();
         match c.recv::<HostMsg>().await.unwrap() {
             HostMsg::Error(e) => assert!(e.contains("not available")),
             other => panic!("unexpected reply: {other:?}"),

@@ -13,7 +13,10 @@ use app::App;
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
-        event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event},
+        event::{
+            self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
+            EnableMouseCapture, Event,
+        },
         execute,
         terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     },
@@ -54,8 +57,14 @@ fn want_cjk() -> bool {
     if windows_ui_is_zh() {
         return true;
     }
-    let v = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty())).unwrap_or_default().to_lowercase();
-    v.starts_with("zh") && (v.contains("utf-8") || v.contains("utf8")) && std::env::var("TERM").map_or(true, |t| t != "linux")
+    let v = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()))
+        .unwrap_or_default()
+        .to_lowercase();
+    v.starts_with("zh")
+        && (v.contains("utf-8") || v.contains("utf8"))
+        && std::env::var("TERM").map_or(true, |t| t != "linux")
 }
 
 fn main() -> Result<()> {
@@ -67,7 +76,10 @@ fn main() -> Result<()> {
             "--pin" => pin = Some(args.next().context("--pin needs a value")?),
             "--no-mouse" => mouse = false,
             "-h" | "--help" => {
-                println!("usage: rd-host-tui [--server URL] [--pin HEX] [--no-mouse]\n配置文件：{}", settings::settings_path(&settings::dir()).display());
+                println!(
+                    "usage: rd-host-tui [--server URL] [--pin HEX] [--no-mouse]\n配置文件：{}",
+                    settings::settings_path(&settings::dir()).display()
+                );
                 return Ok(());
             }
             other => bail!("unknown argument {other}"),
@@ -77,7 +89,12 @@ fn main() -> Result<()> {
     #[cfg(unix)]
     rd_workbench::env_path::extend_from_login_shell();
     let dir = settings::dir();
-    let mut cfg = settings::Settings::load(&dir).with_context(|| format!("读取配置失败（{}）", settings::settings_path(&dir).display()))?;
+    let mut cfg = settings::Settings::load(&dir).with_context(|| {
+        format!(
+            "读取配置失败（{}）",
+            settings::settings_path(&dir).display()
+        )
+    })?;
     if let Some(s) = server {
         cfg.server = s;
     }
@@ -85,7 +102,10 @@ fn main() -> Result<()> {
         cfg.pin = p;
     }
     if cfg.server.is_empty() {
-        bail!("还没有服务器地址：用 --server URL 指定，或写进 {}（server = \"wss://…/ws\"）", settings::settings_path(&dir).display());
+        bail!(
+            "还没有服务器地址：用 --server URL 指定，或写进 {}（server = \"wss://…/ws\"）",
+            settings::settings_path(&dir).display()
+        );
     }
     cfg.validate()?;
 
@@ -150,7 +170,9 @@ fn run(mut app: App, notify: Notify, rx: mpsc::Receiver<Msg>) -> (Option<String>
     if let Err(e) = app.start(notify) {
         return (None, Err(e));
     }
-    let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop(&mut app, &mut terminal, &rx)));
+    let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        event_loop(&mut app, &mut terminal, &rx)
+    }));
     match looped {
         Ok(r) => finish(&mut app, r),
         Err(panic) => {
@@ -163,12 +185,20 @@ fn run(mut app: App, notify: Notify, rx: mpsc::Receiver<Msg>) -> (Option<String>
     }
 }
 
-fn event_loop(app: &mut App, terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>, rx: &mpsc::Receiver<Msg>) -> Result<()> {
+fn event_loop(
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    rx: &mpsc::Receiver<Msg>,
+) -> Result<()> {
     loop {
         terminal.draw(|f| ui::draw(app, f))?;
         app.frame_flushed(); // 这一帧已经完整送到终端：之后采集到的按键用户才可能是看着它按的
-        // 倒计时、会话数没有事件通知：最多等 500ms 就刷新一次
-        let first = rx.recv_timeout(Duration::from_millis(if app.wb.wants_fast_tick() { 150 } else { 500 }));
+                             // 倒计时、会话数没有事件通知：最多等 500ms 就刷新一次
+        let first = rx.recv_timeout(Duration::from_millis(if app.wb.wants_fast_tick() {
+            150
+        } else {
+            500
+        }));
         let mut pending = vec![];
         if let Ok(m) = first {
             pending.push(m);
@@ -198,7 +228,11 @@ fn event_loop(app: &mut App, terminal: &mut Terminal<CrosstermBackend<std::io::S
         app.validate_popup(); // 提交说明 / 推送确认 / 项目列表同理：项目变了就关
         app.poll_results();
         let host = app.running.as_ref().map(|r| r.state.clone());
-        let visible = app.rects.iter().any(|(p, _)| *p == rd_workbench::layout::Pane::Terminal) || matches!(app.popup, Some(app::Popup::External(_)));
+        let visible = app
+            .rects
+            .iter()
+            .any(|(p, _)| *p == rd_workbench::layout::Pane::Terminal)
+            || matches!(app.popup, Some(app::Popup::External(_)));
         if let Some(why) = app.terms.poll(host.as_ref(), visible) {
             app.message = Some(why);
         }

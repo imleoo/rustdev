@@ -151,7 +151,10 @@ impl Store {
         let mut users = Vec::new();
         for e in r.open_table(USERS)?.iter()? {
             let (k, v) = e?;
-            users.push((u64::from_be_bytes(k.value().try_into().context("user id")?), dec::<User>(v.value())?));
+            users.push((
+                u64::from_be_bytes(k.value().try_into().context("user id")?),
+                dec::<User>(v.value())?,
+            ));
         }
         Ok((devices, users))
     }
@@ -164,7 +167,15 @@ impl Store {
     }
 
     /// 原子地检查所有频率限制，通过则登记发送记录并写入验证码。
-    pub fn reserve_send(&self, now: u64, target: Hash, ip: &str, channel: Channel, otp: &Otp, r: &Rates) -> Result<Result<SendKey, Reject>> {
+    pub fn reserve_send(
+        &self,
+        now: u64,
+        target: Hash,
+        ip: &str,
+        channel: Channel,
+        otp: &Otp,
+        r: &Rates,
+    ) -> Result<Result<SendKey, Reject>> {
         let w = self.db.begin_write()?;
         let key;
         {
@@ -182,7 +193,11 @@ impl Store {
                     recent.push((ts, dec(v.value())?));
                 }
             }
-            let mine: Vec<u64> = recent.iter().filter(|(_, e)| e.target == target).map(|(t, _)| *t).collect();
+            let mine: Vec<u64> = recent
+                .iter()
+                .filter(|(_, e)| e.target == target)
+                .map(|(t, _)| *t)
+                .collect();
             if let Some(last) = mine.iter().max() {
                 if now.saturating_sub(*last) < r.cooldown {
                     return Ok(Err(Reject::Limited(r.cooldown - (now - last))));
@@ -191,16 +206,26 @@ impl Store {
             let in_hour: Vec<u64> = mine.iter().copied().filter(|t| *t >= hour_ago).collect();
             if in_hour.len() as u32 >= r.target_per_hour {
                 let oldest = in_hour.iter().min().copied().unwrap_or(now);
-                return Ok(Err(Reject::Limited((oldest + 3_600).saturating_sub(now).max(1))));
+                return Ok(Err(Reject::Limited(
+                    (oldest + 3_600).saturating_sub(now).max(1),
+                )));
             }
             if mine.len() as u32 >= r.target_per_day {
                 let oldest = mine.iter().min().copied().unwrap_or(now);
-                return Ok(Err(Reject::Limited((oldest + 86_400).saturating_sub(now).max(1))));
+                return Ok(Err(Reject::Limited(
+                    (oldest + 86_400).saturating_sub(now).max(1),
+                )));
             }
-            let ip_hour: Vec<u64> = recent.iter().filter(|(t, e)| *t >= hour_ago && e.ip == ip).map(|(t, _)| *t).collect();
+            let ip_hour: Vec<u64> = recent
+                .iter()
+                .filter(|(t, e)| *t >= hour_ago && e.ip == ip)
+                .map(|(t, _)| *t)
+                .collect();
             if ip_hour.len() as u32 >= r.ip_per_hour {
                 let oldest = ip_hour.iter().min().copied().unwrap_or(now);
-                return Ok(Err(Reject::Limited((oldest + 3_600).saturating_sub(now).max(1))));
+                return Ok(Err(Reject::Limited(
+                    (oldest + 3_600).saturating_sub(now).max(1),
+                )));
             }
             let cap = match channel {
                 Channel::Sms => r.cap_sms_per_day,
@@ -213,11 +238,24 @@ impl Store {
                 log.remove(k.as_slice())?;
             }
             let mut meta = w.open_table(META)?;
-            let seq = meta.get(b"log_seq".as_slice())?.map(|g| u32::from_be_bytes(g.value().try_into().unwrap_or([0; 4]))).unwrap_or(0).wrapping_add(1);
+            let seq = meta
+                .get(b"log_seq".as_slice())?
+                .map(|g| u32::from_be_bytes(g.value().try_into().unwrap_or([0; 4])))
+                .unwrap_or(0)
+                .wrapping_add(1);
             meta.insert(b"log_seq".as_slice(), seq.to_be_bytes().as_slice())?;
             key = log_key(now, seq);
-            log.insert(key.as_slice(), enc(&LogEntry { target, ip: ip.to_string(), channel })?.as_slice())?;
-            w.open_table(OTP)?.insert(target.as_slice(), enc(otp)?.as_slice())?;
+            log.insert(
+                key.as_slice(),
+                enc(&LogEntry {
+                    target,
+                    ip: ip.to_string(),
+                    channel,
+                })?
+                .as_slice(),
+            )?;
+            w.open_table(OTP)?
+                .insert(target.as_slice(), enc(otp)?.as_slice())?;
         }
         w.commit()?;
         Ok(Ok(key))
@@ -233,7 +271,13 @@ impl Store {
     }
 
     /// 校验验证码。先累加尝试次数并落盘再比较：并发爆破也无法超过上限；通过即作废（单次有效）。
-    pub fn check_code(&self, now: u64, target: Hash, max_attempts: u32, matches: impl FnOnce(&Hash) -> bool) -> Result<bool> {
+    pub fn check_code(
+        &self,
+        now: u64,
+        target: Hash,
+        max_attempts: u32,
+        matches: impl FnOnce(&Hash) -> bool,
+    ) -> Result<bool> {
         let w = self.db.begin_write()?;
         let ok;
         {
@@ -269,7 +313,17 @@ impl Store {
 
     /// 登录：找到或创建账号，并把设备登记到该账号。
     #[allow(clippy::too_many_arguments)]
-    pub fn login(&self, now: u64, target: Hash, masked: &str, may_create: bool, dev: &[u8], name: &str, kind: DeviceKind, max_devices: usize) -> Result<Result<LoginOut, LoginErr>> {
+    pub fn login(
+        &self,
+        now: u64,
+        target: Hash,
+        masked: &str,
+        may_create: bool,
+        dev: &[u8],
+        name: &str,
+        kind: DeviceKind,
+        max_devices: usize,
+    ) -> Result<Result<LoginOut, LoginErr>> {
         let w = self.db.begin_write()?;
         let out;
         {
@@ -281,7 +335,10 @@ impl Store {
             };
             let (user, account, new_account) = match existing {
                 Some(id) => {
-                    let mut u: User = dec(users.get(id.to_be_bytes().as_slice())?.context("index points at a missing user")?.value())?;
+                    let mut u: User = dec(users
+                        .get(id.to_be_bytes().as_slice())?
+                        .context("index points at a missing user")?
+                        .value())?;
                     if u.suspended.is_some() {
                         return Ok(Err(LoginErr::Suspended));
                     }
@@ -294,9 +351,18 @@ impl Store {
                         return Ok(Err(LoginErr::NotAllowed));
                     }
                     let mut meta = w.open_table(META)?;
-                    let id = meta.get(b"next_user".as_slice())?.map(|g| u64::from_be_bytes(g.value().try_into().unwrap_or([0; 8]))).unwrap_or(1);
+                    let id = meta
+                        .get(b"next_user".as_slice())?
+                        .map(|g| u64::from_be_bytes(g.value().try_into().unwrap_or([0; 8])))
+                        .unwrap_or(1);
                     meta.insert(b"next_user".as_slice(), (id + 1).to_be_bytes().as_slice())?;
-                    let u = User { masked: masked.to_string(), created: now, hash: target, last_login: now, suspended: None };
+                    let u = User {
+                        masked: masked.to_string(),
+                        created: now,
+                        hash: target,
+                        last_login: now,
+                        suspended: None,
+                    };
                     users.insert(id.to_be_bytes().as_slice(), enc(&u)?.as_slice())?;
                     idx.insert(target.as_slice(), id.to_be_bytes().as_slice())?;
                     (id, u, true)
@@ -317,15 +383,37 @@ impl Store {
             if count >= max_devices {
                 return Ok(Err(LoginErr::TooManyDevices));
             }
-            devs.insert(dev, enc(&Device { user, name: name.to_string(), kind, added: now })?.as_slice())?;
-            out = LoginOut { user, account, new_account, previous: previous.filter(|p| *p != user) };
+            devs.insert(
+                dev,
+                enc(&Device {
+                    user,
+                    name: name.to_string(),
+                    kind,
+                    added: now,
+                })?
+                .as_slice(),
+            )?;
+            out = LoginOut {
+                user,
+                account,
+                new_account,
+                previous: previous.filter(|p| *p != user),
+            };
         }
         w.commit()?;
         Ok(Ok(out))
     }
 
     /// 把设备登记到已有账号（认领宿主机）。
-    pub fn add_device(&self, now: u64, user: u64, dev: &[u8], name: &str, kind: DeviceKind, max_devices: usize) -> Result<Result<(), LoginErr>> {
+    pub fn add_device(
+        &self,
+        now: u64,
+        user: u64,
+        dev: &[u8],
+        name: &str,
+        kind: DeviceKind,
+        max_devices: usize,
+    ) -> Result<Result<(), LoginErr>> {
         let w = self.db.begin_write()?;
         {
             let mut devs = w.open_table(DEVICES)?;
@@ -339,7 +427,16 @@ impl Store {
             if count >= max_devices {
                 return Ok(Err(LoginErr::TooManyDevices));
             }
-            devs.insert(dev, enc(&Device { user, name: name.to_string(), kind, added: now })?.as_slice())?;
+            devs.insert(
+                dev,
+                enc(&Device {
+                    user,
+                    name: name.to_string(),
+                    kind,
+                    added: now,
+                })?
+                .as_slice(),
+            )?;
         }
         w.commit()?;
         Ok(Ok(()))
@@ -458,12 +555,20 @@ impl Store {
         let w = self.db.begin_write()?;
         {
             let mut meta = w.open_table(META)?;
-            let seq = meta.get(b"audit_seq".as_slice())?.map(|g| u32::from_be_bytes(g.value().try_into().unwrap_or([0; 4]))).unwrap_or(0).wrapping_add(1);
+            let seq = meta
+                .get(b"audit_seq".as_slice())?
+                .map(|g| u32::from_be_bytes(g.value().try_into().unwrap_or([0; 4])))
+                .unwrap_or(0)
+                .wrapping_add(1);
             meta.insert(b"audit_seq".as_slice(), seq.to_be_bytes().as_slice())?;
             let mut t = w.open_table(AUDIT)?;
             t.insert(log_key(ev.ts, seq).as_slice(), enc(ev)?.as_slice())?;
             if t.len()? > AUDIT_MAX_ROWS {
-                let old: Vec<Vec<u8>> = t.iter()?.take(AUDIT_TRIM).filter_map(|e| e.ok().map(|(k, _)| k.value().to_vec())).collect();
+                let old: Vec<Vec<u8>> = t
+                    .iter()?
+                    .take(AUDIT_TRIM)
+                    .filter_map(|e| e.ok().map(|(k, _)| k.value().to_vec()))
+                    .collect();
                 for k in old {
                     t.remove(k.as_slice())?;
                 }
@@ -490,7 +595,14 @@ impl Store {
         let n;
         {
             let mut t = w.open_table(AUDIT)?;
-            let old: Vec<Vec<u8>> = t.iter()?.filter_map(|e| e.ok()).take_while(|(k, _)| u64::from_be_bytes(k.value()[..8].try_into().unwrap_or([0; 8])) < before).map(|(k, _)| k.value().to_vec()).collect();
+            let old: Vec<Vec<u8>> = t
+                .iter()?
+                .filter_map(|e| e.ok())
+                .take_while(|(k, _)| {
+                    u64::from_be_bytes(k.value()[..8].try_into().unwrap_or([0; 8])) < before
+                })
+                .map(|(k, _)| k.value().to_vec())
+                .collect();
             n = old.len();
             for k in old {
                 t.remove(k.as_slice())?;

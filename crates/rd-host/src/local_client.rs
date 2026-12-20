@@ -3,11 +3,11 @@
 //! 分离键：`Ctrl-]` 然后 `d`。连续按两次 `Ctrl-]` 发送一个真正的 `Ctrl-]`。
 //! Unix 用 Unix socket；Windows 用命名管道（与单次 Spawn/ShowWindow 管道分开）。
 
-use crate::local::LocalConn;
 #[cfg(unix)]
 use crate::local::default_socket_path;
 #[cfg(windows)]
 use crate::local::local_pipe_name;
+use crate::local::LocalConn;
 use anyhow::{bail, Context, Result};
 use rd_core::proto::{ClientMsg, HostMsg, SessionInfo, PROTO_VERSION};
 use std::path::PathBuf;
@@ -58,7 +58,10 @@ pub fn format_sessions(list: &[SessionInfo]) -> String {
             (false, Some(c)) => format!("已退出({c})"),
             (false, None) => "已退出".to_string(),
         };
-        s.push_str(&format!("{:<5} {:<11} {:<9} {}\n", i.id, i.name, state, i.attached));
+        s.push_str(&format!(
+            "{:<5} {:<11} {:<9} {}\n",
+            i.id, i.name, state, i.attached
+        ));
     }
     s
 }
@@ -69,9 +72,16 @@ pub async fn run(sock: Option<PathBuf>, tool: &str, cwd: Option<PathBuf>) -> Res
         Some(p) => p,
         None => std::env::current_dir().context("读取当前目录失败")?,
     };
-    let cwd = cwd.canonicalize().with_context(|| format!("目录 {} 不存在", cwd.display()))?;
+    let cwd = cwd
+        .canonicalize()
+        .with_context(|| format!("目录 {} 不存在", cwd.display()))?;
     let (rows, cols) = term_size();
-    let first = ClientMsg::NewSession { tool: tool.to_string(), cwd: Some(cwd.to_string_lossy().into_owned()), rows, cols };
+    let first = ClientMsg::NewSession {
+        tool: tool.to_string(),
+        cwd: Some(cwd.to_string_lossy().into_owned()),
+        rows,
+        cols,
+    };
     session(connect(sock).await?, first).await
 }
 
@@ -92,7 +102,15 @@ pub async fn ls(sock: Option<PathBuf>) -> Result<()> {
 /// `rd-host attach <id>`：挂接已有会话。返回进程退出码。
 pub async fn attach(sock: Option<PathBuf>, id: u64) -> Result<i32> {
     let (rows, cols) = term_size();
-    session(connect(sock).await?, ClientMsg::Attach { session: id, rows, cols }).await
+    session(
+        connect(sock).await?,
+        ClientMsg::Attach {
+            session: id,
+            rows,
+            cols,
+        },
+    )
+    .await
 }
 
 fn finish(outcome: Result<Outcome>, id: u64) -> Result<i32> {
@@ -102,7 +120,10 @@ fn finish(outcome: Result<Outcome>, id: u64) -> Result<i32> {
             Ok(0)
         }
         Ok(Outcome::Exited(code)) => {
-            eprintln!("\r\n[会话 {id} 已结束{}]", code.map(|c| format!("，退出码 {c}")).unwrap_or_default());
+            eprintln!(
+                "\r\n[会话 {id} 已结束{}]",
+                code.map(|c| format!("，退出码 {c}")).unwrap_or_default()
+            );
             Ok(code.unwrap_or(0))
         }
         Ok(Outcome::Error(e)) => bail!("{e}"),
@@ -120,9 +141,14 @@ enum Outcome {
 }
 
 /// 已建立并完成 Hello 握手的本机连接。
-async fn handshake<C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(stream: C) -> Result<LocalConn<C>> {
+async fn handshake<C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: C,
+) -> Result<LocalConn<C>> {
     let mut conn = LocalConn::new(stream);
-    conn.send(&ClientMsg::Hello { version: PROTO_VERSION }).await?;
+    conn.send(&ClientMsg::Hello {
+        version: PROTO_VERSION,
+    })
+    .await?;
     match conn.recv::<HostMsg>().await? {
         HostMsg::Hello { version } if version == PROTO_VERSION => Ok(conn),
         HostMsg::Error(e) => bail!("host 拒绝连接：{e}"),
@@ -185,7 +211,9 @@ mod transport {
     }
 
     pub async fn connect(path: Option<PathBuf>) -> Result<Conn> {
-        let path = path.or_else(default_socket_path).ok_or_else(|| anyhow::anyhow!("找不到家目录，无法确定 socket 路径"))?;
+        let path = path
+            .or_else(default_socket_path)
+            .ok_or_else(|| anyhow::anyhow!("找不到家目录，无法确定 socket 路径"))?;
         let stream = UnixStream::connect(&path)
             .await
             .with_context(|| format!("连不上 {}：rd-host 没有在运行（或本机通道未启用）。本机经 host 启动的会话依赖它常驻", path.display()))?;
@@ -292,7 +320,8 @@ mod transport {
     fn enable_vt_output() {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::System::Console::{
-            GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_OUTPUT_HANDLE,
+            GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+            STD_OUTPUT_HANDLE,
         };
         // SAFETY: 只读写标准输出句柄的控制台模式，失败时保持原样。
         unsafe {
@@ -329,7 +358,9 @@ mod transport {
                 }
             }
         }
-        let e = last.map(|e| e.to_string()).unwrap_or_else(|| "unknown error".into());
+        let e = last
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown error".into());
         bail!("连不上 {name}：rd-host 没有在运行（或本机通道未启用）；{e}")
     }
 
@@ -552,11 +583,30 @@ mod tests {
     #[test]
     fn format_lists_sessions() {
         let list = vec![
-            SessionInfo { id: 1, name: "claude".into(), rows: 24, cols: 80, running: true, exit_code: None, attached: 2 },
-            SessionInfo { id: 2, name: "shell".into(), rows: 24, cols: 80, running: false, exit_code: Some(0), attached: 0 },
+            SessionInfo {
+                id: 1,
+                name: "claude".into(),
+                rows: 24,
+                cols: 80,
+                running: true,
+                exit_code: None,
+                attached: 2,
+            },
+            SessionInfo {
+                id: 2,
+                name: "shell".into(),
+                rows: 24,
+                cols: 80,
+                running: false,
+                exit_code: Some(0),
+                attached: 0,
+            },
         ];
         let s = format_sessions(&list);
-        assert!(s.contains("claude") && s.contains("运行中") && s.contains("已退出(0)"), "{s}");
+        assert!(
+            s.contains("claude") && s.contains("运行中") && s.contains("已退出(0)"),
+            "{s}"
+        );
         assert_eq!(format_sessions(&[]), "没有会话\n");
     }
 }

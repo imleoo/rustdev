@@ -15,12 +15,30 @@ use std::{
 };
 
 fn spec(script: &str) -> SpawnSpec {
-    SpawnSpec { program: "sh".into(), args: vec!["-c".into(), script.into()], cwd: None, env: vec![], rows: 24, cols: 80 }
+    SpawnSpec {
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: vec![],
+        rows: 24,
+        cols: 80,
+    }
 }
 
 fn state() -> Arc<HostState> {
-    let tools = ToolRegistry::from_tools([("sh".to_string(), Tool { program: "sh".into(), args: vec![], env: Default::default() })]);
-    HostState::new(Arc::new(Identity::generate().unwrap()), Arc::new(tools), ProjectRegistry::new())
+    let tools = ToolRegistry::from_tools([(
+        "sh".to_string(),
+        Tool {
+            program: "sh".into(),
+            args: vec![],
+            env: Default::default(),
+        },
+    )]);
+    HostState::new(
+        Arc::new(Identity::generate().unwrap()),
+        Arc::new(tools),
+        ProjectRegistry::new(),
+    )
 }
 
 fn process_exists(pid: u32) -> bool {
@@ -35,7 +53,13 @@ fn process_exists(pid: u32) -> bool {
 async fn a_normal_stop_ends_every_session_including_the_ones_that_ignore_hangup() {
     let st = state();
     // 忽略 SIGHUP 的程序、普通的程序、已经结束的程序
-    let stubborn = st.mgr.create("stubborn", spec("trap '' HUP; echo UP; while :; do sleep 1; done")).unwrap();
+    let stubborn = st
+        .mgr
+        .create(
+            "stubborn",
+            spec("trap '' HUP; echo UP; while :; do sleep 1; done"),
+        )
+        .unwrap();
     let plain = st.mgr.create("plain", spec("exec sleep 60")).unwrap();
     let done = st.mgr.create("done", spec("echo bye")).unwrap();
     let mut att = stubborn.attach(24, 80).unwrap();
@@ -51,15 +75,25 @@ async fn a_normal_stop_ends_every_session_including_the_ones_that_ignore_hangup(
 
     // “收到终止信号”：服务地址连不上（宿主机一直在重试），300ms 后触发停止
     let started = Instant::now();
-    let left = run_until("ws://127.0.0.1:1/ws".into(), None, st.clone(), async { tokio::time::sleep(Duration::from_millis(300)).await }).await;
+    let left = run_until("ws://127.0.0.1:1/ws".into(), None, st.clone(), async {
+        tokio::time::sleep(Duration::from_millis(300)).await
+    })
+    .await;
     assert_eq!(left, 0, "停止时不能留下结束不了的会话");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
     for s in [&stubborn, &plain, &done] {
         assert!(s.is_settled(), "会话 {} 没有收尾", s.id);
     }
     let t1 = Instant::now();
     while pids.iter().any(|p| process_exists(*p)) {
-        assert!(t1.elapsed() < Duration::from_secs(5), "宿主机停止后仍有会话进程在运行：{pids:?}");
+        assert!(
+            t1.elapsed() < Duration::from_secs(5),
+            "宿主机停止后仍有会话进程在运行：{pids:?}"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(st.mgr.list().is_empty(), "停止之后注册表是空的");

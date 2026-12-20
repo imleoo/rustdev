@@ -19,7 +19,10 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     path::PathBuf,
-    sync::{mpsc::{channel, Receiver}, Arc},
+    sync::{
+        mpsc::{channel, Receiver},
+        Arc,
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -121,12 +124,20 @@ impl EditState {
         if find.is_empty() {
             return 0;
         }
-        let count = if all { self.text.matches(find).count() } else { usize::from(self.text.contains(find)) };
+        let count = if all {
+            self.text.matches(find).count()
+        } else {
+            usize::from(self.text.contains(find))
+        };
         if count == 0 {
             return 0;
         }
         let before = self.text.clone();
-        self.text = if all { self.text.replace(find, with) } else { self.text.replacen(find, with, 1) };
+        self.text = if all {
+            self.text.replace(find, with)
+        } else {
+            self.text.replacen(find, with, 1)
+        };
         if self.text != before {
             self.record(before, None, false);
         }
@@ -134,17 +145,25 @@ impl EditState {
     }
 
     /// 回到上一条记录之前的文本；返回（新文本，需恢复的光标）。撤销后内容可重做。
-    pub fn undo(&mut self, cursor: Option<(usize, usize)>) -> Option<(String, Option<(usize, usize)>)> {
+    pub fn undo(
+        &mut self,
+        cursor: Option<(usize, usize)>,
+    ) -> Option<(String, Option<(usize, usize)>)> {
         let (text, at) = self.undo.pop()?;
-        self.redo.push((std::mem::replace(&mut self.text, text), cursor));
+        self.redo
+            .push((std::mem::replace(&mut self.text, text), cursor));
         self.last_record = None;
         Some((self.text.clone(), at))
     }
 
     /// 取消最近一次撤销。
-    pub fn redo(&mut self, cursor: Option<(usize, usize)>) -> Option<(String, Option<(usize, usize)>)> {
+    pub fn redo(
+        &mut self,
+        cursor: Option<(usize, usize)>,
+    ) -> Option<(String, Option<(usize, usize)>)> {
         let (text, at) = self.redo.pop()?;
-        self.undo.push((std::mem::replace(&mut self.text, text), cursor));
+        self.undo
+            .push((std::mem::replace(&mut self.text, text), cursor));
         self.last_record = None;
         Some((self.text.clone(), at))
     }
@@ -256,7 +275,12 @@ impl Tab {
             if self.lines.is_empty() || !highlight::supported(&self.rel) {
                 return;
             }
-            let (rel, lines, diff, generation) = (self.rel.clone(), self.lines.clone(), matches!(self.kind, TabKind::Diff { .. }), self.generation);
+            let (rel, lines, diff, generation) = (
+                self.rel.clone(),
+                self.lines.clone(),
+                matches!(self.kind, TabKind::Diff { .. }),
+                self.generation,
+            );
             let (tx, rx) = channel();
             let notify = notify.clone();
             std::thread::spawn(move || {
@@ -269,7 +293,9 @@ impl Tab {
 
     /// 原文的换行符：`LF` 或 `CRLF`；不是文本文件时 `None`。
     pub fn eol(&self) -> Option<&'static str> {
-        self.source.as_ref().map(|s| if s.contains("\r\n") { "CRLF" } else { "LF" })
+        self.source
+            .as_ref()
+            .map(|s| if s.contains("\r\n") { "CRLF" } else { "LF" })
     }
 
     pub fn editable(&self) -> bool {
@@ -279,9 +305,13 @@ impl Tab {
     pub fn title(&self) -> String {
         let name = self.rel.rsplit('/').next().unwrap_or(&self.rel);
         match self.kind {
-            TabKind::File if self.edit.as_ref().is_some_and(EditState::dirty) => format!("● {name}"),
+            TabKind::File if self.edit.as_ref().is_some_and(EditState::dirty) => {
+                format!("● {name}")
+            }
             TabKind::File => name.to_string(),
-            TabKind::Diff { staged } => format!("{name} ({})", if staged { "Staged" } else { "Diff" }),
+            TabKind::Diff { staged } => {
+                format!("{name} ({})", if staged { "Staged" } else { "Diff" })
+            }
         }
     }
 }
@@ -325,7 +355,11 @@ pub fn split_loc(token: &str) -> (&str, Option<usize>) {
     let mut nums: Vec<Option<usize>> = Vec::new();
     while nums.len() < 2 {
         match rest.rsplit_once(':') {
-            Some((head, tail)) if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
+            Some((head, tail))
+                if !head.is_empty()
+                    && !tail.is_empty()
+                    && tail.bytes().all(|b| b.is_ascii_digit()) =>
+            {
                 nums.push(tail.parse().ok());
                 rest = head;
             }
@@ -367,7 +401,12 @@ fn join_norm(base: &str, rel: &str) -> Option<String> {
 /// 把终端输出里的路径文本解析成项目内文件。
 /// 顺序：绝对路径按项目前缀折回相对路径 → 会话启动目录 → 项目根 → 按文件名后缀在索引里找。
 /// 所有结果都要再过 `safe_join`，敏感文件与越界路径不会被打开。
-pub fn resolve_terminal_path(project_dir: &std::path::Path, session_cwd: Option<&std::path::Path>, index: &[String], raw: &str) -> PathResolution {
+pub fn resolve_terminal_path(
+    project_dir: &std::path::Path,
+    session_cwd: Option<&std::path::Path>,
+    index: &[String],
+    raw: &str,
+) -> PathResolution {
     use std::path::Path;
     let mut s = raw.trim().replace('\\', "/");
     if let Some(r) = s.strip_prefix("file://") {
@@ -379,15 +418,24 @@ pub fn resolve_terminal_path(project_dir: &std::path::Path, session_cwd: Option<
     if s.is_empty() {
         return PathResolution::NotFound;
     }
-    let root = project_dir.canonicalize().unwrap_or_else(|_| project_dir.to_path_buf());
+    let root = project_dir
+        .canonicalize()
+        .unwrap_or_else(|_| project_dir.to_path_buf());
     let to_rel = |p: &Path| p.to_string_lossy().replace('\\', "/");
-    let usable = |rel: &str| !rel.is_empty() && files::safe_join(project_dir, rel).is_ok_and(|p| p.is_file());
+    let usable = |rel: &str| {
+        !rel.is_empty() && files::safe_join(project_dir, rel).is_ok_and(|p| p.is_file())
+    };
 
-    let is_abs = s.starts_with('/') || (s.len() >= 3 && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/');
+    let is_abs =
+        s.starts_with('/') || (s.len() >= 3 && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/');
     if is_abs {
         let full = Path::new(&s);
         // 先按字面前缀，再按规范化路径（macOS 的 /var 与 /private/var）
-        let rel = full.strip_prefix(project_dir).ok().map(to_rel).or_else(|| full.canonicalize().ok().and_then(|c| c.strip_prefix(&root).ok().map(to_rel)));
+        let rel = full.strip_prefix(project_dir).ok().map(to_rel).or_else(|| {
+            full.canonicalize()
+                .ok()
+                .and_then(|c| c.strip_prefix(&root).ok().map(to_rel))
+        });
         return match rel {
             Some(r) if usable(&r) => PathResolution::Open(r),
             Some(_) => PathResolution::NotFound,
@@ -396,7 +444,13 @@ pub fn resolve_terminal_path(project_dir: &std::path::Path, session_cwd: Option<
     }
 
     // 会话启动目录相对项目根的位置；不在项目内时忽略
-    let cwd_rel = session_cwd.and_then(|c| c.strip_prefix(project_dir).ok().map(to_rel).or_else(|| c.canonicalize().ok().and_then(|cc| cc.strip_prefix(&root).ok().map(to_rel))));
+    let cwd_rel = session_cwd.and_then(|c| {
+        c.strip_prefix(project_dir).ok().map(to_rel).or_else(|| {
+            c.canonicalize()
+                .ok()
+                .and_then(|cc| cc.strip_prefix(&root).ok().map(to_rel))
+        })
+    });
     let mut bases: Vec<String> = Vec::new();
     if let Some(c) = cwd_rel {
         bases.push(c);
@@ -413,7 +467,10 @@ pub fn resolve_terminal_path(project_dir: &std::path::Path, session_cwd: Option<
     }
 
     // 兜底：按文件名后缀在索引里找（git diff 的 a/ b/ 前缀、从子目录运行命令时都会走到这里）
-    let comps: Vec<&str> = s.split('/').filter(|c| !c.is_empty() && *c != "." && *c != "..").collect();
+    let comps: Vec<&str> = s
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != "." && *c != "..")
+        .collect();
     if comps.is_empty() {
         return PathResolution::NotFound;
     }
@@ -425,7 +482,11 @@ pub fn resolve_terminal_path(project_dir: &std::path::Path, session_cwd: Option<
     let mut hits: Vec<String> = Vec::new();
     for tail in &tails {
         let suffix = format!("/{tail}");
-        hits = index.iter().filter(|e| *e == tail || e.ends_with(&suffix)).cloned().collect();
+        hits = index
+            .iter()
+            .filter(|e| *e == tail || e.ends_with(&suffix))
+            .cloned()
+            .collect();
         if !hits.is_empty() {
             break;
         }
@@ -445,11 +506,25 @@ pub fn resolve_terminal_path(project_dir: &std::path::Path, session_cwd: Option<
 
 /// 在项目目录里递归收集可见文件（跳过常见构建/依赖大目录），用于快速打开与项目搜索。
 fn scan_project_files(root: &std::path::Path, limit: usize) -> Vec<String> {
-    const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".dart_tool", ".gradle", "build", "dist", ".idea", "__pycache__", ".venv", "venv"];
+    const SKIP_DIRS: &[&str] = &[
+        ".git",
+        "target",
+        "node_modules",
+        ".dart_tool",
+        ".gradle",
+        "build",
+        "dist",
+        ".idea",
+        "__pycache__",
+        ".venv",
+        "venv",
+    ];
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -458,7 +533,11 @@ fn scan_project_files(root: &std::path::Path, limit: usize) -> Vec<String> {
             if ft.is_symlink() {
                 continue;
             }
-            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
             if ft.is_dir() {
                 if !SKIP_DIRS.contains(&name.as_str()) {
                     stack.push((e.path(), rel));
@@ -535,11 +614,17 @@ pub struct Workbench {
 }
 
 /// 在后台线程里跑一个 async 任务（git 调用是 async 的，界面线程没有运行时）。
-fn background<T: Send + 'static>(notify: &Notify, fut: impl Future<Output = T> + Send + 'static) -> Receiver<T> {
+fn background<T: Send + 'static>(
+    notify: &Notify,
+    fut: impl Future<Output = T> + Send + 'static,
+) -> Receiver<T> {
     let (tx, rx) = channel();
     let notify = notify.clone();
     std::thread::spawn(move || {
-        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
             let _ = tx.send(rt.block_on(fut));
         }
         notify();
@@ -630,8 +715,17 @@ impl Workbench {
         // `tick` 里登记的保护只覆盖上一帧的状态，用户刚输入的第一处修改要靠这里兜住：
         // 把所有有未保存修改的项目一并交给注册表，在同一把锁里补回缺的并取列表，
         // 读列表之后再有项目被关掉也不会让这份列表缺项。
-        let dirty: Vec<Project> = self.projects.iter().filter(|p| self.project_has_unsaved(&p.id)).cloned().collect();
-        let list = if dirty.is_empty() { self.registry.list() } else { self.registry.restore_and_list(dirty) };
+        let dirty: Vec<Project> = self
+            .projects
+            .iter()
+            .filter(|p| self.project_has_unsaved(&p.id))
+            .cloned()
+            .collect();
+        let list = if dirty.is_empty() {
+            self.registry.list()
+        } else {
+            self.registry.restore_and_list(dirty)
+        };
         if list == self.projects {
             if self.active_id.is_none() && !self.projects.is_empty() {
                 self.select(Some(0));
@@ -779,13 +873,17 @@ impl Workbench {
     }
 
     pub fn project_dir(&self) -> Option<PathBuf> {
-        self.selected.and_then(|i| self.projects.get(i)).map(|p| p.dir.clone())
+        self.selected
+            .and_then(|i| self.projects.get(i))
+            .map(|p| p.dir.clone())
     }
 
     /// 切换激活项目：把当前工作区整份收进 `inactive`，换出目标工作区（没有就新建）。
     pub fn select(&mut self, idx: Option<usize>) {
         let new_idx = idx.filter(|i| *i < self.projects.len());
-        let new_id = new_idx.and_then(|i| self.projects.get(i)).map(|p| p.id.clone());
+        let new_id = new_idx
+            .and_then(|i| self.projects.get(i))
+            .map(|p| p.id.clone());
         if new_id == self.active_id {
             self.selected = new_idx;
             return;
@@ -817,15 +915,24 @@ impl Workbench {
         if self.active_id.as_deref() == Some(id) {
             return self.tabs.iter().any(|t| t.edit.is_some());
         }
-        self.inactive.get(id).is_some_and(|ws| ws.tabs.iter().any(|t| t.edit.is_some()))
+        self.inactive
+            .get(id)
+            .is_some_and(|ws| ws.tabs.iter().any(|t| t.edit.is_some()))
     }
 
     /// 当前项目（或指定项目）有没有未保存修改。
     pub fn project_has_unsaved(&self, id: &str) -> bool {
         if self.active_id.as_deref() == Some(id) {
-            return self.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty));
+            return self
+                .tabs
+                .iter()
+                .any(|t| t.edit.as_ref().is_some_and(EditState::dirty));
         }
-        self.inactive.get(id).is_some_and(|ws| ws.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty)))
+        self.inactive.get(id).is_some_and(|ws| {
+            ws.tabs
+                .iter()
+                .any(|t| t.edit.as_ref().is_some_and(EditState::dirty))
+        })
     }
 
     /// 刷新当前项目的文件树与文件索引。
@@ -861,7 +968,11 @@ impl Workbench {
     }
 
     /// 解析终端里点到的路径；`session_cwd` 是该会话的启动目录。
-    pub fn resolve_terminal_path(&self, session_cwd: Option<&std::path::Path>, raw: &str) -> PathResolution {
+    pub fn resolve_terminal_path(
+        &self,
+        session_cwd: Option<&std::path::Path>,
+        raw: &str,
+    ) -> PathResolution {
         match self.project_dir() {
             Some(dir) => resolve_terminal_path(&dir, session_cwd, &self.file_index, raw),
             None => PathResolution::NotFound,
@@ -909,7 +1020,11 @@ impl Workbench {
             scored.push((rank, rel.len(), rel));
         }
         scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
-        let out = scored.into_iter().take(limit).map(|x| x.2.clone()).collect();
+        let out = scored
+            .into_iter()
+            .take(limit)
+            .map(|x| x.2.clone())
+            .collect();
         (out, line)
     }
 
@@ -919,22 +1034,36 @@ impl Workbench {
         if q.is_empty() {
             return vec![];
         }
-        let Some(dir) = self.project_dir() else { return vec![] };
+        let Some(dir) = self.project_dir() else {
+            return vec![];
+        };
         let mut hits = Vec::new();
         for rel in &self.file_index {
-            let Ok(path) = files::safe_join(&dir, rel) else { continue };
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            let Ok(path) = files::safe_join(&dir, rel) else {
+                continue;
+            };
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
             if meta.len() > 256 * 1024 {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
             if bytes.contains(&0) {
                 continue;
             }
-            let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
             for (idx, line) in text.lines().enumerate() {
                 if line.to_lowercase().contains(&q) {
-                    hits.push(SearchHit { rel: rel.clone(), line: idx + 1, text: line.trim().chars().take(120).collect() });
+                    hits.push(SearchHit {
+                        rel: rel.clone(),
+                        line: idx + 1,
+                        text: line.trim().chars().take(120).collect(),
+                    });
                     if hits.len() >= limit {
                         return hits;
                     }
@@ -951,7 +1080,12 @@ impl Workbench {
     pub fn tick(&mut self) {
         self.sync_projects();
         // 受保护：有未保存的修改、或者编辑器还开着（没改也算）——别处的关闭不能把它的工作区抽走
-        let dirty: HashSet<String> = self.projects.iter().filter(|p| self.project_has_unsaved(&p.id) || self.project_is_editing(&p.id)).map(|p| p.id.clone()).collect();
+        let dirty: HashSet<String> = self
+            .projects
+            .iter()
+            .filter(|p| self.project_has_unsaved(&p.id) || self.project_is_editing(&p.id))
+            .map(|p| p.id.clone())
+            .collect();
         self.registry.set_protected(dirty);
         if let Some((dir, rx)) = &self.index_rx {
             if let Ok(list) = rx.try_recv() {
@@ -976,9 +1110,23 @@ impl Workbench {
                 Ok((text, truncated)) => {
                     tab.set_lines(text.lines().map(|l| l.replace('\t', "    ")).collect());
                     tab.note = if truncated {
-                        Some(if cjk { "diff 太长，只显示了前面一部分" } else { "Diff is large; showing the first part" }.into())
+                        Some(
+                            if cjk {
+                                "diff 太长，只显示了前面一部分"
+                            } else {
+                                "Diff is large; showing the first part"
+                            }
+                            .into(),
+                        )
                     } else if text.is_empty() {
-                        Some(if cjk { "没有差异" } else { "No differences" }.into())
+                        Some(
+                            if cjk {
+                                "没有差异"
+                            } else {
+                                "No differences"
+                            }
+                            .into(),
+                        )
                     } else {
                         None
                     };
@@ -999,11 +1147,15 @@ impl Workbench {
 
     /// 编辑缓冲的高亮还在等重算：界面应缩短刷新间隔，让颜色尽快出现。
     pub fn wants_fast_tick(&self) -> bool {
-        self.tabs.iter().any(|t| t.edit.as_ref().is_some_and(|e| e.live.waiting()))
+        self.tabs
+            .iter()
+            .any(|t| t.edit.as_ref().is_some_and(|e| e.live.waiting()))
     }
 
     fn poll_git(&mut self) {
-        let Some(dir) = self.project_dir() else { return };
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
         if let Some((d, rx)) = &self.git.inflight {
             if let Ok((res, info)) = rx.try_recv() {
                 let same = *d == dir;
@@ -1043,7 +1195,9 @@ impl Workbench {
 
     fn mtime_of(&self, rel: &str) -> Option<SystemTime> {
         let dir = self.project_dir()?;
-        std::fs::metadata(dir.join(rel)).and_then(|m| m.modified()).ok()
+        std::fs::metadata(dir.join(rel))
+            .and_then(|m| m.modified())
+            .ok()
     }
 
     fn reload_changed_tabs(&mut self) {
@@ -1052,7 +1206,8 @@ impl Workbench {
                 let t = &self.tabs[i];
                 (t.rel.clone(), t.kind, t.mtime, t.git_version)
             };
-            let stale = self.mtime_of(&rel) != mt || (matches!(kind, TabKind::Diff { .. }) && gv != self.git.version);
+            let stale = self.mtime_of(&rel) != mt
+                || (matches!(kind, TabKind::Diff { .. }) && gv != self.git.version);
             if let Some(e) = &mut self.tabs[i].edit {
                 e.changed_on_disk |= stale; // 编辑中不覆盖缓冲，只提醒；保存时由 rev 检查拦住
                 continue;
@@ -1064,21 +1219,55 @@ impl Workbench {
     }
 
     fn load_tab(&mut self, i: usize) {
-        let Some(dir) = self.project_dir() else { return };
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
         let (rel, kind) = (self.tabs[i].rel.clone(), self.tabs[i].kind);
         let mtime = self.mtime_of(&rel);
         let version = self.git.version;
         match kind {
             TabKind::File => {
                 let cjk = self.cjk;
-                let (lines, note, rev, source) = match files::safe_join(&dir, &rel).and_then(|p| files::read_file(&p, files::MAX_READ)) {
-                    Ok(f) if f.binary => (vec![], Some(format!("{}（{} B）", if cjk { "二进制文件，不显示" } else { "Binary file, not shown" }, f.size)), String::new(), None),
+                let (lines, note, rev, source) = match files::safe_join(&dir, &rel)
+                    .and_then(|p| files::read_file(&p, files::MAX_READ))
+                {
+                    Ok(f) if f.binary => (
+                        vec![],
+                        Some(format!(
+                            "{}（{} B）",
+                            if cjk {
+                                "二进制文件，不显示"
+                            } else {
+                                "Binary file, not shown"
+                            },
+                            f.size
+                        )),
+                        String::new(),
+                        None,
+                    ),
                     Ok(f) => {
                         let text = String::from_utf8_lossy(&f.data);
-                        let note = f.truncated.then(|| if cjk { "文件超过 1 MB，只显示了前面一部分" } else { "File is over 1 MB; showing the first part" }.to_string());
+                        let note = f.truncated.then(|| {
+                            if cjk {
+                                "文件超过 1 MB，只显示了前面一部分"
+                            } else {
+                                "File is over 1 MB; showing the first part"
+                            }
+                            .to_string()
+                        });
                         // 只有完整读入、且是合法 UTF-8 才允许编辑（有损转换后写回会改坏文件）
-                        let source = (!f.truncated && std::str::from_utf8(&f.data).is_ok()).then(|| text.to_string());
-                        (text.lines().map(|l| l.replace('\t', "    ")).collect(), note, if source.is_some() { f.rev } else { String::new() }, source)
+                        let source = (!f.truncated && std::str::from_utf8(&f.data).is_ok())
+                            .then(|| text.to_string());
+                        (
+                            text.lines().map(|l| l.replace('\t', "    ")).collect(),
+                            note,
+                            if source.is_some() {
+                                f.rev
+                            } else {
+                                String::new()
+                            },
+                            source,
+                        )
                     }
                     Err(e) => (vec![], Some(format!("{e:#}")), String::new(), None),
                 };
@@ -1091,7 +1280,11 @@ impl Workbench {
                 t.git_version = version;
             }
             TabKind::Diff { staged } => {
-                let rx = background(&self.notify, async move { git::diff_file(&dir, &rel, staged).await.map_err(|e| format!("{e:#}")) });
+                let rx = background(&self.notify, async move {
+                    git::diff_file(&dir, &rel, staged)
+                        .await
+                        .map_err(|e| format!("{e:#}"))
+                });
                 let t = &mut self.tabs[i];
                 t.pending = Some(rx);
                 t.mtime = mtime;
@@ -1108,7 +1301,11 @@ impl Workbench {
             self.recent.insert(0, rel.to_string());
             self.recent.truncate(20);
         }
-        if let Some(i) = self.tabs.iter().position(|t| t.rel == rel && t.kind == kind) {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.rel == rel && t.kind == kind)
+        {
             self.active = i;
             if !preview {
                 self.tabs[i].preview = false;
@@ -1120,14 +1317,54 @@ impl Workbench {
         }
         // 单击临时打开时，复用已有的干净临时标签（绝不替换脏标签）
         if preview {
-            if let Some(i) = self.tabs.iter().position(|t| t.preview && t.edit.as_ref().is_none_or(|e| !e.dirty())) {
-                self.tabs[i] = Tab { kind, rel: rel.to_string(), preview: true, goto_line, restore_view: None, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None };
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.preview && t.edit.as_ref().is_none_or(|e| !e.dirty()))
+            {
+                self.tabs[i] = Tab {
+                    kind,
+                    rel: rel.to_string(),
+                    preview: true,
+                    goto_line,
+                    restore_view: None,
+                    lines: vec![],
+                    note: None,
+                    hl: vec![],
+                    rev: String::new(),
+                    source: None,
+                    edit: None,
+                    mtime: None,
+                    git_version: 0,
+                    pending: None,
+                    generation: 0,
+                    hl_dirty: false,
+                    hl_pending: None,
+                };
                 self.active = i;
                 self.load_tab(i);
                 return;
             }
         }
-        self.tabs.push(Tab { kind, rel: rel.to_string(), preview, goto_line, restore_view: None, lines: vec![], note: None, hl: vec![], rev: String::new(), source: None, edit: None, mtime: None, git_version: 0, pending: None, generation: 0, hl_dirty: false, hl_pending: None });
+        self.tabs.push(Tab {
+            kind,
+            rel: rel.to_string(),
+            preview,
+            goto_line,
+            restore_view: None,
+            lines: vec![],
+            note: None,
+            hl: vec![],
+            rev: String::new(),
+            source: None,
+            edit: None,
+            mtime: None,
+            git_version: 0,
+            pending: None,
+            generation: 0,
+            hl_dirty: false,
+            hl_pending: None,
+        });
         self.active = self.tabs.len() - 1;
         self.load_tab(self.active);
     }
@@ -1196,12 +1433,19 @@ impl Workbench {
     /// 开始编辑当前标签页。只有完整读入的 UTF-8 文本文件能编辑。
     pub fn begin_edit(&mut self) -> Result<(), String> {
         let cjk = self.cjk;
-        let Some(tab) = self.tabs.get_mut(self.active) else { return Err("没有打开的文件".into()) };
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Err("没有打开的文件".into());
+        };
         if tab.edit.is_some() {
             return Ok(());
         }
         if !tab.editable() {
-            return Err(if cjk { "这个文件不能编辑（二进制、过大或不是 UTF-8）" } else { "This file can't be edited (binary, too large or not UTF-8)" }.into());
+            return Err(if cjk {
+                "这个文件不能编辑（二进制、过大或不是 UTF-8）"
+            } else {
+                "This file can't be edited (binary, too large or not UTF-8)"
+            }
+            .into());
         }
         let src = tab.source.clone().unwrap_or_default();
         let crlf = src.contains("\r\n");
@@ -1211,13 +1455,27 @@ impl Workbench {
         // 把“还没算出来的空高亮”当成现成结果会让这份缓冲不再重算，整个文件一直是黑白的。
         let raw: Vec<String> = text.split('\n').map(str::to_string).collect();
         let hl_ready = !tab.hl_dirty && tab.hl_pending.is_none();
-        let seed = (hl_ready && raw.len() == tab.lines.len() + 1 && raw.iter().zip(&tab.lines).all(|(a, b)| a == b) && raw.last().is_some_and(String::is_empty)).then(|| {
+        let seed = (hl_ready
+            && raw.len() == tab.lines.len() + 1
+            && raw.iter().zip(&tab.lines).all(|(a, b)| a == b)
+            && raw.last().is_some_and(String::is_empty))
+        .then(|| {
             let mut h = tab.hl.clone();
             h.resize(raw.len(), Vec::new());
             h
         });
         let live = LiveHighlight::new(&tab.rel, raw, seed);
-        tab.edit = Some(EditState { orig: text.clone(), text, base_rev: tab.rev.clone(), crlf, changed_on_disk: false, live, undo: Vec::new(), redo: Vec::new(), last_record: None });
+        tab.edit = Some(EditState {
+            orig: text.clone(),
+            text,
+            base_rev: tab.rev.clone(),
+            crlf,
+            changed_on_disk: false,
+            live,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_record: None,
+        });
         Ok(())
     }
 
@@ -1243,8 +1501,14 @@ impl Workbench {
 
     /// 有没有未保存的修改（关闭项目、退出前要先确认）；所有已打开项目都算。
     pub fn has_unsaved(&self) -> bool {
-        self.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty))
-            || self.inactive.values().any(|ws| ws.tabs.iter().any(|t| t.edit.as_ref().is_some_and(EditState::dirty)))
+        self.tabs
+            .iter()
+            .any(|t| t.edit.as_ref().is_some_and(EditState::dirty))
+            || self.inactive.values().any(|ws| {
+                ws.tabs
+                    .iter()
+                    .any(|t| t.edit.as_ref().is_some_and(EditState::dirty))
+            })
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
@@ -1253,26 +1517,45 @@ impl Workbench {
 
     /// 保存当前编辑。`force` 为真时忽略“文件已被改动”的冲突，按磁盘上现在的内容为基准覆盖。
     pub fn save_edit(&mut self, force: bool) -> SaveResult {
-        let Some(dir) = self.project_dir() else { return SaveResult::Error("没有项目".into()) };
-        let Some(tab) = self.tabs.get_mut(self.active) else { return SaveResult::Error("没有打开的文件".into()) };
-        let Some(edit) = tab.edit.as_mut() else { return SaveResult::Error("没有在编辑".into()) };
+        let Some(dir) = self.project_dir() else {
+            return SaveResult::Error("没有项目".into());
+        };
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return SaveResult::Error("没有打开的文件".into());
+        };
+        let Some(edit) = tab.edit.as_mut() else {
+            return SaveResult::Error("没有在编辑".into());
+        };
         let path = match files::safe_join(&dir, &tab.rel) {
             Ok(p) => p,
             Err(e) => return SaveResult::Error(format!("{e:#}")),
         };
-        let out = if edit.crlf { edit.text.replace('\n', "\r\n") } else { edit.text.clone() };
+        let out = if edit.crlf {
+            edit.text.replace('\n', "\r\n")
+        } else {
+            edit.text.clone()
+        };
         // 用户看到的冲突是“磁盘上是版本 B”。点覆盖时以 B 为基准：之后磁盘又变成 C，覆盖就再次冲突、不动 C，
         // 而不是重新读到 C、把它当基准写下去（用户从没看到过 C）
         // 只有覆盖保存才取走它；普通保存 / 自动保存不动（自动保存遇到冲突也不更新，见 `autosaving`）
         // 匹配才取：别的项目 / 别的文件的记录不能被这次保存顺手消耗掉
-        let mine = self.conflict_seen.as_ref().is_some_and(|(pid, rel, _)| *pid == self.active_id && *rel == tab.rel);
-        let confirmed = if force && mine { self.conflict_seen.take().map(|(_, _, rev)| rev) } else { None };
+        let mine = self
+            .conflict_seen
+            .as_ref()
+            .is_some_and(|(pid, rel, _)| *pid == self.active_id && *rel == tab.rel);
+        let confirmed = if force && mine {
+            self.conflict_seen.take().map(|(_, _, rev)| rev)
+        } else {
+            None
+        };
         let base = if force {
             match confirmed {
                 Some(rev) => rev,
                 None => match files::read_file(&path, files::MAX_READ) {
                     Ok(f) if !f.binary && !f.truncated => f.rev,
-                    Ok(_) => return SaveResult::Error("磁盘上的文件已变成二进制或过大，不能覆盖".into()),
+                    Ok(_) => {
+                        return SaveResult::Error("磁盘上的文件已变成二进制或过大，不能覆盖".into())
+                    }
                     Err(e) => return SaveResult::Error(format!("{e:#}")),
                 },
             }
@@ -1290,7 +1573,11 @@ impl Workbench {
                 tab.set_lines(lines);
                 tab.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 self.git.last_poll = None; // 马上刷新 Git 改动列表
-                if self.conflict_seen.as_ref().is_some_and(|(pid, rel, _)| *pid == self.active_id && *rel == tab.rel) {
+                if self
+                    .conflict_seen
+                    .as_ref()
+                    .is_some_and(|(pid, rel, _)| *pid == self.active_id && *rel == tab.rel)
+                {
                     self.conflict_seen = None; // 冲突已经解决
                 }
                 SaveResult::Saved
@@ -1302,7 +1589,8 @@ impl Workbench {
                     if !self.autosaving {
                         if let Ok(f) = files::read_file(&path, files::MAX_READ) {
                             if !f.binary && !f.truncated {
-                                self.conflict_seen = Some((self.active_id.clone(), tab.rel.clone(), f.rev));
+                                self.conflict_seen =
+                                    Some((self.active_id.clone(), tab.rel.clone(), f.rev));
                             }
                         }
                     }
@@ -1362,7 +1650,11 @@ impl Workbench {
         self.sync_projects();
         let orig_id = self.active_id.clone();
         let mut failed = Vec::new();
-        let ids: Vec<(String, String)> = self.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+        let ids: Vec<(String, String)> = self
+            .projects
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
         for (id, name) in ids {
             if self.active_id.as_deref() == Some(&id) {
                 for (rel, e) in self.save_all_active() {
@@ -1373,7 +1665,9 @@ impl Workbench {
             if !self.project_has_unsaved(&id) {
                 continue;
             }
-            let Some(idx) = self.projects.iter().position(|p| p.id == id) else { continue };
+            let Some(idx) = self.projects.iter().position(|p| p.id == id) else {
+                continue;
+            };
             self.select(Some(idx));
             for (rel, e) in self.save_all_active() {
                 failed.push((format!("{name}/{rel}"), e));
@@ -1390,18 +1684,39 @@ impl Workbench {
     /// 另存为：把当前编辑缓冲写到 `rel`（项目内相对路径）。目标不存在就创建；已存在则要求磁盘内容能读出 rev，
     /// 否则报冲突。成功后当前标签改指向新文件，撤销记录清空（另存为是一条新的编辑起点）。
     pub fn save_edit_as(&mut self, rel: &str) -> SaveResult {
-        let Some(dir) = self.project_dir() else { return SaveResult::Error("没有项目".into()) };
+        let Some(dir) = self.project_dir() else {
+            return SaveResult::Error("没有项目".into());
+        };
         let out = {
-            let Some(tab) = self.tabs.get(self.active) else { return SaveResult::Error("没有打开的文件".into()) };
-            let Some(edit) = tab.edit.as_ref() else { return SaveResult::Error("没有在编辑".into()) };
-            if edit.crlf { edit.text.replace('\n', "\r\n") } else { edit.text.clone() }
+            let Some(tab) = self.tabs.get(self.active) else {
+                return SaveResult::Error("没有打开的文件".into());
+            };
+            let Some(edit) = tab.edit.as_ref() else {
+                return SaveResult::Error("没有在编辑".into());
+            };
+            if edit.crlf {
+                edit.text.replace('\n', "\r\n")
+            } else {
+                edit.text.clone()
+            }
         };
         // 目标文件如果已经在另一个标签里打开：那个标签有没保存的修改就不能被顶掉；干净的保存之后就没用了，一并关掉。
         // 同一个文件不能同时有两个标签（关标签的确认靠“路径 + 种类”认标签）。
         let rel_clean = rel.trim_start_matches("./");
-        let others: Vec<usize> = self.tabs.iter().enumerate().filter(|(i, t)| *i != self.active && t.kind == TabKind::File && t.rel == rel_clean).map(|(i, _)| i).collect();
-        if others.iter().any(|&i| self.tabs[i].edit.as_ref().is_some_and(EditState::dirty)) {
-            return SaveResult::Error("目标文件在另一个标签里有未保存的修改，先保存或关闭那个标签".into());
+        let others: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != self.active && t.kind == TabKind::File && t.rel == rel_clean)
+            .map(|(i, _)| i)
+            .collect();
+        if others
+            .iter()
+            .any(|&i| self.tabs[i].edit.as_ref().is_some_and(EditState::dirty))
+        {
+            return SaveResult::Error(
+                "目标文件在另一个标签里有未保存的修改，先保存或关闭那个标签".into(),
+            );
         }
         // 已存在的目标按磁盘现状校验（不覆盖别人的改动）；不存在的是新文件：先建出来，以空内容为基准
         let base = match files::safe_join(&dir, rel) {
@@ -1427,7 +1742,10 @@ impl Workbench {
                     }
                     tab.rev = rev;
                     tab.source = Some(out);
-                    tab.mtime = files::safe_join(&dir, rel).ok().and_then(|t| std::fs::metadata(t).ok()).and_then(|m| m.modified().ok());
+                    tab.mtime = files::safe_join(&dir, rel)
+                        .ok()
+                        .and_then(|t| std::fs::metadata(t).ok())
+                        .and_then(|m| m.modified().ok());
                     if let Some(edit) = tab.edit.as_mut() {
                         edit.undo.clear();
                         edit.redo.clear();
@@ -1458,7 +1776,10 @@ impl Workbench {
     // ───────────── Git 写操作 ─────────────
 
     pub fn busy_op(&self) -> Option<&str> {
-        self.op.as_ref().map(|(t, _)| t.as_str()).or(matches!(self.plan, PlanState::Loading).then_some("push"))
+        self.op
+            .as_ref()
+            .map(|(t, _)| t.as_str())
+            .or(matches!(self.plan, PlanState::Loading).then_some("push"))
     }
 
     fn start_op<F>(&mut self, title: &str, f: impl FnOnce(PathBuf) -> F) -> bool
@@ -1468,13 +1789,23 @@ impl Workbench {
         if self.op.is_some() {
             return false;
         }
-        let Some(dir) = self.project_dir() else { return false };
+        let Some(dir) = self.project_dir() else {
+            return false;
+        };
         let t = title.to_string();
         let fut = f(dir);
         let rx = background(&self.notify, async move {
             match fut.await {
-                Ok(o) => OpResult { title: t, ok: o.ok, output: o.text },
-                Err(e) => OpResult { title: t, ok: false, output: format!("{e:#}") },
+                Ok(o) => OpResult {
+                    title: t,
+                    ok: o.ok,
+                    output: o.text,
+                },
+                Err(e) => OpResult {
+                    title: t,
+                    ok: false,
+                    output: format!("{e:#}"),
+                },
             }
         });
         self.op = Some((title.to_string(), rx));
@@ -1482,11 +1813,16 @@ impl Workbench {
     }
 
     pub fn git_stage(&mut self, paths: Vec<String>) -> bool {
-        self.start_op("stage", |d| async move { git_write::stage(&d, &paths).await })
+        self.start_op(
+            "stage",
+            |d| async move { git_write::stage(&d, &paths).await },
+        )
     }
 
     pub fn git_unstage(&mut self, paths: Vec<String>) -> bool {
-        self.start_op("unstage", |d| async move { git_write::unstage(&d, &paths).await })
+        self.start_op("unstage", |d| async move {
+            git_write::unstage(&d, &paths).await
+        })
     }
 
     pub fn git_stage_all(&mut self) -> bool {
@@ -1494,14 +1830,24 @@ impl Workbench {
     }
 
     pub fn git_unstage_all(&mut self) -> bool {
-        self.start_op("unstage", |d| async move { git_write::unstage_all(&d).await })
+        self.start_op(
+            "unstage",
+            |d| async move { git_write::unstage_all(&d).await },
+        )
     }
 
     /// 用户打开“写提交说明”：记下此刻的暂存内容、分支、HEAD。之后的 [`git_commit`](Self::git_commit) 只提交这份内容。
     pub fn begin_commit(&mut self) {
-        let Some(dir) = self.project_dir() else { return };
-        let rx = background(&self.notify, async move { git_write::commit_base(&dir).await.ok() });
-        self.commit_base = Some((self.active_project_id().map(str::to_string), CommitBaseState::Reading(rx)));
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let rx = background(&self.notify, async move {
+            git_write::commit_base(&dir).await.ok()
+        });
+        self.commit_base = Some((
+            self.active_project_id().map(str::to_string),
+            CommitBaseState::Reading(rx),
+        ));
     }
 
     /// 放弃这次提交说明（弹窗关了）。
@@ -1530,19 +1876,29 @@ impl Workbench {
             _ => None,
         };
         match expect {
-            Some(base) => self.start_op("commit", |d| async move { git_write::commit_expecting(&d, &message, &base).await }),
-            None => self.start_op("commit", |d| async move { git_write::commit(&d, &message).await }),
+            Some(base) => self.start_op("commit", |d| async move {
+                git_write::commit_expecting(&d, &message, &base).await
+            }),
+            None => self.start_op("commit", |d| async move {
+                git_write::commit(&d, &message).await
+            }),
         }
     }
 
     /// 查出推送计划（推哪个分支、到哪、多少个提交）；结果出来后由界面显示并让用户确认。
     pub fn request_push_plan(&mut self) {
-        let Some(dir) = self.project_dir() else { return };
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
         if self.op.is_some() || matches!(self.plan, PlanState::Loading) {
             return;
         }
         self.plan = PlanState::Loading;
-        self.plan_rx = Some(background(&self.notify, async move { git_write::push_plan(&dir).await.map_err(|e| format!("{e:#}")) }));
+        self.plan_rx = Some(background(&self.notify, async move {
+            git_write::push_plan(&dir)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        }));
     }
 
     pub fn push_plan(&self) -> &PlanState {
@@ -1556,7 +1912,9 @@ impl Workbench {
 
     /// 用户确认后推送。只会推送当时显示给用户的那个计划。
     pub fn confirm_push(&mut self) -> bool {
-        let PlanState::Ready(plan) = std::mem::replace(&mut self.plan, PlanState::Idle) else { return false };
+        let PlanState::Ready(plan) = std::mem::replace(&mut self.plan, PlanState::Idle) else {
+            return false;
+        };
         self.start_op("push", |d| async move { git_write::push(&d, &plan).await })
     }
 
@@ -1579,7 +1937,10 @@ impl Workbench {
             if let Ok(r) = rx.try_recv() {
                 let pid = pid.clone();
                 // 读不出来（不是仓库、有未合并的条目）：不绑定，由 git 自己拒绝
-                self.commit_base = Some((pid, r.map_or(CommitBaseState::Unbound, CommitBaseState::Ready)));
+                self.commit_base = Some((
+                    pid,
+                    r.map_or(CommitBaseState::Unbound, CommitBaseState::Ready),
+                ));
             }
         }
         if let Some(rx) = &self.plan_rx {
@@ -1600,11 +1961,20 @@ impl Workbench {
             let list = match self.project_dir() {
                 None => vec![],
                 Some(dir) => {
-                    let path = if rel.is_empty() { Ok(dir) } else { files::safe_join(&dir, rel) };
+                    let path = if rel.is_empty() {
+                        Ok(dir)
+                    } else {
+                        files::safe_join(&dir, rel)
+                    };
                     path.and_then(|p| files::list_dir(&p)).unwrap_or_default()
                 }
             };
-            self.listings.insert(rel.to_string(), list.into_iter().filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name)).collect());
+            self.listings.insert(
+                rel.to_string(),
+                list.into_iter()
+                    .filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name))
+                    .collect(),
+            );
         }
         self.listings[rel].clone()
     }
@@ -1625,8 +1995,14 @@ impl Workbench {
     /// 在 `parent_rel` 目录（空串 = 项目根）下新建文件；成功返回新文件的相对路径。
     /// 同名冲突、非法或敏感名字一律报错（底层沿用 `files.rs` 的全部防线）。
     pub fn create_file(&mut self, parent_rel: &str, name: &str) -> Result<String, String> {
-        let rel = if parent_rel.is_empty() { name.to_string() } else { format!("{parent_rel}/{name}") };
-        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        let rel = if parent_rel.is_empty() {
+            name.to_string()
+        } else {
+            format!("{parent_rel}/{name}")
+        };
+        let Some(dir) = self.project_dir() else {
+            return Err("没有选择项目".into());
+        };
         files::create_file(&dir, &rel).map_err(|e| format!("{e:#}"))?;
         self.listings.remove(parent_rel);
         Ok(rel)
@@ -1634,8 +2010,14 @@ impl Workbench {
 
     /// 在 `parent_rel` 目录下新建文件夹（支持 `a/b` 多级）；成功返回相对路径。
     pub fn create_dir(&mut self, parent_rel: &str, name: &str) -> Result<String, String> {
-        let rel = if parent_rel.is_empty() { name.to_string() } else { format!("{parent_rel}/{name}") };
-        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        let rel = if parent_rel.is_empty() {
+            name.to_string()
+        } else {
+            format!("{parent_rel}/{name}")
+        };
+        let Some(dir) = self.project_dir() else {
+            return Err("没有选择项目".into());
+        };
         files::create_dir(&dir, &rel).map_err(|e| format!("{e:#}"))?;
         self.listings.remove(parent_rel);
         Ok(rel)
@@ -1643,15 +2025,27 @@ impl Workbench {
 
     /// 重命名文件或文件夹；返回新的相对路径。打开的标签、展开目录与列表缓存同步更新。
     pub fn rename_entry(&mut self, rel: &str, new_name: &str) -> Result<String, String> {
-        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        let Some(dir) = self.project_dir() else {
+            return Err("没有选择项目".into());
+        };
         let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-        let new_rel = if parent.is_empty() { new_name.to_string() } else { format!("{parent}/{new_name}") };
+        let new_rel = if parent.is_empty() {
+            new_name.to_string()
+        } else {
+            format!("{parent}/{new_name}")
+        };
         // 目标路径上已经有标签（磁盘上的文件被外部删掉后，标签还留着）：有没保存的修改就不能顶掉；干净的改名之后就没用了。
         // 同一个路径不能同时有两个标签（关标签的确认靠“路径 + 种类”认标签）。
         let new_prefix = format!("{new_rel}/");
         let at_target = |t: &Tab| t.rel == new_rel || t.rel.starts_with(&new_prefix);
-        if self.tabs.iter().any(|t| at_target(t) && t.edit.as_ref().is_some_and(EditState::dirty)) {
-            return Err(format!("{new_rel} 在另一个标签里有未保存的修改，先保存或关闭那个标签"));
+        if self
+            .tabs
+            .iter()
+            .any(|t| at_target(t) && t.edit.as_ref().is_some_and(EditState::dirty))
+        {
+            return Err(format!(
+                "{new_rel} 在另一个标签里有未保存的修改，先保存或关闭那个标签"
+            ));
         }
         files::rename_entry(&dir, rel, new_name).map_err(|e| format!("{e:#}"))?;
         for i in (0..self.tabs.len()).rev() {
@@ -1673,10 +2067,16 @@ impl Workbench {
                 t.rel = format!("{new_rel}/{rest}");
             }
         }
-        let moved: Vec<String> = self.expanded.iter().filter(|k| k.starts_with(&old_prefix)).cloned().collect();
+        let moved: Vec<String> = self
+            .expanded
+            .iter()
+            .filter(|k| k.starts_with(&old_prefix))
+            .cloned()
+            .collect();
         for k in moved {
             self.expanded.remove(&k);
-            self.expanded.insert(format!("{new_rel}{}", &k[rel.len()..]));
+            self.expanded
+                .insert(format!("{new_rel}{}", &k[rel.len()..]));
         }
         if self.expanded.remove(rel) {
             self.expanded.insert(new_rel.clone());
@@ -1689,17 +2089,29 @@ impl Workbench {
     /// 受影响的标签与展开目录一并清理。
     /// 打开删除确认时调用：记下要删的这个条目现在是哪一个对象，执行时靠它核对。
     pub fn entry_identity(&self, rel: &str) -> Result<files::EntryId, String> {
-        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        let Some(dir) = self.project_dir() else {
+            return Err("没有选择项目".into());
+        };
         files::entry_identity(&dir, rel).map_err(|e| format!("{e:#}"))
     }
 
     /// 删除。`expect` 是确认时记下的对象：现在这个路径上已经是别的对象就拒绝（`None` 表示没有确认环节，不核对）。
-    pub fn delete_entry(&mut self, rel: &str, expect: Option<&files::EntryId>) -> Result<(), String> {
+    pub fn delete_entry(
+        &mut self,
+        rel: &str,
+        expect: Option<&files::EntryId>,
+    ) -> Result<(), String> {
         let under = |r: &str| r == rel || r.starts_with(&format!("{rel}/"));
-        if self.tabs.iter().any(|t| under(&t.rel) && t.edit.as_ref().is_some_and(EditState::dirty)) {
+        if self
+            .tabs
+            .iter()
+            .any(|t| under(&t.rel) && t.edit.as_ref().is_some_and(EditState::dirty))
+        {
             return Err("有未保存的修改，先保存或关闭再删除".into());
         }
-        let Some(dir) = self.project_dir() else { return Err("没有选择项目".into()) };
+        let Some(dir) = self.project_dir() else {
+            return Err("没有选择项目".into());
+        };
         match expect {
             Some(e) => files::delete_entry_expecting(&dir, rel, e),
             None => files::delete_entry(&dir, rel),
@@ -1721,14 +2133,34 @@ impl Workbench {
 
     fn push_rows(&mut self, rel: &str, depth: usize, out: &mut Vec<TreeRow>) {
         for e in self.listing(rel) {
-            let child = if rel.is_empty() { e.name.clone() } else { format!("{rel}/{}", e.name) };
+            let child = if rel.is_empty() {
+                e.name.clone()
+            } else {
+                format!("{rel}/{}", e.name)
+            };
             let expanded = e.is_dir && self.expanded.contains(&child);
-            let status = (!e.is_dir).then(|| self.git.changes.iter().find(|c| c.path == child).map(|c| status_of(c, false))).flatten();
+            let status = (!e.is_dir)
+                .then(|| {
+                    self.git
+                        .changes
+                        .iter()
+                        .find(|c| c.path == child)
+                        .map(|c| status_of(c, false))
+                })
+                .flatten();
             let dirty = e.is_dir && {
                 let prefix = format!("{child}/");
                 self.git.changes.iter().any(|c| c.path.starts_with(&prefix))
             };
-            out.push(TreeRow { rel: child.clone(), name: e.name, depth, is_dir: e.is_dir, expanded, status, dirty });
+            out.push(TreeRow {
+                rel: child.clone(),
+                name: e.name,
+                depth,
+                is_dir: e.is_dir,
+                expanded,
+                status,
+                dirty,
+            });
             if expanded {
                 self.push_rows(&child, depth + 1, out);
             }
@@ -1751,8 +2183,20 @@ impl Workbench {
 
     /// (暂存的更改, 更改)。
     pub fn change_groups(&self) -> (Vec<Change>, Vec<Change>) {
-        let staged = self.git.changes.iter().filter(|c| c.staged()).cloned().collect();
-        let unstaged = self.git.changes.iter().filter(|c| c.unstaged()).cloned().collect();
+        let staged = self
+            .git
+            .changes
+            .iter()
+            .filter(|c| c.staged())
+            .cloned()
+            .collect();
+        let unstaged = self
+            .git
+            .changes
+            .iter()
+            .filter(|c| c.unstaged())
+            .cloned()
+            .collect();
         (staged, unstaged)
     }
 }
@@ -1780,7 +2224,9 @@ mod tests {
         let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
         let names = |w: &Workbench| w.tabs().iter().map(|t| t.rel.clone()).collect::<Vec<_>>();
-        let set_text = |w: &mut Workbench, t: &str| w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = t.into();
+        let set_text = |w: &mut Workbench, t: &str| {
+            w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = t.into()
+        };
 
         // a.txt 有未保存的修改；b.txt 里另存为 a.txt：被拒绝，谁也不丢
         w.open_file("a.txt");
@@ -1789,9 +2235,16 @@ mod tests {
         w.open_file("b.txt");
         w.begin_edit().unwrap();
         set_text(&mut w, "from-B\n");
-        assert!(matches!(w.save_edit_as("a.txt"), SaveResult::Error(m) if m.contains("未保存")), "目标在另一个标签里有未保存修改，必须拒绝");
+        assert!(
+            matches!(w.save_edit_as("a.txt"), SaveResult::Error(m) if m.contains("未保存")),
+            "目标在另一个标签里有未保存修改，必须拒绝"
+        );
         assert_eq!(names(&w), ["a.txt", "b.txt"]);
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n", "什么都没写");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "a\n",
+            "什么都没写"
+        );
         assert!(w.tabs()[0].edit.as_ref().unwrap().dirty(), "A 的脏稿还在");
 
         // a.txt 的标签是干净的：另存为之后只剩一个 a.txt 标签（就是当前这个）
@@ -1803,11 +2256,20 @@ mod tests {
         assert!(matches!(w.save_edit_as("a.txt"), SaveResult::Saved));
         assert_eq!(names(&w), ["a.txt"], "同一个文件只能有一个标签");
         assert_eq!(w.active(), 0);
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "from-B\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "from-B\n"
+        );
 
         // 另存为一个还不存在的新文件名
-        assert!(matches!(w.save_edit_as("sub-new.txt"), SaveResult::Saved), "新文件名也要能另存为");
-        assert_eq!(std::fs::read_to_string(repo.join("sub-new.txt")).unwrap(), "from-B\n");
+        assert!(
+            matches!(w.save_edit_as("sub-new.txt"), SaveResult::Saved),
+            "新文件名也要能另存为"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("sub-new.txt")).unwrap(),
+            "from-B\n"
+        );
         assert_eq!(names(&w), ["sub-new.txt"]);
         let _ = std::fs::remove_dir_all(repo);
     }
@@ -1818,8 +2280,16 @@ mod tests {
     fn a_commit_is_refused_when_the_index_changed_while_the_message_was_being_written() {
         let repo = tmp("commit-bound");
         let git = |args: &[&str]| {
-            let o = std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
-            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            let o = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
             String::from_utf8_lossy(&o.stdout).trim().to_string()
         };
         git(&["init", "-q", "-b", "main"]);
@@ -1839,7 +2309,16 @@ mod tests {
         wait(&mut w, |w| w.last_op.is_some());
         let r = w.last_op.take().unwrap();
         assert!(!r.ok && r.output.contains("暂存区"), "应当拒绝：{r:?}");
-        assert!(std::process::Command::new("git").args(["rev-parse", "-q", "--verify", "HEAD"]).current_dir(&repo).output().unwrap().stdout.is_empty(), "不能产生提交");
+        assert!(
+            std::process::Command::new("git")
+                .args(["rev-parse", "-q", "--verify", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout
+                .is_empty(),
+            "不能产生提交"
+        );
 
         // 重新打开说明 = 看到了新状态，才能提交；这一次 a、b 都在里面
         w.begin_commit();
@@ -1847,7 +2326,10 @@ mod tests {
         assert!(w.git_commit("msg".into()));
         wait(&mut w, |w| w.last_op.is_some());
         assert!(w.last_op.take().unwrap().ok);
-        assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]), "a.txt\nb.txt");
+        assert_eq!(
+            git(&["show", "--name-only", "--format=", "HEAD"]),
+            "a.txt\nb.txt"
+        );
 
         // 对照：没打开过说明的提交不被旧记录约束（上一次的记录已经被消耗）
         std::fs::write(repo.join("c.txt"), "c\n").unwrap();
@@ -1872,10 +2354,20 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "disk B - longer").unwrap(); // 别人改成了 B
         assert!(matches!(w.save_edit(false), SaveResult::Conflict));
         std::fs::write(repo.join("a.txt"), "disk C - changed again!!").unwrap(); // 冲突框开着时又变成 C
-        // 冲突框开着期间自动保存照常每几秒跑一轮：它遇到冲突不能把 C 记成“用户看到的”
-        assert!(!w.save_all_active().is_empty(), "自动保存遇到冲突，只是失败、不打断");
-        assert!(matches!(w.save_edit(true), SaveResult::Conflict), "覆盖的是用户没看到过的版本 C，必须再次冲突");
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "disk C - changed again!!", "C 被覆盖了");
+                                                                                 // 冲突框开着期间自动保存照常每几秒跑一轮：它遇到冲突不能把 C 记成“用户看到的”
+        assert!(
+            !w.save_all_active().is_empty(),
+            "自动保存遇到冲突，只是失败、不打断"
+        );
+        assert!(
+            matches!(w.save_edit(true), SaveResult::Conflict),
+            "覆盖的是用户没看到过的版本 C，必须再次冲突"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "disk C - changed again!!",
+            "C 被覆盖了"
+        );
         // 对照：冲突之后磁盘没再变，覆盖照常
         assert!(matches!(w.save_edit(false), SaveResult::Conflict));
         assert!(matches!(w.save_edit(true), SaveResult::Saved));
@@ -1908,12 +2400,21 @@ mod tests {
         assert!(matches!(w.save_edit(false), SaveResult::Saved));
         // B 里自己的覆盖保存：不能取走 A 的冲突依据、也不能拿它当基准（B 没有冲突，应当照常保存）
         w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine-in-b again".into();
-        assert!(matches!(w.save_edit(true), SaveResult::Saved), "B 的覆盖保存拿了 A 的冲突依据");
-                // 回到 A：冲突框还开着时 A 的磁盘又变成 C，覆盖不能把 C 当基准
+        assert!(
+            matches!(w.save_edit(true), SaveResult::Saved),
+            "B 的覆盖保存拿了 A 的冲突依据"
+        );
+        // 回到 A：冲突框还开着时 A 的磁盘又变成 C，覆盖不能把 C 当基准
         w.select(Some(0));
         std::fs::write(a.join("same.txt"), "disk C in A - again").unwrap();
-        assert!(matches!(w.save_edit(true), SaveResult::Conflict), "B 项目里的保存把 A 的冲突依据清掉了");
-        assert_eq!(std::fs::read_to_string(a.join("same.txt")).unwrap(), "disk C in A - again");
+        assert!(
+            matches!(w.save_edit(true), SaveResult::Conflict),
+            "B 项目里的保存把 A 的冲突依据清掉了"
+        );
+        assert_eq!(
+            std::fs::read_to_string(a.join("same.txt")).unwrap(),
+            "disk C in A - again"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1948,24 +2449,47 @@ mod tests {
         std::fs::write(repo.join("b.txt"), "back").unwrap();
         std::fs::remove_file(repo.join("b.txt")).unwrap();
         assert!(w.rename_entry("a.txt", "b.txt").is_ok());
-        assert_eq!(names(&w).iter().filter(|n| *n == "b.txt").count(), 1, "同一个路径只能有一个标签：{:?}", names(&w));
+        assert_eq!(
+            names(&w).iter().filter(|n| *n == "b.txt").count(),
+            1,
+            "同一个路径只能有一个标签：{:?}",
+            names(&w)
+        );
         // 改目录名：里面打开的脏标签跟着走，保存写进新目录
         w.close_tab(0);
         edit(&mut w, "src/x.rs", "edited");
         assert!(w.rename_entry("src", "lib").is_ok());
-        assert!(names(&w).contains(&"lib/x.rs".to_string()) && !names(&w).iter().any(|n| n.starts_with("src/")), "{:?}", names(&w));
+        assert!(
+            names(&w).contains(&"lib/x.rs".to_string())
+                && !names(&w).iter().any(|n| n.starts_with("src/")),
+            "{:?}",
+            names(&w)
+        );
         assert!(matches!(w.save_edit(false), SaveResult::Saved));
-        assert_eq!(std::fs::read_to_string(repo.join("lib/x.rs")).unwrap(), "edited");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("lib/x.rs")).unwrap(),
+            "edited"
+        );
         assert!(!repo.join("src").exists(), "旧目录不能被写回来");
         let _ = std::fs::remove_dir_all(repo);
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
         let st = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
             .status()
             .unwrap();
         assert!(st.success());
@@ -2091,14 +2615,20 @@ mod tests {
 
         // 重命名：打开的标签跟随改名
         w.open_file("new.rs");
-        assert_eq!(w.rename_entry("new.rs", "renamed.rs").unwrap(), "renamed.rs");
+        assert_eq!(
+            w.rename_entry("new.rs", "renamed.rs").unwrap(),
+            "renamed.rs"
+        );
         assert_eq!(w.active_tab().unwrap().rel, "renamed.rs", "标签跟随改名");
         assert!(repo.join("renamed.rs").exists() && !repo.join("new.rs").exists());
 
         // 删除：脏标签拒绝；保存后放行并关闭受影响标签
         w.begin_edit().unwrap();
         w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "x\n".into();
-        assert!(w.delete_entry("renamed.rs", None).is_err(), "有未保存修改时拒绝删除");
+        assert!(
+            w.delete_entry("renamed.rs", None).is_err(),
+            "有未保存修改时拒绝删除"
+        );
         assert_eq!(w.save_edit(false), SaveResult::Saved);
         w.discard_edit();
         assert!(w.delete_entry("renamed.rs", None).is_ok());
@@ -2121,8 +2651,16 @@ mod tests {
     fn split_loc_takes_line_and_drops_column() {
         assert_eq!(split_loc("src/app.rs"), ("src/app.rs", None));
         assert_eq!(split_loc("src/app.rs:215"), ("src/app.rs", Some(215)));
-        assert_eq!(split_loc("src/app.rs:215:5"), ("src/app.rs", Some(215)), "编译器输出带列号，行号取左边那个");
-        assert_eq!(split_loc("C:/proj/a.rs:7"), ("C:/proj/a.rs", Some(7)), "盘符冒号不当作行号");
+        assert_eq!(
+            split_loc("src/app.rs:215:5"),
+            ("src/app.rs", Some(215)),
+            "编译器输出带列号，行号取左边那个"
+        );
+        assert_eq!(
+            split_loc("C:/proj/a.rs:7"),
+            ("C:/proj/a.rs", Some(7)),
+            "盘符冒号不当作行号"
+        );
         assert_eq!(split_loc("a.rs:0"), ("a.rs", None), "行号从 1 开始");
         assert_eq!(split_loc(":12"), (":12", None));
     }
@@ -2138,23 +2676,72 @@ mod tests {
         std::fs::write(proj.join("README.md"), "r\n").unwrap();
         std::fs::write(proj.join(".env"), "SECRET=1\n").unwrap();
         std::fs::write(root.join("outside.rs"), "x\n").unwrap();
-        let index: Vec<String> = ["README.md", "crates/a/src/lib.rs", "crates/b/src/lib.rs"].map(String::from).to_vec();
-        let r = |cwd: Option<&std::path::Path>, raw: &str| resolve_terminal_path(&proj, cwd, &index, raw);
+        let index: Vec<String> = ["README.md", "crates/a/src/lib.rs", "crates/b/src/lib.rs"]
+            .map(String::from)
+            .to_vec();
+        let r = |cwd: Option<&std::path::Path>, raw: &str| {
+            resolve_terminal_path(&proj, cwd, &index, raw)
+        };
 
-        assert_eq!(r(None, "./README.md"), PathResolution::Open("README.md".into()), "项目根相对路径");
-        assert_eq!(r(None, "crates\\a\\src\\lib.rs"), PathResolution::Open("crates/a/src/lib.rs".into()), "Windows 分隔符");
+        assert_eq!(
+            r(None, "./README.md"),
+            PathResolution::Open("README.md".into()),
+            "项目根相对路径"
+        );
+        assert_eq!(
+            r(None, "crates\\a\\src\\lib.rs"),
+            PathResolution::Open("crates/a/src/lib.rs".into()),
+            "Windows 分隔符"
+        );
         let abs = proj.join("crates/b/src/lib.rs");
-        assert_eq!(r(None, &abs.to_string_lossy()), PathResolution::Open("crates/b/src/lib.rs".into()), "项目内绝对路径折回相对路径");
-        assert_eq!(r(None, &format!("file://{}", abs.display())), PathResolution::Open("crates/b/src/lib.rs".into()));
+        assert_eq!(
+            r(None, &abs.to_string_lossy()),
+            PathResolution::Open("crates/b/src/lib.rs".into()),
+            "项目内绝对路径折回相对路径"
+        );
+        assert_eq!(
+            r(None, &format!("file://{}", abs.display())),
+            PathResolution::Open("crates/b/src/lib.rs".into())
+        );
         let cwd = proj.join("crates/a");
-        assert_eq!(r(Some(&cwd), "src/lib.rs"), PathResolution::Open("crates/a/src/lib.rs".into()), "优先按会话启动目录解析，同名文件不会选错");
-        assert_eq!(r(Some(&cwd), "../b/src/lib.rs"), PathResolution::Open("crates/b/src/lib.rs".into()));
-        assert_eq!(r(None, "a/crates/a/src/lib.rs"), PathResolution::Open("crates/a/src/lib.rs".into()), "git diff 的 a/ 前缀走后缀匹配");
-        assert_eq!(r(None, "src/lib.rs"), PathResolution::Candidates(vec!["crates/a/src/lib.rs".into(), "crates/b/src/lib.rs".into()]), "无法确认时列出候选");
+        assert_eq!(
+            r(Some(&cwd), "src/lib.rs"),
+            PathResolution::Open("crates/a/src/lib.rs".into()),
+            "优先按会话启动目录解析，同名文件不会选错"
+        );
+        assert_eq!(
+            r(Some(&cwd), "../b/src/lib.rs"),
+            PathResolution::Open("crates/b/src/lib.rs".into())
+        );
+        assert_eq!(
+            r(None, "a/crates/a/src/lib.rs"),
+            PathResolution::Open("crates/a/src/lib.rs".into()),
+            "git diff 的 a/ 前缀走后缀匹配"
+        );
+        assert_eq!(
+            r(None, "src/lib.rs"),
+            PathResolution::Candidates(vec![
+                "crates/a/src/lib.rs".into(),
+                "crates/b/src/lib.rs".into()
+            ]),
+            "无法确认时列出候选"
+        );
         assert_eq!(r(None, "nope.rs"), PathResolution::NotFound);
-        assert_eq!(r(None, &root.join("outside.rs").to_string_lossy()), PathResolution::Outside, "项目外绝对路径不自动打开");
-        assert_eq!(r(None, "../outside.rs"), PathResolution::NotFound, "相对路径逃出项目不会打开");
-        assert_eq!(r(None, ".env"), PathResolution::NotFound, "敏感文件沿用既有限制");
+        assert_eq!(
+            r(None, &root.join("outside.rs").to_string_lossy()),
+            PathResolution::Outside,
+            "项目外绝对路径不自动打开"
+        );
+        assert_eq!(
+            r(None, "../outside.rs"),
+            PathResolution::NotFound,
+            "相对路径逃出项目不会打开"
+        );
+        assert_eq!(
+            r(None, ".env"),
+            PathResolution::NotFound,
+            "敏感文件沿用既有限制"
+        );
     }
 
     #[test]
@@ -2177,9 +2764,18 @@ mod tests {
         assert_eq!(w.branch(), Some("main"));
 
         let rows = w.tree_rows();
-        assert!(rows.iter().any(|r| r.name == "src" && r.is_dir && r.dirty), "含改动的目录有标记");
-        assert!(!rows.iter().any(|r| r.name == ".git" || r.name == ".env"), "不显示 .git 与敏感文件");
-        assert_eq!(rows.iter().find(|r| r.name == "new.txt").unwrap().status, Some(('U', Tone::Added)));
+        assert!(
+            rows.iter().any(|r| r.name == "src" && r.is_dir && r.dirty),
+            "含改动的目录有标记"
+        );
+        assert!(
+            !rows.iter().any(|r| r.name == ".git" || r.name == ".env"),
+            "不显示 .git 与敏感文件"
+        );
+        assert_eq!(
+            rows.iter().find(|r| r.name == "new.txt").unwrap().status,
+            Some(('U', Tone::Added))
+        );
 
         w.toggle_dir("src");
         let rows = w.tree_rows();
@@ -2188,9 +2784,16 @@ mod tests {
 
         let (staged, unstaged) = w.change_groups();
         assert!(staged.is_empty() && unstaged.len() == 3);
-        let c = unstaged.iter().find(|c| c.path == "src/a.rs").unwrap().clone();
+        let c = unstaged
+            .iter()
+            .find(|c| c.path == "src/a.rs")
+            .unwrap()
+            .clone();
         w.open_change(&c, false);
-        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.lines.iter().any(|l| l == "+two")));
+        wait(&mut w, |w| {
+            w.active_tab()
+                .is_some_and(|t| t.lines.iter().any(|l| l == "+two"))
+        });
         w.open_file("src/a.rs");
         assert_eq!(w.tabs().len(), 2);
         assert_eq!(w.active_tab().unwrap().lines, ["one", "two"]);
@@ -2199,10 +2802,15 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         std::fs::write(repo.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
         w.last_file_poll = Instant::now() - FILE_POLL;
-        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.lines.len() == 3));
+        wait(&mut w, |w| {
+            w.active_tab().is_some_and(|t| t.lines.len() == 3)
+        });
 
         w.open_file(".env");
-        assert!(w.active_tab().unwrap().lines.is_empty() && w.active_tab().unwrap().note.is_some(), "敏感文件不能读");
+        assert!(
+            w.active_tab().unwrap().lines.is_empty() && w.active_tab().unwrap().note.is_some(),
+            "敏感文件不能读"
+        );
         w.close_tab(0);
         assert_eq!(w.tabs().len(), 2);
         let _ = std::fs::remove_dir_all(root);
@@ -2218,8 +2826,14 @@ mod tests {
         let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
         w.open_file("a.rs");
-        assert!(w.active_tab().unwrap().hl.iter().all(|r| r.is_empty()), "刚打开时还是纯文本，不阻塞界面");
-        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.hl.len() == 2 && t.hl.iter().all(|r| !r.is_empty())));
+        assert!(
+            w.active_tab().unwrap().hl.iter().all(|r| r.is_empty()),
+            "刚打开时还是纯文本，不阻塞界面"
+        );
+        wait(&mut w, |w| {
+            w.active_tab()
+                .is_some_and(|t| t.hl.len() == 2 && t.hl.iter().all(|r| !r.is_empty()))
+        });
 
         // 改写第二行：第一行没变，旧颜色立刻保留；第二行里改动之前的部分保留，新内容等新的高亮到达
         std::thread::sleep(Duration::from_millis(1100));
@@ -2229,8 +2843,24 @@ mod tests {
         let t = w.active_tab().unwrap();
         assert_eq!(t.lines[1], "let y = 22;");
         assert!(!t.hl[0].is_empty(), "第一行沿用旧高亮");
-        assert!(t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Keyword) && !t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Number), "第二行里没变的 let 保持着色，新的 22 等重算：{:?}", t.hl[1]);
-        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.hl.len() == 2 && t.hl[1].iter().any(|r| r.class == crate::highlight::Class::Number)));
+        assert!(
+            t.hl[1]
+                .iter()
+                .any(|r| r.class == crate::highlight::Class::Keyword)
+                && !t.hl[1]
+                    .iter()
+                    .any(|r| r.class == crate::highlight::Class::Number),
+            "第二行里没变的 let 保持着色，新的 22 等重算：{:?}",
+            t.hl[1]
+        );
+        wait(&mut w, |w| {
+            w.active_tab().is_some_and(|t| {
+                t.hl.len() == 2
+                    && t.hl[1]
+                        .iter()
+                        .any(|r| r.class == crate::highlight::Class::Number)
+            })
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2241,14 +2871,29 @@ mod tests {
         let repo = root.join("p");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
-        std::fs::write(repo.join("a.py"), "import os\n\ndef main():\n    return \"x\"\n").unwrap();
+        std::fs::write(
+            repo.join("a.py"),
+            "import os\n\ndef main():\n    return \"x\"\n",
+        )
+        .unwrap();
         let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
         w.open_file("a.py");
-        assert!(w.active_tab().unwrap().hl.is_empty() || w.active_tab().unwrap().hl.iter().all(|r| r.is_empty()), "刚打开时高亮还没到");
+        assert!(
+            w.active_tab().unwrap().hl.is_empty()
+                || w.active_tab().unwrap().hl.iter().all(|r| r.is_empty()),
+            "刚打开时高亮还没到"
+        );
         w.begin_edit().unwrap();
         wait(&mut w, |w| {
-            w.active_tab().and_then(|t| t.edit.as_ref()).is_some_and(|e| e.live.runs().iter().any(|r| r.iter().any(|x| x.class == crate::highlight::Class::Keyword)))
+            w.active_tab()
+                .and_then(|t| t.edit.as_ref())
+                .is_some_and(|e| {
+                    e.live.runs().iter().any(|r| {
+                        r.iter()
+                            .any(|x| x.class == crate::highlight::Class::Keyword)
+                    })
+                })
         });
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2293,8 +2938,17 @@ mod tests {
         assert_eq!(rels, ["a.txt", "b.txt"], "标签顺序保持");
         assert_eq!(w.active(), 1, "回到离开时的活动标签");
         let t = w.active_tab().unwrap();
-        assert!(t.restore_view == Some((Some((1, 3)), 42.0)), "阅读位置带回来：{:?}", t.restore_view);
-        assert!(t.edit.as_ref().is_some_and(|e| e.dirty() && e.text == "BEE\n"), "脏文件的编辑缓冲保留");
+        assert!(
+            t.restore_view == Some((Some((1, 3)), 42.0)),
+            "阅读位置带回来：{:?}",
+            t.restore_view
+        );
+        assert!(
+            t.edit
+                .as_ref()
+                .is_some_and(|e| e.dirty() && e.text == "BEE\n"),
+            "脏文件的编辑缓冲保留"
+        );
         let e = w.active_tab_mut().unwrap().edit.as_mut().unwrap();
         e.undo(None);
         assert_eq!(e.text, "bee\n", "撤销记录跟着走");
@@ -2302,7 +2956,11 @@ mod tests {
         // 再切到 B：快照再次保存（撤销后变干净的内容也一样）
         w.select(Some(i2));
         w.select(Some(i1));
-        assert_eq!(w.active_tab().unwrap().edit.as_ref().unwrap().text, "bee\n", "干净后的内容同步保留");
+        assert_eq!(
+            w.active_tab().unwrap().edit.as_ref().unwrap().text,
+            "bee\n",
+            "干净后的内容同步保留"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2330,17 +2988,31 @@ mod tests {
         w.begin_edit().unwrap();
         assert!(!w.active_tab().unwrap().edit.as_ref().unwrap().dirty());
         w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "one\nTWO\nthree\n".into();
-        assert!(w.active_tab().unwrap().edit.as_ref().unwrap().dirty() && w.active_tab().unwrap().title().starts_with('●'), "未保存有标记");
+        assert!(
+            w.active_tab().unwrap().edit.as_ref().unwrap().dirty()
+                && w.active_tab().unwrap().title().starts_with('●'),
+            "未保存有标记"
+        );
         assert!(!w.end_edit_if_clean(), "有未保存的修改时不能直接退出编辑");
         assert_eq!(w.save_edit(false), SaveResult::Saved);
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\nTWO\nthree\n");
-        assert_eq!(w.active_tab().unwrap().lines, ["one", "TWO", "three"], "查看内容同步更新");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "one\nTWO\nthree\n"
+        );
+        assert_eq!(
+            w.active_tab().unwrap().lines,
+            ["one", "TWO", "three"],
+            "查看内容同步更新"
+        );
         assert!(w.end_edit_if_clean());
 
         // CRLF 文件保存后仍是 CRLF
         w.open_file("win.txt");
         w.begin_edit().unwrap();
-        assert_eq!(w.active_tab().unwrap().edit.as_ref().unwrap().text, "a\nb\n");
+        assert_eq!(
+            w.active_tab().unwrap().edit.as_ref().unwrap().text,
+            "a\nb\n"
+        );
         w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "a\nB\n".into();
         assert_eq!(w.save_edit(false), SaveResult::Saved);
         assert_eq!(std::fs::read(repo.join("win.txt")).unwrap(), b"a\r\nB\r\n");
@@ -2353,17 +3025,38 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "theirs\n").unwrap();
         w.last_file_poll = Instant::now() - FILE_POLL;
         w.tick();
-        assert!(w.active_tab().unwrap().edit.as_ref().unwrap().changed_on_disk, "提醒磁盘上已变化");
-        assert_eq!(w.active_tab().unwrap().edit.as_ref().unwrap().text, "mine\n", "自动刷新不会冲掉编辑缓冲");
+        assert!(
+            w.active_tab()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .changed_on_disk,
+            "提醒磁盘上已变化"
+        );
+        assert_eq!(
+            w.active_tab().unwrap().edit.as_ref().unwrap().text,
+            "mine\n",
+            "自动刷新不会冲掉编辑缓冲"
+        );
         assert_eq!(w.save_edit(false), SaveResult::Conflict);
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "theirs\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "theirs\n"
+        );
         assert_eq!(w.save_edit(true), SaveResult::Saved);
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "mine\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "mine\n"
+        );
 
         // 放弃修改：回到磁盘上的内容
         w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "junk".into();
         w.discard_edit();
-        wait(&mut w, |w| w.active_tab().is_some_and(|t| t.edit.is_none() && t.lines == ["mine"]));
+        wait(&mut w, |w| {
+            w.active_tab()
+                .is_some_and(|t| t.edit.is_none() && t.lines == ["mine"])
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2378,7 +3071,10 @@ mod tests {
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["config", "user.name", "t"]);
         git(&repo, &["config", "user.email", "t@t"]);
-        git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         std::fs::write(repo.join("b.txt"), "2\n").unwrap();
         let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
@@ -2397,24 +3093,44 @@ mod tests {
         wait_idle(&mut w);
         assert!(w.last_op.as_ref().unwrap().ok, "{:?}", w.last_op);
         assert_eq!(w.commits_made, 1);
-        wait(&mut w, |w| w.change_groups().0.is_empty() && w.change_count() == 1);
+        wait(&mut w, |w| {
+            w.change_groups().0.is_empty() && w.change_count() == 1
+        });
 
         // 没有经过确认不能推送
         assert!(!w.confirm_push());
         w.request_push_plan();
         wait(&mut w, |w| matches!(w.push_plan(), PlanState::Ready(_)));
-        let PlanState::Ready(plan) = w.push_plan() else { unreachable!() };
-        assert_eq!((plan.ahead, plan.remote.as_str(), plan.new_upstream), (1, "origin", true));
+        let PlanState::Ready(plan) = w.push_plan() else {
+            unreachable!()
+        };
+        assert_eq!(
+            (plan.ahead, plan.remote.as_str(), plan.new_upstream),
+            (1, "origin", true)
+        );
         w.dismiss_push_plan();
         assert!(!w.confirm_push(), "取消后不能推送");
-        assert!(std::process::Command::new("git").args(["rev-parse", "--verify", "-q", "main"]).current_dir(&remote).status().unwrap().code() != Some(0), "取消时远端什么都没收到");
+        assert!(
+            std::process::Command::new("git")
+                .args(["rev-parse", "--verify", "-q", "main"])
+                .current_dir(&remote)
+                .status()
+                .unwrap()
+                .code()
+                != Some(0),
+            "取消时远端什么都没收到"
+        );
 
         w.request_push_plan();
         wait(&mut w, |w| matches!(w.push_plan(), PlanState::Ready(_)));
         assert!(w.confirm_push());
         wait_idle(&mut w);
         assert!(w.last_op.as_ref().unwrap().ok, "{:?}", w.last_op);
-        let top = std::process::Command::new("git").args(["log", "-1", "--format=%s", "main"]).current_dir(&remote).output().unwrap();
+        let top = std::process::Command::new("git")
+            .args(["log", "-1", "--format=%s", "main"])
+            .current_dir(&remote)
+            .output()
+            .unwrap();
         assert_eq!(String::from_utf8_lossy(&top.stdout).trim(), "first");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2422,7 +3138,11 @@ mod tests {
     #[test]
     fn the_save_temp_file_never_shows_up_in_the_tree_or_the_change_list() {
         assert!(is_transient(".rd-write-0123abcd.tmp") && is_transient("src/.rd-write-ff.tmp"));
-        assert!(!is_transient("rd-write.tmp") && !is_transient(".rd-write-x.txt") && !is_transient("a.tmp"));
+        assert!(
+            !is_transient("rd-write.tmp")
+                && !is_transient(".rd-write-x.txt")
+                && !is_transient("a.tmp")
+        );
         let root = tmp("transient");
         let repo = root.join("p");
         std::fs::create_dir_all(&repo).unwrap();
@@ -2435,7 +3155,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         w.tick();
         let (_, unstaged) = w.change_groups();
-        assert_eq!(unstaged.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["real.txt"]);
+        assert_eq!(
+            unstaged.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+            ["real.txt"]
+        );
         assert!(!w.tree_rows().iter().any(|r| r.name.contains(".rd-write-")));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2507,7 +3230,10 @@ mod tests {
         assert!(reg.try_remove(&id1).is_ok() && reg.try_remove(&id2).is_ok());
         w.tick();
         assert_eq!(w.projects().len(), 2, "两个有未保存修改的项目都放回");
-        assert!(w.project_has_unsaved(&id1) && w.project_has_unsaved(&id2), "两份编辑内容都在");
+        assert!(
+            w.project_has_unsaved(&id1) && w.project_has_unsaved(&id2),
+            "两份编辑内容都在"
+        );
         let _ = w;
     }
 
@@ -2540,7 +3266,11 @@ mod tests {
         let failed = w.save_all();
         assert!(failed.is_empty(), "{failed:?}");
         assert_eq!(std::fs::read_to_string(p1.join("a.txt")).unwrap(), "ONE\n");
-        assert_eq!(w.active_project_id(), Some(id2.as_str()), "保存其它项目不改变当前激活项目");
+        assert_eq!(
+            w.active_project_id(),
+            Some(id2.as_str()),
+            "保存其它项目不改变当前激活项目"
+        );
         assert_eq!(w.tabs().len(), 1, "p2 的标签仍在");
 
         // 关闭 p1 只丢掉它的工作区，p2 保持原样
@@ -2562,7 +3292,8 @@ mod tests {
             git(&d, &["init", "-q", "-b", "main"]);
             std::fs::write(d.join("f.txt"), "x").unwrap();
         }
-        let mut w = Workbench::with_dirs(vec![root.join("a"), root.join("b")], true, Arc::new(|| {}));
+        let mut w =
+            Workbench::with_dirs(vec![root.join("a"), root.join("b")], true, Arc::new(|| {}));
         wait(&mut w, |w| w.change_count() == 1);
         w.open_file("f.txt");
         w.select(Some(1));

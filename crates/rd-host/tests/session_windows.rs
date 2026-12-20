@@ -12,7 +12,11 @@ use tokio::time::{sleep, timeout, Instant};
 
 /// PowerShell 在这台机器上的路径：优先 PowerShell 7（`pwsh`），否则系统自带的 `powershell.exe`。
 fn powershell() -> String {
-    which("pwsh").or_else(|| which("powershell")).expect("找不到 powershell").to_string_lossy().into_owned()
+    which("pwsh")
+        .or_else(|| which("powershell"))
+        .expect("找不到 powershell")
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn spec(program: &str, args: &[&str]) -> SpawnSpec {
@@ -34,7 +38,10 @@ fn cmd(script: &str) -> SpawnSpec {
 
 /// 用 PowerShell 跑一段脚本。不走 `.ps1` 文件，所以不受执行策略影响。
 fn ps(script: &str) -> SpawnSpec {
-    spec(&powershell(), &["-NoLogo", "-NoProfile", "-Command", script])
+    spec(
+        &powershell(),
+        &["-NoLogo", "-NoProfile", "-Command", script],
+    )
 }
 
 /// 模拟客户端终端：用 vt100 解析收到的字节。
@@ -44,7 +51,9 @@ struct Term {
 
 impl Term {
     fn new(rows: u16, cols: u16) -> Self {
-        Self { p: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0) }
+        Self {
+            p: vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0),
+        }
     }
     fn from_attach(a: &Attachment) -> Self {
         let mut t = Self::new(a.size.0, a.size.1);
@@ -60,7 +69,12 @@ impl Term {
 }
 
 /// 持续读取事件并喂给终端，直到条件满足或超时。
-async fn pump(att: &mut Attachment, term: &mut Term, secs: u64, done: impl Fn(&Term) -> bool) -> bool {
+async fn pump(
+    att: &mut Attachment,
+    term: &mut Term,
+    secs: u64,
+    done: impl Fn(&Term) -> bool,
+) -> bool {
     if done(term) {
         return true;
     }
@@ -91,7 +105,10 @@ async fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
 }
 
 fn max_tick(text: &str) -> u32 {
-    text.split_whitespace().filter_map(|w| w.strip_prefix("tick")?.parse().ok()).max().unwrap_or(0)
+    text.split_whitespace()
+        .filter_map(|w| w.strip_prefix("tick")?.parse().ok())
+        .max()
+        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -100,7 +117,14 @@ async fn output_streams_and_term_env_is_set() {
     let s = m.create("t", cmd("echo hello-%TERM%")).unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut t, 20, |t| t.text().contains("hello-xterm-256color")).await, "{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 20, |t| t
+            .text()
+            .contains("hello-xterm-256color"))
+        .await,
+        "{}",
+        t.text()
+    );
 }
 
 #[tokio::test]
@@ -109,27 +133,49 @@ async fn chinese_output_is_not_garbled() {
     let s = m.create("cn", ps("[Console]::OutputEncoding = [Console]::InputEncoding = [Text.Encoding]::UTF8; Write-Output '你好，世界'")).unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut t, 20, |t| t.text().contains("你好，世界")).await, "{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 20, |t| t.text().contains("你好，世界")).await,
+        "{}",
+        t.text()
+    );
 }
 
 #[tokio::test]
 async fn input_reaches_the_process() {
     let m = SessionManager::new();
-    let s = m.create("stdin", ps("$l = [Console]::ReadLine(); Write-Output ('got:' + $l)")).unwrap();
+    let s = m
+        .create(
+            "stdin",
+            ps("$l = [Console]::ReadLine(); Write-Output ('got:' + $l)"),
+        )
+        .unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
     s.write_input(b"ping-123\r").unwrap();
-    assert!(pump(&mut a, &mut t, 20, |t| t.text().contains("got:ping-123")).await, "{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 20, |t| t.text().contains("got:ping-123")).await,
+        "{}",
+        t.text()
+    );
 }
 
 #[tokio::test]
 async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
     let m = SessionManager::new();
-    let s = m.create("ticker", ps("for($i = 0; ; $i++) { Write-Output ('tick' + $i); Start-Sleep -Milliseconds 100 }")).unwrap();
+    let s = m
+        .create(
+            "ticker",
+            ps("for($i = 0; ; $i++) { Write-Output ('tick' + $i); Start-Sleep -Milliseconds 100 }"),
+        )
+        .unwrap();
 
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut t, 20, |t| max_tick(&t.text()) >= 3).await, "{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 20, |t| max_tick(&t.text()) >= 3).await,
+        "{}",
+        t.text()
+    );
     let before = max_tick(&t.text());
     s.detach(a.sub_id);
     assert_eq!(s.info().attached, 0);
@@ -140,7 +186,10 @@ async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
     let b = s.attach(24, 80).unwrap();
     let t2 = Term::from_attach(&b);
     let after = max_tick(&t2.text());
-    assert!(after >= before + 15, "断开期间的输出必须出现在快照里：断开时 {before}，重连快照 {after}");
+    assert!(
+        after >= before + 15,
+        "断开期间的输出必须出现在快照里：断开时 {before}，重连快照 {after}"
+    );
 }
 
 #[tokio::test]
@@ -149,12 +198,20 @@ async fn resize_reaches_the_process() {
     let s = m.create("size", ps("for(;;) { Write-Output ('' + [Console]::WindowHeight + ' ' + [Console]::WindowWidth); Start-Sleep -Milliseconds 100 }")).unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut ta = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut ta, 20, |t| t.text().contains("24 80")).await, "{}", ta.text());
+    assert!(
+        pump(&mut a, &mut ta, 20, |t| t.text().contains("24 80")).await,
+        "{}",
+        ta.text()
+    );
 
     let mut b = s.attach(30, 100).unwrap(); // 与当前尺寸不同，触发 resize
     let mut tb = Term::from_attach(&b);
     assert_eq!(b.size, (30, 100));
-    assert!(pump(&mut b, &mut tb, 20, |t| t.text().contains("30 100")).await, "{}", tb.text());
+    assert!(
+        pump(&mut b, &mut tb, 20, |t| t.text().contains("30 100")).await,
+        "{}",
+        tb.text()
+    );
     assert_eq!((s.info().rows, s.info().cols), (30, 100));
 }
 
@@ -177,7 +234,11 @@ async fn slow_consumer_is_dropped_without_blocking_the_session() {
         .await,
         "快速订阅者必须能看到结尾，说明 PTY 读取没有被慢订阅者拖住"
     );
-    assert!(events.get() > 256, "只产生了 {} 个事件，没到队列深度，这项测试没有测到慢订阅者", events.get());
+    assert!(
+        events.get() > 256,
+        "只产生了 {} 个事件，没到队列深度，这项测试没有测到慢订阅者",
+        events.get()
+    );
 
     // 慢订阅者：只能收到队列深度以内的事件，随后通道被关闭
     let mut got = 0;
@@ -196,7 +257,9 @@ async fn slow_consumer_is_dropped_without_blocking_the_session() {
 async fn exit_is_reported_live_and_to_late_attachers() {
     let m = SessionManager::new();
 
-    let s = m.create("live", cmd("ping -n 2 127.0.0.1 > NUL & exit 4")).unwrap();
+    let s = m
+        .create("live", cmd("ping -n 2 127.0.0.1 > NUL & exit 4"))
+        .unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let ev = timeout(Duration::from_secs(20), async {
         loop {
@@ -214,14 +277,19 @@ async fn exit_is_reported_live_and_to_late_attachers() {
     let mut late = s.attach(24, 80).unwrap();
     assert_eq!(late.exited, Some(Some(3)));
     assert!(Term::from_attach(&late).text().contains("bye"));
-    assert!(late.events.recv().await.is_none(), "已结束会话不再有实时事件");
+    assert!(
+        late.events.recv().await.is_none(),
+        "已结束会话不再有实时事件"
+    );
     assert_eq!(s.info().exit_code, Some(3));
 }
 
 #[tokio::test]
 async fn kill_terminates_the_session() {
     let m = SessionManager::new();
-    let s = m.create("sleeper", cmd("ping -n 60 127.0.0.1 > NUL")).unwrap();
+    let s = m
+        .create("sleeper", cmd("ping -n 60 127.0.0.1 > NUL"))
+        .unwrap();
     assert!(s.is_running());
     s.kill().unwrap();
     assert!(wait_until(10, || !s.is_running()).await);
@@ -247,7 +315,14 @@ async fn screen_mode_follows_the_program_into_and_out_of_the_alternate_screen() 
 
     // 仍在备用屏幕：快照必须让客户端进入备用屏幕
     let alt = m.create("alt", ps(&format!(r#"[Console]::Write("{e}[?1049h{e}[HALT-SCREEN"); for(;;) {{ Start-Sleep -Milliseconds 100 }}"#))).unwrap();
-    assert!(wait_until(20, || { Term::from_attach(&alt.attach(24, 80).unwrap()).text().contains("ALT-SCREEN") }).await);
+    assert!(
+        wait_until(20, || {
+            Term::from_attach(&alt.attach(24, 80).unwrap())
+                .text()
+                .contains("ALT-SCREEN")
+        })
+        .await
+    );
     let t = Term::from_attach(&alt.attach(24, 80).unwrap());
     assert!(t.p.screen().alternate_screen(), "客户端应处于备用屏幕");
 
@@ -257,10 +332,21 @@ async fn screen_mode_follows_the_program_into_and_out_of_the_alternate_screen() 
         ps(&format!(r#"[Console]::Write("{e}[?1049h{e}[HALT-SCREEN"); Start-Sleep -Milliseconds 500; [Console]::Write("{e}[?1049lMAIN-SCREEN"); for(;;) {{ Start-Sleep -Milliseconds 100 }}"#)),
     )
     .unwrap();
-    assert!(wait_until(20, || { Term::from_attach(&main.attach(24, 80).unwrap()).text().contains("MAIN-SCREEN") }).await);
+    assert!(
+        wait_until(20, || {
+            Term::from_attach(&main.attach(24, 80).unwrap())
+                .text()
+                .contains("MAIN-SCREEN")
+        })
+        .await
+    );
     let t = Term::from_attach(&main.attach(24, 80).unwrap());
     assert!(!t.p.screen().alternate_screen(), "客户端应回到主屏幕");
-    assert!(t.text().contains("MAIN-SCREEN") && !t.text().contains("ALT-SCREEN"), "{}", t.text());
+    assert!(
+        t.text().contains("MAIN-SCREEN") && !t.text().contains("ALT-SCREEN"),
+        "{}",
+        t.text()
+    );
 }
 
 /// 没有手机挂接时启动会话：ConPTY 启动时向终端查询光标位置并等回应，而此时没有客户端可以回应，
@@ -273,9 +359,19 @@ async fn starts_without_a_client(program: &str, args: &[&str], prompt: &str) {
 
     let mut a = s.attach(24, 80).unwrap();
     let mut t = Term::from_attach(&a);
-    assert!(pump(&mut a, &mut t, 20, |t| t.text().contains(prompt)).await, "挂接后应看到提示符：{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 20, |t| t.text().contains(prompt)).await,
+        "挂接后应看到提示符：{}",
+        t.text()
+    );
     s.write_input(b"echo ping-123\r").unwrap();
-    assert!(pump(&mut a, &mut t, 20, |t| t.text().matches("ping-123").count() >= 1).await, "挂接后输入命令应有输出：{}", t.text());
+    assert!(
+        pump(&mut a, &mut t, 20, |t| t.text().matches("ping-123").count()
+            >= 1)
+        .await,
+        "挂接后输入命令应有输出：{}",
+        t.text()
+    );
 }
 
 #[tokio::test]
@@ -293,12 +389,23 @@ async fn powershell_starts_without_a_client() {
 #[tokio::test]
 async fn startup_cursor_query_is_not_forwarded_to_clients() {
     let m = SessionManager::new();
-    let s = m.create("query", cmd("ping -n 60 127.0.0.1 > NUL")).unwrap();
+    let s = m
+        .create("query", cmd("ping -n 60 127.0.0.1 > NUL"))
+        .unwrap();
     let mut a = s.attach(24, 80).unwrap();
     let mut raw = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(3);
-    while let Ok(Some(SessionEvent::Output(b))) = timeout(deadline.saturating_duration_since(Instant::now()), a.events.recv()).await {
+    while let Ok(Some(SessionEvent::Output(b))) = timeout(
+        deadline.saturating_duration_since(Instant::now()),
+        a.events.recv(),
+    )
+    .await
+    {
         raw.extend_from_slice(&b);
     }
-    assert!(!raw.windows(5).any(|w| w == b"\x1b[6n"), "启动查询不应转发给客户端：{:?}", String::from_utf8_lossy(&raw));
+    assert!(
+        !raw.windows(5).any(|w| w == b"\x1b[6n"),
+        "启动查询不应转发给客户端：{:?}",
+        String::from_utf8_lossy(&raw)
+    );
 }

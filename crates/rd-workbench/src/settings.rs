@@ -100,11 +100,19 @@ pub fn dir() -> PathBuf {
     let home = home().unwrap_or_else(|| PathBuf::from("."));
     if cfg!(windows) {
         // %APPDATA%\RustDev，默认只有本用户（和管理员）能读
-        std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join("AppData").join("Roaming")).join("RustDev")
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            .join("RustDev")
     } else if cfg!(target_os = "macos") {
         home.join("Library/Application Support/RustDev")
     } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config")).join("rustdev")
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".config"))
+            .join("rustdev")
     }
 }
 
@@ -122,12 +130,16 @@ impl Settings {
         let path = settings_path(dir);
         match std::fs::read_to_string(&path) {
             Ok(text) => {
-                let mut s: Self = toml::from_str(&text).with_context(|| format!("配置文件格式不对：{}", path.display()))?;
+                let mut s: Self = toml::from_str(&text)
+                    .with_context(|| format!("配置文件格式不对：{}", path.display()))?;
                 let legacy = toml::from_str::<toml::Value>(&text).ok();
                 if s.projects.is_empty() {
                     if let Some(t) = legacy.as_ref().and_then(|v| v.as_table()) {
                         if t.contains_key("use_home_root") || t.contains_key("roots") {
-                            let use_home = t.get("use_home_root").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let use_home = t
+                                .get("use_home_root")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
                             let mut roots: Vec<String> = Vec::new();
                             let mut scan_roots: Vec<String> = Vec::new();
                             if let Some(arr) = t.get("roots").and_then(|v| v.as_array()) {
@@ -181,13 +193,21 @@ impl Settings {
             bail!("服务器地址要以 ws:// 或 wss:// 开头");
         }
         self.pin = self.pin.trim().to_ascii_lowercase();
-        let pin_ok = self.pin.is_empty() || (self.pin.len() == 64 && self.pin.bytes().all(|b| b.is_ascii_hexdigit()));
+        let pin_ok = self.pin.is_empty()
+            || (self.pin.len() == 64 && self.pin.bytes().all(|b| b.is_ascii_hexdigit()));
         if !pin_ok {
             bail!("服务器指纹应是 64 位十六进制，或留空");
         }
-        self.device_name = clean_device_name(&self.device_name).context("设备名要 1–64 个字符，不能含控制字符")?;
-        self.projects.retain(|p| !p.id.trim().is_empty() && !p.path.trim().is_empty());
-        self.scan_roots = self.scan_roots.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+        self.device_name =
+            clean_device_name(&self.device_name).context("设备名要 1–64 个字符，不能含控制字符")?;
+        self.projects
+            .retain(|p| !p.id.trim().is_empty() && !p.path.trim().is_empty());
+        self.scan_roots = self
+            .scan_roots
+            .iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
         self.scan_roots.dedup();
         Ok(())
     }
@@ -220,7 +240,6 @@ impl Settings {
             hex::decode(&self.pin).ok()
         }
     }
-
 }
 
 #[cfg(test)]
@@ -241,7 +260,10 @@ mod tests {
             server: "ws://127.0.0.1:1/ws".into(),
             pin: "ab".repeat(32),
             device_name: "我的 Mac".into(),
-            projects: vec![SavedProject { id: "abc".into(), path: "/tmp/app".into() }],
+            projects: vec![SavedProject {
+                id: "abc".into(),
+                path: "/tmp/app".into(),
+            }],
             auto_start: false,
             auto_save: true,
             auto_launch: true,
@@ -249,14 +271,25 @@ mod tests {
             ..Settings::default()
         };
         s.save(&d).unwrap();
-        assert_eq!(Settings::load(&d).unwrap(), s, "auto_launch、theme 与项目列表往返");
+        assert_eq!(
+            Settings::load(&d).unwrap(),
+            s,
+            "auto_launch、theme 与项目列表往返"
+        );
         assert!(Settings::load(&d).unwrap().auto_save, "auto_save 往返");
         // 旧配置文件没有 auto_launch / theme 字段：回落默认值
-        std::fs::write(settings_path(&d), format!("server = \"ws://x\"\npin = \"{}\"\n", "ab".repeat(32))).unwrap();
+        std::fs::write(
+            settings_path(&d),
+            format!("server = \"ws://x\"\npin = \"{}\"\n", "ab".repeat(32)),
+        )
+        .unwrap();
         let legacy = Settings::load(&d).unwrap();
         assert!(!legacy.auto_launch, "缺字段回落 default");
         assert_eq!(legacy.theme, ThemeMode::System, "缺 theme 回落 System");
-        assert!(!settings_path(&d).with_extension("toml.tmp").exists(), "不留临时文件");
+        assert!(
+            !settings_path(&d).with_extension("toml.tmp").exists(),
+            "不留临时文件"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -266,7 +299,10 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(settings_path(&d), "server = [not toml").unwrap();
         assert!(Settings::load(&d).is_err());
-        assert_eq!(std::fs::read_to_string(settings_path(&d)).unwrap(), "server = [not toml");
+        assert_eq!(
+            std::fs::read_to_string(settings_path(&d)).unwrap(),
+            "server = [not toml"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -274,7 +310,11 @@ mod tests {
     fn unknown_or_missing_fields_fall_back_to_defaults() {
         let d = tmp("partial");
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(settings_path(&d), "device_name = \"x\"\nfuture_option = 1\n").unwrap();
+        std::fs::write(
+            settings_path(&d),
+            "device_name = \"x\"\nfuture_option = 1\n",
+        )
+        .unwrap();
         let s = Settings::load(&d).unwrap();
         assert_eq!((s.device_name.as_str(), s.auto_start), ("x", true));
         assert!(s.projects.is_empty() && s.legacy_roots.is_empty());
@@ -287,24 +327,60 @@ mod tests {
             server: "  wss://example.com/ws ".into(),
             pin: format!("  {} ", "AB".repeat(32)),
             device_name: " Mac ".into(),
-            projects: vec![SavedProject { id: " ".into(), path: "/x".into() }, SavedProject { id: "ok".into(), path: "/x".into() }],
+            projects: vec![
+                SavedProject {
+                    id: " ".into(),
+                    path: "/x".into(),
+                },
+                SavedProject {
+                    id: "ok".into(),
+                    path: "/x".into(),
+                },
+            ],
             ..Settings::default()
         };
         let mut v = ok.clone();
         v.validate().unwrap();
-        assert_eq!((v.server.as_str(), v.device_name.as_str()), ("wss://example.com/ws", "Mac"));
-        assert_eq!(v.projects, vec![SavedProject { id: "ok".into(), path: "/x".into() }]);
+        assert_eq!(
+            (v.server.as_str(), v.device_name.as_str()),
+            ("wss://example.com/ws", "Mac")
+        );
+        assert_eq!(
+            v.projects,
+            vec![SavedProject {
+                id: "ok".into(),
+                path: "/x".into()
+            }]
+        );
         assert_eq!(v.pin, "ab".repeat(32));
         for bad in [
-            Settings { server: "http://x".into(), ..ok.clone() },
-            Settings { server: "".into(), ..ok.clone() },
-            Settings { pin: "1234".into(), ..ok.clone() },
-            Settings { pin: "zz".repeat(32), ..ok.clone() },
-            Settings { device_name: "  ".into(), ..ok.clone() },
+            Settings {
+                server: "http://x".into(),
+                ..ok.clone()
+            },
+            Settings {
+                server: "".into(),
+                ..ok.clone()
+            },
+            Settings {
+                pin: "1234".into(),
+                ..ok.clone()
+            },
+            Settings {
+                pin: "zz".repeat(32),
+                ..ok.clone()
+            },
+            Settings {
+                device_name: "  ".into(),
+                ..ok.clone()
+            },
         ] {
             assert!(bad.clone().validate().is_err(), "应拒绝：{bad:?}");
         }
-        let mut empty_pin = Settings { pin: "".into(), ..ok };
+        let mut empty_pin = Settings {
+            pin: "".into(),
+            ..ok
+        };
         empty_pin.validate().unwrap();
         assert_eq!(empty_pin.pin_bytes(), None);
     }
@@ -317,23 +393,40 @@ mod tests {
         std::fs::write(&cfg, "server = \"ws://x\"\npin = \"\"\nuse_home_root = false\nroots = [\"/tmp/a\", \"/tmp/a\", \"/tmp/b\"]\n").unwrap();
         let mut s = Settings::load(&d).unwrap();
         assert!(s.projects.is_empty());
-        assert_eq!(s.legacy_roots, vec!["/tmp/a".to_string(), "/tmp/b".to_string()]);
+        assert_eq!(
+            s.legacy_roots,
+            vec!["/tmp/a".to_string(), "/tmp/b".to_string()]
+        );
         assert!(!s.use_home_scan, "旧版 use_home_root 映射为手机发现开关");
-        assert_eq!(s.scan_roots, vec!["/tmp/a".to_string(), "/tmp/b".to_string()]);
+        assert_eq!(
+            s.scan_roots,
+            vec!["/tmp/a".to_string(), "/tmp/b".to_string()]
+        );
         s.legacy_roots.clear();
         s.save(&d).unwrap();
         let text = std::fs::read_to_string(&cfg).unwrap();
-        assert!(!text.contains("use_home_root") && !text.lines().any(|l| l.starts_with("roots =")), "旧字段不再写回：{text}");
+        assert!(
+            !text.contains("use_home_root") && !text.lines().any(|l| l.starts_with("roots =")),
+            "旧字段不再写回：{text}"
+        );
         assert!(Settings::load(&d).unwrap().legacy_roots.is_empty());
         let d2 = tmp("scanroots");
         std::fs::create_dir_all(d2.join("a")).unwrap();
         std::fs::write(d2.join("file"), "x").unwrap();
         let s2 = Settings {
             use_home_scan: false,
-            scan_roots: vec![d2.join("a").display().to_string(), d2.join("a").display().to_string(), d2.join("file").display().to_string(), d2.join("missing").display().to_string()],
+            scan_roots: vec![
+                d2.join("a").display().to_string(),
+                d2.join("a").display().to_string(),
+                d2.join("file").display().to_string(),
+                d2.join("missing").display().to_string(),
+            ],
             ..Settings::default()
         };
-        assert_eq!(s2.effective_scan_roots(), vec![d2.join("a").canonicalize().unwrap()]);
+        assert_eq!(
+            s2.effective_scan_roots(),
+            vec![d2.join("a").canonicalize().unwrap()]
+        );
         let _ = std::fs::remove_dir_all(&d2);
         let _ = std::fs::remove_dir_all(&d);
     }

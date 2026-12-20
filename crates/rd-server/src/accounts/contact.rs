@@ -42,21 +42,36 @@ fn parse_email(s: &str) -> Result<Contact, ParseError> {
         return bad;
     }
     let mut it = s.split('@');
-    let (Some(local), Some(domain), None) = (it.next(), it.next(), it.next()) else { return bad };
+    let (Some(local), Some(domain), None) = (it.next(), it.next(), it.next()) else {
+        return bad;
+    };
     let local_ok = (1..=64).contains(&local.len())
         && !local.starts_with('.')
         && !local.ends_with('.')
         && !local.contains("..")
-        && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"._%+-".contains(&b));
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._%+-".contains(&b));
     let labels: Vec<&str> = domain.split('.').collect();
     let domain_ok = labels.len() >= 2
-        && labels.iter().all(|l| (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        && labels.last().is_some_and(|t| t.len() >= 2 && t.bytes().all(|b| b.is_ascii_alphabetic()));
+        && labels.iter().all(|l| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && labels
+            .last()
+            .is_some_and(|t| t.len() >= 2 && t.bytes().all(|b| b.is_ascii_alphabetic()));
     if !local_ok || !domain_ok {
         return bad;
     }
     let first = &local[..1];
-    Ok(Contact { kind: Kind::Email, masked: format!("{first}***@{domain}"), canonical: s })
+    Ok(Contact {
+        kind: Kind::Email,
+        masked: format!("{first}***@{domain}"),
+        canonical: s,
+    })
 }
 
 fn parse_phone(s: &str, allowed_cc: &[String]) -> Result<Contact, ParseError> {
@@ -79,7 +94,9 @@ fn parse_phone(s: &str, allowed_cc: &[String]) -> Result<Contact, ParseError> {
     }
     if !international {
         // 没有国家码时只认大陆手机号写法；其他国家必须写 + 国家码，避免猜错
-        let is_cn = digits.len() == 11 && digits.starts_with('1') && matches!(digits.as_bytes()[1], b'3'..=b'9');
+        let is_cn = digits.len() == 11
+            && digits.starts_with('1')
+            && matches!(digits.as_bytes()[1], b'3'..=b'9');
         if !is_cn {
             return bad;
         }
@@ -93,20 +110,36 @@ fn parse_phone(s: &str, allowed_cc: &[String]) -> Result<Contact, ParseError> {
     };
     let national = &digits[cc.len()..];
     let shape_ok = match cc.as_str() {
-        "86" => national.len() == 11 && national.starts_with('1') && matches!(national.as_bytes()[1], b'3'..=b'9'),
+        "86" => {
+            national.len() == 11
+                && national.starts_with('1')
+                && matches!(national.as_bytes()[1], b'3'..=b'9')
+        }
         // 北美号码计划：区号与交换码首位均为 2-9
-        "1" => national.len() == 10 && matches!(national.as_bytes()[0], b'2'..=b'9') && matches!(national.as_bytes()[3], b'2'..=b'9'),
+        "1" => {
+            national.len() == 10
+                && matches!(national.as_bytes()[0], b'2'..=b'9')
+                && matches!(national.as_bytes()[3], b'2'..=b'9')
+        }
         _ => national.len() >= 4,
     };
     if !shape_ok {
         return bad;
     }
     let masked = if national.len() >= 8 {
-        format!("+{cc} {}****{}", &national[..3], &national[national.len() - 4..])
+        format!(
+            "+{cc} {}****{}",
+            &national[..3],
+            &national[national.len() - 4..]
+        )
     } else {
         format!("+{cc} ****{}", &national[national.len() - 2..])
     };
-    Ok(Contact { kind: Kind::Phone, canonical: format!("+{digits}"), masked })
+    Ok(Contact {
+        kind: Kind::Phone,
+        canonical: format!("+{digits}"),
+        masked,
+    })
 }
 
 #[cfg(test)]
@@ -123,10 +156,19 @@ mod tests {
 
     #[test]
     fn mainland_numbers_normalize_to_one_form() {
-        for s in ["13800138000", "+8613800138000", "+86 138 0013 8000", " +86-138-0013-8000 ", "008613800138000"] {
+        for s in [
+            "13800138000",
+            "+8613800138000",
+            "+86 138 0013 8000",
+            " +86-138-0013-8000 ",
+            "008613800138000",
+        ] {
             assert_eq!(phone(s).as_deref(), Ok("+8613800138000"), "{s:?}");
         }
-        assert_eq!(parse("13800138000", &cc()).unwrap().masked, "+86 138****8000");
+        assert_eq!(
+            parse("13800138000", &cc()).unwrap().masked,
+            "+86 138****8000"
+        );
     }
 
     #[test]
@@ -134,7 +176,10 @@ mod tests {
         for s in ["+1 (503) 555-0142", "+15035550142", "+1.503.555.0142"] {
             assert_eq!(phone(s).as_deref(), Ok("+15035550142"), "{s:?}");
         }
-        assert_eq!(parse("+15035550142", &cc()).unwrap().masked, "+1 503****0142");
+        assert_eq!(
+            parse("+15035550142", &cc()).unwrap().masked,
+            "+1 503****0142"
+        );
         // 区号首位不能是 0/1；缺少国家码不猜
         assert_eq!(phone("+1 (103) 555-0142"), Err(ParseError::InvalidPhone));
         assert_eq!(phone("5035550142"), Err(ParseError::InvalidPhone));
@@ -143,19 +188,47 @@ mod tests {
 
     #[test]
     fn rejects_malformed_and_disallowed_countries() {
-        for s in ["", "abc", "+86 12345", "12800138000", "+86 1380013800x", "+", "+0123456789", "138-0013-80000", "+8613800138000000"] {
+        for s in [
+            "",
+            "abc",
+            "+86 12345",
+            "12800138000",
+            "+86 1380013800x",
+            "+",
+            "+0123456789",
+            "138-0013-80000",
+            "+8613800138000000",
+        ] {
             assert_eq!(phone(s), Err(ParseError::InvalidPhone), "{s:?}");
         }
         // 不在允许列表内的国家
         assert_eq!(phone("+44 7911 123456"), Err(ParseError::CountryNotAllowed));
-        assert_eq!(parse("+447911123456", &["44".into()]).unwrap().canonical, "+447911123456");
+        assert_eq!(
+            parse("+447911123456", &["44".into()]).unwrap().canonical,
+            "+447911123456"
+        );
     }
 
     #[test]
     fn emails_are_lowercased_and_validated() {
         let c = parse("  Foo.Bar+x@Example.COM ", &cc()).unwrap();
-        assert_eq!((c.kind, c.canonical.as_str(), c.masked.as_str()), (Kind::Email, "foo.bar+x@example.com", "f***@example.com"));
-        for bad in ["a@b", "@example.com", "a@@example.com", "a b@example.com", ".a@example.com", "a..b@example.com", "a@-x.com", "a@x.c", "a@exam_ple.com", "名字@example.com", "a@x.1com"] {
+        assert_eq!(
+            (c.kind, c.canonical.as_str(), c.masked.as_str()),
+            (Kind::Email, "foo.bar+x@example.com", "f***@example.com")
+        );
+        for bad in [
+            "a@b",
+            "@example.com",
+            "a@@example.com",
+            "a b@example.com",
+            ".a@example.com",
+            "a..b@example.com",
+            "a@-x.com",
+            "a@x.c",
+            "a@exam_ple.com",
+            "名字@example.com",
+            "a@x.1com",
+        ] {
             assert_eq!(parse(bad, &cc()), Err(ParseError::InvalidEmail), "{bad:?}");
         }
         assert!(parse(&format!("{}@example.com", "a".repeat(65)), &cc()).is_err());

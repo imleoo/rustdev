@@ -30,8 +30,14 @@ enum Side {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Open {
-    File { project: String, path: String },
-    Diff { project: String, path: Option<String> },
+    File {
+        project: String,
+        path: String,
+    },
+    Diff {
+        project: String,
+        path: Option<String>,
+    },
 }
 
 /// 正在编辑的 Markdown：`rev` 是读取时的版本号，保存时带回去做冲突检测。
@@ -65,7 +71,11 @@ impl EditBuf {
     fn sent(&mut self, text: &str) {
         let rev = rd_host::files::rev_of(text.as_bytes());
         self.in_flight.retain(|f| f.rev != rev);
-        self.in_flight.push_back(InFlight { text: text.to_string(), rev, at: Instant::now() });
+        self.in_flight.push_back(InFlight {
+            text: text.to_string(),
+            rev,
+            at: Instant::now(),
+        });
         while self.in_flight.len() > MAX_IN_FLIGHT {
             self.in_flight.pop_front();
         }
@@ -73,7 +83,9 @@ impl EditBuf {
 
     /// 正在等某次保存的回执（刚发出不久）。
     fn saving(&self) -> bool {
-        self.in_flight.back().is_some_and(|f| f.at.elapsed() < SAVE_RETRY_AFTER)
+        self.in_flight
+            .back()
+            .is_some_and(|f| f.at.elapsed() < SAVE_RETRY_AFTER)
     }
 
     /// 收到一次保存回执 `rev`：磁盘上现在就是那一次发送的文本，只有编辑缓冲仍和它一致才算保存完。
@@ -249,7 +261,10 @@ fn parse_status_line(line: &str) -> Option<(char, String)> {
     }
     let (xy, rest) = line.split_at(2);
     let path = rest.trim_start();
-    let path = path.rsplit_once(" -> ").map_or(path, |(_, new)| new).trim_matches('"');
+    let path = path
+        .rsplit_once(" -> ")
+        .map_or(path, |(_, new)| new)
+        .trim_matches('"');
     let letter = if xy.contains('U') || xy == "AA" || xy == "DD" {
         'U'
     } else if xy == "??" {
@@ -271,7 +286,11 @@ fn status_tone(letter: char) -> Tone {
 }
 
 fn join(dir: &str, name: &str) -> String {
-    if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
 }
 
 fn ensure_dir(host: &RemoteHost, st: &mut TabState, pid: &str, path: &str) {
@@ -281,43 +300,84 @@ fn ensure_dir(host: &RemoteHost, st: &mut TabState, pid: &str, path: &str) {
     }
 }
 
-fn open_file(host: &RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, pid: &str, path: &str) {
+fn open_file(
+    host: &RemoteHost,
+    st: &mut TabState,
+    notices: &mut Vec<(String, bool)>,
+    pid: &str,
+    path: &str,
+) {
     if st.edit.as_ref().is_some_and(|e| e.dirty) {
         notices.push(("当前 Markdown 有未保存的修改：先保存或放弃".into(), true));
         return;
     }
     st.edit = None;
-    st.open = Some(Open::File { project: pid.into(), path: path.into() });
+    st.open = Some(Open::File {
+        project: pid.into(),
+        path: path.into(),
+    });
     host.read_file(pid, path);
 }
 
-fn open_diff(host: &mut RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, pid: &str, path: Option<&str>) {
+fn open_diff(
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    notices: &mut Vec<(String, bool)>,
+    pid: &str,
+    path: Option<&str>,
+) {
     if st.edit.as_ref().is_some_and(|e| e.dirty) {
         notices.push(("当前 Markdown 有未保存的修改：先保存或放弃".into(), true));
         return;
     }
     st.edit = None;
-    st.open = Some(Open::Diff { project: pid.into(), path: path.map(str::to_string) });
+    st.open = Some(Open::Diff {
+        project: pid.into(),
+        path: path.map(str::to_string),
+    });
     host.request_diff(pid, path);
 }
 
 fn caveat_text(c: Caveat, e: &ExternalInfo) -> String {
-    let id8: String = e.session_id.as_deref().unwrap_or("").chars().take(8).collect();
+    let id8: String = e
+        .session_id
+        .as_deref()
+        .unwrap_or("")
+        .chars()
+        .take(8)
+        .collect();
     match c {
         Caveat::Busy => "原进程正在工作，现在结束会丢掉进行中的内容。".into(),
         Caveat::StatusUnknown => "无法判断原进程是否空闲，结束它可能丢掉进行中的内容。".into(),
-        Caveat::Inferred => format!("会话是按目录和启动时间推测的（{id8}…），可能不是正在用的那个。"),
+        Caveat::Inferred => {
+            format!("会话是按目录和启动时间推测的（{id8}…），可能不是正在用的那个。")
+        }
     }
 }
 
 impl RemoteUi {
     pub fn new(notify: Notify) -> Self {
-        Self { cfg: None, remote: None, notify, tabs: vec![], active: None, host: None, dialog: None, notices: vec![], last_poll: Instant::now() }
+        Self {
+            cfg: None,
+            remote: None,
+            notify,
+            tabs: vec![],
+            active: None,
+            host: None,
+            dialog: None,
+            notices: vec![],
+            last_poll: Instant::now(),
+        }
     }
 
     /// 设置（或更新）连接配置。server、钉扎或设备名变了就丢掉旧连接与客户端，下次使用时重建。
     pub fn set_cfg(&mut self, cfg: ClientCfg) {
-        let same = self.cfg.as_ref().is_some_and(|c| c.server == cfg.server && c.pin == cfg.pin && c.device_name == cfg.device_name && c.key_path == cfg.key_path);
+        let same = self.cfg.as_ref().is_some_and(|c| {
+            c.server == cfg.server
+                && c.pin == cfg.pin
+                && c.device_name == cfg.device_name
+                && c.key_path == cfg.key_path
+        });
         if !same {
             self.host = None;
             self.remote = None;
@@ -355,12 +415,16 @@ impl RemoteUi {
     /// 测试用：当前远程标签正在等确认结束的会话。
     #[cfg(test)]
     pub fn kill_confirm(&self) -> Option<u64> {
-        self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.st.kill_confirm)
+        self.active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.st.kill_confirm)
     }
 
     /// 有没有远程标签里的 Markdown 还没保存（退出应用前要确认）。
     pub fn has_unsaved(&self) -> bool {
-        self.tabs.iter().any(|t| t.st.edit.as_ref().is_some_and(|e| e.dirty))
+        self.tabs
+            .iter()
+            .any(|t| t.st.edit.as_ref().is_some_and(|e| e.dirty))
     }
 
     /// 屏幕上**真的有**一个远程对话框：账号 / 连接面板，或当前显示的、已连接的远程标签里的目录选择 / 接管确认。
@@ -371,14 +435,22 @@ impl RemoteUi {
             return true;
         }
         let ready = matches!(self.host.as_ref().map(|h| &h.status), Some(Status::Ready));
-        ready && self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.st.takeover.is_some() || t.st.picker.is_some())
+        ready
+            && self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .is_some_and(|t| t.st.takeover.is_some() || t.st.picker.is_some())
     }
 
     pub fn strip(&self) -> Vec<StripTab> {
         self.tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| StripTab { title: t.entry.name.clone(), tooltip: format!("远程宿主机 · {}", t.entry.name), active: self.active == Some(i) })
+            .map(|(i, t)| StripTab {
+                title: t.entry.name.clone(),
+                tooltip: format!("远程宿主机 · {}", t.entry.name),
+                active: self.active == Some(i),
+            })
             .collect()
     }
 
@@ -388,8 +460,15 @@ impl RemoteUi {
 
     fn ensure_remote(&mut self) -> bool {
         if self.remote.is_none() {
-            let Some(cfg) = self.cfg.clone().filter(|c| c.server.starts_with("ws://") || c.server.starts_with("wss://")) else {
-                self.notices.push(("还没有配置服务器地址：先在「设备 → 设置」里填写".into(), true));
+            let Some(cfg) = self
+                .cfg
+                .clone()
+                .filter(|c| c.server.starts_with("ws://") || c.server.starts_with("wss://"))
+            else {
+                self.notices.push((
+                    "还没有配置服务器地址：先在「设备 → 设置」里填写".into(),
+                    true,
+                ));
                 return false;
             };
             match Remote::new(cfg, self.notify.clone()) {
@@ -435,7 +514,10 @@ impl RemoteUi {
             return;
         }
         if self.tabs[i].st.edit.as_ref().is_some_and(|e| e.dirty) {
-            self.notices.push(("这个标签里的 Markdown 有未保存的修改：先保存或放弃".into(), true));
+            self.notices.push((
+                "这个标签里的 Markdown 有未保存的修改：先保存或放弃".into(),
+                true,
+            ));
             return;
         }
         self.tabs.remove(i);
@@ -464,7 +546,10 @@ impl RemoteUi {
         let i = match self.tabs.iter().position(|t| t.entry.id == entry.id) {
             Some(i) => i,
             None => {
-                self.tabs.push(RemoteTab { entry, st: TabState::default() });
+                self.tabs.push(RemoteTab {
+                    entry,
+                    st: TabState::default(),
+                });
                 self.tabs.len() - 1
             }
         };
@@ -500,7 +585,11 @@ impl RemoteUi {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         let connected = self.host.is_some();
-        let device_name = self.cfg.as_ref().map(|c| c.device_name.clone()).unwrap_or_default();
+        let device_name = self
+            .cfg
+            .as_ref()
+            .map(|c| c.device_name.clone())
+            .unwrap_or_default();
         let mut close = false;
         let mut pick: Option<HostEntry> = None;
         let mut refresh = false;
@@ -539,32 +628,77 @@ impl RemoteUi {
                     }
                 }
                 Login::LoggedOut => {
-                    widgets::dialog_hint(ui, "用和手机端相同的邮箱或手机号登录，登录后可以连接这个账号下的所有宿主机。");
-                    let target_box = ui.add(egui::TextEdit::singleline(&mut dlg.target).hint_text("邮箱或手机号").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 7)));
+                    widgets::dialog_hint(
+                        ui,
+                        "用和手机端相同的邮箱或手机号登录，登录后可以连接这个账号下的所有宿主机。",
+                    );
+                    let target_box = ui.add(
+                        egui::TextEdit::singleline(&mut dlg.target)
+                            .hint_text("邮箱或手机号")
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::Margin::symmetric(10, 7)),
+                    );
                     // 模态对话框开着时键盘输入只给对话框里有焦点的控件：没有别的控件有焦点就让第一个输入框拿着，打开就能直接打字
                     if ui.memory(|m| m.focused().is_none()) {
                         target_box.request_focus();
                     }
-                    let wait = view.code_sent.as_ref().and_then(|(_, at)| at.checked_duration_since(Instant::now())).map(|d| d.as_secs() + 1);
+                    let wait = view
+                        .code_sent
+                        .as_ref()
+                        .and_then(|(_, at)| at.checked_duration_since(Instant::now()))
+                        .map(|d| d.as_secs() + 1);
                     ui.horizontal(|ui| {
                         let label = match wait {
                             Some(s) => format!("{s} 秒后可重发"),
                             None => "发送验证码".into(),
                         };
-                        let can_send = wait.is_none() && view.busy.is_none() && !dlg.target.trim().is_empty();
-                        let code_w = (ui.available_width() - 130.0 - ui.spacing().item_spacing.x).max(100.0);
-                        let r = ui.add_enabled(view.code_sent.is_some(), egui::TextEdit::singleline(&mut dlg.code).hint_text("验证码").desired_width(code_w).margin(egui::Margin::symmetric(10, 7)));
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && view.busy.is_none() && !dlg.code.trim().is_empty() {
+                        let can_send =
+                            wait.is_none() && view.busy.is_none() && !dlg.target.trim().is_empty();
+                        let code_w =
+                            (ui.available_width() - 130.0 - ui.spacing().item_spacing.x).max(100.0);
+                        let r = ui.add_enabled(
+                            view.code_sent.is_some(),
+                            egui::TextEdit::singleline(&mut dlg.code)
+                                .hint_text("验证码")
+                                .desired_width(code_w)
+                                .margin(egui::Margin::symmetric(10, 7)),
+                        );
+                        if r.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && view.busy.is_none()
+                            && !dlg.code.trim().is_empty()
+                        {
                             verify = true;
                         }
-                        if ui.add_enabled(can_send, egui::Button::new(label).min_size(egui::vec2(130.0, 32.0))).clicked() {
+                        if ui
+                            .add_enabled(
+                                can_send,
+                                egui::Button::new(label).min_size(egui::vec2(130.0, 32.0)),
+                            )
+                            .clicked()
+                        {
                             send_code = true;
                         }
                     });
-                    widgets::dialog_hint(ui, format!("本机将以「{device_name}」登记到账号，之后不用再登录。"));
+                    widgets::dialog_hint(
+                        ui,
+                        format!("本机将以「{device_name}」登记到账号，之后不用再登录。"),
+                    );
                     widgets::dialog_actions(ui, |ui| {
-                        let ready = view.busy.is_none() && view.code_sent.is_some() && !dlg.code.trim().is_empty();
-                        if ui.add_enabled(ready, egui::Button::new(RichText::new("登录").color(Color32::WHITE).strong()).fill(widgets::ACCENT).min_size(egui::vec2(84.0, 32.0))).clicked() {
+                        let ready = view.busy.is_none()
+                            && view.code_sent.is_some()
+                            && !dlg.code.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                ready,
+                                egui::Button::new(
+                                    RichText::new("登录").color(Color32::WHITE).strong(),
+                                )
+                                .fill(widgets::ACCENT)
+                                .min_size(egui::vec2(84.0, 32.0)),
+                            )
+                            .clicked()
+                        {
                             verify = true;
                         }
                         if widgets::secondary_button(ui, "关闭").clicked() {
@@ -574,7 +708,11 @@ impl RemoteUi {
                 }
                 Login::LoggedIn { contact } => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("已登录 · {contact}")).small().color(panes::weak_color()));
+                        ui.label(
+                            RichText::new(format!("已登录 · {contact}"))
+                                .small()
+                                .color(panes::weak_color()),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.link(RichText::new("退出登录").small()).clicked() {
                                 logout = true;
@@ -587,24 +725,60 @@ impl RemoteUi {
                     for h in &view.hosts {
                         egui::Frame::new()
                             .fill(ui.visuals().faint_bg_color)
-                            .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color))
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                ui.visuals().widgets.noninteractive.bg_stroke.color,
+                            ))
                             .corner_radius(10)
                             .inner_margin(egui::Margin::symmetric(12, 9))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("●").color(if h.online { green() } else { panes::weak_color() }));
+                                    ui.label(RichText::new("●").color(if h.online {
+                                        green()
+                                    } else {
+                                        panes::weak_color()
+                                    }));
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 1.0;
                                         ui.label(RichText::new(&h.name).strong());
-                                        ui.label(RichText::new(if h.online { format!("在线 · {}", h.fingerprint) } else { format!("离线 · {}", h.fingerprint) }).small().color(panes::weak_color()));
+                                        ui.label(
+                                            RichText::new(if h.online {
+                                                format!("在线 · {}", h.fingerprint)
+                                            } else {
+                                                format!("离线 · {}", h.fingerprint)
+                                            })
+                                            .small()
+                                            .color(panes::weak_color()),
+                                        );
                                     });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let b = egui::Button::new(RichText::new("连接").color(if h.online { Color32::WHITE } else { panes::weak_color() }).strong()).fill(if h.online { widgets::ACCENT } else { ui.visuals().widgets.inactive.weak_bg_fill }).min_size(egui::vec2(72.0, 30.0));
-                                        if ui.add_enabled(h.online, b).on_disabled_hover_text("这台宿主机当前不在线").clicked() {
-                                            pick = Some(h.clone());
-                                        }
-                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let b = egui::Button::new(
+                                                RichText::new("连接")
+                                                    .color(if h.online {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        panes::weak_color()
+                                                    })
+                                                    .strong(),
+                                            )
+                                            .fill(if h.online {
+                                                widgets::ACCENT
+                                            } else {
+                                                ui.visuals().widgets.inactive.weak_bg_fill
+                                            })
+                                            .min_size(egui::vec2(72.0, 30.0));
+                                            if ui
+                                                .add_enabled(h.online, b)
+                                                .on_disabled_hover_text("这台宿主机当前不在线")
+                                                .clicked()
+                                            {
+                                                pick = Some(h.clone());
+                                            }
+                                        },
+                                    );
                                 });
                             });
                     }
@@ -612,8 +786,19 @@ impl RemoteUi {
                         if widgets::secondary_button(ui, "关闭").clicked() {
                             close = true;
                         }
-                        let tip = if connected { "刷新列表会占用与 server 的连接，当前远程连接会断开，点连接后重新建立" } else { "重新获取账号下的宿主机列表" };
-                        if ui.add_enabled(view.busy.is_none(), egui::Button::new("⟳ 刷新").min_size(egui::vec2(84.0, 32.0))).on_hover_text(tip).clicked() {
+                        let tip = if connected {
+                            "刷新列表会占用与 server 的连接，当前远程连接会断开，点连接后重新建立"
+                        } else {
+                            "重新获取账号下的宿主机列表"
+                        };
+                        if ui
+                            .add_enabled(
+                                view.busy.is_none(),
+                                egui::Button::new("⟳ 刷新").min_size(egui::vec2(84.0, 32.0)),
+                            )
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
                             refresh = true;
                         }
                     });
@@ -637,12 +822,16 @@ impl RemoteUi {
             let dropped = self.host.take().is_some();
             remote.refresh();
             if dropped {
-                self.notices.push(("已断开当前远程连接，点「连接」重新建立".into(), false));
+                self.notices
+                    .push(("已断开当前远程连接，点「连接」重新建立".into(), false));
             }
         }
         if logout && self.has_unsaved() {
             // 注销会清空全部远程标签：有未保存的 Markdown 时拒绝，先保存或放弃
-            self.notices.push(("有远程 Markdown 未保存：先保存或放弃再退出登录".into(), true));
+            self.notices.push((
+                "有远程 Markdown 未保存：先保存或放弃再退出登录".into(),
+                true,
+            ));
         } else if logout {
             self.host = None;
             self.active = None;
@@ -670,37 +859,53 @@ impl RemoteUi {
             None | Some(Status::Closed(_)) | Some(Status::Connecting) => {
                 let status = self.host.as_ref().map(|h| h.status.clone());
                 let name = self.tabs[i].entry.name.clone();
-                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).inner_margin(8)).show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space((ui.available_height() * 0.3).max(20.0));
-                        match &status {
-                            Some(Status::Connecting) => {
-                                ui.spinner();
-                                ui.label(format!("正在连接 {name}…"));
-                            }
-                            Some(Status::Closed(reason)) => {
-                                ui.label(RichText::new(format!("与 {name} 的连接已断开")).strong());
-                                if !reason.is_empty() {
-                                    ui.label(RichText::new(reason).small().color(red()));
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(ui.visuals().extreme_bg_color)
+                            .inner_margin(8),
+                    )
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space((ui.available_height() * 0.3).max(20.0));
+                            match &status {
+                                Some(Status::Connecting) => {
+                                    ui.spinner();
+                                    ui.label(format!("正在连接 {name}…"));
                                 }
-                                ui.label(RichText::new("宿主机上的会话还在运行，重新连接后可以接着用。").small().color(panes::weak_color()));
+                                Some(Status::Closed(reason)) => {
+                                    ui.label(
+                                        RichText::new(format!("与 {name} 的连接已断开")).strong(),
+                                    );
+                                    if !reason.is_empty() {
+                                        ui.label(RichText::new(reason).small().color(red()));
+                                    }
+                                    ui.label(
+                                        RichText::new(
+                                            "宿主机上的会话还在运行，重新连接后可以接着用。",
+                                        )
+                                        .small()
+                                        .color(panes::weak_color()),
+                                    );
+                                }
+                                _ => {
+                                    ui.label(format!("尚未连接 {name}"));
+                                }
                             }
-                            _ => {
-                                ui.label(format!("尚未连接 {name}"));
-                            }
-                        }
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space((ui.available_width() / 2.0 - 90.0).max(0.0));
-                            if !matches!(status, Some(Status::Connecting)) && ui.button("重新连接").clicked() {
-                                reconnect = true;
-                            }
-                            if ui.button("返回本机").clicked() {
-                                leave = true;
-                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space((ui.available_width() / 2.0 - 90.0).max(0.0));
+                                if !matches!(status, Some(Status::Connecting))
+                                    && ui.button("重新连接").clicked()
+                                {
+                                    reconnect = true;
+                                }
+                                if ui.button("返回本机").clicked() {
+                                    leave = true;
+                                }
+                            });
                         });
                     });
-                });
                 if reconnect {
                     self.connect_active();
                 }
@@ -712,7 +917,11 @@ impl RemoteUi {
             Some(Status::Ready) => {}
         }
 
-        let (tabs, host, notices) = (&mut self.tabs, self.host.as_mut().unwrap(), &mut self.notices);
+        let (tabs, host, notices) = (
+            &mut self.tabs,
+            self.host.as_mut().unwrap(),
+            &mut self.notices,
+        );
         let tab = &mut tabs[i];
         let name = tab.entry.name.clone();
         let st = &mut tab.st;
@@ -734,7 +943,12 @@ impl RemoteUi {
             }
         }
         // 项目：默认选第一个；选中的项目没了（对端改了配置）就重选
-        if host.projects_loaded && st.project.as_ref().is_none_or(|p| !host.projects.iter().any(|x| &x.id == p)) {
+        if host.projects_loaded
+            && st
+                .project
+                .as_ref()
+                .is_none_or(|p| !host.projects.iter().any(|x| &x.id == p))
+        {
             if st.project.is_some() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
                 // 原来选中的项目已被关闭：它的文件视图一起收起
                 st.open = None;
@@ -743,11 +957,22 @@ impl RemoteUi {
             st.project = host.projects.first().map(|p| p.id.clone());
         }
         if !host.tools.contains(&st.tool) {
-            st.tool = host.tools.iter().find(|t| rd_workbench::AI_TOOLS.contains(&t.as_str())).or(host.tools.first()).cloned().unwrap_or_default();
+            st.tool = host
+                .tools
+                .iter()
+                .find(|t| rd_workbench::AI_TOOLS.contains(&t.as_str()))
+                .or(host.tools.first())
+                .cloned()
+                .unwrap_or_default();
         }
         // 保存成功：编辑缓冲回到干净状态，视图里的文本同步
         for (p, path, rev) in std::mem::take(&mut host.written) {
-            if let (Some(e), Some(f)) = (st.edit.as_mut().filter(|e| e.project == p && e.path == path), host.files.get_mut(&(p.clone(), path.clone()))) {
+            if let (Some(e), Some(f)) = (
+                st.edit
+                    .as_mut()
+                    .filter(|e| e.project == p && e.path == path),
+                host.files.get_mut(&(p.clone(), path.clone())),
+            ) {
                 if let Some(on_disk) = e.on_saved(&rev) {
                     // 文本与版本号一起更新，缓存始终满足 版本号 == SHA256(文本)
                     f.text = on_disk;
@@ -774,18 +999,35 @@ impl RemoteUi {
 
         // 左栏
         let width = ui.available_width();
-        let (left_max, right_max) = ((width * 0.30).clamp(210.0, 440.0), (width * 0.48).clamp(360.0, 600.0));
-        egui::Panel::left("remote_side").resizable(true).default_size(270.0_f32.min(left_max)).size_range(180.0..=left_max).show(ui, |ui| {
-            side_pane(ui, host, st, notices, &name, &mut leave);
-        });
+        let (left_max, right_max) = (
+            (width * 0.30).clamp(210.0, 440.0),
+            (width * 0.48).clamp(360.0, 600.0),
+        );
+        egui::Panel::left("remote_side")
+            .resizable(true)
+            .default_size(270.0_f32.min(left_max))
+            .size_range(180.0..=left_max)
+            .show(ui, |ui| {
+                side_pane(ui, host, st, notices, &name, &mut leave);
+            });
         // 右栏与本地 AI 栏使用相同的默认宽度、最小宽度和最大宽度
-        egui::Panel::right("remote_ai").resizable(true).default_size(360.0_f32.min(right_max)).size_range(300.0..=right_max).show(ui, |ui| {
-            ai_pane(ui, host, st);
-        });
+        egui::Panel::right("remote_ai")
+            .resizable(true)
+            .default_size(360.0_f32.min(right_max))
+            .size_range(300.0..=right_max)
+            .show(ui, |ui| {
+                ai_pane(ui, host, st);
+            });
         // 中栏
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(ui.visuals().extreme_bg_color).inner_margin(8)).show(ui, |ui| {
-            center_pane(ui, host, st);
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(ui.visuals().extreme_bg_color)
+                    .inner_margin(8),
+            )
+            .show(ui, |ui| {
+                center_pane(ui, host, st);
+            });
 
         picker_dialog(&ctx, host, st, &name, notices);
         // 接管确认
@@ -795,7 +1037,11 @@ impl RemoteUi {
             match decision {
                 Some(true) => {
                     let force = matches!(assess(&info), Assess::Takeable { caveats } if !caveats.is_empty());
-                    let (rows, cols) = if st.last_grid.0 >= 2 { st.last_grid } else { (30, 100) };
+                    let (rows, cols) = if st.last_grid.0 >= 2 {
+                        st.last_grid
+                    } else {
+                        (30, 100)
+                    };
                     host.take_over(&info, force, rows, cols);
                     // 自动在对端打开接管进程的工作目录（open_project 对已打开目录幂等）：
                     // 等 Opened 回执到了再切项目，保证打开的项目与恢复出来的 AI 会话一致
@@ -816,7 +1062,14 @@ impl RemoteUi {
 
 // ───────────── 左栏 ─────────────
 
-fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, name: &str, leave: &mut bool) {
+fn side_pane(
+    ui: &mut egui::Ui,
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    notices: &mut Vec<(String, bool)>,
+    name: &str,
+    leave: &mut bool,
+) {
     ui.add_space(4.0);
     egui::containers::Sides::new().shrink_left().show(
         ui,
@@ -825,10 +1078,18 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
             ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
         },
         |ui| {
-            if ui.small_button("⏏").on_hover_text("断开并返回本机").clicked() {
+            if ui
+                .small_button("⏏")
+                .on_hover_text("断开并返回本机")
+                .clicked()
+            {
                 *leave = true;
             }
-            if ui.small_button("⟳").on_hover_text("刷新项目、文件与会话").clicked() {
+            if ui
+                .small_button("⟳")
+                .on_hover_text("刷新项目、文件与会话")
+                .clicked()
+            {
                 st.asked.clear();
                 host.dirs.clear();
                 host.git_status.clear();
@@ -837,8 +1098,14 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
                     host.refresh_git(p);
                 }
                 match &st.open {
-                    Some(Open::File { project, path }) if !st.edit.as_ref().is_some_and(|e| e.dirty) => host.read_file(project, path),
-                    Some(Open::Diff { project, path }) => host.request_diff(project, path.as_deref()),
+                    Some(Open::File { project, path })
+                        if !st.edit.as_ref().is_some_and(|e| e.dirty) =>
+                    {
+                        host.read_file(project, path)
+                    }
+                    Some(Open::Diff { project, path }) => {
+                        host.request_diff(project, path.as_deref())
+                    }
                     _ => {}
                 }
             }
@@ -849,7 +1116,11 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
     if !host.projects_loaded {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("正在读取项目…").small().color(panes::weak_color()));
+            ui.label(
+                RichText::new("正在读取项目…")
+                    .small()
+                    .color(panes::weak_color()),
+            );
         });
         return;
     }
@@ -859,7 +1130,14 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
             widgets::spark(ui);
             ui.add_space(8.0);
             ui.label(RichText::new("还没有项目").size(16.0).strong());
-            ui.add(egui::Label::new(RichText::new("在这台宿主机上选一个目录，或者新建一个文件夹作为项目。").small().color(panes::weak_color())).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new("在这台宿主机上选一个目录，或者新建一个文件夹作为项目。")
+                        .small()
+                        .color(panes::weak_color()),
+                )
+                .wrap(),
+            );
             ui.add_space(10.0);
             if widgets::primary_button(ui, "打开目录…").clicked() {
                 open_picker(host, st);
@@ -868,30 +1146,57 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
         return;
     }
     let current = st.project.clone();
-    let title = host.projects.iter().find(|p| Some(&p.id) == current.as_ref()).map(|p| p.name.clone()).unwrap_or_else(|| "选择项目".into());
+    let title = host
+        .projects
+        .iter()
+        .find(|p| Some(&p.id) == current.as_ref())
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "选择项目".into());
     let mut picked = None;
     let mut close_project: Option<String> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        egui::ComboBox::from_id_salt("remote_project").width((ui.available_width() - 92.0).max(80.0)).selected_text(title).show_ui(ui, |ui| {
-            for p in &host.projects {
-                let label = format!("{}{}{}", p.name, p.branch.as_ref().map(|b| format!("  · {b}")).unwrap_or_default(), if p.dirty { "  ●" } else { "" });
-                if ui.selectable_label(Some(&p.id) == current.as_ref(), label).clicked() {
-                    picked = Some(p.id.clone());
+        egui::ComboBox::from_id_salt("remote_project")
+            .width((ui.available_width() - 92.0).max(80.0))
+            .selected_text(title)
+            .show_ui(ui, |ui| {
+                for p in &host.projects {
+                    let label = format!(
+                        "{}{}{}",
+                        p.name,
+                        p.branch
+                            .as_ref()
+                            .map(|b| format!("  · {b}"))
+                            .unwrap_or_default(),
+                        if p.dirty { "  ●" } else { "" }
+                    );
+                    if ui
+                        .selectable_label(Some(&p.id) == current.as_ref(), label)
+                        .clicked()
+                    {
+                        picked = Some(p.id.clone());
+                    }
                 }
-            }
-            ui.separator();
-            if ui.button("＋ 打开其他目录…").clicked() {
-                open_picker(host, st);
-                ui.close();
-            }
-        });
-        if ui.button("＋").on_hover_text("打开目录 / 新建项目").clicked() {
+                ui.separator();
+                if ui.button("＋ 打开其他目录…").clicked() {
+                    open_picker(host, st);
+                    ui.close();
+                }
+            });
+        if ui
+            .button("＋")
+            .on_hover_text("打开目录 / 新建项目")
+            .clicked()
+        {
             open_picker(host, st);
         }
         ui.menu_button("⋯", |ui| {
             if let Some(id) = &current {
-                if ui.button("关闭此项目").on_hover_text("只是不再列出，目录和文件都保留").clicked() {
+                if ui
+                    .button("关闭此项目")
+                    .on_hover_text("只是不再列出，目录和文件都保留")
+                    .clicked()
+                {
                     close_project = Some(id.clone());
                     ui.close();
                 }
@@ -903,14 +1208,20 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
         picked = None;
     }
     if st.edit.as_ref().is_some_and(|e| e.dirty) && (close_project.is_some() || picked.is_some()) {
-        notices.push(("当前 Markdown 有未保存的修改：先保存或放弃，再切换或关闭项目".into(), true));
+        notices.push((
+            "当前 Markdown 有未保存的修改：先保存或放弃，再切换或关闭项目".into(),
+            true,
+        ));
         close_project = None;
         picked = None;
     }
     if let Some(id) = close_project {
         // 只发请求：宿主机可能拒绝（本机有未保存的修改），等它的项目列表不再含这个项目时再收起视图
         host.close_project(&id);
-        notices.push(("已请求关闭项目；宿主机确认后会收起（目录和文件都还在）".into(), false));
+        notices.push((
+            "已请求关闭项目；宿主机确认后会收起（目录和文件都还在）".into(),
+            false,
+        ));
     }
     if let Some(p) = picked {
         st.project = Some(p.clone());
@@ -918,16 +1229,32 @@ fn side_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
         st.edit = None;
         host.refresh_git(&p);
     }
-    let Some(pid) = st.project.clone() else { return };
+    let Some(pid) = st.project.clone() else {
+        return;
+    };
 
-    let changes: Vec<(char, String)> = host.git_status.get(&pid).map(|t| t.lines().filter_map(parse_status_line).collect()).unwrap_or_default();
+    let changes: Vec<(char, String)> = host
+        .git_status
+        .get(&pid)
+        .map(|t| t.lines().filter_map(parse_status_line).collect())
+        .unwrap_or_default();
     ui.add_space(2.0);
     ui.horizontal(|ui| {
-        if ui.selectable_label(st.side == Side::Files, "文件").clicked() {
+        if ui
+            .selectable_label(st.side == Side::Files, "文件")
+            .clicked()
+        {
             st.side = Side::Files;
         }
-        let git_label = if changes.is_empty() { "改动".to_string() } else { format!("改动 {}", changes.len()) };
-        if ui.selectable_label(st.side == Side::Git, git_label).clicked() {
+        let git_label = if changes.is_empty() {
+            "改动".to_string()
+        } else {
+            format!("改动 {}", changes.len())
+        };
+        if ui
+            .selectable_label(st.side == Side::Git, git_label)
+            .clicked()
+        {
             st.side = Side::Git;
             host.refresh_git(&pid);
         }
@@ -945,14 +1272,29 @@ fn open_picker(host: &mut RemoteHost, st: &mut TabState) {
     host.opened = None;
     host.browse_dir(&st.last_browse, false);
     host.opened = None; // 之前请求迟到的回执不属于这个新选择器
-    st.picker = Some(Picker { input: String::new(), synced: String::new(), hidden: false, new_name: String::new(), init_git: false, pending_enter: None, opening: false, entering: None, waiting_since: None });
+    st.picker = Some(Picker {
+        input: String::new(),
+        synced: String::new(),
+        hidden: false,
+        new_name: String::new(),
+        init_git: false,
+        pending_enter: None,
+        opening: false,
+        entering: None,
+        waiting_since: None,
+    });
 }
 
 /// 在 `parent` 下新建 `pk.new_name`，并记下新建后要自动进入的路径。
 fn start_create(host: &RemoteHost, pk: &mut Picker, parent: &str) {
     let name = pk.new_name.trim().to_string();
     host.create_dir(parent, &name);
-    pk.pending_enter = Some(std::path::Path::new(parent).join(&name).to_string_lossy().into_owned());
+    pk.pending_enter = Some(
+        std::path::Path::new(parent)
+            .join(&name)
+            .to_string_lossy()
+            .into_owned(),
+    );
     pk.new_name.clear();
 }
 
@@ -962,7 +1304,13 @@ fn start_open(host: &RemoteHost, pk: &mut Picker, path: &str, is_git: bool) {
     pk.opening = true;
 }
 
-fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, host_name: &str, notices: &mut Vec<(String, bool)>) {
+fn picker_dialog(
+    ctx: &egui::Context,
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    host_name: &str,
+    notices: &mut Vec<(String, bool)>,
+) {
     if st.picker.is_none() {
         return;
     }
@@ -973,7 +1321,10 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
     if let Some(id) = host.opened.take() {
         if st.edit.as_ref().is_some_and(|e| e.dirty) {
             // 对端已经打开了新项目，但这里有没保存的内容：不切换，留在原项目里
-            notices.push(("项目已在宿主机上打开；当前 Markdown 有未保存的修改，先保存或放弃再切换过去".into(), true));
+            notices.push((
+                "项目已在宿主机上打开；当前 Markdown 有未保存的修改，先保存或放弃再切换过去".into(),
+                true,
+            ));
             st.picker = None;
             return;
         }
@@ -988,7 +1339,10 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
     let listing = host.browse.clone();
     let pk = st.picker.as_mut().unwrap();
     if pk.expire_stuck(Instant::now()) {
-        notices.push(("宿主机没有回应这次打开 / 新建，已取消等待，可以重试".into(), true));
+        notices.push((
+            "宿主机没有回应这次打开 / 新建，已取消等待，可以重试".into(),
+            true,
+        ));
     }
     // 对端换了目录：把路径栏同步过去；新建目录后自动进入它
     let mut go: Option<String> = None;
@@ -1000,7 +1354,11 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
         if let Some(target) = pk.pending_enter.clone() {
             // 要等对端新的目录列表里真的出现了新目录，不能只看路径：新建请求刚发出时列表还是旧的
             let t = std::path::Path::new(&target);
-            let listed = t.parent().is_some_and(|p| p == std::path::Path::new(&l.path)) && t.file_name().is_some_and(|n| l.dirs.iter().any(|d| std::ffi::OsStr::new(&d.name) == n));
+            let listed = t
+                .parent()
+                .is_some_and(|p| p == std::path::Path::new(&l.path))
+                && t.file_name()
+                    .is_some_and(|n| l.dirs.iter().any(|d| std::ffi::OsStr::new(&d.name) == n));
             if listed {
                 pk.pending_enter = None;
                 pk.entering = Some(target.clone()); // “初始化 git”要等这个目录自己的列表到达再默认勾上
@@ -1016,13 +1374,32 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let parent = listing.as_ref().and_then(|l| l.parent.clone());
-            if ui.add_enabled(parent.is_some(), egui::Button::new("↑").min_size(egui::vec2(32.0, 30.0))).on_hover_text("上一级").clicked() {
+            if ui
+                .add_enabled(
+                    parent.is_some(),
+                    egui::Button::new("↑").min_size(egui::vec2(32.0, 30.0)),
+                )
+                .on_hover_text("上一级")
+                .clicked()
+            {
                 go = parent;
             }
-            if ui.add_enabled(listing.is_some(), egui::Button::new("⌂").min_size(egui::vec2(32.0, 30.0))).on_hover_text("主目录").clicked() {
+            if ui
+                .add_enabled(
+                    listing.is_some(),
+                    egui::Button::new("⌂").min_size(egui::vec2(32.0, 30.0)),
+                )
+                .on_hover_text("主目录")
+                .clicked()
+            {
                 go = listing.as_ref().map(|l| l.home.clone());
             }
-            let r = ui.add(egui::TextEdit::singleline(&mut pk.input).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6)).hint_text("/绝对/路径"));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut pk.input)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(8, 6))
+                    .hint_text("/绝对/路径"),
+            );
             if ui.memory(|m| m.focused().is_none()) {
                 r.request_focus(); // 同上：打开就能直接输入路径
             }
@@ -1031,43 +1408,69 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
             }
         });
         // 子目录列表：高度固定，翻页时对话框不跳
-        egui::Frame::new().stroke(egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)).corner_radius(8).inner_margin(egui::Margin::symmetric(2, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(268.0);
-            ui.set_max_height(268.0);
-            match &listing {
-                None => {
-                    ui.add_space(100.0);
-                    ui.vertical_centered(|ui| {
-                        ui.spinner();
-                    });
+        egui::Frame::new()
+            .stroke(egui::Stroke::new(
+                1.0,
+                ui.visuals().widgets.noninteractive.bg_stroke.color,
+            ))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(2, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(268.0);
+                ui.set_max_height(268.0);
+                match &listing {
+                    None => {
+                        ui.add_space(100.0);
+                        ui.vertical_centered(|ui| {
+                            ui.spinner();
+                        });
+                    }
+                    Some(l) => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink(false)
+                            .id_salt("remote_picker_list")
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                if l.dirs.is_empty() {
+                                    ui.add_space(90.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new("这里没有子目录")
+                                                .color(panes::weak_color()),
+                                        )
+                                    });
+                                }
+                                for d in &l.dirs {
+                                    let mut row = widgets::Row::new(&d.name);
+                                    row.tree_entry = true;
+                                    row.chevron = Some(false);
+                                    row.guides = false;
+                                    if d.is_git {
+                                        row.right = Some(("git", panes::tone_color(Tone::Added)));
+                                    }
+                                    if widgets::row(ui, &row, &[]).response.clicked() {
+                                        go = Some(
+                                            std::path::Path::new(&l.path)
+                                                .join(&d.name)
+                                                .to_string_lossy()
+                                                .into_owned(),
+                                        );
+                                    }
+                                }
+                                if l.truncated {
+                                    ui.label(
+                                        RichText::new(
+                                            "目录太多，只列出了前面一部分；可以直接在路径栏输入",
+                                        )
+                                        .small()
+                                        .color(panes::weak_color()),
+                                    );
+                                }
+                            });
+                    }
                 }
-                Some(l) => {
-                    egui::ScrollArea::vertical().auto_shrink(false).id_salt("remote_picker_list").show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if l.dirs.is_empty() {
-                            ui.add_space(90.0);
-                            ui.vertical_centered(|ui| ui.label(RichText::new("这里没有子目录").color(panes::weak_color())));
-                        }
-                        for d in &l.dirs {
-                            let mut row = widgets::Row::new(&d.name);
-                            row.tree_entry = true;
-                            row.chevron = Some(false);
-                            row.guides = false;
-                            if d.is_git {
-                                row.right = Some(("git", panes::tone_color(Tone::Added)));
-                            }
-                            if widgets::row(ui, &row, &[]).response.clicked() {
-                                go = Some(std::path::Path::new(&l.path).join(&d.name).to_string_lossy().into_owned());
-                            }
-                        }
-                        if l.truncated {
-                            ui.label(RichText::new("目录太多，只列出了前面一部分；可以直接在路径栏输入").small().color(panes::weak_color()));
-                        }
-                    });
-                }
-            }
-        });
+            });
         ui.horizontal(|ui| {
             if ui.checkbox(&mut pk.hidden, "显示隐藏目录").changed() {
                 rebrowse = true;
@@ -1075,9 +1478,22 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
         });
         // 新建文件夹
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut pk.new_name).hint_text("新文件夹名称").desired_width((ui.available_width() - 116.0).max(80.0)).margin(egui::Margin::symmetric(8, 6)));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut pk.new_name)
+                    .hint_text("新文件夹名称")
+                    .desired_width((ui.available_width() - 116.0).max(80.0))
+                    .margin(egui::Margin::symmetric(8, 6)),
+            );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.add_enabled(listing.is_some() && !pk.new_name.trim().is_empty(), egui::Button::new("＋ 新建文件夹").min_size(egui::vec2(108.0, 30.0))).clicked() || enter) && !pk.new_name.trim().is_empty() {
+            if (ui
+                .add_enabled(
+                    listing.is_some() && !pk.new_name.trim().is_empty(),
+                    egui::Button::new("＋ 新建文件夹").min_size(egui::vec2(108.0, 30.0)),
+                )
+                .clicked()
+                || enter)
+                && !pk.new_name.trim().is_empty()
+            {
                 create = true;
             }
         });
@@ -1087,7 +1503,11 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(RichText::new(&l.path).strong()).truncate());
                 if l.is_git {
-                    ui.label(RichText::new("git 仓库").small().color(panes::tone_color(Tone::Added)));
+                    ui.label(
+                        RichText::new("git 仓库")
+                            .small()
+                            .color(panes::tone_color(Tone::Added)),
+                    );
                 }
             });
             if !l.is_git {
@@ -1096,8 +1516,20 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
         }
         widgets::dialog_actions(ui, |ui| {
             let ok = listing.is_some() && !pk.opening && !pk.busy_switching();
-            let label = if pk.opening { "正在打开…" } else { "打开此目录" };
-            if ui.add_enabled(ok, egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(widgets::ACCENT).min_size(egui::vec2(104.0, 32.0))).clicked() {
+            let label = if pk.opening {
+                "正在打开…"
+            } else {
+                "打开此目录"
+            };
+            if ui
+                .add_enabled(
+                    ok,
+                    egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
+                        .fill(widgets::ACCENT)
+                        .min_size(egui::vec2(104.0, 32.0)),
+                )
+                .clicked()
+            {
                 open = true;
             }
             if widgets::secondary_button(ui, "取消").clicked() {
@@ -1124,7 +1556,13 @@ fn picker_dialog(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState, 
     }
 }
 
-fn file_tree(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, pid: &str) {
+fn file_tree(
+    ui: &mut egui::Ui,
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    notices: &mut Vec<(String, bool)>,
+    pid: &str,
+) {
     ensure_dir(host, st, pid, "");
     let active = match &st.open {
         Some(Open::File { project, path }) if project == pid => Some(path.clone()),
@@ -1138,14 +1576,33 @@ fn file_tree(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
         is_dir: bool,
         expanded: bool,
     }
-    fn walk(host: &RemoteHost, st: &TabState, pid: &str, dir: &str, depth: usize, out: &mut Vec<Line>) {
-        let Some(entries) = host.dirs.get(&(pid.to_string(), dir.to_string())) else { return };
+    fn walk(
+        host: &RemoteHost,
+        st: &TabState,
+        pid: &str,
+        dir: &str,
+        depth: usize,
+        out: &mut Vec<Line>,
+    ) {
+        let Some(entries) = host.dirs.get(&(pid.to_string(), dir.to_string())) else {
+            return;
+        };
         let mut sorted: Vec<_> = entries.iter().collect();
-        sorted.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        sorted.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
         for e in sorted {
             let rel = join(dir, &e.name);
             let expanded = e.is_dir && st.expanded.contains(&(pid.to_string(), rel.clone()));
-            out.push(Line { rel: rel.clone(), name: e.name.clone(), depth, is_dir: e.is_dir, expanded });
+            out.push(Line {
+                rel: rel.clone(),
+                name: e.name.clone(),
+                depth,
+                is_dir: e.is_dir,
+                expanded,
+            });
             if expanded {
                 walk(host, st, pid, &rel, depth + 1, out);
             }
@@ -1156,24 +1613,31 @@ fn file_tree(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
     if lines.is_empty() && !host.dirs.contains_key(&(pid.to_string(), String::new())) {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(RichText::new("正在读取文件…").small().color(panes::weak_color()));
+            ui.label(
+                RichText::new("正在读取文件…")
+                    .small()
+                    .color(panes::weak_color()),
+            );
         });
         return;
     }
     let mut clicked: Option<(String, bool)> = None;
-    egui::ScrollArea::vertical().auto_shrink(false).id_salt("remote_tree").show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for l in &lines {
-            let mut row = widgets::Row::new(&l.name);
-            row.tree_entry = true;
-            row.depth = l.depth;
-            row.chevron = l.is_dir.then_some(l.expanded);
-            row.selected = !l.is_dir && active.as_deref() == Some(l.rel.as_str());
-            if widgets::row(ui, &row, &[]).response.clicked() {
-                clicked = Some((l.rel.clone(), l.is_dir));
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .id_salt("remote_tree")
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for l in &lines {
+                let mut row = widgets::Row::new(&l.name);
+                row.tree_entry = true;
+                row.depth = l.depth;
+                row.chevron = l.is_dir.then_some(l.expanded);
+                row.selected = !l.is_dir && active.as_deref() == Some(l.rel.as_str());
+                if widgets::row(ui, &row, &[]).response.clicked() {
+                    clicked = Some((l.rel.clone(), l.is_dir));
+                }
             }
-        }
-    });
+        });
     if let Some((rel, is_dir)) = clicked {
         if is_dir {
             let key = (pid.to_string(), rel.clone());
@@ -1187,18 +1651,37 @@ fn file_tree(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notice
     }
 }
 
-fn git_list(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notices: &mut Vec<(String, bool)>, pid: &str, changes: &[(char, String)]) {
+fn git_list(
+    ui: &mut egui::Ui,
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    notices: &mut Vec<(String, bool)>,
+    pid: &str,
+    changes: &[(char, String)],
+) {
     if !host.git_status.contains_key(pid) {
         // 每帧都会走到这里：只在第一次发请求，之后等应答；宿主机回了失败就显示原因，由用户点 ⟳ 重试
         match host.ensure_git(pid) {
             Load::Failed(e) => {
-                ui.label(RichText::new(format!("读取 git 状态失败：{e}")).small().color(panes::warn_color()));
-                ui.label(RichText::new("这个项目可能不是 git 仓库，或宿主机正忙。点上方 ⟳ 重试").small().color(panes::weak_color()));
+                ui.label(
+                    RichText::new(format!("读取 git 状态失败：{e}"))
+                        .small()
+                        .color(panes::warn_color()),
+                );
+                ui.label(
+                    RichText::new("这个项目可能不是 git 仓库，或宿主机正忙。点上方 ⟳ 重试")
+                        .small()
+                        .color(panes::weak_color()),
+                );
             }
             _ => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("正在读取 git 状态…").small().color(panes::weak_color()));
+                    ui.label(
+                        RichText::new("正在读取 git 状态…")
+                            .small()
+                            .color(panes::weak_color()),
+                    );
                 });
                 // 第一次请求就卡住：没有内容时也要说明，不能只有一个一直转的圈
                 if let Some(note) = host.git_note(pid) {
@@ -1209,7 +1692,11 @@ fn git_list(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notices
         return;
     }
     if let Some(note) = host.git_note(pid) {
-        ui.label(RichText::new(format!("{note}；点上方 ⟳ 重试")).small().color(panes::warn_color()));
+        ui.label(
+            RichText::new(format!("{note}；点上方 ⟳ 重试"))
+                .small()
+                .color(panes::warn_color()),
+        );
     }
     if changes.is_empty() {
         ui.label(RichText::new("没有未提交的改动").color(panes::weak_color()));
@@ -1255,12 +1742,23 @@ fn text_hash(text: &str) -> u64 {
     h.finish()
 }
 
-fn rebuild_cache(cache: &mut Option<ViewCache>, key: String, text: &str, rel: Option<&str>, diff: bool) {
+fn rebuild_cache(
+    cache: &mut Option<ViewCache>,
+    key: String,
+    text: &str,
+    rel: Option<&str>,
+    diff: bool,
+) {
     if cache.as_ref().is_some_and(|c| c.key == key) {
         return;
     }
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let hl = if lines.len() <= MAX_HIGHLIGHT_LINES { rel.and_then(|r| highlight::highlight(r, &lines, diff)).unwrap_or_default() } else { vec![] };
+    let hl = if lines.len() <= MAX_HIGHLIGHT_LINES {
+        rel.and_then(|r| highlight::highlight(r, &lines, diff))
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
     *cache = Some(ViewCache { key, lines, hl });
 }
 
@@ -1269,7 +1767,11 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.38).max(20.0));
             ui.label(RichText::new("从左边选一个文件或改动").color(panes::weak_color()));
-            ui.label(RichText::new("右边是这台宿主机上的 AI 会话").small().color(panes::weak_color()));
+            ui.label(
+                RichText::new("右边是这台宿主机上的 AI 会话")
+                    .small()
+                    .color(panes::weak_color()),
+            );
         });
         return;
     };
@@ -1280,8 +1782,15 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             let Some(d) = host.diffs.get(&(project.clone(), path.clone())).cloned() else {
                 match host.diff_load(&project, path.as_deref()) {
                     Load::Failed(e) => {
-                        ui.label(RichText::new(format!("读取 diff 失败：{e}")).color(panes::warn_color()));
-                        ui.label(RichText::new("点左边的文件重试，或点 ⟳ 刷新").small().color(panes::weak_color()));
+                        ui.label(
+                            RichText::new(format!("读取 diff 失败：{e}"))
+                                .color(panes::warn_color()),
+                        );
+                        ui.label(
+                            RichText::new("点左边的文件重试，或点 ⟳ 刷新")
+                                .small()
+                                .color(panes::weak_color()),
+                        );
                     }
                     _ => {
                         ui.horizontal(|ui| {
@@ -1296,39 +1805,78 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 return;
             };
             if let Some(note) = host.diff_note(&project, path.as_deref()) {
-                ui.label(RichText::new(format!("{note}；点 ⟳ 重试")).small().color(panes::warn_color()));
+                ui.label(
+                    RichText::new(format!("{note}；点 ⟳ 重试"))
+                        .small()
+                        .color(panes::warn_color()),
+                );
             }
             if d.text.trim().is_empty() {
                 // 被截断时空文本不代表没有改动：改动路径太多，宿主机没有给出正文
-                let (msg, color) = if d.truncated { ("改动的文件太多，宿主机没有给出 diff 正文；请在宿主机上查看，或缩小到单个文件", panes::warn_color()) } else { ("没有改动", panes::weak_color()) };
+                let (msg, color) = if d.truncated {
+                    ("改动的文件太多，宿主机没有给出 diff 正文；请在宿主机上查看，或缩小到单个文件", panes::warn_color())
+                } else {
+                    ("没有改动", panes::weak_color())
+                };
                 ui.label(RichText::new(msg).color(color));
                 return;
             }
             if d.truncated {
-                ui.label(RichText::new("diff 过大，只显示了前面一部分").small().color(panes::warn_color()));
+                ui.label(
+                    RichText::new("diff 过大，只显示了前面一部分")
+                        .small()
+                        .color(panes::warn_color()),
+                );
             }
-            rebuild_cache(&mut st.cache, format!("diff\0{project}\0{title}\0{}\0{}", d.text.len(), text_hash(&d.text)), &d.text, path.as_deref(), true);
+            rebuild_cache(
+                &mut st.cache,
+                format!(
+                    "diff\0{project}\0{title}\0{}\0{}",
+                    d.text.len(),
+                    text_hash(&d.text)
+                ),
+                &d.text,
+                path.as_deref(),
+                true,
+            );
             let c = st.cache.as_ref().unwrap();
             panes::lines_view(ui, ("remote_diff", &project, &title), &c.lines, &c.hl, true);
         }
         Open::File { project, path } => {
             let key = (project.clone(), path.clone());
-            let editing = st.edit.as_ref().is_some_and(|e| e.project == project && e.path == path);
+            let editing = st
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.project == project && e.path == path);
             let mut start_edit = false;
             let mut save = false;
             let mut discard = false;
             let file = host.files.get(&key).cloned();
-            let can_edit = file.as_ref().is_some_and(|f| !f.binary && !f.truncated && !f.rev.is_empty()) && is_markdown(&path);
+            let can_edit = file
+                .as_ref()
+                .is_some_and(|f| !f.binary && !f.truncated && !f.rev.is_empty())
+                && is_markdown(&path);
             egui::containers::Sides::new().shrink_left().show(
                 ui,
                 |ui| widgets::breadcrumb(ui, &path),
                 |ui| {
                     if editing {
                         let dirty = st.edit.as_ref().is_some_and(|e| e.dirty);
-                        if ui.add_enabled(dirty, egui::Button::new("保存")).on_hover_text("⌘S / Ctrl+S").clicked() {
+                        if ui
+                            .add_enabled(dirty, egui::Button::new("保存"))
+                            .on_hover_text("⌘S / Ctrl+S")
+                            .clicked()
+                        {
                             save = true;
                         }
-                        if ui.button(if dirty { "放弃修改" } else { "退出编辑" }).clicked() {
+                        if ui
+                            .button(if dirty {
+                                "放弃修改"
+                            } else {
+                                "退出编辑"
+                            })
+                            .clicked()
+                        {
                             discard = true;
                         }
                         if dirty {
@@ -1336,8 +1884,20 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                         }
                     } else if can_edit && ui.button("编辑").clicked() {
                         start_edit = true;
-                    } else if !can_edit && is_markdown(&path) && file.as_ref().is_some_and(|f| !f.binary && !f.truncated && f.rev.is_empty()) {
-                        ui.label(RichText::new("不是 UTF-8 编码，只读").small().color(panes::warn_color())).on_hover_text("在这里保存会把无法识别的字节永久替换成乱码，所以不提供编辑");
+                    } else if !can_edit
+                        && is_markdown(&path)
+                        && file
+                            .as_ref()
+                            .is_some_and(|f| !f.binary && !f.truncated && f.rev.is_empty())
+                    {
+                        ui.label(
+                            RichText::new("不是 UTF-8 编码，只读")
+                                .small()
+                                .color(panes::warn_color()),
+                        )
+                        .on_hover_text(
+                            "在这里保存会把无法识别的字节永久替换成乱码，所以不提供编辑",
+                        );
                     }
                 },
             );
@@ -1349,12 +1909,23 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 return;
             };
             if start_edit {
-                st.edit = Some(EditBuf { project: project.clone(), path: path.clone(), text: f.text.clone(), rev: f.rev.clone(), dirty: false, in_flight: VecDeque::new() });
+                st.edit = Some(EditBuf {
+                    project: project.clone(),
+                    path: path.clone(),
+                    text: f.text.clone(),
+                    rev: f.rev.clone(),
+                    dirty: false,
+                    in_flight: VecDeque::new(),
+                });
             }
             if discard {
                 st.edit = None;
             }
-            if let Some(e) = st.edit.as_mut().filter(|e| e.project == project && e.path == path) {
+            if let Some(e) = st
+                .edit
+                .as_mut()
+                .filter(|e| e.project == project && e.path == path)
+            {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
                     save = true;
                 }
@@ -1363,22 +1934,46 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                     let text = e.text.clone();
                     e.sent(&text);
                 }
-                egui::ScrollArea::vertical().auto_shrink(false).id_salt("remote_edit").show(ui, |ui| {
-                    let r = ui.add_sized(ui.available_size(), egui::TextEdit::multiline(&mut e.text).code_editor().lock_focus(true));
-                    if r.changed() {
-                        e.dirty = true;
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .id_salt("remote_edit")
+                    .show(ui, |ui| {
+                        let r = ui.add_sized(
+                            ui.available_size(),
+                            egui::TextEdit::multiline(&mut e.text)
+                                .code_editor()
+                                .lock_focus(true),
+                        );
+                        if r.changed() {
+                            e.dirty = true;
+                        }
+                    });
                 return;
             }
             if f.binary {
-                ui.label(RichText::new(format!("二进制文件，{} 字节，不显示内容", f.size)).color(panes::weak_color()));
+                ui.label(
+                    RichText::new(format!("二进制文件，{} 字节，不显示内容", f.size))
+                        .color(panes::weak_color()),
+                );
                 return;
             }
             if f.truncated {
-                ui.label(RichText::new(format!("文件较大（{} 字节），只显示前面一部分，不能编辑", f.size)).small().color(panes::warn_color()));
+                ui.label(
+                    RichText::new(format!(
+                        "文件较大（{} 字节），只显示前面一部分，不能编辑",
+                        f.size
+                    ))
+                    .small()
+                    .color(panes::warn_color()),
+                );
             }
-            rebuild_cache(&mut st.cache, format!("file\0{project}\0{path}\0{}\0{}", f.rev, f.text.len()), &f.text, Some(&path), false);
+            rebuild_cache(
+                &mut st.cache,
+                format!("file\0{project}\0{path}\0{}\0{}", f.rev, f.text.len()),
+                &f.text,
+                Some(&path),
+                false,
+            );
             let c = st.cache.as_ref().unwrap();
             panes::lines_view(ui, ("remote_file", &project, &path), &c.lines, &c.hl, false);
         }
@@ -1390,7 +1985,10 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
 fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     let font = egui::FontId::monospace(14.0);
     let pid = st.project.clone();
-    let proj_name = pid.as_ref().and_then(|id| host.projects.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
+    let proj_name = pid
+        .as_ref()
+        .and_then(|id| host.projects.iter().find(|p| &p.id == id))
+        .map(|p| p.name.clone());
     let active = host.attached_id();
     let active_exited = host.term.as_ref().is_some_and(|t| t.exited.is_some());
     // 顶行的外观（会话标签、新建、工具选择）在 ai_panel，和本机界面共用；这里只提供数据并执行事件
@@ -1402,8 +2000,16 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             let running = s.running && !(active == Some(s.id) && active_exited);
             ai_panel::AiTab {
                 id: s.id,
-                title: if s.attached > 0 { format!("{} +{}", s.name, s.attached) } else { s.name.clone() },
-                tooltip: if running { s.name.clone() } else { format!("{}（已结束）", s.name) },
+                title: if s.attached > 0 {
+                    format!("{} +{}", s.name, s.attached)
+                } else {
+                    s.name.clone()
+                },
+                tooltip: if running {
+                    s.name.clone()
+                } else {
+                    format!("{}（已结束）", s.name)
+                },
                 running,
                 name: s.name.clone(),
                 custom: String::new(),
@@ -1413,39 +2019,71 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         .collect();
     let has_sessions = !tabs.is_empty();
     let externals = host.externals.clone();
-    let new_tip = format!("在{}新建会话", proj_name.as_deref().map_or("宿主机默认目录", |_| "当前项目"));
-    let header = ai_panel::AiHeader { tabs: &tabs, active, tools: &host.tools, new_tip: &new_tip, id_salt: "remote_ai", cjk: true, local_actions: false };
+    let new_tip = format!(
+        "在{}新建会话",
+        proj_name
+            .as_deref()
+            .map_or("宿主机默认目录", |_| "当前项目")
+    );
+    let header = ai_panel::AiHeader {
+        tabs: &tabs,
+        active,
+        tools: &host.tools,
+        new_tip: &new_tip,
+        id_salt: "remote_ai",
+        cjk: true,
+        local_actions: false,
+    };
     let ev = ai_panel::header(ui, &header, &mut st.tool, |ui| {
         if externals.is_empty() {
             return;
         }
-        ui.menu_button(RichText::new(format!("接管 {}", externals.len())).small(), |ui| {
-            for e in &externals {
-                let (status, color) = match e.status {
-                    ExternalStatus::Idle => ("空闲", green()),
-                    ExternalStatus::Busy => ("忙", panes::warn_color()),
-                    ExternalStatus::Unknown => ("状态未知", panes::weak_color()),
-                };
-                let short = e.cwd.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&e.tool).strong());
-                    ui.label(RichText::new(status).small().color(color));
-                    ui.label(RichText::new(short).small().color(panes::weak_color())).on_hover_text(format!("pid {} · {} · {}", e.pid, e.tty, e.cwd));
-                    match assess(e) {
-                        Assess::Takeable { .. } => {
-                            if ui.small_button("接管…").clicked() {
-                                st.takeover = Some(e.clone());
-                                ui.close();
+        ui.menu_button(
+            RichText::new(format!("接管 {}", externals.len())).small(),
+            |ui| {
+                for e in &externals {
+                    let (status, color) = match e.status {
+                        ExternalStatus::Idle => ("空闲", green()),
+                        ExternalStatus::Busy => ("忙", panes::warn_color()),
+                        ExternalStatus::Unknown => ("状态未知", panes::weak_color()),
+                    };
+                    let short = e
+                        .cwd
+                        .rsplit('/')
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&e.tool).strong());
+                        ui.label(RichText::new(status).small().color(color));
+                        ui.label(RichText::new(short).small().color(panes::weak_color()))
+                            .on_hover_text(format!("pid {} · {} · {}", e.pid, e.tty, e.cwd));
+                        match assess(e) {
+                            Assess::Takeable { .. } => {
+                                if ui.small_button("接管…").clicked() {
+                                    st.takeover = Some(e.clone());
+                                    ui.close();
+                                }
+                            }
+                            Assess::Unavailable { no_mapping } => {
+                                let why = if no_mapping {
+                                    "这个工具没有可靠的进程到会话映射"
+                                } else {
+                                    "还没有保存的会话（刚打开，还没说过话）"
+                                };
+                                ui.label(
+                                    RichText::new("无法接管").small().color(panes::weak_color()),
+                                )
+                                .on_hover_text(why);
                             }
                         }
-                        Assess::Unavailable { no_mapping } => {
-                            let why = if no_mapping { "这个工具没有可靠的进程到会话映射" } else { "还没有保存的会话（刚打开，还没说过话）" };
-                            ui.label(RichText::new("无法接管").small().color(panes::weak_color())).on_hover_text(why);
-                        }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            },
+        );
     });
     // 标题条已经占掉高度：新建/挂接用的初始行列从标题条以下的实际终端区域算
     let (initial_rows, initial_cols) = terminal::available_grid(ui, &font).unwrap_or((30, 100));
@@ -1473,7 +2111,14 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     }
     if let Some(id) = st.kill_confirm {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("结束会话 #{}？正在运行的程序会被终止。", rd_core::proto::short_session_id(id))).small().color(red()));
+            ui.label(
+                RichText::new(format!(
+                    "结束会话 #{}？正在运行的程序会被终止。",
+                    rd_core::proto::short_session_id(id)
+                ))
+                .small()
+                .color(red()),
+            );
             if ui.small_button("结束").clicked() {
                 host.kill_session(id);
                 st.kill_confirm = None;
@@ -1492,7 +2137,14 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         }
         None => {
             let hint = has_sessions.then_some("或点上方标签切到已有的会话");
-            if ai_panel::empty_state(ui, true, proj_name.as_deref(), &new_tip, !st.tool.is_empty(), hint) {
+            if ai_panel::empty_state(
+                ui,
+                true,
+                proj_name.as_deref(),
+                &new_tip,
+                !st.tool.is_empty(),
+                hint,
+            ) {
                 host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
             }
         }
@@ -1505,24 +2157,45 @@ fn takeover_dialog(ctx: &egui::Context, info: &ExternalInfo, decision: &mut Opti
         return;
     };
     let id = info.session_id.clone().unwrap_or_default();
-    let cmd = if info.tool == "codex" { format!("{} resume {id}", info.tool) } else { format!("{} --resume {id}", info.tool) };
-    widgets::dialog(ctx, "remote_takeover", &format!("接管 {}", info.tool), 460.0, |ui| {
-        widgets::dialog_hint(ui, format!("pid {} · {} · {}", info.pid, info.tty, info.cwd));
-        ui.label(format!("会结束那台宿主机上那个终端里的进程，并在它的后台用 `{cmd}` 继续同一个对话。只延续对话，不延续屏幕和进行中的工具调用。"));
-        for c in &caveats {
-            ui.label(RichText::new(format!("⚠ {}", caveat_text(*c, info))).color(panes::warn_color()));
-        }
-        widgets::dialog_actions(ui, |ui| {
-            let label = "接管并结束原进程";
-            let clicked = if caveats.is_empty() { widgets::primary_button(ui, label) } else { widgets::danger_button(ui, label) }.clicked();
-            if clicked {
-                *decision = Some(true);
+    let cmd = if info.tool == "codex" {
+        format!("{} resume {id}", info.tool)
+    } else {
+        format!("{} --resume {id}", info.tool)
+    };
+    widgets::dialog(
+        ctx,
+        "remote_takeover",
+        &format!("接管 {}", info.tool),
+        460.0,
+        |ui| {
+            widgets::dialog_hint(
+                ui,
+                format!("pid {} · {} · {}", info.pid, info.tty, info.cwd),
+            );
+            ui.label(format!("会结束那台宿主机上那个终端里的进程，并在它的后台用 `{cmd}` 继续同一个对话。只延续对话，不延续屏幕和进行中的工具调用。"));
+            for c in &caveats {
+                ui.label(
+                    RichText::new(format!("⚠ {}", caveat_text(*c, info)))
+                        .color(panes::warn_color()),
+                );
             }
-            if widgets::secondary_button(ui, "取消").clicked() {
-                *decision = Some(false);
-            }
-        });
-    });
+            widgets::dialog_actions(ui, |ui| {
+                let label = "接管并结束原进程";
+                let clicked = if caveats.is_empty() {
+                    widgets::primary_button(ui, label)
+                } else {
+                    widgets::danger_button(ui, label)
+                }
+                .clicked();
+                if clicked {
+                    *decision = Some(true);
+                }
+                if widgets::secondary_button(ui, "取消").clicked() {
+                    *decision = Some(false);
+                }
+            });
+        },
+    );
     if decision.is_none() && widgets::escape_pressed(ctx) {
         *decision = Some(false);
     }
@@ -1537,20 +2210,54 @@ mod tests {
     fn a_hidden_remote_dialog_is_not_a_modal() {
         let mut ui = RemoteUi::new(std::sync::Arc::new(|| {}));
         let mut st = TabState::default();
-        st.picker = Some(Picker { input: String::new(), synced: String::new(), hidden: false, new_name: String::new(), init_git: false, pending_enter: None, opening: false, entering: None, waiting_since: None });
-        ui.tabs.push(RemoteTab { entry: HostEntry { id: vec![1], name: "h".into(), online: true, fingerprint: String::new() }, st });
+        st.picker = Some(Picker {
+            input: String::new(),
+            synced: String::new(),
+            hidden: false,
+            new_name: String::new(),
+            init_git: false,
+            pending_enter: None,
+            opening: false,
+            entering: None,
+            waiting_since: None,
+        });
+        ui.tabs.push(RemoteTab {
+            entry: HostEntry {
+                id: vec![1],
+                name: "h".into(),
+                online: true,
+                fingerprint: String::new(),
+            },
+            st,
+        });
         // 本机视图（没有显示任何远程标签）：残留的 picker 不算
-        assert!(!ui.has_dialog(), "切回本机之后残留的目录选择不该让本机键盘被拿掉");
+        assert!(
+            !ui.has_dialog(),
+            "切回本机之后残留的目录选择不该让本机键盘被拿掉"
+        );
         // 显示着这个标签、但没有连上（断线 / 连接中）：对话框没有被画出来，同样不算
         ui.active = Some(0);
-        assert!(!ui.has_dialog(), "断线的标签里残留的对话框没有被画出来，不算模态");
+        assert!(
+            !ui.has_dialog(),
+            "断线的标签里残留的对话框没有被画出来，不算模态"
+        );
         // 账号 / 连接面板是实实在在画出来的
         ui.dialog = Some(Dialog::default());
         assert!(ui.has_dialog());
     }
 
     fn picker() -> Picker {
-        Picker { input: String::new(), synced: String::new(), hidden: false, new_name: String::new(), init_git: false, pending_enter: None, opening: false, entering: None, waiting_since: None }
+        Picker {
+            input: String::new(),
+            synced: String::new(),
+            hidden: false,
+            new_name: String::new(),
+            init_git: false,
+            pending_enter: None,
+            opening: false,
+            entering: None,
+            waiting_since: None,
+        }
     }
 
     /// 目录选择器里为上一个目录写的草稿（新文件夹名、“初始化 git”勾选）不能带到别的目录里去创建 / 初始化。
@@ -1562,11 +2269,19 @@ mod tests {
         pk.init_git = true;
         // 请求进入 b 的回应到达：原来的草稿作废
         pk.on_listing_path("/work/b");
-        assert!(pk.new_name.is_empty() && !pk.init_git, "草稿带进了别的目录：{:?} {}", pk.new_name, pk.init_git);
+        assert!(
+            pk.new_name.is_empty() && !pk.init_git,
+            "草稿带进了别的目录：{:?} {}",
+            pk.new_name,
+            pk.init_git
+        );
         assert_eq!(pk.input, "/work/b");
         // 例外：刚新建、自动进入的目录，它自己的列表到达时才默认勾上“初始化 git”，只此一次
         pk.entering = Some("/work/b/new-project".into());
-        assert!(pk.busy_switching() && !pk.init_git, "进入新目录的请求还在途：不能先勾上，也不能打开");
+        assert!(
+            pk.busy_switching() && !pk.init_git,
+            "进入新目录的请求还在途：不能先勾上，也不能打开"
+        );
         pk.on_listing_path("/work/b/new-project");
         assert!(pk.init_git && pk.entering.is_none() && !pk.busy_switching());
         pk.on_listing_path("/work/c");
@@ -1582,8 +2297,14 @@ mod tests {
         pk.entering = Some("/work/new".into());
         assert!(!pk.expire_stuck(t0) && pk.waiting(), "刚开始等，不能超时");
         assert!(!pk.expire_stuck(t0 + Duration::from_secs(5)) && pk.waiting());
-        assert!(pk.expire_stuck(t0 + Duration::from_secs(16)), "等了太久要放弃");
-        assert!(!pk.waiting() && !pk.busy_switching(), "放弃之后按钮要能再用");
+        assert!(
+            pk.expire_stuck(t0 + Duration::from_secs(16)),
+            "等了太久要放弃"
+        );
+        assert!(
+            !pk.waiting() && !pk.busy_switching(),
+            "放弃之后按钮要能再用"
+        );
         // 没在等的时候不会误报
         assert!(!pk.expire_stuck(t0 + Duration::from_secs(60)));
     }
@@ -1599,7 +2320,14 @@ mod tests {
 
     #[test]
     fn save_ack_only_confirms_the_text_that_was_sent() {
-        let mut e = EditBuf { project: "p".into(), path: "a.md".into(), text: "A".into(), rev: "r0".into(), dirty: true, in_flight: VecDeque::new() };
+        let mut e = EditBuf {
+            project: "p".into(),
+            path: "a.md".into(),
+            text: "A".into(),
+            rev: "r0".into(),
+            dirty: true,
+            in_flight: VecDeque::new(),
+        };
         // 发送 A，等待回执期间继续输入成 AB
         let rev = |t: &str| rd_host::files::rev_of(t.as_bytes());
         e.sent("A");
@@ -1607,7 +2335,11 @@ mod tests {
         assert!(e.saving());
         assert_eq!(e.on_saved(&rev("A")).as_deref(), Some("A"));
         assert!(e.dirty, "AB 还没写到磁盘，不能标成已保存");
-        assert_eq!(e.rev, rev("A"), "版本号要跟上磁盘，否则下一次保存会被判冲突");
+        assert_eq!(
+            e.rev,
+            rev("A"),
+            "版本号要跟上磁盘，否则下一次保存会被判冲突"
+        );
         // 再保存 AB，回执到达后才算干净
         e.sent("AB");
         assert_eq!(e.on_saved(&rev("AB")).as_deref(), Some("AB"));
@@ -1618,7 +2350,10 @@ mod tests {
         e.sent("AB!");
         let base = e.rev.clone();
         assert_eq!(e.on_saved(&rev("old")), None);
-        assert_eq!(e.rev, base, "对不上的回执不能推进基础版本，否则下一次保存会越过冲突检查");
+        assert_eq!(
+            e.rev, base,
+            "对不上的回执不能推进基础版本，否则下一次保存会越过冲突检查"
+        );
         assert!(e.dirty, "旧回执不能清除 AB! 的未保存状态");
         assert!(e.saving(), "AB! 仍在等它自己的回执");
         assert_eq!(e.on_saved(&rev("AB!")).as_deref(), Some("AB!"));
@@ -1628,14 +2363,32 @@ mod tests {
     #[test]
     fn status_lines_parse_letters_and_paths() {
         assert_eq!(parse_status_line("## main...origin/main"), None);
-        assert_eq!(parse_status_line(" M src/main.rs"), Some(('M', "src/main.rs".into())));
+        assert_eq!(
+            parse_status_line(" M src/main.rs"),
+            Some(('M', "src/main.rs".into()))
+        );
         assert_eq!(parse_status_line("M  a.txt"), Some(('M', "a.txt".into())));
         assert_eq!(parse_status_line("A  new.md"), Some(('A', "new.md".into())));
-        assert_eq!(parse_status_line(" D gone.rs"), Some(('D', "gone.rs".into())));
-        assert_eq!(parse_status_line("?? notes.txt"), Some(('?', "notes.txt".into())));
-        assert_eq!(parse_status_line("R  old.rs -> new.rs"), Some(('R', "new.rs".into())));
-        assert_eq!(parse_status_line("UU conflict.rs"), Some(('U', "conflict.rs".into())));
-        assert_eq!(parse_status_line("?? \"带 空格.md\""), Some(('?', "带 空格.md".into())));
+        assert_eq!(
+            parse_status_line(" D gone.rs"),
+            Some(('D', "gone.rs".into()))
+        );
+        assert_eq!(
+            parse_status_line("?? notes.txt"),
+            Some(('?', "notes.txt".into()))
+        );
+        assert_eq!(
+            parse_status_line("R  old.rs -> new.rs"),
+            Some(('R', "new.rs".into()))
+        );
+        assert_eq!(
+            parse_status_line("UU conflict.rs"),
+            Some(('U', "conflict.rs".into()))
+        );
+        assert_eq!(
+            parse_status_line("?? \"带 空格.md\""),
+            Some(('?', "带 空格.md".into()))
+        );
     }
 
     #[test]
@@ -1658,20 +2411,34 @@ mod tests {
         let w = testkit::world("picker");
         let ctx = egui::Context::default();
         let mut ui = RemoteUi::new(std::sync::Arc::new(|| {}));
-        ui.set_cfg(ClientCfg { server: w.url.clone(), pin: None, key_path: w.dir.join("picker-client.key"), device_name: "测试 Mac · 桌面端".into() });
+        ui.set_cfg(ClientCfg {
+            server: w.url.clone(),
+            pin: None,
+            key_path: w.dir.join("picker-client.key"),
+            device_name: "测试 Mac · 桌面端".into(),
+        });
         ui.open_picker();
         let entry = testkit::login(&w, ui.remote.as_ref().unwrap());
         ui.dialog = None;
         ui.open_host(entry);
         let mut frame = |ui: &mut RemoteUi| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 900.0),
+                )),
+                ..Default::default()
+            };
             let mut out = ctx.run_ui(input, |u| {
                 ui.pump();
                 ui.show(u);
             });
             out.textures_delta.clear();
         };
-        let until = |ui: &mut RemoteUi, frame: &mut dyn FnMut(&mut RemoteUi), what: &str, mut f: &mut dyn FnMut(&mut RemoteUi) -> bool| {
+        let until = |ui: &mut RemoteUi,
+                     frame: &mut dyn FnMut(&mut RemoteUi),
+                     what: &str,
+                     mut f: &mut dyn FnMut(&mut RemoteUi) -> bool| {
             let end = Instant::now() + testkit::TMO;
             loop {
                 frame(ui);
@@ -1682,7 +2449,11 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(15));
             }
         };
-        until(&mut ui, &mut frame, "连接就绪", &mut |u| u.host.as_ref().is_some_and(|h| h.status == Status::Ready && h.projects_loaded));
+        until(&mut ui, &mut frame, "连接就绪", &mut |u| {
+            u.host
+                .as_ref()
+                .is_some_and(|h| h.status == Status::Ready && h.projects_loaded)
+        });
         let base = w.dir.canonicalize().unwrap().to_string_lossy().into_owned();
 
         // 打开对话框：从对端主目录开始
@@ -1690,20 +2461,34 @@ mod tests {
             let (host, st) = (ui.host.as_mut().unwrap(), &mut ui.tabs[0].st);
             open_picker(host, st);
         }
-        until(&mut ui, &mut frame, "主目录列表", &mut |u| u.host.as_ref().unwrap().browse.is_some() && !u.tabs[0].st.picker.as_ref().unwrap().synced.is_empty());
-        assert_eq!(ui.tabs[0].st.picker.as_ref().unwrap().input, ui.host.as_ref().unwrap().browse.as_ref().unwrap().home, "路径栏显示当前目录");
+        until(&mut ui, &mut frame, "主目录列表", &mut |u| {
+            u.host.as_ref().unwrap().browse.is_some()
+                && !u.tabs[0].st.picker.as_ref().unwrap().synced.is_empty()
+        });
+        assert_eq!(
+            ui.tabs[0].st.picker.as_ref().unwrap().input,
+            ui.host.as_ref().unwrap().browse.as_ref().unwrap().home,
+            "路径栏显示当前目录"
+        );
 
         // 进入测试目录，新建文件夹：新目录自动进入，并默认勾上 git init
         ui.host.as_ref().unwrap().browse_dir(&base, false);
-        until(&mut ui, &mut frame, "进入测试目录", &mut |u| u.tabs[0].st.picker.as_ref().unwrap().synced == base);
+        until(&mut ui, &mut frame, "进入测试目录", &mut |u| {
+            u.tabs[0].st.picker.as_ref().unwrap().synced == base
+        });
         {
             let (host, st) = (ui.host.as_ref().unwrap(), &mut ui.tabs[0].st);
             let pk = st.picker.as_mut().unwrap();
             pk.new_name = "fresh-app".into();
             start_create(host, pk, &base);
         }
-        let fresh = std::path::Path::new(&base).join("fresh-app").to_string_lossy().into_owned();
-        until(&mut ui, &mut frame, "自动进入新目录", &mut |u| u.tabs[0].st.picker.as_ref().unwrap().synced == fresh);
+        let fresh = std::path::Path::new(&base)
+            .join("fresh-app")
+            .to_string_lossy()
+            .into_owned();
+        until(&mut ui, &mut frame, "自动进入新目录", &mut |u| {
+            u.tabs[0].st.picker.as_ref().unwrap().synced == fresh
+        });
         let pk = ui.tabs[0].st.picker.as_ref().unwrap();
         assert!(pk.init_git && pk.pending_enter.is_none() && pk.new_name.is_empty());
         assert!(!ui.host.as_ref().unwrap().browse.as_ref().unwrap().is_git);
@@ -1713,9 +2498,21 @@ mod tests {
             let (host, st) = (ui.host.as_ref().unwrap(), &mut ui.tabs[0].st);
             start_open(host, st.picker.as_mut().unwrap(), &fresh, false);
         }
-        until(&mut ui, &mut frame, "对话框关闭并选中新项目", &mut |u| u.tabs[0].st.picker.is_none() && u.tabs[0].st.project.is_some());
+        until(
+            &mut ui,
+            &mut frame,
+            "对话框关闭并选中新项目",
+            &mut |u| u.tabs[0].st.picker.is_none() && u.tabs[0].st.project.is_some(),
+        );
         let id = ui.tabs[0].st.project.clone().unwrap();
-        until(&mut ui, &mut frame, "项目列表含新项目", &mut |u| u.host.as_ref().unwrap().projects.iter().any(|p| p.id == id && p.name == "fresh-app"));
+        until(&mut ui, &mut frame, "项目列表含新项目", &mut |u| {
+            u.host
+                .as_ref()
+                .unwrap()
+                .projects
+                .iter()
+                .any(|p| p.id == id && p.name == "fresh-app")
+        });
         assert!(std::path::Path::new(&fresh).join(".git").exists());
         let _ = std::fs::remove_dir_all(&w.dir);
     }

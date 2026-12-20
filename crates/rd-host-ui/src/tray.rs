@@ -59,14 +59,23 @@ pub fn build(tooltip: &str) -> Result<Tray> {
     let show_item = MenuItem::with_id(id_show.clone(), "打开界面", true, None);
     menu.append(&show_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
-    menu.append(&MenuItem::with_id(id_quit.clone(), "退出宿主机", true, None))?;
+    menu.append(&MenuItem::with_id(
+        id_quit.clone(),
+        "退出宿主机",
+        true,
+        None,
+    ))?;
     let icon_data = tray_icon_data()?;
     // 托盘后端初始化失败时降级为无托盘模式，不影响宿主机主流程
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<TrayIcon> {
         Ok(TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(tooltip)
-            .with_icon(tray_icon::Icon::from_rgba(icon_data.rgba, icon_data.width, icon_data.height)?)
+            .with_icon(tray_icon::Icon::from_rgba(
+                icon_data.rgba,
+                icon_data.width,
+                icon_data.height,
+            )?)
             .build()?)
     }));
     let icon = match built {
@@ -74,7 +83,12 @@ pub fn build(tooltip: &str) -> Result<Tray> {
         Ok(Err(e)) => return Err(e),
         Err(_) => anyhow::bail!("托盘初始化失败（缺少桌面托盘支持）"),
     };
-    Ok(Tray { icon, show_item, id_show, id_quit })
+    Ok(Tray {
+        icon,
+        show_item,
+        id_show,
+        id_quit,
+    })
 }
 
 impl Tray {
@@ -105,7 +119,10 @@ impl Tray {
 
 /// 托盘单击/双击都当作“打开界面”。
 pub fn is_open_click(ev: &TrayIconEvent) -> bool {
-    matches!(ev, TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. })
+    matches!(
+        ev,
+        TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. }
+    )
 }
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../assets/tray-icon.png");
@@ -113,12 +130,14 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon.png");
 
 /// 窗口 / Dock 应用图标（由 `scripts/macos/make-icon.py` 生成），避免 eframe 用自带默认图标覆盖 macOS Dock。
 pub fn app_icon() -> eframe::egui::IconData {
-    eframe::icon_data::from_png_bytes(APP_ICON_PNG).expect("embedded app-icon.png must be valid PNG")
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG)
+        .expect("embedded app-icon.png must be valid PNG")
 }
 
 /// 64×64 托盘图标（由 `scripts/macos/make-icon.py` 生成，裁去四周多余留白）。
 fn tray_icon_data() -> Result<eframe::egui::IconData> {
-    eframe::icon_data::from_png_bytes(TRAY_ICON_PNG).map_err(|e| anyhow::anyhow!("解析托盘图标失败：{e}"))
+    eframe::icon_data::from_png_bytes(TRAY_ICON_PNG)
+        .map_err(|e| anyhow::anyhow!("解析托盘图标失败：{e}"))
 }
 
 #[cfg(test)]

@@ -36,7 +36,9 @@ pub fn wake_running_host() -> bool {
 
     let pipe = pipe_name(&default_host_dir());
     let ask = || -> anyhow::Result<Wake> {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
         rt.block_on(async {
             let mut client = None;
             for _ in 0..3 {
@@ -46,12 +48,15 @@ pub fn wake_running_host() -> bool {
                         break;
                     }
                     // ERROR_PIPE_BUSY：所有实例都在忙，短暂重试
-                    Err(e) if e.raw_os_error() == Some(231) => tokio::time::sleep(std::time::Duration::from_millis(80)).await,
+                    Err(e) if e.raw_os_error() == Some(231) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(80)).await
+                    }
                     Err(e) => return Err(e).context(format!("connect {pipe}")),
                 }
             }
             let mut client = client.ok_or_else(|| anyhow::anyhow!("pipe busy"))?;
-            rd_host::ipc::write_frame(&mut client, &serde_json::to_vec(&HostRequest::ShowWindow)?).await?;
+            rd_host::ipc::write_frame(&mut client, &serde_json::to_vec(&HostRequest::ShowWindow)?)
+                .await?;
             let bytes = rd_host::ipc::read_frame(&mut client).await?;
             match serde_json::from_slice::<HostReply>(&bytes)? {
                 HostReply::Ok => Ok(Wake::Woke),
@@ -61,7 +66,12 @@ pub fn wake_running_host() -> bool {
         })
     };
     match ask() {
-        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == ErrorKind::NotFound) => false,
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == ErrorKind::NotFound) =>
+        {
+            false
+        }
         other => report(other),
     }
 }
@@ -76,10 +86,13 @@ pub fn wake_running_host() -> bool {
         return false;
     }
     let ask = || -> anyhow::Result<Wake> {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
         rt.block_on(async {
             let mut client = tokio::net::UnixStream::connect(&path).await?;
-            rd_host::ipc::write_frame(&mut client, &serde_json::to_vec(&HostRequest::ShowWindow)?).await?;
+            rd_host::ipc::write_frame(&mut client, &serde_json::to_vec(&HostRequest::ShowWindow)?)
+                .await?;
             let bytes = rd_host::ipc::read_frame(&mut client).await?;
             match serde_json::from_slice::<HostReply>(&bytes)? {
                 HostReply::Ok => Ok(Wake::Woke),
@@ -90,8 +103,12 @@ pub fn wake_running_host() -> bool {
     };
     match ask() {
         Err(e)
-            if e.downcast_ref::<std::io::Error>()
-                .is_some_and(|io| matches!(io.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)) =>
+            if e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                )
+            }) =>
         {
             false
         }

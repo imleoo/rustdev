@@ -18,16 +18,30 @@ const ROUTE_TIMEOUT: Duration = Duration::from_secs(10);
 /// - `server_url`：`ws://` 或（启用 `tls` feature 时）`wss://`
 /// - `host_public`：宿主机公钥，32 字节
 /// - `pin`：非空时钉扎 server 公钥，不匹配即失败
-pub async fn connect_host(server_url: &str, id: &Identity, host_public: &[u8], pin: Option<&[u8]>) -> Result<MsgConn> {
+pub async fn connect_host(
+    server_url: &str,
+    id: &Identity,
+    host_public: &[u8],
+    pin: Option<&[u8]>,
+) -> Result<MsgConn> {
     if host_public.len() != crate::wire::DEVICE_ID_LEN {
-        bail!("host public key must be {} bytes", crate::wire::DEVICE_ID_LEN);
+        bail!(
+            "host public key must be {} bytes",
+            crate::wire::DEVICE_ID_LEN
+        );
     }
     let mut link = Link::connect(server_url, id, pin).await?;
-    link.tx.send(Frame::new(FrameType::Route, 0, host_public.to_vec())).await?;
+    link.tx
+        .send(Frame::new(FrameType::Route, 0, host_public.to_vec()))
+        .await?;
 
     let opened = tokio::time::timeout(ROUTE_TIMEOUT, async {
         loop {
-            let f = link.rx.recv().await.ok_or_else(|| anyhow!("link closed before ConnOpen"))?;
+            let f = link
+                .rx
+                .recv()
+                .await
+                .ok_or_else(|| anyhow!("link closed before ConnOpen"))?;
             match f.ftype {
                 FrameType::ConnOpen => return Ok::<_, anyhow::Error>(f),
                 FrameType::Error => bail!("server: {}", String::from_utf8_lossy(&f.payload)),
@@ -41,10 +55,18 @@ pub async fn connect_host(server_url: &str, id: &Identity, host_public: &[u8], p
     let conn = Conn::opened(opened, link.tx.clone(), link.rx)?;
     let sc = e2e::initiate(conn, id, host_public).await?;
     let mut m = MsgConn::new(sc);
-    m.send(&ClientMsg::Hello { version: PROTO_VERSION }).await?;
-    match tokio::time::timeout(ROUTE_TIMEOUT, m.recv::<HostMsg>()).await.map_err(|_| anyhow!("host did not answer Hello"))?? {
+    m.send(&ClientMsg::Hello {
+        version: PROTO_VERSION,
+    })
+    .await?;
+    match tokio::time::timeout(ROUTE_TIMEOUT, m.recv::<HostMsg>())
+        .await
+        .map_err(|_| anyhow!("host did not answer Hello"))??
+    {
         HostMsg::Hello { version } if version == PROTO_VERSION => Ok(m),
-        HostMsg::Error(e) if e.starts_with("expected Hello") => bail!("宿主机版本太旧，不支持这个客户端（需要协议版本 {PROTO_VERSION}）：{e}"),
+        HostMsg::Error(e) if e.starts_with("expected Hello") => {
+            bail!("宿主机版本太旧，不支持这个客户端（需要协议版本 {PROTO_VERSION}）：{e}")
+        }
         HostMsg::Error(e) => bail!("host refused: {e}"),
         other => bail!("unexpected reply to Hello: {other:?}"),
     }

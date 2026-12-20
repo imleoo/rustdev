@@ -23,14 +23,22 @@ pub struct DevSender;
 impl CodeSender for DevSender {
     fn send<'a>(&'a self, to: &'a Contact, code: &'a str, _ttl_minutes: u32) -> SendFuture<'a> {
         Box::pin(async move {
-            tracing::warn!("[DEV] verification code for {} ({:?}): {code}", to.masked, to.kind);
+            tracing::warn!(
+                "[DEV] verification code for {} ({:?}): {code}",
+                to.masked,
+                to.kind
+            );
             Ok(())
         })
     }
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into()
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(false)
+        .build()
+        .into()
 }
 
 // ───────────────────────── Resend（邮件） ─────────────────────────
@@ -44,7 +52,11 @@ pub struct ResendEmail {
 impl ResendEmail {
     /// `from` 形如 `RustDev <login@example.com>`；未验证域名时只能用 `onboarding@resend.dev`，且只能发给账号本人邮箱。
     pub fn new(api_key: String, from: String) -> Self {
-        Self { api_key, from, endpoint: "https://api.resend.com/emails".into() }
+        Self {
+            api_key,
+            from,
+            endpoint: "https://api.resend.com/emails".into(),
+        }
     }
 
     fn body(&self, to: &str, code: &str, ttl: u32) -> serde_json::Value {
@@ -79,7 +91,10 @@ impl CodeSender for ResendEmail {
             if (200..300).contains(&status) {
                 return Ok(());
             }
-            let msg = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["message"].as_str().map(str::to_owned)).unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(str::to_owned))
+                .unwrap_or_default();
             bail!("Resend returned HTTP {status}: {msg}")
         })
     }
@@ -106,7 +121,8 @@ pub struct TencentSms {
 }
 
 fn hmac(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("hmac accepts any key length");
+    let mut m =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("hmac accepts any key length");
     m.update(msg);
     m.finalize().into_bytes().to_vec()
 }
@@ -116,7 +132,15 @@ fn sha256_hex(b: &[u8]) -> String {
 }
 
 /// TC3-HMAC-SHA256 签名，返回 `(Authorization 头, 签名)`。参数与官方文档的 Python 示例一一对应。
-pub fn tc3_authorization(secret_id: &str, secret_key: &str, service: &str, host: &str, action: &str, timestamp: u64, payload: &str) -> String {
+pub fn tc3_authorization(
+    secret_id: &str,
+    secret_key: &str,
+    service: &str,
+    host: &str,
+    action: &str,
+    timestamp: u64,
+    payload: &str,
+) -> String {
     let date = utc_date(timestamp);
     let signed_headers = "content-type;host;x-tc-action";
     let canonical = format!(
@@ -125,7 +149,10 @@ pub fn tc3_authorization(secret_id: &str, secret_key: &str, service: &str, host:
         sha256_hex(payload.as_bytes())
     );
     let scope = format!("{date}/{service}/tc3_request");
-    let to_sign = format!("TC3-HMAC-SHA256\n{timestamp}\n{scope}\n{}", sha256_hex(canonical.as_bytes()));
+    let to_sign = format!(
+        "TC3-HMAC-SHA256\n{timestamp}\n{scope}\n{}",
+        sha256_hex(canonical.as_bytes())
+    );
     let k_date = hmac(format!("TC3{secret_key}").as_bytes(), date.as_bytes());
     let k_service = hmac(&k_date, service.as_bytes());
     let k_signing = hmac(&k_service, b"tc3_request");
@@ -149,7 +176,10 @@ fn utc_date(ts: u64) -> String {
 
 impl TencentSms {
     pub fn new(cfg: TencentSmsConfig) -> Self {
-        Self { cfg, host: "sms.tencentcloudapi.com".into() }
+        Self {
+            cfg,
+            host: "sms.tencentcloudapi.com".into(),
+        }
     }
 
     fn payload(&self, phone: &str, code: &str, ttl: u32) -> String {
@@ -177,8 +207,18 @@ impl CodeSender for TencentSms {
                 bail!("TencentSms can only send to phone numbers");
             }
             let payload = self.payload(&to.canonical, code, ttl);
-            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-            let auth = tc3_authorization(&self.cfg.secret_id, &self.cfg.secret_key, "sms", &self.host, "SendSms", ts, &payload);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            let auth = tc3_authorization(
+                &self.cfg.secret_id,
+                &self.cfg.secret_key,
+                "sms",
+                &self.host,
+                "SendSms",
+                ts,
+                &payload,
+            );
             let (host, region) = (self.host.clone(), self.cfg.region.clone());
             let text = tokio::task::spawn_blocking(move || -> Result<String> {
                 let mut r = agent()
@@ -205,12 +245,22 @@ fn parse_tencent_response(text: &str) -> Result<()> {
     let v: serde_json::Value = serde_json::from_str(text).context("response is not JSON")?;
     let r = &v["Response"];
     if let Some(e) = r.get("Error") {
-        bail!("Tencent SMS error {}: {}", e["Code"].as_str().unwrap_or("?"), e["Message"].as_str().unwrap_or(""));
+        bail!(
+            "Tencent SMS error {}: {}",
+            e["Code"].as_str().unwrap_or("?"),
+            e["Message"].as_str().unwrap_or("")
+        );
     }
-    let set = r["SendStatusSet"].as_array().context("missing SendStatusSet")?;
+    let set = r["SendStatusSet"]
+        .as_array()
+        .context("missing SendStatusSet")?;
     let first = set.first().context("empty SendStatusSet")?;
     if first["Code"].as_str() != Some("Ok") {
-        bail!("Tencent SMS send failed {}: {}", first["Code"].as_str().unwrap_or("?"), first["Message"].as_str().unwrap_or(""));
+        bail!(
+            "Tencent SMS send failed {}: {}",
+            first["Code"].as_str().unwrap_or("?"),
+            first["Message"].as_str().unwrap_or("")
+        );
     }
     Ok(())
 }
@@ -236,7 +286,15 @@ mod tests {
     #[test]
     fn tc3_signature_matches_reference_implementation() {
         let payload = r#"{"Limit": 1, "Filters": [{"Values": ["\u672a\u547d\u540d"], "Name": "instance-name"}]}"#;
-        let auth = tc3_authorization("AKIDexample", "secretexample", "cvm", "cvm.tencentcloudapi.com", "DescribeInstances", 1_551_113_065, payload);
+        let auth = tc3_authorization(
+            "AKIDexample",
+            "secretexample",
+            "cvm",
+            "cvm.tencentcloudapi.com",
+            "DescribeInstances",
+            1_551_113_065,
+            payload,
+        );
         assert_eq!(auth, include_str!("tc3_reference.txt").trim());
     }
 
@@ -245,9 +303,15 @@ mod tests {
         let ok = r#"{"Response":{"SendStatusSet":[{"Code":"Ok","Message":"send success"}],"RequestId":"x"}}"#;
         assert!(parse_tencent_response(ok).is_ok());
         let fail = r#"{"Response":{"SendStatusSet":[{"Code":"FailedOperation.ContainSensitiveWord","Message":"bad"}],"RequestId":"x"}}"#;
-        assert!(parse_tencent_response(fail).unwrap_err().to_string().contains("ContainSensitiveWord"));
+        assert!(parse_tencent_response(fail)
+            .unwrap_err()
+            .to_string()
+            .contains("ContainSensitiveWord"));
         let err = r#"{"Response":{"Error":{"Code":"AuthFailure.SignatureFailure","Message":"sig"},"RequestId":"x"}}"#;
-        assert!(parse_tencent_response(err).unwrap_err().to_string().contains("SignatureFailure"));
+        assert!(parse_tencent_response(err)
+            .unwrap_err()
+            .to_string()
+            .contains("SignatureFailure"));
         assert!(parse_tencent_response("not json").is_err());
         assert!(parse_tencent_response(r#"{"Response":{"SendStatusSet":[]}}"#).is_err());
     }
@@ -265,11 +329,14 @@ mod tests {
                 template_params: params,
             })
         };
-        let v: serde_json::Value = serde_json::from_str(&mk(2, None).payload("+15035550142", "123456", 5)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&mk(2, None).payload("+15035550142", "123456", 5)).unwrap();
         assert_eq!(v["TemplateParamSet"], json!(["123456", "5"]));
         assert_eq!(v["PhoneNumberSet"], json!(["+15035550142"]));
         assert!(v.get("SignName").is_none());
-        let v: serde_json::Value = serde_json::from_str(&mk(1, Some("签名")).payload("+8613800138000", "123456", 5)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&mk(1, Some("签名")).payload("+8613800138000", "123456", 5))
+                .unwrap();
         assert_eq!(v["TemplateParamSet"], json!(["123456"]));
         assert_eq!(v["SignName"], "签名");
     }

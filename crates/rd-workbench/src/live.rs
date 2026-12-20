@@ -24,7 +24,13 @@ fn shift_runs(old: &str, new: &str, runs: &[Run]) -> Vec<Run> {
     while p > 0 && (!old.is_char_boundary(p) || !new.is_char_boundary(p)) {
         p -= 1;
     }
-    let mut s = ob.iter().rev().zip(nb.iter().rev()).take_while(|(a, b)| a == b).count().min(ob.len().min(nb.len()) - p);
+    let mut s = ob
+        .iter()
+        .rev()
+        .zip(nb.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(ob.len().min(nb.len()) - p);
     while s > 0 && (!old.is_char_boundary(ob.len() - s) || !new.is_char_boundary(nb.len() - s)) {
         s -= 1;
     }
@@ -35,9 +41,16 @@ fn shift_runs(old: &str, new: &str, runs: &[Run]) -> Vec<Run> {
             if (r.end as usize) <= p {
                 Some(*r)
             } else if (r.start as usize) >= old_tail {
-                Some(Run { start: shift(r.start), end: shift(r.end), ..*r })
+                Some(Run {
+                    start: shift(r.start),
+                    end: shift(r.end),
+                    ..*r
+                })
             } else if (r.start as usize) <= p && (r.end as usize) >= old_tail {
-                Some(Run { end: shift(r.end), ..*r })
+                Some(Run {
+                    end: shift(r.end),
+                    ..*r
+                })
             } else {
                 None
             }
@@ -50,7 +63,9 @@ fn shift_runs(old: &str, new: &str, runs: &[Run]) -> Vec<Run> {
 pub fn remap(old: &[String], old_hl: &[Vec<Run>], new: &[String]) -> Vec<Vec<Run>> {
     let limit = old.len().min(new.len());
     let prefix = (0..limit).take_while(|&i| old[i] == new[i]).count();
-    let suffix = (0..limit - prefix).take_while(|&k| old[old.len() - 1 - k] == new[new.len() - 1 - k]).count();
+    let suffix = (0..limit - prefix)
+        .take_while(|&k| old[old.len() - 1 - k] == new[new.len() - 1 - k])
+        .count();
     let mut out = vec![Vec::new(); new.len()];
     for i in 0..prefix {
         out[i] = old_hl.get(i).cloned().unwrap_or_default();
@@ -61,7 +76,11 @@ pub fn remap(old: &[String], old_hl: &[Vec<Run>], new: &[String]) -> Vec<Vec<Run
     let (old_mid, new_mid) = (prefix..old.len() - suffix, prefix..new.len() - suffix);
     if old_mid.len() == new_mid.len() {
         for (o, n) in old_mid.zip(new_mid) {
-            out[n] = shift_runs(&old[o], &new[n], old_hl.get(o).map_or(&[][..], |r| r.as_slice()));
+            out[n] = shift_runs(
+                &old[o],
+                &new[n],
+                old_hl.get(o).map_or(&[][..], |r| r.as_slice()),
+            );
         }
     }
     out
@@ -87,7 +106,20 @@ impl LiveHighlight {
         let has_seed = seed.is_some();
         let mut hl = seed.unwrap_or_default();
         hl.resize(lines.len(), Vec::new());
-        Self { rel: rel.to_string(), lines, hl: Arc::new(hl), generation: 1, requested: if has_seed { 1 } else { 0 }, version: 0, changed_at: if has_seed { None } else { Some(Instant::now() - DEBOUNCE) }, pending: None }
+        Self {
+            rel: rel.to_string(),
+            lines,
+            hl: Arc::new(hl),
+            generation: 1,
+            requested: if has_seed { 1 } else { 0 },
+            version: 0,
+            changed_at: if has_seed {
+                None
+            } else {
+                Some(Instant::now() - DEBOUNCE)
+            },
+            pending: None,
+        }
     }
 
     /// 缓冲内容变了就调用（相同内容无副作用）。
@@ -159,13 +191,22 @@ mod tests {
     }
 
     fn run(c: Class) -> Vec<Run> {
-        vec![Run { class: c, start: 0, end: 1 }]
+        vec![Run {
+            class: c,
+            start: 0,
+            end: 1,
+        }]
     }
 
     #[test]
     fn remap_keeps_unchanged_head_and_tail_lines_when_lines_are_inserted_or_deleted() {
         let old = v(&["a", "b", "c", "d"]);
-        let hl = vec![run(Class::Keyword), run(Class::String), run(Class::Number), run(Class::Comment)];
+        let hl = vec![
+            run(Class::Keyword),
+            run(Class::String),
+            run(Class::Number),
+            run(Class::Comment),
+        ];
         // 中间插一行：头两行、尾两行保留
         let new = v(&["a", "b", "X", "c", "d"]);
         let r = remap(&old, &hl, &new);
@@ -196,22 +237,58 @@ mod tests {
     fn editing_inside_a_line_keeps_runs_before_and_after_and_grows_the_one_around_it() {
         // let s = "ab"; // c      在字符串里打字：字符串段伸长，前后的段保持
         let old = "let s = \"ab\"; // c";
-        let runs = vec![r(Class::Keyword, 0, 3), r(Class::String, 8, 12), r(Class::Comment, 14, 18)];
+        let runs = vec![
+            r(Class::Keyword, 0, 3),
+            r(Class::String, 8, 12),
+            r(Class::Comment, 14, 18),
+        ];
         let new = "let s = \"abXY\"; // c";
-        assert_eq!(shift_runs(old, new, &runs), vec![r(Class::Keyword, 0, 3), r(Class::String, 8, 14), r(Class::Comment, 16, 20)]);
+        assert_eq!(
+            shift_runs(old, new, &runs),
+            vec![
+                r(Class::Keyword, 0, 3),
+                r(Class::String, 8, 14),
+                r(Class::Comment, 16, 20)
+            ]
+        );
         // 在行尾追加：旧段全部保留
-        assert_eq!(shift_runs("let x", "let x = 1", &[r(Class::Keyword, 0, 3)]), vec![r(Class::Keyword, 0, 3)]);
+        assert_eq!(
+            shift_runs("let x", "let x = 1", &[r(Class::Keyword, 0, 3)]),
+            vec![r(Class::Keyword, 0, 3)]
+        );
         // 删除行尾的字符，注释段缩短
-        assert_eq!(shift_runs("a // hello", "a // he", &[r(Class::Comment, 2, 10)]), vec![r(Class::Comment, 2, 7)]);
+        assert_eq!(
+            shift_runs("a // hello", "a // he", &[r(Class::Comment, 2, 10)]),
+            vec![r(Class::Comment, 2, 7)]
+        );
         // 单字符替换落在关键字内部：这一段保留（重算后会纠正）
-        assert_eq!(shift_runs("let x", "lXt x", &[r(Class::Keyword, 0, 3)]), vec![r(Class::Keyword, 0, 3)]);
+        assert_eq!(
+            shift_runs("let x", "lXt x", &[r(Class::Keyword, 0, 3)]),
+            vec![r(Class::Keyword, 0, 3)]
+        );
         // 改动横跨两段的边界：被牵连的段都丢掉，等重算
-        assert_eq!(shift_runs("xx yyyy", "xZZZyy", &[r(Class::String, 0, 2), r(Class::Number, 3, 7)]), Vec::<Run>::new());
+        assert_eq!(
+            shift_runs(
+                "xx yyyy",
+                "xZZZyy",
+                &[r(Class::String, 0, 2), r(Class::Number, 3, 7)]
+            ),
+            Vec::<Run>::new()
+        );
         // 中文：偏移始终落在字符边界上
         let out = shift_runs("a中b", "a中文b", &[r(Class::String, 0, 5)]);
-        assert!(out.iter().all(|x| "a中文b".is_char_boundary(x.start as usize) && "a中文b".is_char_boundary(x.end as usize)), "{out:?}");
+        assert!(
+            out.iter()
+                .all(|x| "a中文b".is_char_boundary(x.start as usize)
+                    && "a中文b".is_char_boundary(x.end as usize)),
+            "{out:?}"
+        );
         // remap：同一行数的修改逐行沿用
-        let rm = remap(&v(&["a", "let s"]), &[vec![], vec![r(Class::Keyword, 0, 3)]], &v(&["a", "let s = 1"]));
+        let rm = remap(
+            &v(&["a", "let s"]),
+            &[vec![], vec![r(Class::Keyword, 0, 3)]],
+            &v(&["a", "let s = 1"]),
+        );
         assert_eq!(rm[1], vec![r(Class::Keyword, 0, 3)]);
     }
 
@@ -229,8 +306,16 @@ mod tests {
         live.on_change(v(&["fn a() {}", "let y = 22;"]));
         let r = live.runs();
         assert_eq!(r[0], seed[0]);
-        assert!(r[1].iter().any(|x| x.class == Class::Keyword && x.start == 0 && x.end == 3), "改动之前的 let 立刻保持着色：{:?}", r[1]);
-        assert!(!r[1].iter().any(|x| x.class == Class::Number), "新输入的 22 要等重算");
+        assert!(
+            r[1].iter()
+                .any(|x| x.class == Class::Keyword && x.start == 0 && x.end == 3),
+            "改动之前的 let 立刻保持着色：{:?}",
+            r[1]
+        );
+        assert!(
+            !r[1].iter().any(|x| x.class == Class::Number),
+            "新输入的 22 要等重算"
+        );
         assert!(live.waiting());
         live.poll(&notify);
         assert!(live.pending.is_none(), "还在防抖时间内，不启动后台任务");
@@ -245,7 +330,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(done, "后台高亮应当完成");
-        assert!(live.runs()[1].iter().any(|r| r.class == Class::Number), "{:?}", live.runs()[1]);
+        assert!(
+            live.runs()[1].iter().any(|r| r.class == Class::Number),
+            "{:?}",
+            live.runs()[1]
+        );
 
         // 内容没变不算改动
         let v0 = live.version();

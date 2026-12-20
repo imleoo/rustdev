@@ -62,7 +62,11 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(ftype: FrameType, conn_id: u64, payload: Vec<u8>) -> Self {
-        Self { ftype, conn_id, payload }
+        Self {
+            ftype,
+            conn_id,
+            payload,
+        }
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -89,9 +93,16 @@ impl Frame {
             bail!("payload too large: {len}");
         }
         if buf.len() != HEADER_LEN + len {
-            bail!("length mismatch: header says {len}, got {}", buf.len() - HEADER_LEN);
+            bail!(
+                "length mismatch: header says {len}, got {}",
+                buf.len() - HEADER_LEN
+            );
         }
-        Ok(Self { ftype, conn_id, payload: buf[HEADER_LEN..].to_vec() })
+        Ok(Self {
+            ftype,
+            conn_id,
+            payload: buf[HEADER_LEN..].to_vec(),
+        })
     }
 }
 

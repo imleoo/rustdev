@@ -5,13 +5,13 @@ pub use vt100;
 
 pub mod editing;
 pub mod engine;
+#[cfg(unix)]
+pub mod env_path;
 pub mod git_sync;
 pub mod git_write;
 pub mod highlight;
 pub mod layout;
 pub mod live;
-#[cfg(unix)]
-pub mod env_path;
 pub mod remote;
 pub mod settings;
 pub mod term;
@@ -28,7 +28,12 @@ pub const AI_TOOLS: [&str; 4] = ["claude", "codex", "agy", "codebuddy"];
 
 /// 把工具名按“AI 工具在前、shell 最后”排序，供界面的工具选择使用。
 pub fn order_tools(mut names: Vec<String>) -> Vec<String> {
-    let rank = |n: &str| AI_TOOLS.iter().position(|a| *a == n).unwrap_or(if n == "shell" { 100 } else { 50 });
+    let rank = |n: &str| {
+        AI_TOOLS
+            .iter()
+            .position(|a| *a == n)
+            .unwrap_or(if n == "shell" { 100 } else { 50 })
+    };
     names.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
     names
 }
@@ -39,7 +44,14 @@ mod tests {
 
     #[test]
     fn ai_tools_come_first_and_shell_last() {
-        let v = order_tools(vec!["shell".into(), "zsh2".into(), "codex".into(), "agy".into(), "claude".into(), "codebuddy".into()]);
+        let v = order_tools(vec![
+            "shell".into(),
+            "zsh2".into(),
+            "codex".into(),
+            "agy".into(),
+            "claude".into(),
+            "codebuddy".into(),
+        ]);
         assert_eq!(v, ["claude", "codex", "agy", "codebuddy", "zsh2", "shell"]);
     }
 }

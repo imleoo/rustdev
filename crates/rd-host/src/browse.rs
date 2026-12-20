@@ -6,18 +6,20 @@
 use crate::projects::{Project, ProjectRegistry};
 use anyhow::{anyhow, bail, Context, Result};
 use rd_core::proto::{BrowseEntry, BrowseListing};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 /// 一个目录最多列多少个子目录。
 const MAX_ENTRIES: usize = 3000;
 
 fn home() -> PathBuf {
-    std::env::home_dir().filter(|h| h.is_dir()).unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR))
+    std::env::home_dir()
+        .filter(|h| h.is_dir())
+        .unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR))
 }
 
 fn is_git(dir: &Path) -> bool {
@@ -30,11 +32,17 @@ fn s(p: &Path) -> String {
 
 /// 空串表示主目录，否则必须是已存在目录的绝对路径。
 fn resolve(path: &str) -> Result<PathBuf> {
-    let raw = if path.trim().is_empty() { home() } else { PathBuf::from(path) };
+    let raw = if path.trim().is_empty() {
+        home()
+    } else {
+        PathBuf::from(path)
+    };
     if !raw.is_absolute() {
         bail!("需要绝对路径：{path}");
     }
-    let dir = raw.canonicalize().with_context(|| format!("目录不存在或无法访问：{}", raw.display()))?;
+    let dir = raw
+        .canonicalize()
+        .with_context(|| format!("目录不存在或无法访问：{}", raw.display()))?;
     if !dir.is_dir() {
         bail!("不是目录：{}", raw.display());
     }
@@ -45,7 +53,10 @@ pub fn browse(path: &str, show_hidden: bool) -> Result<BrowseListing> {
     let dir = resolve(path)?;
     let mut dirs: Vec<BrowseEntry> = vec![];
     let mut truncated = false;
-    for entry in std::fs::read_dir(&dir).with_context(|| format!("无法读取目录：{}", dir.display()))?.flatten() {
+    for entry in std::fs::read_dir(&dir)
+        .with_context(|| format!("无法读取目录：{}", dir.display()))?
+        .flatten()
+    {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !show_hidden && name.starts_with('.') {
             continue;
@@ -58,16 +69,32 @@ pub fn browse(path: &str, show_hidden: bool) -> Result<BrowseListing> {
             truncated = true;
             break;
         }
-        dirs.push(BrowseEntry { is_git: is_git(&p), name });
+        dirs.push(BrowseEntry {
+            is_git: is_git(&p),
+            name,
+        });
     }
     dirs.sort_by_key(|d| d.name.to_lowercase());
-    Ok(BrowseListing { path: s(&dir), parent: dir.parent().map(s), home: s(&home()), is_git: is_git(&dir), dirs, truncated })
+    Ok(BrowseListing {
+        path: s(&dir),
+        parent: dir.parent().map(s),
+        home: s(&home()),
+        is_git: is_git(&dir),
+        dirs,
+        truncated,
+    })
 }
 
 /// 目录名必须是单层名字：不含分隔符、不是 `.` `..`、没有控制字符、不超过 255 字节。
 fn clean_name(name: &str) -> Result<&str> {
     let n = name.trim();
-    if n.is_empty() || n == "." || n == ".." || n.len() > 255 || n.contains(['/', '\\', '\0']) || n.chars().any(char::is_control) {
+    if n.is_empty()
+        || n == "."
+        || n == ".."
+        || n.len() > 255
+        || n.contains(['/', '\\', '\0'])
+        || n.chars().any(char::is_control)
+    {
         bail!("目录名不合法：不能为空，不能含 / \\ 或控制字符，也不能是 . 和 ..");
     }
     Ok(n)
@@ -98,7 +125,10 @@ pub fn open_project(registry: &ProjectRegistry, path: &str, init_git: bool) -> R
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let out = cmd.output().context("无法运行 git")?;
         if !out.status.success() {
-            bail!("git init 失败：{}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "git init 失败：{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
     }
     registry.open(&dir)
@@ -123,7 +153,19 @@ mod tests {
         std::fs::create_dir_all(d.join(".hidden")).unwrap();
         std::fs::write(d.join("file.txt"), "x").unwrap();
         let l = browse(&s(&d), false).unwrap();
-        assert_eq!(l.dirs, vec![BrowseEntry { name: "alpha".into(), is_git: false }, BrowseEntry { name: "Beta".into(), is_git: true }]);
+        assert_eq!(
+            l.dirs,
+            vec![
+                BrowseEntry {
+                    name: "alpha".into(),
+                    is_git: false
+                },
+                BrowseEntry {
+                    name: "Beta".into(),
+                    is_git: true
+                }
+            ]
+        );
         assert_eq!(l.parent.as_deref(), d.parent().map(|p| s(p)).as_deref());
         assert!(!l.is_git && !l.truncated);
         let all = browse(&s(&d), true).unwrap();
@@ -147,8 +189,21 @@ mod tests {
         let d = scratch("mk");
         let l = create_dir(&s(&d), " new-project ").unwrap();
         assert!(l.dirs.iter().any(|e| e.name == "new-project") && d.join("new-project").is_dir());
-        assert!(create_dir(&s(&d), "new-project").unwrap_err().to_string().contains("已存在"));
-        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "../x", "x\0y", "tab\there"] {
+        assert!(create_dir(&s(&d), "new-project")
+            .unwrap_err()
+            .to_string()
+            .contains("已存在"));
+        for bad in [
+            "",
+            "  ",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "../x",
+            "x\0y",
+            "tab\there",
+        ] {
             assert!(create_dir(&s(&d), bad).is_err(), "{bad:?}");
         }
         assert!(!d.join("a").exists() && !d.parent().unwrap().join("x").exists());
@@ -163,7 +218,11 @@ mod tests {
         let reg = ProjectRegistry::new();
         let p = open_project(&reg, &s(&proj), true).unwrap();
         assert!(proj.join(".git").exists(), "git init 没执行");
-        assert_eq!(open_project(&reg, &s(&proj), true).unwrap().id, p.id, "再次打开返回同一个项目");
+        assert_eq!(
+            open_project(&reg, &s(&proj), true).unwrap().id,
+            p.id,
+            "再次打开返回同一个项目"
+        );
         assert_eq!(reg.list().len(), 1);
         let plain = d.join("plain");
         std::fs::create_dir(&plain).unwrap();

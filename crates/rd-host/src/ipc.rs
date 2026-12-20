@@ -67,11 +67,19 @@ pub fn default_host_dir() -> PathBuf {
     }
     let home = crate::home_dir().unwrap_or_else(|| PathBuf::from("."));
     if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join("AppData").join("Roaming")).join("RustDev")
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            .join("RustDev")
     } else if cfg!(target_os = "macos") {
         home.join("Library/Application Support/RustDev")
     } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config")).join("rustdev")
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".config"))
+            .join("rustdev")
     }
 }
 
@@ -110,7 +118,11 @@ pub fn spawn(state: Arc<crate::HostState>) -> Result<String> {
 }
 
 #[cfg(unix)]
-async fn serve_unix_loop(listener: tokio::net::UnixListener, _path: PathBuf, state: Arc<crate::HostState>) {
+async fn serve_unix_loop(
+    listener: tokio::net::UnixListener,
+    _path: PathBuf,
+    state: Arc<crate::HostState>,
+) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
@@ -134,8 +146,13 @@ async fn serve_stream<S>(mut stream: S, state: Arc<crate::HostState>) -> Result<
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let reply: HostReply = match read_frame(&mut stream).await.and_then(|bytes| serde_json::from_slice::<HostRequest>(&bytes).map_err(|e| anyhow::anyhow!("bad request: {e}"))) {
-        Err(e) => HostReply::Spawn(SpawnReply::Err { message: format!("{e:#}") }),
+    let reply: HostReply = match read_frame(&mut stream).await.and_then(|bytes| {
+        serde_json::from_slice::<HostRequest>(&bytes)
+            .map_err(|e| anyhow::anyhow!("bad request: {e}"))
+    }) {
+        Err(e) => HostReply::Spawn(SpawnReply::Err {
+            message: format!("{e:#}"),
+        }),
         Ok(HostRequest::ShowWindow) => {
             // 单实例唤醒：界面每帧比对 show_requests 计数，看到增长就显示窗口。
             // 没有图形界面附着时不能假装已唤醒，否则桌面界面会静默退出。
@@ -149,11 +166,20 @@ where
         Ok(HostRequest::Spawn(req)) => {
             let (mgr, tools) = (&state.mgr, &state.tools);
             let inner = match handler::validate_cwd(req.cwd.as_deref()) {
-                Err(e) => SpawnReply::Err { message: format!("{e:#}") },
-                Ok(cwd) => match handler::create_session(mgr, tools, &req.tool, cwd, req.rows, req.cols) {
-                    Ok(s) => SpawnReply::Ok { session_id: s.id, name: s.name.clone() },
-                    Err(e) => SpawnReply::Err { message: format!("{e:#}") },
+                Err(e) => SpawnReply::Err {
+                    message: format!("{e:#}"),
                 },
+                Ok(cwd) => {
+                    match handler::create_session(mgr, tools, &req.tool, cwd, req.rows, req.cols) {
+                        Ok(s) => SpawnReply::Ok {
+                            session_id: s.id,
+                            name: s.name.clone(),
+                        },
+                        Err(e) => SpawnReply::Err {
+                            message: format!("{e:#}"),
+                        },
+                    }
+                }
             };
             HostReply::Spawn(inner)
         }
@@ -165,14 +191,19 @@ where
 #[cfg(windows)]
 async fn serve_loop(name: String, state: Arc<crate::HostState>) -> Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&name)?;
     if let Err(e) = restrict_dacl_to_current_user(&server) {
         tracing::warn!("pipe {name}: could not restrict DACL to the current user: {e}");
     }
     loop {
         server.connect().await?;
         // 立刻建下一个实例接客，手上这个交给会话处理
-        let next = ServerOptions::new().reject_remote_clients(true).create(&name)?;
+        let next = ServerOptions::new()
+            .reject_remote_clients(true)
+            .create(&name)?;
         let old = std::mem::replace(&mut server, next);
         let st = state.clone();
         tokio::spawn(async move {
@@ -218,10 +249,13 @@ mod dacl {
     use tokio::net::windows::named_pipe::NamedPipeServer;
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo, SE_KERNEL_OBJECT,
-        SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
     };
-    use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION, ACL, TOKEN_QUERY};
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
+        TOKEN_QUERY,
+    };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     pub fn restrict_dacl_to_current_user(pipe: &NamedPipeServer) -> io::Result<()> {
@@ -235,10 +269,13 @@ mod dacl {
                 let mut len = 0u32;
                 let _ = GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
                 let mut buf = vec![0u8; len as usize];
-                if GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut _, len, &mut len) == 0 {
+                if GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut _, len, &mut len)
+                    == 0
+                {
                     return Err(io::Error::last_os_error());
                 }
-                let user = &*(buf.as_ptr() as *const windows_sys::Win32::Security::SID_AND_ATTRIBUTES);
+                let user =
+                    &*(buf.as_ptr() as *const windows_sys::Win32::Security::SID_AND_ATTRIBUTES);
                 let mut sid_str: *mut u16 = std::ptr::null_mut();
                 if ConvertSidToStringSidW(user.Sid, &mut sid_str) == 0 {
                     return Err(io::Error::last_os_error());
@@ -258,15 +295,35 @@ mod dacl {
             let mut wide: Vec<u16> = sddl.encode_utf16().collect();
             wide.push(0);
             let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
-            if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            ) == 0
+            {
                 return Err(io::Error::last_os_error());
             }
             let (mut present, mut defaulted): (i32, i32) = (0, 0);
             let mut dacl: *mut ACL = std::ptr::null_mut();
-            let ok = GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0 && present != 0 && !dacl.is_null();
+            let ok = GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0
+                && present != 0
+                && !dacl.is_null();
             let ret = if ok {
-                let r = SetSecurityInfo(pipe.as_raw_handle(), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), dacl, std::ptr::null_mut());
-                if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+                let r = SetSecurityInfo(
+                    pipe.as_raw_handle(),
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    dacl,
+                    std::ptr::null_mut(),
+                );
+                if r == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
             } else {
                 Err(io::Error::other("GetSecurityDescriptorDacl failed"))
             };
@@ -295,15 +352,26 @@ mod tests {
         let tools = Arc::new(crate::config::ToolRegistry::default());
         let state = crate::HostState::new(id, tools, crate::projects::ProjectRegistry::new());
         state.set_ui_present(true);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let st = state.clone();
             tokio::spawn(serve_unix_loop(listener, path.clone(), st));
             let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
-            write_frame(&mut client, &serde_json::to_vec(&HostRequest::ShowWindow).unwrap()).await.unwrap();
+            write_frame(
+                &mut client,
+                &serde_json::to_vec(&HostRequest::ShowWindow).unwrap(),
+            )
+            .await
+            .unwrap();
             let bytes = read_frame(&mut client).await.unwrap();
-            assert_eq!(serde_json::from_slice::<HostReply>(&bytes).unwrap(), HostReply::Ok);
+            assert_eq!(
+                serde_json::from_slice::<HostReply>(&bytes).unwrap(),
+                HostReply::Ok
+            );
             assert_eq!(state.status().show_requests, 1);
         });
         let _ = std::fs::remove_dir_all(&dir);
@@ -312,10 +380,22 @@ mod tests {
     #[test]
     fn pipe_name_is_stable_per_directory_and_differs_across_directories() {
         let a = pipe_name(Path::new("C:\\Users\\u\\AppData\\Roaming\\RustDev"));
-        assert_eq!(a, pipe_name(Path::new("C:\\Users\\u\\AppData\\Roaming\\RustDev")), "同一目录管道名稳定");
+        assert_eq!(
+            a,
+            pipe_name(Path::new("C:\\Users\\u\\AppData\\Roaming\\RustDev")),
+            "同一目录管道名稳定"
+        );
         assert!(a.starts_with(r"\\.\pipe\rustdev-"));
-        assert_eq!(a.len(), r"\\.\pipe\rustdev-".len() + 8, "取 sha256 前 4 字节 = 8 个 hex");
-        assert_ne!(a, pipe_name(Path::new("D:\\other-host")), "不同目录不同管道名");
+        assert_eq!(
+            a.len(),
+            r"\\.\pipe\rustdev-".len() + 8,
+            "取 sha256 前 4 字节 = 8 个 hex"
+        );
+        assert_ne!(
+            a,
+            pipe_name(Path::new("D:\\other-host")),
+            "不同目录不同管道名"
+        );
     }
 
     #[test]
@@ -323,7 +403,10 @@ mod tests {
         let bytes = b"hello".to_vec();
         let mut framed = (bytes.len() as u32).to_le_bytes().to_vec();
         framed.extend_from_slice(&bytes);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let mut cursor = std::io::Cursor::new(framed);
             assert_eq!(read_frame(&mut cursor).await.unwrap(), b"hello");
@@ -336,10 +419,23 @@ mod tests {
 
     #[test]
     fn messages_roundtrip_through_json() {
-        let req = SpawnRequest { tool: "claude".into(), cwd: Some("C:\\x".into()), rows: 24, cols: 100 };
+        let req = SpawnRequest {
+            tool: "claude".into(),
+            cwd: Some("C:\\x".into()),
+            rows: 24,
+            cols: 100,
+        };
         let json = serde_json::to_vec(&req).unwrap();
         assert_eq!(serde_json::from_slice::<SpawnRequest>(&json).unwrap(), req);
-        for reply in [SpawnReply::Ok { session_id: 7, name: "claude".into() }, SpawnReply::Err { message: "unknown tool".into() }] {
+        for reply in [
+            SpawnReply::Ok {
+                session_id: 7,
+                name: "claude".into(),
+            },
+            SpawnReply::Err {
+                message: "unknown tool".into(),
+            },
+        ] {
             let json = serde_json::to_vec(&reply).unwrap();
             assert_eq!(serde_json::from_slice::<SpawnReply>(&json).unwrap(), reply);
         }
@@ -347,7 +443,12 @@ mod tests {
             let json = serde_json::to_vec(&req).unwrap();
             assert_eq!(serde_json::from_slice::<HostRequest>(&json).unwrap(), req);
         }
-        for reply in [HostReply::Spawn(SpawnReply::Err { message: "bad request".into() }), HostReply::Ok] {
+        for reply in [
+            HostReply::Spawn(SpawnReply::Err {
+                message: "bad request".into(),
+            }),
+            HostReply::Ok,
+        ] {
             let json = serde_json::to_vec(&reply).unwrap();
             assert_eq!(serde_json::from_slice::<HostReply>(&json).unwrap(), reply);
         }
@@ -368,7 +469,11 @@ mod tests {
         let id = Arc::new(Identity::load_or_create(&dir.join("host.key")).unwrap());
         let tools = Arc::new(ToolRegistry::from_tools([(
             "cmd".into(),
-            Tool { program: std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()), args: vec![], env: HashMap::new() },
+            Tool {
+                program: std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into()),
+                args: vec![],
+                env: HashMap::new(),
+            },
         )]));
         let state = crate::HostState::new(id, tools, crate::projects::ProjectRegistry::new());
 
@@ -378,7 +483,9 @@ mod tests {
 
         async fn ask(name: &str, req: &HostRequest) -> anyhow::Result<HostReply> {
             use anyhow::Context;
-            let mut c = ClientOptions::new().open(name).with_context(|| format!("connect {name}"))?;
+            let mut c = ClientOptions::new()
+                .open(name)
+                .with_context(|| format!("connect {name}"))?;
             write_frame(&mut c, &serde_json::to_vec(req)?).await?;
             let b = read_frame(&mut c).await?;
             Ok(serde_json::from_slice(&b)?)
@@ -386,8 +493,22 @@ mod tests {
 
         // 成功创建：会话进了管理器且在运行
         let tmp = std::env::temp_dir();
-        match ask(&name, &HostRequest::Spawn(SpawnRequest { tool: "cmd".into(), cwd: Some(tmp.to_string_lossy().into_owned()), rows: 24, cols: 80 })).await.unwrap() {
-            HostReply::Spawn(SpawnReply::Ok { session_id, name: n }) => {
+        match ask(
+            &name,
+            &HostRequest::Spawn(SpawnRequest {
+                tool: "cmd".into(),
+                cwd: Some(tmp.to_string_lossy().into_owned()),
+                rows: 24,
+                cols: 80,
+            }),
+        )
+        .await
+        .unwrap()
+        {
+            HostReply::Spawn(SpawnReply::Ok {
+                session_id,
+                name: n,
+            }) => {
                 assert_eq!(n, "cmd");
                 let s = state.mgr.get(session_id).expect("session registered");
                 assert!(s.is_running());
@@ -398,31 +519,80 @@ mod tests {
         }
 
         // 未知工具 / 坏 cwd：报错而不是崩溃
-        match ask(&name, &HostRequest::Spawn(SpawnRequest { tool: "nope".into(), cwd: None, rows: 24, cols: 80 })).await.unwrap() {
+        match ask(
+            &name,
+            &HostRequest::Spawn(SpawnRequest {
+                tool: "nope".into(),
+                cwd: None,
+                rows: 24,
+                cols: 80,
+            }),
+        )
+        .await
+        .unwrap()
+        {
             HostReply::Spawn(SpawnReply::Err { message }) => assert_eq!(message, "unknown tool"),
             other => panic!("expected err, got: {other:?}"),
         }
-        match ask(&name, &HostRequest::Spawn(SpawnRequest { tool: "cmd".into(), cwd: Some("Z:\\definitely-missing-xyz".into()), rows: 24, cols: 80 })).await.unwrap() {
-            HostReply::Spawn(SpawnReply::Err { message }) => assert!(message.contains("cwd"), "{message}"),
+        match ask(
+            &name,
+            &HostRequest::Spawn(SpawnRequest {
+                tool: "cmd".into(),
+                cwd: Some("Z:\\definitely-missing-xyz".into()),
+                rows: 24,
+                cols: 80,
+            }),
+        )
+        .await
+        .unwrap()
+        {
+            HostReply::Spawn(SpawnReply::Err { message }) => {
+                assert!(message.contains("cwd"), "{message}")
+            }
             other => panic!("expected err, got: {other:?}"),
         }
 
         // 单实例唤醒：计数器增长，应答 Ok
         let before = state.status().show_requests;
-        assert_eq!(ask(&name, &HostRequest::ShowWindow).await.unwrap(), HostReply::Ok);
-        assert_eq!(state.status().show_requests, before + 1, "ShowWindow 必须置位计数器");
+        assert_eq!(
+            ask(&name, &HostRequest::ShowWindow).await.unwrap(),
+            HostReply::Ok
+        );
+        assert_eq!(
+            state.status().show_requests,
+            before + 1,
+            "ShowWindow 必须置位计数器"
+        );
 
         // 旧版客户端发裸 SpawnRequest：解析失败走 Err，不崩
         let mut c = ClientOptions::new().open(&name).unwrap();
-        write_frame(&mut c, &serde_json::to_vec(&SpawnRequest { tool: "cmd".into(), cwd: None, rows: 24, cols: 80 }).unwrap()).await.unwrap();
+        write_frame(
+            &mut c,
+            &serde_json::to_vec(&SpawnRequest {
+                tool: "cmd".into(),
+                cwd: None,
+                rows: 24,
+                cols: 80,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
         let b = read_frame(&mut c).await.unwrap();
         match serde_json::from_slice::<HostReply>(&b).unwrap() {
-            HostReply::Spawn(SpawnReply::Err { message }) => assert!(message.contains("bad request"), "{message}"),
+            HostReply::Spawn(SpawnReply::Err { message }) => {
+                assert!(message.contains("bad request"), "{message}")
+            }
             other => panic!("expected bad-request err, got: {other:?}"),
         }
 
         // 宿主机不在：客户端 open 报 OS 错（管道不存在），经 context 包装
-        let e = ask(r"\\.\pipe\rustdev-no-such-host-xyz", &HostRequest::ShowWindow).await.unwrap_err();
+        let e = ask(
+            r"\\.\pipe\rustdev-no-such-host-xyz",
+            &HostRequest::ShowWindow,
+        )
+        .await
+        .unwrap_err();
         assert!(e.to_string().contains("connect"), "{e:#}");
 
         std::fs::remove_dir_all(&dir).unwrap();

@@ -16,7 +16,12 @@ struct Palette {
 }
 
 fn palette(v: &egui::Visuals) -> Palette {
-    Palette { bg: v.extreme_bg_color, fg: v.text_color(), sel: v.selection.bg_fill, dark: v.dark_mode }
+    Palette {
+        bg: v.extreme_bg_color,
+        fg: v.text_color(),
+        sel: v.selection.bg_fill,
+        dark: v.dark_mode,
+    }
 }
 
 /// 浅色主题下前景与背景至少要有的对比度（WCAG AA，和 VS Code 终端的 minimumContrastRatio 默认值一致）。
@@ -25,7 +30,11 @@ const MIN_CONTRAST: f32 = 4.5;
 fn luminance(c: Color32) -> f32 {
     let lin = |v: u8| {
         let s = v as f32 / 255.0;
-        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
     };
     0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
 }
@@ -40,11 +49,19 @@ fn ensure_contrast(fg: Color32, bg: Color32, min: f32) -> Color32 {
     if contrast(fg, bg) >= min {
         return fg;
     }
-    let target = if contrast(Color32::BLACK, bg) >= contrast(Color32::WHITE, bg) { Color32::BLACK } else { Color32::WHITE };
+    let target = if contrast(Color32::BLACK, bg) >= contrast(Color32::WHITE, bg) {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
     for step in 1..=20 {
         let t = step as f32 / 20.0;
         let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-        let c = Color32::from_rgb(mix(fg.r(), target.r()), mix(fg.g(), target.g()), mix(fg.b(), target.b()));
+        let c = Color32::from_rgb(
+            mix(fg.r(), target.r()),
+            mix(fg.g(), target.g()),
+            mix(fg.b(), target.b()),
+        );
         if contrast(c, bg) >= min {
             return c;
         }
@@ -97,7 +114,16 @@ fn row_cells(term: &TermCore, row: u16) -> Vec<char> {
 /// 在列对齐的一行里取 `col` 处的路径 token，支持 `path:行`、`path:行:列`、`file://` 与 Windows 分隔符。
 /// CJK、全角标点与制表符画线字符当作分隔符，所以中文句子里紧贴路径的文字不会被吞进去。
 pub fn path_at_cells(cells: &[char], col: usize) -> Option<PathHit> {
-    let is_delim = |ch: char| ch.is_whitespace() || ch == WIDE_CONT || ch >= '\u{2E80}' || ('\u{2500}'..='\u{257F}').contains(&ch) || matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '|' | '`' | '*');
+    let is_delim = |ch: char| {
+        ch.is_whitespace()
+            || ch == WIDE_CONT
+            || ch >= '\u{2E80}'
+            || ('\u{2500}'..='\u{257F}').contains(&ch)
+            || matches!(
+                ch,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '|' | '`' | '*'
+            )
+    };
     if col >= cells.len() || is_delim(cells[col]) {
         return None;
     }
@@ -127,9 +153,18 @@ pub fn path_at_cells(cells: &[char], col: usize) -> Option<PathHit> {
     let looks_like_file = bare.contains('/')
         || bare.contains('\\')
         || bare.rsplit_once('.').is_some_and(|(stem, ext)| {
-            !stem.is_empty() && (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic()) && (ext.len() >= 2 || line.is_some())
+            !stem.is_empty()
+                && (1..=8).contains(&ext.len())
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                && ext.chars().any(|c| c.is_ascii_alphabetic())
+                && (ext.len() >= 2 || line.is_some())
         });
-    looks_like_file.then(|| PathHit { path: path.to_string(), line, start_col: start as u16, end_col: end as u16 })
+    looks_like_file.then(|| PathHit {
+        path: path.to_string(),
+        line,
+        start_col: start as u16,
+        end_col: end as u16,
+    })
 }
 
 /// 单元格尺寸（逻辑点）：宽度取字体实际 advance，而不是只量一个排版后的字符串宽；
@@ -140,7 +175,9 @@ pub fn cell_metrics(ui: &egui::Ui, font: &FontId) -> (f32, f32) {
     let advance = ui.ctx().fonts_mut(|f| f.glyph_width(font, 'M'));
     const PROBE_CHARS: usize = 32;
     let probe: String = std::iter::repeat_n('M', PROBE_CHARS).collect();
-    let galley = ui.painter().layout_no_wrap(probe, font.clone(), palette(ui.visuals()).fg);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(probe, font.clone(), palette(ui.visuals()).fg);
     let size = galley.size();
     let shaped = size.x / PROBE_CHARS as f32;
     let cw = match (advance > 0.5, shaped > 0.5) {
@@ -164,17 +201,34 @@ pub fn available_grid(ui: &egui::Ui, font: &FontId) -> Option<(u16, u16)> {
 
 /// 绘制并处理输入。`font` 必须是等宽字体。
 /// `active_focus` 表示工作台当前键盘焦点落在本终端面板上。
-pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus: bool) -> TermOutput {
+pub fn show(
+    term: &mut TermCore,
+    ui: &mut egui::Ui,
+    font: &FontId,
+    active_focus: bool,
+) -> TermOutput {
     term.pump();
     let state_id = ui.scope_id().with(("term_ui", term.session_id()));
-    let mut st = ui.data(|d| d.get_temp::<TermUiState>(state_id)).unwrap_or_default();
+    let mut st = ui
+        .data(|d| d.get_temp::<TermUiState>(state_id))
+        .unwrap_or_default();
 
     // 终端内查找条（macOS ⌘F / Windows&Linux Ctrl+Shift+F）
     if active_focus {
         let open_find = if cfg!(target_os = "macos") {
-            ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+            ui.ctx()
+                .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
         } else {
-            ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE }, egui::Key::F))
+            ui.ctx().input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers {
+                        command: true,
+                        shift: true,
+                        ..egui::Modifiers::NONE
+                    },
+                    egui::Key::F,
+                )
+            })
         };
         if open_find {
             st.find_open = true;
@@ -188,19 +242,35 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         let mut query_changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let resp = ui.add(egui::TextEdit::singleline(&mut st.find_query).desired_width(180.0).hint_text("查找终端历史…"));
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut st.find_query)
+                    .desired_width(180.0)
+                    .hint_text("查找终端历史…"),
+            );
             if resp.changed() {
                 query_changed = true;
             }
             if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                jump_delta = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
+                jump_delta = if ui.input(|i| i.modifiers.shift) {
+                    -1
+                } else {
+                    1
+                };
             }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 close_find = true;
             }
             let total = st.find_hits.len();
-            let shown_idx = if total == 0 { 0 } else { (st.find_idx % total) + 1 };
-            ui.label(egui::RichText::new(format!("{shown_idx}/{total}")).small().color(Color32::GRAY));
+            let shown_idx = if total == 0 {
+                0
+            } else {
+                (st.find_idx % total) + 1
+            };
+            ui.label(
+                egui::RichText::new(format!("{shown_idx}/{total}"))
+                    .small()
+                    .color(Color32::GRAY),
+            );
             if ui.small_button("↑").clicked() {
                 jump_delta = -1;
             }
@@ -247,29 +317,44 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
 
     // 多行粘贴确认弹窗（当目标程序未启用括号粘贴时防止误执行多条命令）
     if st.pending_paste.is_some() {
-        ui.ctx().data_mut(|d| d.insert_temp(crate::widgets::paste_pending_id(), true)); // 告诉应用：现在有个模态确认
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(crate::widgets::paste_pending_id(), true));
+        // 告诉应用：现在有个模态确认
     }
     if let Some(paste_text) = st.pending_paste.clone() {
         let lines: Vec<&str> = paste_text.lines().collect();
         let preview: String = lines.iter().take(6).copied().collect::<Vec<_>>().join("\n");
         let mut decision = None;
-        crate::widgets::dialog(ui.ctx(), "paste_confirm", "确认多行粘贴", 440.0, |ui| {
-            ui.label(format!("即将向未启用括号粘贴的终端发送 {} 行内容：", lines.len()));
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(egui::RichText::new(&preview).monospace().small());
-                if lines.len() > 6 {
-                    ui.label(egui::RichText::new(format!("… 共 {} 行", lines.len())).small().color(crate::panes::weak_color()));
-                }
-            });
-            crate::widgets::dialog_actions(ui, |ui| {
-                if crate::widgets::danger_button(ui, "粘贴并发送").clicked() {
-                    decision = Some(true);
-                }
-                if crate::widgets::secondary_button(ui, "取消").clicked() {
-                    decision = Some(false);
-                }
-            });
-        });
+        crate::widgets::dialog(
+            ui.ctx(),
+            "paste_confirm",
+            "确认多行粘贴",
+            440.0,
+            |ui| {
+                ui.label(format!(
+                    "即将向未启用括号粘贴的终端发送 {} 行内容：",
+                    lines.len()
+                ));
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new(&preview).monospace().small());
+                    if lines.len() > 6 {
+                        ui.label(
+                            egui::RichText::new(format!("… 共 {} 行", lines.len()))
+                                .small()
+                                .color(crate::panes::weak_color()),
+                        );
+                    }
+                });
+                crate::widgets::dialog_actions(ui, |ui| {
+                    if crate::widgets::danger_button(ui, "粘贴并发送").clicked() {
+                        decision = Some(true);
+                    }
+                    if crate::widgets::secondary_button(ui, "取消").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            },
+        );
         if decision.is_none() && crate::widgets::escape_pressed(ui.ctx()) {
             decision = Some(false);
         }
@@ -290,18 +375,37 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
     let clicked = resp.clicked() || resp.drag_started();
     if clicked {
         resp.request_focus();
-    } else if active_focus && !st.find_open && st.pending_paste.is_none() && !resp.has_focus() && ui.ctx().memory(|m| m.focused().is_none()) {
+    } else if active_focus
+        && !st.find_open
+        && st.pending_paste.is_none()
+        && !resp.has_focus()
+        && ui.ctx().memory(|m| m.focused().is_none())
+    {
         resp.request_focus();
     }
-    let focused = active_focus && !st.find_open && st.pending_paste.is_none() && (resp.has_focus() || clicked);
+    let focused = active_focus
+        && !st.find_open
+        && st.pending_paste.is_none()
+        && (resp.has_focus() || clicked);
     if focused {
         ui.memory_mut(|m| {
-            m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
         });
     }
     // 按控件大小调整 PTY：窗口形态变了（拖窄、切换面板）终端跟着变
     let panel_size = if rect.width() >= cw * 2.0 && rect.height() >= ch * 2.0 {
-        let size = ((rect.height() / ch).floor() as u16, (rect.width() / cw).floor() as u16);
+        let size = (
+            (rect.height() / ch).floor() as u16,
+            (rect.width() / cw).floor() as u16,
+        );
         term.fit(size.0, size.1);
         Some((size.0.max(2), size.1.max(2)))
     } else {
@@ -309,8 +413,14 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
     };
     if focused {
         let (cr, cc) = term.screen().cursor_position();
-        let cursor_rect = Rect::from_min_size(Pos2::new(rect.min.x + cc as f32 * cw, rect.min.y + cr as f32 * ch), Vec2::new(cw, ch));
-        let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+        let cursor_rect = Rect::from_min_size(
+            Pos2::new(rect.min.x + cc as f32 * cw, rect.min.y + cr as f32 * ch),
+            Vec2::new(cw, ch),
+        );
+        let to_global = ui
+            .ctx()
+            .layer_transform_to_global(ui.layer_id())
+            .unwrap_or_default();
         ui.output_mut(|o| {
             o.ime = Some(egui::output::IMEOutput {
                 purpose: egui::IMEPurpose::Normal,
@@ -347,19 +457,37 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
     let mut hover_link = None;
     if link_mod {
         if resp.clicked() {
-            open_path = resp.interact_pointer_pos().and_then(|p| path_under(term, p)).map(|(_, h)| h);
+            open_path = resp
+                .interact_pointer_pos()
+                .and_then(|p| path_under(term, p))
+                .map(|(_, h)| h);
         }
         if resp.hovered() {
-            hover_link = ui.input(|i| i.pointer.hover_pos()).and_then(|p| path_under(term, p));
+            hover_link = ui
+                .input(|i| i.pointer.hover_pos())
+                .and_then(|p| path_under(term, p));
         }
     }
     let active_hit = st.find_hits.get(st.find_idx).copied();
-    paint(term, ui, rect, font, (cw, ch), focused, &st.preedit, &st.find_hits, active_hit);
+    paint(
+        term,
+        ui,
+        rect,
+        font,
+        (cw, ch),
+        focused,
+        &st.preedit,
+        &st.find_hits,
+        active_hit,
+    );
     if let Some((r, h)) = hover_link {
         let y = rect.min.y + (r as f32 + 1.0) * ch - 1.0;
         let x0 = rect.min.x + h.start_col as f32 * cw;
         let x1 = rect.min.x + (h.end_col as f32 + 1.0) * cw;
-        ui.painter_at(rect).line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], egui::Stroke::new(1.0, Color32::from_rgb(120, 180, 255)));
+        ui.painter_at(rect).line_segment(
+            [Pos2::new(x0, y), Pos2::new(x1, y)],
+            egui::Stroke::new(1.0, Color32::from_rgb(120, 180, 255)),
+        );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
@@ -371,7 +499,10 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
         } else {
             format!("↓ 回到最新 (↑{})", term.scrollback())
         };
-        let btn_rect = Rect::from_min_size(Pos2::new((rect.right() - 150.0).max(rect.left() + 4.0), overlay_y), Vec2::new(146.0, 22.0));
+        let btn_rect = Rect::from_min_size(
+            Pos2::new((rect.right() - 150.0).max(rect.left() + 4.0), overlay_y),
+            Vec2::new(146.0, 22.0),
+        );
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
         if child.small_button(label).clicked() {
             term.scroll_to_bottom();
@@ -384,7 +515,10 @@ pub fn show(term: &mut TermCore, ui: &mut egui::Ui, font: &FontId, active_focus:
             let label = format!("{tcols}×{trows} · 适配窗口");
             let tip = format!("当前终端尺寸为 {tcols}×{trows}（通常由手机等其他端调整）；点击适配回本机窗口 {pcols}×{prows}");
             let w = 136.0;
-            let btn_rect = Rect::from_min_size(Pos2::new((rect.right() - w - 4.0).max(rect.left() + 4.0), overlay_y), Vec2::new(w, 22.0));
+            let btn_rect = Rect::from_min_size(
+                Pos2::new((rect.right() - w - 4.0).max(rect.left() + 4.0), overlay_y),
+                Vec2::new(w, 22.0),
+            );
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
             if child.small_button(label).on_hover_text(tip).clicked() {
                 term.force_fit();
@@ -488,7 +622,12 @@ fn handle_input(term: &mut TermCore, ui: &mut egui::Ui, st: &mut TermUiState) {
             egui::Event::Cut if !mac => {
                 term.send(&[0x18]);
             }
-            egui::Event::Key { key, pressed: true, modifiers, .. } if st.preedit.is_empty() => {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if st.preedit.is_empty() => {
                 if let Some(b) = key_bytes(key, modifiers, term.application_cursor()) {
                     term.send(&b);
                 }
@@ -514,7 +653,8 @@ fn paint(
     painter.rect_filled(rect, 0.0, pal.bg);
     let screen = term.screen();
     let (rows, cols) = term.size();
-    let cursor = (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
+    let cursor =
+        (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
     let sel = term.sel.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
     let in_sel = |r: u16, c: u16| {
         let lr = term.view_to_logical(r);
@@ -527,11 +667,22 @@ fn paint(
         let lr = term.view_to_logical(r);
         if let Some((hr, hc, hl)) = active_hit {
             if lr == hr && c >= hc && c < hc.saturating_add(hl) {
-                return Some(if pal.dark { Color32::from_rgb(190, 120, 30) } else { Color32::from_rgb(255, 196, 92) });
+                return Some(if pal.dark {
+                    Color32::from_rgb(190, 120, 30)
+                } else {
+                    Color32::from_rgb(255, 196, 92)
+                });
             }
         }
-        if find_hits.iter().any(|&(hr, hc, hl)| lr == hr && c >= hc && c < hc.saturating_add(hl)) {
-            return Some(if pal.dark { Color32::from_rgb(110, 90, 35) } else { Color32::from_rgb(255, 234, 160) });
+        if find_hits
+            .iter()
+            .any(|&(hr, hc, hl)| lr == hr && c >= hc && c < hc.saturating_add(hl))
+        {
+            return Some(if pal.dark {
+                Color32::from_rgb(110, 90, 35)
+            } else {
+                Color32::from_rgb(255, 234, 160)
+            });
         }
         None
     };
@@ -547,15 +698,28 @@ fn paint(
         let mut run_style: Option<(Color32, bool)> = None;
         let flush = |run: &mut String, x: f32, style: Option<(Color32, bool)>| {
             if let (false, Some((fg, underline))) = (run.is_empty(), style) {
-                let w = painter.text(Pos2::new(x, y), egui::Align2::LEFT_TOP, run.as_str(), font.clone(), fg).width();
+                let w = painter
+                    .text(
+                        Pos2::new(x, y),
+                        egui::Align2::LEFT_TOP,
+                        run.as_str(),
+                        font.clone(),
+                        fg,
+                    )
+                    .width();
                 if underline {
-                    painter.line_segment([Pos2::new(x, y + ch - 1.0), Pos2::new(x + w, y + ch - 1.0)], egui::Stroke::new(1.0, fg));
+                    painter.line_segment(
+                        [Pos2::new(x, y + ch - 1.0), Pos2::new(x + w, y + ch - 1.0)],
+                        egui::Stroke::new(1.0, fg),
+                    );
                 }
             }
             run.clear();
         };
         for c in 0..cols {
-            let Some(cell) = screen.cell(r, c) else { continue };
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
             if cell.is_wide_continuation() {
                 continue;
             }
@@ -586,10 +750,19 @@ fn paint(
                 bg = sel_bg;
             }
             if bg != pal.bg || (is_cursor && focused) || in_sel(r, c) {
-                painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch)), 0.0, bg);
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch)),
+                    0.0,
+                    bg,
+                );
             }
             if is_cursor && !focused {
-                painter.rect_stroke(Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch)), 0.0, egui::Stroke::new(1.0, pal.fg), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch)),
+                    0.0,
+                    egui::Stroke::new(1.0, pal.fg),
+                    egui::StrokeKind::Inside,
+                );
             }
             let text = cell.contents();
             if text.is_empty() || text == " " {
@@ -628,7 +801,10 @@ fn paint(
         painter.rect_filled(box_rect, 0.0, Color32::from_rgb(50, 60, 80));
         painter.galley(pos, galley, Color32::WHITE);
         painter.line_segment(
-            [Pos2::new(box_rect.min.x, box_rect.max.y - 1.0), Pos2::new(box_rect.max.x, box_rect.max.y - 1.0)],
+            [
+                Pos2::new(box_rect.min.x, box_rect.max.y - 1.0),
+                Pos2::new(box_rect.max.x, box_rect.max.y - 1.0),
+            ],
             egui::Stroke::new(1.0, Color32::from_rgb(160, 200, 255)),
         );
     }
@@ -638,9 +814,18 @@ fn paint(
             Some(c) => format!("会话已结束（退出码 {c}）"),
             None => "会话已结束".to_string(),
         };
-        let bar = Rect::from_min_size(Pos2::new(rect.min.x, rect.max.y - 24.0), Vec2::new(rect.width(), 24.0));
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.min.x, rect.max.y - 24.0),
+            Vec2::new(rect.width(), 24.0),
+        );
         painter.rect_filled(bar, 0.0, Color32::from_rgb(70, 40, 40));
-        painter.text(bar.left_center() + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, msg, FontId::proportional(13.0), Color32::from_rgb(240, 200, 200));
+        painter.text(
+            bar.left_center() + Vec2::new(8.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            msg,
+            FontId::proportional(13.0),
+            Color32::from_rgb(240, 200, 200),
+        );
     }
 }
 
@@ -660,17 +845,49 @@ fn color(c: rd_workbench::vt100::Color, is_fg: bool, pal: Palette) -> Color32 {
 
 fn xterm_color(i: u8, dark: bool) -> Color32 {
     const DARK: [(u8, u8, u8); 16] = [
-        (0, 0, 0), (205, 49, 49), (13, 188, 121), (229, 229, 16), (36, 114, 200), (188, 63, 188), (17, 168, 205), (229, 229, 229),
-        (102, 102, 102), (241, 76, 76), (35, 209, 139), (245, 245, 67), (59, 142, 234), (214, 112, 214), (41, 184, 219), (255, 255, 255),
+        (0, 0, 0),
+        (205, 49, 49),
+        (13, 188, 121),
+        (229, 229, 16),
+        (36, 114, 200),
+        (188, 63, 188),
+        (17, 168, 205),
+        (229, 229, 229),
+        (102, 102, 102),
+        (241, 76, 76),
+        (35, 209, 139),
+        (245, 245, 67),
+        (59, 142, 234),
+        (214, 112, 214),
+        (41, 184, 219),
+        (255, 255, 255),
     ];
     // 浅色底上“白”要是深灰、“亮白”要是浅灰（VS Code Light+ 的终端色）：否则按深底设计的 TUI 里的白字在白底上消失
     const LIGHT: [(u8, u8, u8); 16] = [
-        (0, 0, 0), (205, 49, 49), (0, 188, 0), (148, 152, 0), (4, 81, 165), (188, 5, 188), (5, 152, 188), (85, 85, 85),
-        (102, 102, 102), (205, 49, 49), (20, 206, 20), (181, 186, 0), (4, 81, 165), (188, 5, 188), (5, 152, 188), (165, 165, 165),
+        (0, 0, 0),
+        (205, 49, 49),
+        (0, 188, 0),
+        (148, 152, 0),
+        (4, 81, 165),
+        (188, 5, 188),
+        (5, 152, 188),
+        (85, 85, 85),
+        (102, 102, 102),
+        (205, 49, 49),
+        (20, 206, 20),
+        (181, 186, 0),
+        (4, 81, 165),
+        (188, 5, 188),
+        (5, 152, 188),
+        (165, 165, 165),
     ];
     match i {
         0..=15 => {
-            let (r, g, b) = if dark { DARK[i as usize] } else { LIGHT[i as usize] };
+            let (r, g, b) = if dark {
+                DARK[i as usize]
+            } else {
+                LIGHT[i as usize]
+            };
             Color32::from_rgb(r, g, b)
         }
         16..=231 => {
@@ -725,7 +942,11 @@ fn key_bytes(key: egui::Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec
         Insert => b"\x1b[2~".to_vec(),
         k if m.ctrl => {
             let name = k.name();
-            let ch = name.chars().next().filter(|_| name.len() == 1)?.to_ascii_lowercase();
+            let ch = name
+                .chars()
+                .next()
+                .filter(|_| name.len() == 1)?
+                .to_ascii_lowercase();
             match ch {
                 'a'..='z' => vec![ch as u8 - b'a' + 1],
                 '[' => vec![0x1b],
@@ -754,14 +975,31 @@ mod tests {
         let out = dir.join("received.txt");
         let m = SessionManager::new();
         let script = format!("stty raw -echo; echo READY; cat > '{}'", out.display());
-        let s = m.create("cat", SpawnSpec { program: "sh".into(), args: vec!["-c".into(), script], cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap();
+        let s = m
+            .create(
+                "cat",
+                SpawnSpec {
+                    program: "sh".into(),
+                    args: vec!["-c".into(), script],
+                    cwd: None,
+                    env: vec![],
+                    rows: 24,
+                    cols: 80,
+                },
+            )
+            .unwrap();
         let mut term = TermCore::attach(s.clone(), std::sync::Arc::new(|| {})).unwrap();
         let ctx = egui::Context::default();
         let font = FontId::monospace(14.0);
         let mut t = 0.0;
         let mut frame = |term: &mut TermCore, events: Vec<egui::Event>| {
             t += 0.05;
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))), time: Some(t), events, ..Default::default() };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
             let mut o = ctx.run_ui(input, |ui| {
                 show(term, ui, &font, true);
             });
@@ -788,11 +1026,25 @@ mod tests {
         };
         // 对照：普通文字照常到达程序（否则下面的“没到”什么也证明不了）
         frame(&mut term, vec![egui::Event::Text("ok-1\n".into())]);
-        assert!(wait_for("ok-1"), "对照失败：终端没有收到普通输入：{:?}", received());
+        assert!(
+            wait_for("ok-1"),
+            "对照失败：终端没有收到普通输入：{:?}",
+            received()
+        );
         // 多行粘贴 + 同一批里后面的文字：粘贴等确认，后面的文字也不能先到
-        frame(&mut term, vec![egui::Event::Paste("l1\nl2\n".into()), egui::Event::Text("LEAK\n".into())]);
+        frame(
+            &mut term,
+            vec![
+                egui::Event::Paste("l1\nl2\n".into()),
+                egui::Event::Text("LEAK\n".into()),
+            ],
+        );
         std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!received().contains("LEAK") && !received().contains("l1"), "确认之前输入就进了程序：{:?}", received());
+        assert!(
+            !received().contains("LEAK") && !received().contains("l1"),
+            "确认之前输入就进了程序：{:?}",
+            received()
+        );
         let _ = s.kill_with_grace(std::time::Duration::from_millis(100));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -801,7 +1053,10 @@ mod tests {
     fn cell_width_and_grid_use_the_font_advance_on_all_platforms() {
         let ctx = egui::Context::default();
         let font = FontId::monospace(14.0);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+            ..Default::default()
+        };
         let mut seen = false;
         let mut out = ctx.run_ui(input, |ui| {
             ui.set_min_size(Vec2::new(400.0, 300.0));
@@ -813,7 +1068,10 @@ mod tests {
             assert_eq!(rows, (avail.y / ch).floor() as u16);
             // 两次测量必须稳定，列数不能随重绘漂移
             let (cw2, ch2) = cell_metrics(ui, &font);
-            assert!((cw2 - cw).abs() < 0.01 && (ch2 - ch).abs() < 0.01, "字格尺寸稳定");
+            assert!(
+                (cw2 - cw).abs() < 0.01 && (ch2 - ch).abs() < 0.01,
+                "字格尺寸稳定"
+            );
             seen = true;
         });
         out.textures_delta.clear();
@@ -823,7 +1081,11 @@ mod tests {
     #[test]
     fn drag_beyond_the_edge_scrolls_faster_the_further_it_goes() {
         assert_eq!(edge_scroll_lines(0.5, 20.0), 1, "刚出边缘：每帧一行");
-        assert_eq!(edge_scroll_lines(65.0, 20.0), 4, "超出 3 个多行高：每帧滚 4 行");
+        assert_eq!(
+            edge_scroll_lines(65.0, 20.0),
+            4,
+            "超出 3 个多行高：每帧滚 4 行"
+        );
         assert_eq!(edge_scroll_lines(0.0, 20.0), 1);
     }
 
@@ -832,17 +1094,39 @@ mod tests {
         let none = Modifiers::NONE;
         assert_eq!(key_bytes(Key::Enter, none, false), Some(b"\r".to_vec()));
         assert_eq!(key_bytes(Key::Backspace, none, false), Some(vec![0x7f]));
-        assert_eq!(key_bytes(Key::ArrowUp, none, false), Some(b"\x1b[A".to_vec()));
-        assert_eq!(key_bytes(Key::ArrowUp, none, true), Some(b"\x1bOA".to_vec()), "应用光标模式");
+        assert_eq!(
+            key_bytes(Key::ArrowUp, none, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_bytes(Key::ArrowUp, none, true),
+            Some(b"\x1bOA".to_vec()),
+            "应用光标模式"
+        );
         assert_eq!(key_bytes(Key::C, Modifiers::CTRL, false), Some(vec![3]));
         assert_eq!(key_bytes(Key::D, Modifiers::CTRL, false), Some(vec![4]));
-        assert_eq!(key_bytes(Key::Tab, Modifiers::SHIFT, false), Some(b"\x1b[Z".to_vec()));
-        assert_eq!(key_bytes(Key::A, none, false), None, "可打印字符由 Text 事件负责，避免重复输入");
+        assert_eq!(
+            key_bytes(Key::Tab, Modifiers::SHIFT, false),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            key_bytes(Key::A, none, false),
+            None,
+            "可打印字符由 Text 事件负责，避免重复输入"
+        );
     }
 
     /// 按终端列对齐展开：宽字符占两列，后半列用 WIDE_CONT 占位。
     fn cells(s: &str) -> Vec<char> {
-        s.chars().flat_map(|c| if c >= '\u{2E80}' { vec![c, WIDE_CONT] } else { vec![c] }).collect()
+        s.chars()
+            .flat_map(|c| {
+                if c >= '\u{2E80}' {
+                    vec![c, WIDE_CONT]
+                } else {
+                    vec![c]
+                }
+            })
+            .collect()
     }
 
     fn hit(line: &str, col: usize) -> Option<(String, Option<usize>, u16, u16)> {
@@ -852,31 +1136,65 @@ mod tests {
     #[test]
     fn compiler_style_locations_are_clickable() {
         let l = "  --> crates/rd-host-ui/src/app.rs:215:5";
-        assert_eq!(hit(l, 10), Some(("crates/rd-host-ui/src/app.rs".into(), Some(215), 6, 39)), "取行号、丢列号，范围含 :行:列");
-        assert_eq!(hit(l, 39), Some(("crates/rd-host-ui/src/app.rs".into(), Some(215), 6, 39)), "点在列号上也算");
+        assert_eq!(
+            hit(l, 10),
+            Some(("crates/rd-host-ui/src/app.rs".into(), Some(215), 6, 39)),
+            "取行号、丢列号，范围含 :行:列"
+        );
+        assert_eq!(
+            hit(l, 39),
+            Some(("crates/rd-host-ui/src/app.rs".into(), Some(215), 6, 39)),
+            "点在列号上也算"
+        );
         assert_eq!(hit(l, 3), None, "箭头不是路径");
-        assert_eq!(hit("Edit ./README.md.", 8).map(|h| h.0), Some("./README.md".into()), "句末的点不属于路径，开头的 ./ 保留");
-        assert_eq!(hit("error: see `src/lib.rs:9`, then", 14).map(|h| (h.0, h.1)), Some(("src/lib.rs".into(), Some(9))), "反引号、逗号是边界");
-        assert_eq!(hit(r"C:\work\app\main.rs:12", 5).map(|h| (h.0, h.1)), Some((r"C:\work\app\main.rs".into(), Some(12))), "Windows 盘符路径");
+        assert_eq!(
+            hit("Edit ./README.md.", 8).map(|h| h.0),
+            Some("./README.md".into()),
+            "句末的点不属于路径，开头的 ./ 保留"
+        );
+        assert_eq!(
+            hit("error: see `src/lib.rs:9`, then", 14).map(|h| (h.0, h.1)),
+            Some(("src/lib.rs".into(), Some(9))),
+            "反引号、逗号是边界"
+        );
+        assert_eq!(
+            hit(r"C:\work\app\main.rs:12", 5).map(|h| (h.0, h.1)),
+            Some((r"C:\work\app\main.rs".into(), Some(12))),
+            "Windows 盘符路径"
+        );
     }
 
     #[test]
     fn wide_characters_do_not_shift_the_clicked_column() {
         // “错误在 ” 占 6 列，路径从第 7 列开始；点路径中间必须命中，点在中文上不命中
         let l = "错误在 src/app.rs:7";
-        assert_eq!(hit(l, 10).map(|h| (h.0, h.1, h.2)), Some(("src/app.rs".into(), Some(7), 7)));
+        assert_eq!(
+            hit(l, 10).map(|h| (h.0, h.1, h.2)),
+            Some(("src/app.rs".into(), Some(7), 7))
+        );
         assert_eq!(hit(l, 2), None, "点中文不命中");
         // 路径后紧跟中文：中文是边界，不会被吞进路径
         let l = "见src/a.rs:3处";
-        assert_eq!(hit(l, 4).map(|h| (h.0, h.1)), Some(("src/a.rs".into(), Some(3))));
+        assert_eq!(
+            hit(l, 4).map(|h| (h.0, h.1)),
+            Some(("src/a.rs".into(), Some(3)))
+        );
     }
 
     #[test]
     fn non_file_text_is_not_a_link() {
-        assert_eq!(hit("see https://example.com/a/b.html now", 12), None, "网址交给浏览器，不当文件");
+        assert_eq!(
+            hit("see https://example.com/a/b.html now", 12),
+            None,
+            "网址交给浏览器，不当文件"
+        );
         assert_eq!(hit("version 1.2 released", 9), None, "版本号不是文件");
         assert_eq!(hit("e.g. this", 1), None);
-        assert_eq!(hit("main.c:12: error", 2).map(|h| (h.0, h.1)), Some(("main.c".into(), Some(12))), "单字母扩展名带行号才算");
+        assert_eq!(
+            hit("main.c:12: error", 2).map(|h| (h.0, h.1)),
+            Some(("main.c".into(), Some(12))),
+            "单字母扩展名带行号才算"
+        );
         assert_eq!(hit("plain words here", 2), None);
         assert_eq!(hit("a.rs", 99), None, "越界列号不 panic");
     }
@@ -901,21 +1219,42 @@ mod tests {
             assert_eq!(pal.bg, visuals.extreme_bg_color, "终端底色和编辑区同色");
             assert_eq!(pal.fg, visuals.text_color());
             assert_eq!(pal.sel, visuals.selection.bg_fill);
-            assert_eq!(color(rd_workbench::vt100::Color::Default, false, pal), visuals.extreme_bg_color);
-            assert_eq!(color(rd_workbench::vt100::Color::Default, true, pal), visuals.text_color());
+            assert_eq!(
+                color(rd_workbench::vt100::Color::Default, false, pal),
+                visuals.extreme_bg_color
+            );
+            assert_eq!(
+                color(rd_workbench::vt100::Color::Default, true, pal),
+                visuals.text_color()
+            );
         }
         // 浅色主题下终端不是黑的
         let light = palette(&egui::Visuals::light());
-        assert!(luminance(light.bg) > 0.8, "浅色主题的终端底色应该是浅的：{:?}", light.bg);
-        assert!(contrast(light.fg, light.bg) >= MIN_CONTRAST, "默认前景在底色上要看得清");
+        assert!(
+            luminance(light.bg) > 0.8,
+            "浅色主题的终端底色应该是浅的：{:?}",
+            light.bg
+        );
+        assert!(
+            contrast(light.fg, light.bg) >= MIN_CONTRAST,
+            "默认前景在底色上要看得清"
+        );
     }
 
     #[test]
     fn light_theme_ansi_white_is_dark_enough_to_read_on_the_light_background() {
         let bg = palette(&egui::Visuals::light()).bg;
         // 按深色底设计的 TUI 会大量用 ANSI 白（7）：浅色主题下它必须能在白底上读出来
-        assert!(contrast(xterm_color(7, false), bg) >= MIN_CONTRAST, "ANSI 7 在浅色底上对比度 {}", contrast(xterm_color(7, false), bg));
-        assert_eq!(xterm_color(7, true), Color32::from_rgb(229, 229, 229), "深色主题的调色板不变");
+        assert!(
+            contrast(xterm_color(7, false), bg) >= MIN_CONTRAST,
+            "ANSI 7 在浅色底上对比度 {}",
+            contrast(xterm_color(7, false), bg)
+        );
+        assert_eq!(
+            xterm_color(7, true),
+            Color32::from_rgb(229, 229, 229),
+            "深色主题的调色板不变"
+        );
     }
 
     #[test]

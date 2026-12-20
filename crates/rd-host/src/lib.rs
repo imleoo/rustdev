@@ -4,9 +4,9 @@ pub mod external;
 pub mod files;
 pub mod git;
 pub mod handler;
+pub mod ipc;
 pub mod local;
 pub mod local_client;
-pub mod ipc;
 pub mod projects;
 #[cfg(unix)]
 mod ptyio;
@@ -30,7 +30,9 @@ pub fn simplified_path(p: std::path::PathBuf) -> std::path::PathBuf {
                 // \\?\C:\... -> C:\...
                 Prefix::VerbatimDisk(drive) => {
                     let mut out = PathBuf::from(format!("{}:", drive as char));
-                    for c in parts { out.push(c.as_os_str()); }
+                    for c in parts {
+                        out.push(c.as_os_str());
+                    }
                     Some(out)
                 }
                 // \\?\UNC\server\share\... -> \\server\share\...
@@ -38,7 +40,9 @@ pub fn simplified_path(p: std::path::PathBuf) -> std::path::PathBuf {
                     let mut out = PathBuf::from(r"\\");
                     out.push(server);
                     out.push(share);
-                    for c in parts { out.push(c.as_os_str()); }
+                    for c in parts {
+                        out.push(c.as_os_str());
+                    }
                     Some(out)
                 }
                 _ => None,
@@ -54,19 +58,37 @@ pub fn simplified_path(p: std::path::PathBuf) -> std::path::PathBuf {
 
 /// 当前用户的主目录：Unix 看 `HOME`，Windows 看 `USERPROFILE`（也认 `HOME`）。必须是绝对路径。
 pub fn home_dir() -> Option<std::path::PathBuf> {
-    let var = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
-    var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None })
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    var("HOME").or_else(|| {
+        if cfg!(windows) {
+            var("USERPROFILE")
+        } else {
+            None
+        }
+    })
 }
 
 /// 没指定 `--key` 时的默认密钥位置：与工作目录无关，所以换个目录或由服务启动都还是同一个身份。
 /// Windows 为 `%APPDATA%\RustDev\host.key`；其他系统为 `$XDG_CONFIG_HOME/rustdev/host.key`（没设置时 `~/.config/rustdev/host.key`）。
 pub fn default_key_path() -> std::path::PathBuf {
-    let abs = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+    let abs = |k: &str| {
+        std::env::var_os(k)
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
     let home = home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     let dir = if cfg!(windows) {
-        abs("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")).join("RustDev")
+        abs("APPDATA")
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            .join("RustDev")
     } else {
-        abs("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("rustdev")
+        abs("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| home.join(".config"))
+            .join("rustdev")
     };
     dir.join("host.key")
 }
@@ -77,7 +99,10 @@ pub fn resolve_default_key() -> std::path::PathBuf {
     let path = default_key_path();
     let legacy = std::path::Path::new("host.key");
     if !path.exists() && legacy.is_file() {
-        let moved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::copy(legacy, &path));
+        let moved = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::copy(legacy, &path));
         match moved {
             Ok(_) => {
                 #[cfg(unix)]
@@ -85,10 +110,17 @@ pub fn resolve_default_key() -> std::path::PathBuf {
                     use std::os::unix::fs::PermissionsExt;
                     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
                 }
-                eprintln!("note: 已把 {} 复制到 {}，之后默认使用该位置的密钥（与工作目录无关）", legacy.display(), path.display());
+                eprintln!(
+                    "note: 已把 {} 复制到 {}，之后默认使用该位置的密钥（与工作目录无关）",
+                    legacy.display(),
+                    path.display()
+                );
             }
             Err(e) => {
-                eprintln!("warning: 无法把 ./host.key 复制到 {}（{e}），本次继续使用 ./host.key", path.display());
+                eprintln!(
+                    "warning: 无法把 ./host.key 复制到 {}（{e}），本次继续使用 ./host.key",
+                    path.display()
+                );
                 return legacy.to_path_buf();
             }
         }
@@ -98,7 +130,10 @@ pub fn resolve_default_key() -> std::path::PathBuf {
 
 use config::ToolRegistry;
 use rd_core::{
-    account::{ctl_call, describe_error, fingerprint, format_device_code, AccountView, CtlError, CtlReply, CtlRequest},
+    account::{
+        ctl_call, describe_error, fingerprint, format_device_code, AccountView, CtlError, CtlReply,
+        CtlRequest,
+    },
     e2e::{self, Conn},
     link::{Link, LinkTx},
     noise::Identity,
@@ -106,8 +141,8 @@ use rd_core::{
     wire::{Frame, FrameType},
 };
 use session::SessionManager;
-use std::{collections::HashMap, sync::Arc, time::Duration};
 use status::{AccountState, ActiveDevice, CodeInfo, EventKind, HostCmd, HostStatus, LinkState};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 
 pub struct HostKeyLock(std::fs::File);
@@ -161,7 +196,11 @@ pub struct HostState {
 impl HostState {
     /// 宿主机只放行 server 声明“与本机同一账号”的设备，这等于信任 server 的账号目录，见 docs/Accounts.md §3。
     /// 本机还没加入账号时，连上 server 后会自动申请设备码等待手机认领。
-    pub fn new(id: Arc<Identity>, tools: Arc<ToolRegistry>, projects: Arc<projects::ProjectRegistry>) -> Arc<Self> {
+    pub fn new(
+        id: Arc<Identity>,
+        tools: Arc<ToolRegistry>,
+        projects: Arc<projects::ProjectRegistry>,
+    ) -> Arc<Self> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             id,
@@ -182,7 +221,8 @@ impl HostState {
 
     /// 图形界面启动后置位；单实例唤醒只有在那之后才消费 ShowWindow。
     pub fn set_ui_present(&self, on: bool) {
-        self.ui_present.store(on, std::sync::atomic::Ordering::SeqCst);
+        self.ui_present
+            .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn has_ui(&self) -> bool {
@@ -190,20 +230,25 @@ impl HostState {
     }
 
     pub fn with_console_output(mut self: Arc<Self>) -> Arc<Self> {
-        Arc::get_mut(&mut self).expect("configure before sharing").console_output = true;
+        Arc::get_mut(&mut self)
+            .expect("configure before sharing")
+            .console_output = true;
         self
     }
 
     /// 设置加入账号时显示在手机上的名称。只能在构造阶段（尚未被共享时）调用。
     pub fn with_device_name(self: Arc<Self>, device_name: &str) -> Arc<Self> {
-        let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("with_device_name must be called before the state is shared"));
+        let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| {
+            panic!("with_device_name must be called before the state is shared")
+        });
         s.device_name = device_name.to_string();
         Arc::new(s)
     }
 
     /// 换掉发现与接管的实现（测试里用假的进程表）。只能在构造阶段调用。
     pub fn with_external(self: Arc<Self>, external: external::External) -> Arc<Self> {
-        let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("with_external must be called before the state is shared"));
+        let mut s = Arc::try_unwrap(self)
+            .unwrap_or_else(|_| panic!("with_external must be called before the state is shared"));
         s.external = Arc::new(external);
         Arc::new(s)
     }
@@ -215,7 +260,9 @@ impl HostState {
 
     /// 调整账号归属的确认间隔（默认 30 秒）。同样只能在构造阶段调用。
     pub fn with_account_poll(self: Arc<Self>, every: Duration) -> Arc<Self> {
-        let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| panic!("with_account_poll must be called before the state is shared"));
+        let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| {
+            panic!("with_account_poll must be called before the state is shared")
+        });
         s.account_poll = every;
         Arc::new(s)
     }
@@ -252,12 +299,26 @@ const LOGOUT_ID: u64 = 3;
 const ACCOUNT_POLL: Duration = Duration::from_secs(30);
 
 async fn request_enroll(tx: &LinkTx, state: &HostState) {
-    let req = CtlRequest::HostEnroll { name: state.device_name.clone() };
-    let _ = tx.send(Frame::new(FrameType::Ctl, ENROLL_ID, req.encode().unwrap_or_default())).await;
+    let req = CtlRequest::HostEnroll {
+        name: state.device_name.clone(),
+    };
+    let _ = tx
+        .send(Frame::new(
+            FrameType::Ctl,
+            ENROLL_ID,
+            req.encode().unwrap_or_default(),
+        ))
+        .await;
 }
 
 async fn send_ctl(tx: &LinkTx, id: u64, req: &CtlRequest) {
-    let _ = tx.send(Frame::new(FrameType::Ctl, id, req.encode().unwrap_or_default())).await;
+    let _ = tx
+        .send(Frame::new(
+            FrameType::Ctl,
+            id,
+            req.encode().unwrap_or_default(),
+        ))
+        .await;
 }
 
 /// 宿主机在一条 server 链路上的主循环：把 ConnOpen / Data / Close 分发给各连接的处理任务。
@@ -274,7 +335,7 @@ pub async fn serve_link(mut link: Link, state: Arc<HostState>) {
     let mut cmds = state.cmd_rx.lock().await;
     let mut poll = tokio::time::interval(state.account_poll);
     poll.tick().await; // 第一次立刻返回；下面已经主动发了一次 Whoami
-    // 让日志与界面能看到本机当前属于哪个账号；没登录就自动申请设备码
+                       // 让日志与界面能看到本机当前属于哪个账号；没登录就自动申请设备码
     send_ctl(&link.tx, WHOAMI_ID, &CtlRequest::Whoami).await;
 
     let mut conns: HashMap<u64, mpsc::Sender<Frame>> = HashMap::new();
@@ -417,16 +478,32 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
         let fp = fingerprint(&peer);
         tracing::info!("conn {cid}: device {who} (fingerprint {fp}) admitted as a member of this host's account");
         state.set(|s| {
-            s.devices.push(ActiveDevice { conn: cid, fingerprint: fp.clone(), since_unix: status::now_unix() });
-            s.push_event(EventKind::DeviceConnected { fingerprint: fp.clone() });
+            s.devices.push(ActiveDevice {
+                conn: cid,
+                fingerprint: fp.clone(),
+                since_unix: status::now_unix(),
+            });
+            s.push_event(EventKind::DeviceConnected {
+                fingerprint: fp.clone(),
+            });
         });
-        if let Err(e) = handler::serve_terminal(MsgConn::new(sc), state.mgr.clone(), state.tools.clone(), state.projects.clone(), state.external.clone()).await {
+        if let Err(e) = handler::serve_terminal(
+            MsgConn::new(sc),
+            state.mgr.clone(),
+            state.tools.clone(),
+            state.projects.clone(),
+            state.external.clone(),
+        )
+        .await
+        {
             tracing::info!("conn {cid}: device {who} ended: {e:#}");
         }
         tracing::info!("conn {cid}: device {who} disconnected");
         state.set(|s| {
             s.devices.retain(|d| d.conn != cid);
-            s.push_event(EventKind::DeviceDisconnected { fingerprint: fp.clone() });
+            s.push_event(EventKind::DeviceDisconnected {
+                fingerprint: fp.clone(),
+            });
         });
     } else {
         tracing::warn!("conn {cid}: device {who} is not in this host's account");
@@ -470,7 +547,10 @@ pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostSt
             }
         };
         state.set(|s| {
-            s.link = LinkState::Offline { error: error.clone(), retry_secs: backoff.as_secs() };
+            s.link = LinkState::Offline {
+                error: error.clone(),
+                retry_secs: backoff.as_secs(),
+            };
             s.devices.clear();
             s.code = None;
             s.push_event(EventKind::LinkDown(error));
@@ -483,13 +563,20 @@ pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostSt
 /// 运行宿主机直到 `stop` 完成（收到终止信号），然后**结束全部会话再返回**：先拒绝新的创建，
 /// 等在途创建完成，再结束所有会话（含忽略 SIGHUP 的程序）。独立的 `rd-host` 与界面（桌面、TUI）的退出流程用同一个 [`SessionManager::shutdown`]，
 /// 宿主机正常停止不会留下孤儿进程。返回没能结束的会话数。
-pub async fn run_until(server: String, pin: Option<Vec<u8>>, state: Arc<HostState>, stop: impl std::future::Future<Output = ()>) -> usize {
+pub async fn run_until(
+    server: String,
+    pin: Option<Vec<u8>>,
+    state: Arc<HostState>,
+    stop: impl std::future::Future<Output = ()>,
+) -> usize {
     tokio::select! {
         _ = run_forever(server, pin, state.clone()) => {}
         _ = stop => {}
     }
     let mgr = state.mgr.clone();
-    let left = tokio::task::spawn_blocking(move || mgr.shutdown(Duration::from_secs(1))).await.unwrap_or(0);
+    let left = tokio::task::spawn_blocking(move || mgr.shutdown(Duration::from_secs(1)))
+        .await
+        .unwrap_or(0);
     if left > 0 && state.console_output {
         eprintln!("warning: {left} session(s) could not be ended on shutdown");
     }
@@ -498,10 +585,22 @@ pub async fn run_until(server: String, pin: Option<Vec<u8>>, state: Arc<HostStat
 
 /// 宿主机加入账号：申请设备码并等待已登录的手机认领。
 /// `on_code` 在拿到设备码时调用（用来显示给用户）。成功返回账号信息；设备码过期返回错误。
-pub async fn enroll(link: &mut Link, name: &str, mut on_code: impl FnMut(&str, u32)) -> anyhow::Result<AccountView> {
+pub async fn enroll(
+    link: &mut Link,
+    name: &str,
+    mut on_code: impl FnMut(&str, u32),
+) -> anyhow::Result<AccountView> {
     use anyhow::{anyhow, Context};
     let timeout = Duration::from_secs(20);
-    match ctl_call(link, &CtlRequest::HostEnroll { name: name.to_string() }, timeout).await? {
+    match ctl_call(
+        link,
+        &CtlRequest::HostEnroll {
+            name: name.to_string(),
+        },
+        timeout,
+    )
+    .await?
+    {
         CtlReply::HostCode { code, ttl_secs } => {
             on_code(&code, ttl_secs);
             let wait = Duration::from_secs(ttl_secs as u64 + 5);
@@ -519,7 +618,11 @@ pub async fn enroll(link: &mut Link, name: &str, mut on_code: impl FnMut(&str, u
             .await
             .map_err(|_| anyhow!("设备码已过期，没有被认领"))?
         }
-        CtlReply::Error { code, retry_after_secs, .. } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
+        CtlReply::Error {
+            code,
+            retry_after_secs,
+            ..
+        } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
         other => Err(anyhow!("unexpected reply: {other:?}")),
     }
 }
@@ -530,7 +633,11 @@ mod identity_tests {
 
     #[test]
     fn same_key_is_exclusive_until_host_stops() {
-        let dir = std::env::temp_dir().join(format!("rd-host-lock-{}-{}", std::process::id(), status::now_unix()));
+        let dir = std::env::temp_dir().join(format!(
+            "rd-host-lock-{}-{}",
+            std::process::id(),
+            status::now_unix()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("host.key");
         let (first, lock) = load_host_identity(&path).unwrap();
@@ -563,17 +670,28 @@ mod path_tests {
             &[(r"/tmp/proj", r"/tmp/proj")]
         };
         for (input, want) in cases {
-            assert_eq!(simplified_path(PathBuf::from(input)), PathBuf::from(want), "input={input}");
+            assert_eq!(
+                simplified_path(PathBuf::from(input)),
+                PathBuf::from(want),
+                "input={input}"
+            );
         }
     }
 
     #[cfg(windows)]
     #[test]
     fn strips_prefix_from_real_canonicalize() {
-        let dir = std::env::temp_dir().join(format!("rd-simplify-{}-{}", std::process::id(), super::status::now_unix()));
+        let dir = std::env::temp_dir().join(format!(
+            "rd-simplify-{}-{}",
+            std::process::id(),
+            super::status::now_unix()
+        ));
         std::fs::create_dir(&dir).unwrap();
         let canon = std::fs::canonicalize(&dir).unwrap();
-        assert!(canon.to_string_lossy().starts_with(r"\\?\"), "canonicalize should return verbatim path on Windows");
+        assert!(
+            canon.to_string_lossy().starts_with(r"\\?\"),
+            "canonicalize should return verbatim path on Windows"
+        );
         let simple = simplified_path(canon.clone());
         assert!(!simple.to_string_lossy().starts_with(r"\\?\"));
         assert_eq!(simple, dir);

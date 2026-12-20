@@ -8,7 +8,10 @@ use rd_core::{
     noise::Identity,
     proto::{ClientMsg, HostMsg, MsgConn, SessionInfo as WireSessionInfo},
 };
-use std::{path::Path, sync::{Mutex, OnceLock}};
+use std::{
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 use tokio::{
     runtime::Runtime,
     sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
@@ -18,7 +21,11 @@ use tokio::{
 pub(crate) fn rt() -> &'static Runtime {
     static RT: OnceLock<Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("build tokio runtime")
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build tokio runtime")
     })
 }
 
@@ -101,53 +108,169 @@ pub struct DirEntry {
 
 #[derive(Debug, Clone)]
 pub enum HostEvent {
-    Sessions { list: Vec<SessionInfo> },
-    Tools { names: Vec<String> },
-    Attached { session: i64, rows: u16, cols: u16 },
+    Sessions {
+        list: Vec<SessionInfo>,
+    },
+    Tools {
+        names: Vec<String>,
+    },
+    Attached {
+        session: i64,
+        rows: u16,
+        cols: u16,
+    },
     /// 整屏还原序列，直接写入终端（会重置屏幕状态）
-    Snapshot { data: Vec<u8> },
-    Output { data: Vec<u8> },
-    Exited { session: i64, code: Option<i32> },
+    Snapshot {
+        data: Vec<u8>,
+    },
+    Output {
+        data: Vec<u8>,
+    },
+    Exited {
+        session: i64,
+        code: Option<i32>,
+    },
     Detached,
-    Error { message: String },
+    Error {
+        message: String,
+    },
     /// 挂接、新建、接管会话失败。与 `Error` 分开，让界面确定是自己的切换请求失败了。
-    SwitchFailed { message: String },
-    Projects { list: Vec<ProjectInfo> },
-    Dir { project: String, path: String, entries: Vec<DirEntry> },
+    SwitchFailed {
+        message: String,
+    },
+    Projects {
+        list: Vec<ProjectInfo>,
+    },
+    Dir {
+        project: String,
+        path: String,
+        entries: Vec<DirEntry>,
+    },
     /// 二进制文件只有大小，`data` 为空；过大的文件被截断
-    File { project: String, path: String, size: u64, truncated: bool, binary: bool, data: Vec<u8>, rev: String },
+    File {
+        project: String,
+        path: String,
+        size: u64,
+        truncated: bool,
+        binary: bool,
+        data: Vec<u8>,
+        rev: String,
+    },
     /// 保存成功；`rev` 是新内容的版本号，下次保存要带上
-    Written { project: String, path: String, size: u64, rev: String },
-    GitStatus { project: String, text: String },
-    GitDiff { project: String, path: Option<String>, text: String, truncated: bool },
+    Written {
+        project: String,
+        path: String,
+        size: u64,
+        rev: String,
+    },
+    GitStatus {
+        project: String,
+        text: String,
+    },
+    GitDiff {
+        project: String,
+        path: Option<String>,
+        text: String,
+        truncated: bool,
+    },
     /// 连接已结束（对端关闭、网络错误或本端 close）。Dart 侧据此决定是否重连。
-    Closed { reason: String },
+    Closed {
+        reason: String,
+    },
 }
 
 fn to_event(m: HostMsg) -> Option<HostEvent> {
     Some(match m {
         HostMsg::Hello { .. } => return None,
-        HostMsg::Sessions(l) => HostEvent::Sessions { list: l.into_iter().map(Into::into).collect() },
+        HostMsg::Sessions(l) => HostEvent::Sessions {
+            list: l.into_iter().map(Into::into).collect(),
+        },
         HostMsg::Tools(names) => HostEvent::Tools { names },
-        HostMsg::Attached { session, rows, cols } => HostEvent::Attached { session: session as i64, rows, cols },
+        HostMsg::Attached {
+            session,
+            rows,
+            cols,
+        } => HostEvent::Attached {
+            session: session as i64,
+            rows,
+            cols,
+        },
         HostMsg::Snapshot(data) => HostEvent::Snapshot { data },
         HostMsg::Output(data) => HostEvent::Output { data },
-        HostMsg::Exited { session, code } => HostEvent::Exited { session: session as i64, code },
+        HostMsg::Exited { session, code } => HostEvent::Exited {
+            session: session as i64,
+            code,
+        },
         HostMsg::Detached => HostEvent::Detached,
-        HostMsg::Error(message) | HostMsg::GitFailed { message, .. } => HostEvent::Error { message },
+        HostMsg::Error(message) | HostMsg::GitFailed { message, .. } => {
+            HostEvent::Error { message }
+        }
         HostMsg::SwitchFailed(message) => HostEvent::SwitchFailed { message },
-        HostMsg::Projects(l) => HostEvent::Projects { list: l.into_iter().map(Into::into).collect() },
-        HostMsg::Dir { project, path, entries } => HostEvent::Dir {
+        HostMsg::Projects(l) => HostEvent::Projects {
+            list: l.into_iter().map(Into::into).collect(),
+        },
+        HostMsg::Dir {
             project,
             path,
-            entries: entries.into_iter().map(|e| DirEntry { name: e.name, is_dir: e.is_dir, size: e.size, modified: e.modified }).collect(),
+            entries,
+        } => HostEvent::Dir {
+            project,
+            path,
+            entries: entries
+                .into_iter()
+                .map(|e| DirEntry {
+                    name: e.name,
+                    is_dir: e.is_dir,
+                    size: e.size,
+                    modified: e.modified,
+                })
+                .collect(),
         },
-        HostMsg::File { project, path, size, truncated, binary, data, rev } => HostEvent::File { project, path, size, truncated, binary, data, rev },
-        HostMsg::Written { project, path, size, rev } => HostEvent::Written { project, path, size, rev },
+        HostMsg::File {
+            project,
+            path,
+            size,
+            truncated,
+            binary,
+            data,
+            rev,
+        } => HostEvent::File {
+            project,
+            path,
+            size,
+            truncated,
+            binary,
+            data,
+            rev,
+        },
+        HostMsg::Written {
+            project,
+            path,
+            size,
+            rev,
+        } => HostEvent::Written {
+            project,
+            path,
+            size,
+            rev,
+        },
         HostMsg::GitStatus { project, text } => HostEvent::GitStatus { project, text },
-        HostMsg::GitDiff { project, path, text, truncated } => HostEvent::GitDiff { project, path, text, truncated },
+        HostMsg::GitDiff {
+            project,
+            path,
+            text,
+            truncated,
+        } => HostEvent::GitDiff {
+            project,
+            path,
+            text,
+            truncated,
+        },
         // 接管本机进程的界面在 App 侧尚未实现（docs/Session-Takeover.md M4），先不转给 Dart
-        HostMsg::External(_) | HostMsg::Browse(_) | HostMsg::Opened { .. } | HostMsg::GitReply { .. } => return None,
+        HostMsg::External(_)
+        | HostMsg::Browse(_)
+        | HostMsg::Opened { .. }
+        | HostMsg::GitReply { .. } => return None,
     })
 }
 
@@ -166,7 +289,10 @@ pub struct RdClient {
 fn decode_key(label: &str, hex_str: &str) -> Result<Vec<u8>> {
     let v = hex::decode(hex_str.trim()).with_context(|| format!("{label} is not valid hex"))?;
     if v.len() != 32 {
-        return Err(anyhow!("{label} must be 32 bytes (64 hex chars), got {}", v.len()));
+        return Err(anyhow!(
+            "{label} must be 32 bytes (64 hex chars), got {}",
+            v.len()
+        ));
     }
     Ok(v)
 }
@@ -176,7 +302,12 @@ impl RdClient {
     /// 成功后调用 [`RdClient::events`] 取事件流。
     pub async fn connect(params: ConnectParams) -> Result<RdClient> {
         let host_pub = decode_key("host public key", &params.host_public_hex)?;
-        let pin = params.server_pin_hex.as_deref().filter(|s| !s.trim().is_empty()).map(|s| decode_key("server pin", s)).transpose()?;
+        let pin = params
+            .server_pin_hex
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| decode_key("server pin", s))
+            .transpose()?;
         let id = Identity::load_or_create(Path::new(&params.key_path))?;
         let url = params.server_url;
 
@@ -186,18 +317,28 @@ impl RdClient {
             .map_err(|e| anyhow!("connect task failed: {e}"))??;
 
         let (tx, rx) = unbounded_channel();
-        Ok(RdClient { tx, pending: Mutex::new(Some((conn, rx))) })
+        Ok(RdClient {
+            tx,
+            pending: Mutex::new(Some((conn, rx))),
+        })
     }
 
     /// 取宿主机事件流，只能调用一次。流以 `Closed` 事件结束，Dart 侧据此决定是否重连。
     pub fn events(&self, sink: StreamSink<HostEvent>) -> Result<()> {
-        let (conn, rx) = self.pending.lock().unwrap().take().ok_or_else(|| anyhow!("events() was already called"))?;
+        let (conn, rx) = self
+            .pending
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| anyhow!("events() was already called"))?;
         rt().spawn(run(conn, rx, sink));
         Ok(())
     }
 
     fn send(&self, m: ClientMsg) -> Result<()> {
-        self.tx.send(Cmd::Msg(m)).map_err(|_| anyhow!("connection is closed"))
+        self.tx
+            .send(Cmd::Msg(m))
+            .map_err(|_| anyhow!("connection is closed"))
     }
 
     #[frb(sync)]
@@ -211,13 +352,28 @@ impl RdClient {
     }
 
     #[frb(sync)]
-    pub fn new_session(&self, tool: String, cwd: Option<String>, rows: u16, cols: u16) -> Result<()> {
-        self.send(ClientMsg::NewSession { tool, cwd, rows, cols })
+    pub fn new_session(
+        &self,
+        tool: String,
+        cwd: Option<String>,
+        rows: u16,
+        cols: u16,
+    ) -> Result<()> {
+        self.send(ClientMsg::NewSession {
+            tool,
+            cwd,
+            rows,
+            cols,
+        })
     }
 
     #[frb(sync)]
     pub fn attach(&self, session: i64, rows: u16, cols: u16) -> Result<()> {
-        self.send(ClientMsg::Attach { session: session as u64, rows, cols })
+        self.send(ClientMsg::Attach {
+            session: session as u64,
+            rows,
+            cols,
+        })
     }
 
     #[frb(sync)]
@@ -229,17 +385,26 @@ impl RdClient {
     /// 目标必须由 Dart 在产生输入时给出：在 Rust 侧出队时再绑定，会把旧画面上敲的字标成新会话的。
     #[frb(sync)]
     pub fn input(&self, session: i64, data: Vec<u8>) -> Result<()> {
-        self.send(ClientMsg::InputTo { session: session as u64, data })
+        self.send(ClientMsg::InputTo {
+            session: session as u64,
+            data,
+        })
     }
 
     #[frb(sync)]
     pub fn resize(&self, session: i64, rows: u16, cols: u16) -> Result<()> {
-        self.send(ClientMsg::ResizeTo { session: session as u64, rows, cols })
+        self.send(ClientMsg::ResizeTo {
+            session: session as u64,
+            rows,
+            cols,
+        })
     }
 
     #[frb(sync)]
     pub fn kill(&self, session: i64) -> Result<()> {
-        self.send(ClientMsg::Kill { session: session as u64 })
+        self.send(ClientMsg::Kill {
+            session: session as u64,
+        })
     }
 
     #[frb(sync)]
@@ -260,8 +425,19 @@ impl RdClient {
     /// 覆盖保存一个已存在的 Markdown 文件。`base_rev` 取自读取时的 `HostEvent::File.rev`；
     /// 宿主机上的文件之后被改过会返回以 `conflict` 开头的错误。
     #[frb(sync)]
-    pub fn write_file(&self, project: String, path: String, data: Vec<u8>, base_rev: String) -> Result<()> {
-        self.send(ClientMsg::WriteFile { project, path, data, base_rev })
+    pub fn write_file(
+        &self,
+        project: String,
+        path: String,
+        data: Vec<u8>,
+        base_rev: String,
+    ) -> Result<()> {
+        self.send(ClientMsg::WriteFile {
+            project,
+            path,
+            data,
+            base_rev,
+        })
     }
 
     #[frb(sync)]
@@ -277,8 +453,19 @@ impl RdClient {
 
     /// 在项目目录里启动工具并自动挂接
     #[frb(sync)]
-    pub fn new_session_in_project(&self, tool: String, project: String, rows: u16, cols: u16) -> Result<()> {
-        self.send(ClientMsg::NewSessionInProject { tool, project, rows, cols })
+    pub fn new_session_in_project(
+        &self,
+        tool: String,
+        project: String,
+        rows: u16,
+        cols: u16,
+    ) -> Result<()> {
+        self.send(ClientMsg::NewSessionInProject {
+            tool,
+            project,
+            rows,
+            cols,
+        })
     }
 
     /// 主动关闭连接。会话在宿主机上继续运行。
@@ -331,15 +518,35 @@ mod tests {
     /// 不能被丢掉（丢掉的话 `_ask` 会一直等到 15 秒超时才报“宿主机没有应答”）。
     #[test]
     fn a_failed_git_request_reaches_dart_as_an_error_with_its_reason() {
-        let m = HostMsg::GitFailed { project: "p".into(), path: Some("a.rs".into()), diff: true, message: "git timed out".into() };
-        assert!(matches!(to_event(m), Some(HostEvent::Error { message }) if message == "git timed out"));
-        let m = HostMsg::GitFailed { project: "p".into(), path: None, diff: false, message: "not a repo".into() };
-        assert!(matches!(to_event(m), Some(HostEvent::Error { message }) if message == "not a repo"));
+        let m = HostMsg::GitFailed {
+            project: "p".into(),
+            path: Some("a.rs".into()),
+            diff: true,
+            message: "git timed out".into(),
+        };
+        assert!(
+            matches!(to_event(m), Some(HostEvent::Error { message }) if message == "git timed out")
+        );
+        let m = HostMsg::GitFailed {
+            project: "p".into(),
+            path: None,
+            diff: false,
+            message: "not a repo".into(),
+        };
+        assert!(
+            matches!(to_event(m), Some(HostEvent::Error { message }) if message == "not a repo")
+        );
     }
 
     #[test]
     fn switch_failures_stay_distinct_from_ordinary_errors() {
-        assert!(matches!(to_event(HostMsg::SwitchFailed("no such session".into())), Some(HostEvent::SwitchFailed { .. })));
-        assert!(matches!(to_event(HostMsg::Error("x".into())), Some(HostEvent::Error { .. })));
+        assert!(matches!(
+            to_event(HostMsg::SwitchFailed("no such session".into())),
+            Some(HostEvent::SwitchFailed { .. })
+        ));
+        assert!(matches!(
+            to_event(HostMsg::Error("x".into())),
+            Some(HostEvent::Error { .. })
+        ));
     }
 }

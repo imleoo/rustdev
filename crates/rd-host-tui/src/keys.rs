@@ -12,7 +12,11 @@ pub fn is_prefix(k: &KeyEvent) -> bool {
 }
 
 pub fn key_bytes(k: &KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
-    let (ctrl, alt, shift) = (k.modifiers.contains(KeyModifiers::CONTROL), k.modifiers.contains(KeyModifiers::ALT), k.modifiers.contains(KeyModifiers::SHIFT));
+    let (ctrl, alt, shift) = (
+        k.modifiers.contains(KeyModifiers::CONTROL),
+        k.modifiers.contains(KeyModifiers::ALT),
+        k.modifiers.contains(KeyModifiers::SHIFT),
+    );
     let arrow = |c: char| -> Vec<u8> {
         if alt {
             format!("\x1b\x1b[{c}").into_bytes()
@@ -83,29 +87,68 @@ mod tests {
     #[test]
     fn printable_and_control_keys() {
         let n = KeyModifiers::NONE;
-        assert_eq!(key_bytes(&k(KeyCode::Char('a'), n), false), Some(b"a".to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::Char('中'), n), false), Some("中".as_bytes().to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::Char('c'), KeyModifiers::CONTROL), false), Some(vec![3]));
-        assert_eq!(key_bytes(&k(KeyCode::Char('x'), KeyModifiers::ALT), false), Some(b"\x1bx".to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::Enter, n), false), Some(b"\r".to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::Backspace, n), false), Some(vec![0x7f]));
-        assert_eq!(key_bytes(&k(KeyCode::BackTab, KeyModifiers::SHIFT), false), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(
+            key_bytes(&k(KeyCode::Char('a'), n), false),
+            Some(b"a".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::Char('中'), n), false),
+            Some("中".as_bytes().to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::Char('c'), KeyModifiers::CONTROL), false),
+            Some(vec![3])
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::Char('x'), KeyModifiers::ALT), false),
+            Some(b"\x1bx".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::Enter, n), false),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::Backspace, n), false),
+            Some(vec![0x7f])
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::BackTab, KeyModifiers::SHIFT), false),
+            Some(b"\x1b[Z".to_vec())
+        );
     }
 
     #[test]
     fn arrows_follow_the_application_cursor_mode() {
         let n = KeyModifiers::NONE;
-        assert_eq!(key_bytes(&k(KeyCode::Up, n), false), Some(b"\x1b[A".to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::Up, n), true), Some(b"\x1bOA".to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::Left, KeyModifiers::CONTROL), false), Some(b"\x1b[1;5D".to_vec()));
+        assert_eq!(
+            key_bytes(&k(KeyCode::Up, n), false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::Up, n), true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::Left, KeyModifiers::CONTROL), false),
+            Some(b"\x1b[1;5D".to_vec())
+        );
     }
 
     #[test]
     fn function_keys() {
         let n = KeyModifiers::NONE;
-        assert_eq!(key_bytes(&k(KeyCode::F(1), n), false), Some(b"\x1bOP".to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::F(5), n), false), Some(b"\x1b[15~".to_vec()));
-        assert_eq!(key_bytes(&k(KeyCode::F(12), n), false), Some(b"\x1b[24~".to_vec()));
+        assert_eq!(
+            key_bytes(&k(KeyCode::F(1), n), false),
+            Some(b"\x1bOP".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::F(5), n), false),
+            Some(b"\x1b[15~".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&k(KeyCode::F(12), n), false),
+            Some(b"\x1b[24~".to_vec())
+        );
     }
 
     /// 普通终端发的原始字节 0x1d，crossterm 0.29 解成 `Ctrl-5`（`parse.rs`：`0x1c..=0x1f` → `'4'..='7'`），不是 `Ctrl-]`。
@@ -114,11 +157,18 @@ mod tests {
     fn the_prefix_works_as_decoded_from_the_raw_byte_and_control_bytes_round_trip() {
         let c = KeyModifiers::CONTROL;
         assert!(is_prefix(&k(KeyCode::Char('5'), c)), "0x1d 被解成 Ctrl-5");
-        assert!(!is_prefix(&k(KeyCode::Char('5'), KeyModifiers::NONE)), "普通的 5 不是前缀");
+        assert!(
+            !is_prefix(&k(KeyCode::Char('5'), KeyModifiers::NONE)),
+            "普通的 5 不是前缀"
+        );
         assert!(!is_prefix(&k(KeyCode::Char('4'), c)) && !is_prefix(&k(KeyCode::Char('6'), c)));
         // 这几个原始字节解出来的键，转回终端时必须还是原来的字节（以前 Ctrl-4/6/7 直接被吞掉）
         for (raw, decoded) in [(0x1c, '4'), (0x1d, '5'), (0x1e, '6'), (0x1f, '7')] {
-            assert_eq!(key_bytes(&k(KeyCode::Char(decoded), c), false), Some(vec![raw]), "0x{raw:02x}");
+            assert_eq!(
+                key_bytes(&k(KeyCode::Char(decoded), c), false),
+                Some(vec![raw]),
+                "0x{raw:02x}"
+            );
         }
         // 开了增强协议的终端给出的是原来的符号，同样要对
         for (raw, sym) in [(0x1c, '\\'), (0x1d, ']'), (0x1e, '^'), (0x1f, '_')] {

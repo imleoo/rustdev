@@ -29,7 +29,13 @@ impl Conn {
             33 if open.payload[32] == 1 => (open.payload[..32].to_vec(), true),
             n => bail!("bad ConnOpen payload ({n} bytes)"),
         };
-        Ok(Self { id: open.conn_id, peer, verified, tx, rx })
+        Ok(Self {
+            id: open.conn_id,
+            peer,
+            verified,
+            tx,
+            rx,
+        })
     }
 
     pub fn verified(&self) -> bool {
@@ -37,7 +43,9 @@ impl Conn {
     }
 
     async fn send_raw(&self, bytes: Vec<u8>) -> Result<()> {
-        self.tx.send(Frame::new(FrameType::Data, self.id, bytes)).await
+        self.tx
+            .send(Frame::new(FrameType::Data, self.id, bytes))
+            .await
     }
 
     async fn recv_raw(&mut self) -> Result<Vec<u8>> {
@@ -52,7 +60,10 @@ impl Conn {
     }
 
     pub async fn close(&self) {
-        let _ = self.tx.send(Frame::new(FrameType::Close, self.id, vec![])).await;
+        let _ = self
+            .tx
+            .send(Frame::new(FrameType::Close, self.id, vec![]))
+            .await;
     }
 }
 
@@ -100,7 +111,10 @@ pub async fn initiate(mut conn: Conn, id: &Identity, host_static: &[u8]) -> Resu
     })
     .await
     .map_err(|_| anyhow!("e2e handshake timed out"))??;
-    Ok(SecureConn { t: hs.into_transport()?, conn })
+    Ok(SecureConn {
+        t: hs.into_transport()?,
+        conn,
+    })
 }
 
 /// 响应方（宿主机）：返回会话以及经握手认证的对端公钥，调用方据此查白名单。
@@ -120,9 +134,17 @@ pub async fn accept(mut conn: Conn, id: &Identity) -> Result<(SecureConn, Vec<u8
     })
     .await
     .map_err(|_| anyhow!("e2e handshake timed out"))??;
-    let peer = hs.remote_static().ok_or_else(|| anyhow!("peer static key missing"))?;
+    let peer = hs
+        .remote_static()
+        .ok_or_else(|| anyhow!("peer static key missing"))?;
     if peer != conn.peer {
         bail!("server-asserted peer differs from the authenticated peer");
     }
-    Ok((SecureConn { t: hs.into_transport()?, conn }, peer))
+    Ok((
+        SecureConn {
+            t: hs.into_transport()?,
+            conn,
+        },
+        peer,
+    ))
 }

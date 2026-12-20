@@ -8,15 +8,17 @@
 //! 约束（见 docs/Host-UI-Remote-Hosts.md §3）：server 上同一设备密钥只保留一条连接，
 //! 所以账号请求与宿主机连接互相顶掉。本模块用与内嵌宿主机**不同**的密钥，并且一次只保持一条宿主机连接。
 
-use crate::git_sync::{GitKey, GitSync};
 pub use crate::git_sync::Load;
+use crate::git_sync::{GitKey, GitSync};
 use crate::{
     term::{RemoteIo, TermCore},
     Notify,
 };
 use anyhow::{anyhow, Context, Result};
 use rd_core::{
-    account::{clean_device_name, ctl_call, describe_error, CtlError, CtlReply, CtlRequest, DeviceKind},
+    account::{
+        clean_device_name, ctl_call, describe_error, CtlError, CtlReply, CtlRequest, DeviceKind,
+    },
     client::connect_host,
     link::Link,
     noise::Identity,
@@ -58,7 +60,9 @@ pub enum Login {
     Unknown,
     LoggedOut,
     /// 掩码后的登录标识，如 `a***@example.com`
-    LoggedIn { contact: String },
+    LoggedIn {
+        contact: String,
+    },
 }
 
 /// 账号下的一台宿主机。
@@ -111,8 +115,15 @@ impl std::error::Error for NotLoggedIn {}
 /// 发一条账号请求。`NotLoggedIn` 保留成独立的错误类型，其余错误转成中文提示。
 async fn ctl(link: &mut Link, req: CtlRequest) -> Result<CtlReply> {
     match ctl_call(link, &req, CTL_TIMEOUT).await? {
-        CtlReply::Error { code: CtlError::NotLoggedIn, .. } => Err(NotLoggedIn.into()),
-        CtlReply::Error { code, retry_after_secs, .. } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
+        CtlReply::Error {
+            code: CtlError::NotLoggedIn,
+            ..
+        } => Err(NotLoggedIn.into()),
+        CtlReply::Error {
+            code,
+            retry_after_secs,
+            ..
+        } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
         ok => Ok(ok),
     }
 }
@@ -122,7 +133,12 @@ async fn list_hosts(link: &mut Link) -> Result<Vec<HostEntry>> {
         CtlReply::Devices(d) => Ok(d
             .into_iter()
             .filter(|d| d.kind == DeviceKind::Host && !d.is_self)
-            .map(|d| HostEntry { id: d.id, name: d.name, online: d.online, fingerprint: d.fingerprint })
+            .map(|d| HostEntry {
+                id: d.id,
+                name: d.name,
+                online: d.online,
+                fingerprint: d.fingerprint,
+            })
             .collect()),
         other => Err(anyhow!("服务返回了意料之外的内容：{other:?}")),
     }
@@ -140,13 +156,24 @@ pub fn client_device_name(host_name: &str) -> String {
 impl Remote {
     pub fn new(cfg: ClientCfg, notify: Notify) -> Result<Self> {
         let id = Arc::new(Identity::load_or_create(&cfg.key_path).context("读取客户端密钥")?);
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("remote-rt").build()?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("remote-rt")
+            .build()?;
         Ok(Self {
             cfg: Arc::new(cfg),
             id,
             rt: Arc::new(rt),
             notify,
-            shared: Arc::new(Mutex::new(Shared { login: Login::Unknown, hosts: vec![], busy: None, error: None, code_sent: None, hosts_loaded: false })),
+            shared: Arc::new(Mutex::new(Shared {
+                login: Login::Unknown,
+                hosts: vec![],
+                busy: None,
+                error: None,
+                code_sent: None,
+                hosts_loaded: false,
+            })),
         })
     }
 
@@ -156,7 +183,13 @@ impl Remote {
 
     pub fn view(&self) -> AccountView {
         let s = self.shared.lock().unwrap();
-        AccountView { login: s.login.clone(), hosts: s.hosts.clone(), busy: s.busy, code_sent: s.code_sent.clone(), hosts_loaded: s.hosts_loaded }
+        AccountView {
+            login: s.login.clone(),
+            hosts: s.hosts.clone(),
+            busy: s.busy,
+            code_sent: s.code_sent.clone(),
+            hosts_loaded: s.hosts_loaded,
+        }
     }
 
     /// 取走最近一次失败的提示（取走后清空）。
@@ -178,7 +211,12 @@ impl Remote {
             s.busy = Some(what);
             s.error = None;
         }
-        let (cfg, id, shared, notify) = (self.cfg.clone(), self.id.clone(), self.shared.clone(), self.notify.clone());
+        let (cfg, id, shared, notify) = (
+            self.cfg.clone(),
+            self.id.clone(),
+            self.shared.clone(),
+            self.notify.clone(),
+        );
         self.rt.spawn(async move {
             let res = f(cfg, id, shared.clone()).await;
             {
@@ -193,7 +231,9 @@ impl Remote {
     }
 
     async fn open(cfg: &ClientCfg, id: &Identity) -> Result<Link> {
-        Link::connect(&cfg.server, id, cfg.pin.as_deref()).await.context("连接 server 失败")
+        Link::connect(&cfg.server, id, cfg.pin.as_deref())
+            .await
+            .context("连接 server 失败")
     }
 
     /// 查询是否已登录；已登录就顺带拉取宿主机列表。会占用 server 连接，所以正在连宿主机时调用会把它顶掉。
@@ -227,9 +267,19 @@ impl Remote {
         let target = target.trim().to_string();
         self.spawn_op("正在发送验证码…", move |cfg, id, shared| async move {
             let mut link = Self::open(&cfg, &id).await?;
-            match ctl(&mut link, CtlRequest::SendCode { target: target.clone() }).await? {
+            match ctl(
+                &mut link,
+                CtlRequest::SendCode {
+                    target: target.clone(),
+                },
+            )
+            .await?
+            {
                 CtlReply::CodeSent { resend_after_secs } => {
-                    shared.lock().unwrap().code_sent = Some((target, Instant::now() + Duration::from_secs(resend_after_secs as u64)));
+                    shared.lock().unwrap().code_sent = Some((
+                        target,
+                        Instant::now() + Duration::from_secs(resend_after_secs as u64),
+                    ));
                     Ok(())
                 }
                 other => Err(anyhow!("服务返回了意料之外的内容：{other:?}")),
@@ -242,11 +292,24 @@ impl Remote {
         let (target, code) = (target.trim().to_string(), code.trim().to_string());
         self.spawn_op("正在登录…", move |cfg, id, shared| async move {
             let mut link = Self::open(&cfg, &id).await?;
-            let r = ctl(&mut link, CtlRequest::Verify { target, code, device_name: cfg.device_name.clone(), kind: DeviceKind::Phone }).await?;
-            let CtlReply::LoggedIn { account, .. } = r else { return Err(anyhow!("服务返回了意料之外的内容：{r:?}")) };
+            let r = ctl(
+                &mut link,
+                CtlRequest::Verify {
+                    target,
+                    code,
+                    device_name: cfg.device_name.clone(),
+                    kind: DeviceKind::Phone,
+                },
+            )
+            .await?;
+            let CtlReply::LoggedIn { account, .. } = r else {
+                return Err(anyhow!("服务返回了意料之外的内容：{r:?}"));
+            };
             let hosts = list_hosts(&mut link).await?;
             let mut s = shared.lock().unwrap();
-            s.login = Login::LoggedIn { contact: account.contact };
+            s.login = Login::LoggedIn {
+                contact: account.contact,
+            };
             s.hosts = hosts;
             s.hosts_loaded = true;
             s.code_sent = None;
@@ -270,9 +333,24 @@ impl Remote {
     pub fn connect(&self, host: &HostEntry) -> RemoteHost {
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<ClientMsg>();
         let (ev_tx, ev_rx) = mpsc::channel::<ConnEvent>();
-        let (cfg, id, notify, target) = (self.cfg.clone(), self.id.clone(), self.notify.clone(), host.id.clone());
-        let task = self.rt.spawn(run_conn(cfg, id, target, cmd_rx, ev_tx, notify.clone()));
-        RemoteHost::new(host.clone(), Conn { tx: cmd_tx, rx: ev_rx, task }, notify)
+        let (cfg, id, notify, target) = (
+            self.cfg.clone(),
+            self.id.clone(),
+            self.notify.clone(),
+            host.id.clone(),
+        );
+        let task = self
+            .rt
+            .spawn(run_conn(cfg, id, target, cmd_rx, ev_tx, notify.clone()));
+        RemoteHost::new(
+            host.clone(),
+            Conn {
+                tx: cmd_tx,
+                rx: ev_rx,
+                task,
+            },
+            notify,
+        )
     }
 }
 
@@ -297,7 +375,14 @@ impl Drop for Conn {
     }
 }
 
-async fn run_conn(cfg: Arc<ClientCfg>, id: Arc<Identity>, host: Vec<u8>, mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<ClientMsg>, ev: Sender<ConnEvent>, notify: Notify) {
+async fn run_conn(
+    cfg: Arc<ClientCfg>,
+    id: Arc<Identity>,
+    host: Vec<u8>,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<ClientMsg>,
+    ev: Sender<ConnEvent>,
+    notify: Notify,
+) {
     let mut m = match connect_host(&cfg.server, &id, &host, cfg.pin.as_deref()).await {
         Ok(m) => m,
         Err(e) => {
@@ -370,13 +455,24 @@ struct ConnIo {
 
 impl RemoteIo for ConnIo {
     fn write_input(&self, bytes: &[u8]) -> bool {
-        self.tx.send(ClientMsg::InputTo { session: self.session, data: bytes.to_vec() }).is_ok()
+        self.tx
+            .send(ClientMsg::InputTo {
+                session: self.session,
+                data: bytes.to_vec(),
+            })
+            .is_ok()
     }
     fn resize(&self, rows: u16, cols: u16) {
-        let _ = self.tx.send(ClientMsg::ResizeTo { session: self.session, rows, cols });
+        let _ = self.tx.send(ClientMsg::ResizeTo {
+            session: self.session,
+            rows,
+            cols,
+        });
     }
     fn kill(&self) {
-        let _ = self.tx.send(ClientMsg::Kill { session: self.session });
+        let _ = self.tx.send(ClientMsg::Kill {
+            session: self.session,
+        });
     }
 }
 
@@ -461,17 +557,28 @@ impl RemoteHost {
 
     /// 重新拉取工具、会话、项目与可接管进程。
     pub fn refresh_all(&self) {
-        for m in [ClientMsg::ListTools, ClientMsg::ListSessions, ClientMsg::ListProjects, ClientMsg::ListExternal] {
+        for m in [
+            ClientMsg::ListTools,
+            ClientMsg::ListSessions,
+            ClientMsg::ListProjects,
+            ClientMsg::ListExternal,
+        ] {
             self.send(m);
         }
     }
 
     pub fn list_dir(&self, project: &str, path: &str) {
-        self.send(ClientMsg::ListDir { project: project.into(), path: path.into() });
+        self.send(ClientMsg::ListDir {
+            project: project.into(),
+            path: path.into(),
+        });
     }
 
     pub fn read_file(&self, project: &str, path: &str) {
-        self.send(ClientMsg::ReadFile { project: project.into(), path: path.into() });
+        self.send(ClientMsg::ReadFile {
+            project: project.into(),
+            path: path.into(),
+        });
     }
 
     fn send_git(&self, out: Option<(u64, rd_core::proto::GitRequest)>) {
@@ -489,7 +596,10 @@ impl RemoteHost {
 
     /// 每帧都可以调用：没有缓存时查看状态；第一次才发请求，之后等应答；失败后不自动重发（等用户手动刷新）。
     pub fn ensure_git(&mut self, project: &str) -> Load {
-        let (load, out) = self.git.ensure(&GitKey::Status(project.to_string()), self.git_status.contains_key(project));
+        let (load, out) = self.git.ensure(
+            &GitKey::Status(project.to_string()),
+            self.git_status.contains_key(project),
+        );
         self.send_git(out);
         load
     }
@@ -513,7 +623,8 @@ impl RemoteHost {
     /// 有请求在途时保留缓存、排队补发一次。
     pub fn request_diff(&mut self, project: &str, path: Option<&str>) {
         if self.git.is_idle(&Self::diff_key(project, path)) {
-            self.diffs.remove(&(project.to_string(), path.map(str::to_string)));
+            self.diffs
+                .remove(&(project.to_string(), path.map(str::to_string)));
         }
         self.read_diff(project, path);
     }
@@ -532,7 +643,10 @@ impl RemoteHost {
 
     /// 某个 diff 当前的加载状态（没有缓存时用来决定显示转圈还是失败提示）。
     pub fn diff_load(&self, project: &str, path: Option<&str>) -> Load {
-        if self.diffs.contains_key(&(project.to_string(), path.map(str::to_string))) {
+        if self
+            .diffs
+            .contains_key(&(project.to_string(), path.map(str::to_string)))
+        {
             return Load::Ready;
         }
         self.git.load(&Self::diff_key(project, path))
@@ -544,7 +658,12 @@ impl RemoteHost {
     }
 
     pub fn write_file(&self, project: &str, path: &str, text: &str, base_rev: &str) {
-        self.send(ClientMsg::WriteFile { project: project.into(), path: path.into(), data: text.as_bytes().to_vec(), base_rev: base_rev.into() });
+        self.send(ClientMsg::WriteFile {
+            project: project.into(),
+            path: path.into(),
+            data: text.as_bytes().to_vec(),
+            base_rev: base_rev.into(),
+        });
     }
 
     /// 在项目里启动工具并自动挂接；`project` 为空则用宿主机默认目录。
@@ -553,35 +672,60 @@ impl RemoteHost {
             return;
         }
         match project {
-            Some(p) => self.send(ClientMsg::NewSessionInProject { tool: tool.into(), project: p.into(), rows, cols }),
-            None => self.send(ClientMsg::NewSession { tool: tool.into(), cwd: None, rows, cols }),
+            Some(p) => self.send(ClientMsg::NewSessionInProject {
+                tool: tool.into(),
+                project: p.into(),
+                rows,
+                cols,
+            }),
+            None => self.send(ClientMsg::NewSession {
+                tool: tool.into(),
+                cwd: None,
+                rows,
+                cols,
+            }),
         }
     }
 
     /// 列出对端某个目录的子目录；空串是对端的主目录。
     pub fn browse_dir(&self, path: &str, show_hidden: bool) {
-        self.send(ClientMsg::BrowseDir { path: path.into(), show_hidden });
+        self.send(ClientMsg::BrowseDir {
+            path: path.into(),
+            show_hidden,
+        });
     }
 
     pub fn create_dir(&self, parent: &str, name: &str) {
-        self.send(ClientMsg::CreateDir { parent: parent.into(), name: name.into() });
+        self.send(ClientMsg::CreateDir {
+            parent: parent.into(),
+            name: name.into(),
+        });
     }
 
     /// 把对端的一个目录作为项目打开（可选先 `git init`）。
     pub fn open_project(&self, path: &str, init_git: bool) {
-        self.send(ClientMsg::OpenProject { path: path.into(), init_git });
+        self.send(ClientMsg::OpenProject {
+            path: path.into(),
+            init_git,
+        });
     }
 
     /// 从对端的已打开项目里移除，不删任何文件。
     pub fn close_project(&self, project: &str) {
-        self.send(ClientMsg::CloseProject { project: project.into() });
+        self.send(ClientMsg::CloseProject {
+            project: project.into(),
+        });
     }
 
     pub fn attach(&mut self, session: u64, rows: u16, cols: u16) {
         if !self.begin_switch(Some(session)) {
             return;
         }
-        self.send(ClientMsg::Attach { session, rows, cols });
+        self.send(ClientMsg::Attach {
+            session,
+            rows,
+            cols,
+        });
     }
 
     /// 发出换会话的请求后立刻丢掉旧终端：`Input` 不带会话号，宿主机一旦切到新会话，
@@ -611,7 +755,8 @@ impl RemoteHost {
             self.switching = None;
             self.skip_snapshot = false;
             self.status = Status::Closed("换会话没有应答，请重新连接".into());
-            self.notices.push(("换会话没有应答，这条连接已作废，请重新连接".into(), true));
+            self.notices
+                .push(("换会话没有应答，这条连接已作废，请重新连接".into(), true));
             return false;
         }
         self.freeze_terminal();
@@ -624,14 +769,24 @@ impl RemoteHost {
     pub fn take_over(&mut self, info: &ExternalInfo, force: bool, rows: u16, cols: u16) {
         // 没有可恢复的会话就没有“用户确认的对象”：根本不发（协议 6 的宿主机也不再接受不带对象的旧消息）
         let Some(expect) = rd_host::external::Expected::of(info) else {
-            self.notices.push(("这个进程没有可恢复的会话，不能接管".into(), true));
+            self.notices
+                .push(("这个进程没有可恢复的会话，不能接管".into(), true));
             return;
         };
         if !self.begin_switch(None) {
             return;
         }
         // 带上用户确认时看到的恢复对象：宿主机重新发现后对不上就拒绝，不会结束原进程去恢复另一个会话
-        self.send(ClientMsg::TakeoverChecked { pid: info.pid, started: info.started, force, rows, cols, tool: expect.tool, cwd: expect.cwd, session_id: expect.session_id });
+        self.send(ClientMsg::TakeoverChecked {
+            pid: info.pid,
+            started: info.started,
+            force,
+            rows,
+            cols,
+            tool: expect.tool,
+            cwd: expect.cwd,
+            session_id: expect.session_id,
+        });
     }
 
     pub fn kill_session(&self, session: u64) {
@@ -645,7 +800,10 @@ impl RemoteHost {
     }
 
     pub fn attached_id(&self) -> Option<u64> {
-        self.term.as_ref().map(TermCore::session_id).or(self.pending_attach.map(|p| p.0))
+        self.term
+            .as_ref()
+            .map(TermCore::session_id)
+            .or(self.pending_attach.map(|p| p.0))
     }
 
     /// 收取连接上到达的消息，更新模型。每帧绘制前调用。
@@ -698,21 +856,45 @@ impl RemoteHost {
                 self.projects_loaded = true;
             }
             HostMsg::External(e) => self.externals = e,
-            HostMsg::Dir { project, path, entries } => {
+            HostMsg::Dir {
+                project,
+                path,
+                entries,
+            } => {
                 self.dirs.insert((project, path), entries);
             }
-            HostMsg::File { project, path, size, truncated, binary, data, rev } => {
+            HostMsg::File {
+                project,
+                path,
+                size,
+                truncated,
+                binary,
+                data,
+                rev,
+            } => {
                 let (text, valid_utf8) = decode_file_text(binary, &data);
                 // 不是合法 UTF-8 的文件只能看：有损解码后再写回会把原始字节永久换成 U+FFFD，所以不给版本号，界面据此禁用编辑。
                 let rev = if valid_utf8 { rev } else { String::new() };
-                self.files.insert((project, path), RemoteFile { size, truncated, binary, text, rev });
+                self.files.insert(
+                    (project, path),
+                    RemoteFile {
+                        size,
+                        truncated,
+                        binary,
+                        text,
+                        rev,
+                    },
+                );
             }
             HostMsg::GitReply { id, result } => {
                 use rd_core::proto::GitResult;
                 // 应答的种类要和请求对得上（状态请求回 Status，diff 请求回 Diff）：对不上说明对端出了问题，
                 // 按失败处理（用户可以重试），不能白白消耗掉这个编号、让真正的应答之后被当成重复
                 let mismatch = match (self.git.key_of(id), &result) {
-                    (Some(GitKey::Status(_)), GitResult::Diff { .. }) | (Some(GitKey::Diff(..)), GitResult::Status(_)) => Some("protocol error: reply does not match the request".to_string()),
+                    (Some(GitKey::Status(_)), GitResult::Diff { .. })
+                    | (Some(GitKey::Diff(..)), GitResult::Status(_)) => {
+                        Some("protocol error: reply does not match the request".to_string())
+                    }
                     _ => None,
                 };
                 let failed = mismatch.or(match &result {
@@ -720,14 +902,19 @@ impl RemoteHost {
                     _ => None,
                 });
                 // 只有当前在途的那个请求的应答有效；被取代的、重复的、项目已关闭的一律忽略
-                let Some(settled) = self.git.on_reply(id, failed) else { return };
+                let Some(settled) = self.git.on_reply(id, failed) else {
+                    return;
+                };
                 match (result, &settled.key) {
                     _ if settled.failed => {} // 失败（含种类对不上）：状态已经记在 GitSync 里，不写缓存
                     (GitResult::Status(text), GitKey::Status(project)) => {
                         self.git_status.insert(project.clone(), text);
                     }
                     (GitResult::Diff { text, truncated }, GitKey::Diff(project, path)) => {
-                        self.diffs.insert((project.clone(), path.clone()), RemoteDiff { text, truncated });
+                        self.diffs.insert(
+                            (project.clone(), path.clone()),
+                            RemoteDiff { text, truncated },
+                        );
                     }
                     _ => {} // 失败：状态已经记在 GitSync 里；种类对不上的应答不当作结果
                 }
@@ -736,7 +923,12 @@ impl RemoteHost {
             // 无编号的 git 应答只发给没有用编号请求的客户端（手机端、协议 4、5）；桌面端不会收到，收到也不当作结果
             HostMsg::GitStatus { .. } | HostMsg::GitDiff { .. } => {}
             HostMsg::GitFailed { message, .. } => self.notices.push((message, true)),
-            HostMsg::Written { project, path, size, rev } => {
+            HostMsg::Written {
+                project,
+                path,
+                size,
+                rev,
+            } => {
                 // 缓存里的文本和版本号必须成对：这里只登记回执，不单独改版本号。
                 // 界面核对出是自己哪一次保存后会一起更新文本与版本；对不上（比如保存后立刻放弃了编辑）就重新读一遍。
                 let _ = size;
@@ -745,11 +937,18 @@ impl RemoteHost {
                 self.notices.push((format!("已保存 {path}"), false));
                 self.last_written = Some((project, path));
             }
-            HostMsg::Attached { session, rows, cols } => {
+            HostMsg::Attached {
+                session,
+                rows,
+                cols,
+            } => {
                 // 换了会话：旧终端丢掉（不结束会话），等紧随其后的快照
                 self.term = None;
                 self.term_tx = None;
-                if self.switching.is_some_and(|(_, expect)| expect.is_some_and(|e| e != session)) {
+                if self
+                    .switching
+                    .is_some_and(|(_, expect)| expect.is_some_and(|e| e != session))
+                {
                     // 不是现在要的那个会话（上一次超时的请求迟到了）：连同它的快照一起忽略
                     self.skip_snapshot = true;
                 } else {
@@ -763,8 +962,19 @@ impl RemoteHost {
                 if let Some((id, rows, cols)) = self.pending_attach.take() {
                     self.switching = None;
                     let (tx, rx) = mpsc::channel();
-                    let io = Arc::new(ConnIo { tx: self.conn.tx.clone(), session: id });
-                    self.term = Some(TermCore::remote(id, rows, cols, &bytes, io, rx, self.notify.clone()));
+                    let io = Arc::new(ConnIo {
+                        tx: self.conn.tx.clone(),
+                        session: id,
+                    });
+                    self.term = Some(TermCore::remote(
+                        id,
+                        rows,
+                        cols,
+                        &bytes,
+                        io,
+                        rx,
+                        self.notify.clone(),
+                    ));
                     self.term_tx = Some(tx);
                     self.send(ClientMsg::ListSessions);
                 } else if self.switching.is_none() {
@@ -774,8 +984,19 @@ impl RemoteHost {
                     if let Some(old) = &self.term {
                         let (id, (rows, cols)) = (old.session_id(), old.size());
                         let (tx, rx) = mpsc::channel();
-                        let io = Arc::new(ConnIo { tx: self.conn.tx.clone(), session: id });
-                        self.term = Some(TermCore::remote(id, rows, cols, &bytes, io, rx, self.notify.clone()));
+                        let io = Arc::new(ConnIo {
+                            tx: self.conn.tx.clone(),
+                            session: id,
+                        });
+                        self.term = Some(TermCore::remote(
+                            id,
+                            rows,
+                            cols,
+                            &bytes,
+                            io,
+                            rx,
+                            self.notify.clone(),
+                        ));
                         self.term_tx = Some(tx);
                     }
                 }
@@ -829,7 +1050,10 @@ mod tests {
 
     #[test]
     fn non_utf8_file_is_shown_but_flagged_so_it_cannot_be_written_back() {
-        assert_eq!(decode_file_text(false, "你好\n".as_bytes()), ("你好\n".into(), true));
+        assert_eq!(
+            decode_file_text(false, "你好\n".as_bytes()),
+            ("你好\n".into(), true)
+        );
         let (text, ok) = decode_file_text(false, b"ok \xff\xfe bytes");
         assert!(!ok);
         assert!(text.contains('\u{FFFD}'));
@@ -844,12 +1068,27 @@ mod tests {
 
     impl Fake {
         fn new() -> Self {
-            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
             let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
             let (_ev_tx, ev_rx) = mpsc::channel();
             let task = rt.spawn(async {});
-            let entry = HostEntry { id: vec![1], name: "fake".into(), online: true, fingerprint: String::new() };
-            let h = RemoteHost::new(entry, Conn { tx, rx: ev_rx, task }, Arc::new(|| {}));
+            let entry = HostEntry {
+                id: vec![1],
+                name: "fake".into(),
+                online: true,
+                fingerprint: String::new(),
+            };
+            let h = RemoteHost::new(
+                entry,
+                Conn {
+                    tx,
+                    rx: ev_rx,
+                    task,
+                },
+                Arc::new(|| {}),
+            );
             Fake { h, sent, _rt: rt }
         }
         /// 到目前为止发出的 git 请求：`(编号, 内容)`。
@@ -858,7 +1097,9 @@ mod tests {
             while let Ok(m) = self.sent.try_recv() {
                 match m {
                     ClientMsg::GitReq { id, req } => out.push((id, req)),
-                    ClientMsg::GitStatus { .. } | ClientMsg::GitDiff { .. } => panic!("桌面端必须用带编号的请求"),
+                    ClientMsg::GitStatus { .. } | ClientMsg::GitDiff { .. } => {
+                        panic!("桌面端必须用带编号的请求")
+                    }
                     _ => {}
                 }
             }
@@ -871,13 +1112,25 @@ mod tests {
             r[0].0
         }
         fn status_ok(&mut self, id: u64, text: &str) {
-            self.h.apply(HostMsg::GitReply { id, result: rd_core::proto::GitResult::Status(text.into()) });
+            self.h.apply(HostMsg::GitReply {
+                id,
+                result: rd_core::proto::GitResult::Status(text.into()),
+            });
         }
         fn diff_ok(&mut self, id: u64, text: &str) {
-            self.h.apply(HostMsg::GitReply { id, result: rd_core::proto::GitResult::Diff { text: text.into(), truncated: false } });
+            self.h.apply(HostMsg::GitReply {
+                id,
+                result: rd_core::proto::GitResult::Diff {
+                    text: text.into(),
+                    truncated: false,
+                },
+            });
         }
         fn failed(&mut self, id: u64, why: &str) {
-            self.h.apply(HostMsg::GitReply { id, result: rd_core::proto::GitResult::Failed(why.into()) });
+            self.h.apply(HostMsg::GitReply {
+                id,
+                result: rd_core::proto::GitResult::Failed(why.into()),
+            });
         }
     }
 
@@ -886,24 +1139,42 @@ mod tests {
     #[test]
     fn a_resync_snapshot_without_an_attach_replaces_the_stale_screen() {
         let mut f = Fake::new();
-        f.h.apply(HostMsg::Attached { session: 7, rows: 5, cols: 20 });
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 5,
+            cols: 20,
+        });
         f.h.apply(HostMsg::Snapshot(b"first".to_vec()));
         f.h.apply(HostMsg::Output(b" more".to_vec()));
         f.h.term.as_mut().unwrap().pump();
-        assert!(f.h.term.as_ref().unwrap().screen().contents().contains("first more"));
+        assert!(f
+            .h
+            .term
+            .as_ref()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains("first more"));
 
         // 本连接来不及消费、被宿主机丢弃订阅：错过了一些输出，随后收到重同步的整屏快照
         f.h.apply(HostMsg::Snapshot(b"\x1b[2J\x1b[Hresynced screen".to_vec()));
         let t = f.h.term.as_mut().unwrap();
         t.pump();
         let text = t.screen().contents();
-        assert!(text.contains("resynced screen") && !text.contains("first"), "旧画面要被快照替换：{text:?}");
+        assert!(
+            text.contains("resynced screen") && !text.contains("first"),
+            "旧画面要被快照替换：{text:?}"
+        );
         assert_eq!((t.session_id(), t.size()), (7, (5, 20)), "会话与尺寸沿用");
         // 之后的增量输出接在新画面后面
         f.h.apply(HostMsg::Output(b"!".to_vec()));
         let t = f.h.term.as_mut().unwrap();
         t.pump();
-        assert!(t.screen().contents().contains("resynced screen!"), "{:?}", t.screen().contents());
+        assert!(
+            t.screen().contents().contains("resynced screen!"),
+            "{:?}",
+            t.screen().contents()
+        );
     }
 
     /// 远程接管必须带上用户确认时看到的恢复对象（工具、目录、会话 ID），宿主机据此在发信号之前核对；
@@ -912,12 +1183,33 @@ mod tests {
     fn a_remote_takeover_carries_the_session_the_user_confirmed() {
         use rd_core::proto::{ExternalInfo, ExternalStatus};
         let mut f = Fake::new();
-        let info = ExternalInfo { pid: 7, started: 8, tool: "codex".into(), cwd: "/work/p".into(), session_id: Some("sess-A".into()), confirmed: false, status: ExternalStatus::Idle, tty: "t".into() };
+        let info = ExternalInfo {
+            pid: 7,
+            started: 8,
+            tool: "codex".into(),
+            cwd: "/work/p".into(),
+            session_id: Some("sess-A".into()),
+            confirmed: false,
+            status: ExternalStatus::Idle,
+            tty: "t".into(),
+        };
         f.h.take_over(&info, true, 30, 100);
         match f.sent.try_recv().expect("应当发出接管请求") {
-            ClientMsg::TakeoverChecked { pid, started, force, rows, cols, tool, cwd, session_id } => {
+            ClientMsg::TakeoverChecked {
+                pid,
+                started,
+                force,
+                rows,
+                cols,
+                tool,
+                cwd,
+                session_id,
+            } => {
                 assert_eq!((pid, started, force, rows, cols), (7, 8, true, 30, 100));
-                assert_eq!((tool.as_str(), cwd.as_str(), session_id.as_str()), ("codex", "/work/p", "sess-A"));
+                assert_eq!(
+                    (tool.as_str(), cwd.as_str(), session_id.as_str()),
+                    ("codex", "/work/p", "sess-A")
+                );
             }
             other => panic!("必须带上确认时的恢复对象：{other:?}"),
         }
@@ -934,12 +1226,23 @@ mod tests {
     #[test]
     fn a_snapshot_during_a_switch_is_still_ignored() {
         let mut f = Fake::new();
-        f.h.apply(HostMsg::Attached { session: 7, rows: 5, cols: 20 });
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 5,
+            cols: 20,
+        });
         f.h.apply(HostMsg::Snapshot(b"first".to_vec()));
         f.h.switching = Some((Instant::now(), Some(9)));
         f.h.apply(HostMsg::Snapshot(b"stray".to_vec()));
         f.h.term.as_mut().unwrap().pump();
-        assert!(f.h.term.as_ref().unwrap().screen().contents().contains("first"));
+        assert!(f
+            .h
+            .term
+            .as_ref()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains("first"));
     }
 
     #[test]
@@ -951,7 +1254,10 @@ mod tests {
         let id = f.one();
         f.failed(id, "not a git repository");
         for _ in 0..500 {
-            assert_eq!(f.h.ensure_git("p"), Load::Failed("not a git repository".into()));
+            assert_eq!(
+                f.h.ensure_git("p"),
+                Load::Failed("not a git repository".into())
+            );
             f.h.poll_git("p");
         }
         assert!(f.requests().is_empty(), "失败后不自动重发");
@@ -960,7 +1266,10 @@ mod tests {
         f.status_ok(id, " M a.rs\n");
         assert_eq!(f.h.ensure_git("p"), Load::Ready);
         assert_eq!(f.h.git_note("p"), None);
-        assert_eq!(f.h.git_status.get("p").map(String::as_str), Some(" M a.rs\n"));
+        assert_eq!(
+            f.h.git_status.get("p").map(String::as_str),
+            Some(" M a.rs\n")
+        );
     }
 
     /// R15-01 的完整时序，经过真正的 `apply`：A 卡住 30 秒以上，用户手动刷新发出 B，B 因队满立刻失败，A 随后才成功。
@@ -970,13 +1279,19 @@ mod tests {
         let mut f = Fake::new();
         f.h.poll_git("p");
         let a = f.one();
-        f.h.git.age(&GitKey::Status("p".into()), crate::git_sync::STUCK + Duration::from_secs(1));
+        f.h.git.age(
+            &GitKey::Status("p".into()),
+            crate::git_sync::STUCK + Duration::from_secs(1),
+        );
         f.h.refresh_git("p");
         let b = f.one();
         assert_ne!(a, b);
         f.failed(b, "too many pending requests");
         f.status_ok(a, "A-STALE-BODY");
-        assert!(!f.h.git_status.contains_key("p"), "被取代的请求的内容不能进缓存");
+        assert!(
+            !f.h.git_status.contains_key("p"),
+            "被取代的请求的内容不能进缓存"
+        );
         assert!(matches!(f.h.ensure_git("p"), Load::Failed(e) if e.contains("too many pending")));
         for _ in 0..50 {
             f.h.poll_git("p");
@@ -996,7 +1311,11 @@ mod tests {
         assert_eq!(f.h.git_status.get("p").map(String::as_str), Some("first"));
         f.failed(b, "boom");
         assert_eq!(f.h.ensure_git("p"), Load::Ready, "有旧内容仍显示它");
-        assert!(f.h.git_note("p").is_some_and(|n| n.contains("刷新失败") && n.contains("boom")), "旧内容必须标明可能已过期");
+        assert!(
+            f.h.git_note("p")
+                .is_some_and(|n| n.contains("刷新失败") && n.contains("boom")),
+            "旧内容必须标明可能已过期"
+        );
         f.h.poll_git("p");
         assert!(f.requests().is_empty());
     }
@@ -1008,7 +1327,10 @@ mod tests {
         f.h.poll_git("p");
         let a = f.one();
         f.diff_ok(a, "a diff answering a status request");
-        assert!(!f.h.git_status.contains_key("p"), "种类对不上的应答不能当作状态");
+        assert!(
+            !f.h.git_status.contains_key("p"),
+            "种类对不上的应答不能当作状态"
+        );
         // 明确的失败状态，用户可以重试；不是永远转圈
         assert!(matches!(f.h.ensure_git("p"), Load::Failed(e) if e.contains("does not match")));
         f.h.refresh_git("p");
@@ -1032,7 +1354,10 @@ mod tests {
         let b = f.one();
         assert_eq!(f.h.diff_load("p", Some("a.rs")), Load::Loading);
         f.failed(b, "diff failed");
-        assert_eq!(f.h.diff_load("p", Some("a.rs")), Load::Failed("diff failed".into()));
+        assert_eq!(
+            f.h.diff_load("p", Some("a.rs")),
+            Load::Failed("diff failed".into())
+        );
         for _ in 0..50 {
             f.h.poll_diff("p", Some("a.rs"));
         }
@@ -1044,18 +1369,33 @@ mod tests {
         f.h.poll_diff("p", Some("a.rs"));
         let d = f.one();
         f.h.request_diff("p", Some("a.rs"));
-        assert_eq!(f.h.diff_load("p", Some("a.rs")), Load::Ready, "在途时保留旧正文");
+        assert_eq!(
+            f.h.diff_load("p", Some("a.rs")),
+            Load::Ready,
+            "在途时保留旧正文"
+        );
         f.diff_ok(d, "BODY2");
         let e = f.one();
         f.failed(e, "boom");
-        assert!(f.h.diff_note("p", Some("a.rs")).is_some_and(|n| n.contains("boom")));
+        assert!(f
+            .h
+            .diff_note("p", Some("a.rs"))
+            .is_some_and(|n| n.contains("boom")));
     }
 
     /// 项目被关闭：它的缓存和请求记账一并清掉，迟到的应答被忽略，也不会触发补发。
     #[test]
     fn closing_a_project_forgets_its_git_state_and_ignores_late_answers() {
         let mut f = Fake::new();
-        let info = |id: &str| rd_core::proto::ProjectInfo { id: id.into(), name: id.into(), rel_path: id.into(), branch: None, dirty: false, last_commit: None, last_commit_time: None };
+        let info = |id: &str| rd_core::proto::ProjectInfo {
+            id: id.into(),
+            name: id.into(),
+            rel_path: id.into(),
+            branch: None,
+            dirty: false,
+            last_commit: None,
+            last_commit_time: None,
+        };
         f.h.apply(HostMsg::Projects(vec![info("p"), info("q")]));
         f.h.poll_git("p");
         f.h.poll_git("q");
@@ -1065,16 +1405,26 @@ mod tests {
         f.h.refresh_git("p"); // p 在途时又要求刷新：记了补发
         f.h.apply(HostMsg::Projects(vec![info("q")])); // p 被关闭
         f.status_ok(p_id, "late p");
-        assert!(!f.h.git_status.contains_key("p"), "已关闭项目的迟到应答不能再写进缓存");
+        assert!(
+            !f.h.git_status.contains_key("p"),
+            "已关闭项目的迟到应答不能再写进缓存"
+        );
         assert!(f.requests().is_empty(), "已关闭项目不能再触发补发");
-        assert_eq!(f.h.git_status.get("q").map(String::as_str), Some("q-status"), "别的项目不受影响");
+        assert_eq!(
+            f.h.git_status.get("q").map(String::as_str),
+            Some("q-status"),
+            "别的项目不受影响"
+        );
     }
 
     #[test]
     fn client_device_name_is_distinct_and_within_the_limit() {
         assert_eq!(client_device_name("我的 Mac"), "我的 Mac · 桌面端");
         let long = client_device_name(&"x".repeat(200));
-        assert!(long.chars().count() <= 64 && long.ends_with("· 桌面端"), "{long}");
+        assert!(
+            long.chars().count() <= 64 && long.ends_with("· 桌面端"),
+            "{long}"
+        );
         assert_eq!(client_device_name("\n\t"), "· 桌面端");
     }
 }

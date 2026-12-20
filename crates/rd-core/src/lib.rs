@@ -13,7 +13,8 @@ mod noise_tests {
     fn pair(params: &str, known: bool) -> (Transport, Transport, Vec<u8>) {
         let a = Identity::generate().unwrap();
         let b = Identity::generate().unwrap();
-        let mut init = Handshake::initiator(params, &a, known.then_some(b.public.as_slice())).unwrap();
+        let mut init =
+            Handshake::initiator(params, &a, known.then_some(b.public.as_slice())).unwrap();
         let mut resp = Handshake::responder(params, &b).unwrap();
         while !init.finished() || !resp.finished() {
             if init.my_turn() {
@@ -26,7 +27,11 @@ mod noise_tests {
         }
         // 响应方必须得到发起方的真实公钥
         assert_eq!(resp.remote_static().unwrap(), a.public);
-        (init.into_transport().unwrap(), resp.into_transport().unwrap(), a.public)
+        (
+            init.into_transport().unwrap(),
+            resp.into_transport().unwrap(),
+            a.public,
+        )
     }
 
     #[test]
@@ -81,7 +86,10 @@ mod noise_tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -34,7 +34,10 @@ pub fn indent_unit(text: &str) -> String {
 }
 
 fn line_start_of(chars: &[char], pos: usize) -> usize {
-    chars[..pos.min(chars.len())].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1)
+    chars[..pos.min(chars.len())]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |i| i + 1)
 }
 
 fn closer_of(open: char) -> Option<char> {
@@ -49,11 +52,24 @@ fn closer_of(open: char) -> Option<char> {
 /// 回车：沿用当前行的缩进；光标前是 `{ ( [` 时多缩一级，且光标正好夹在一对括号之间时把右括号挪到下一行。
 pub fn enter_key(text: &str, unit: &str, start: usize, end: usize) -> Edited {
     let chars: Vec<char> = text.chars().collect();
-    let (s, e) = (start.min(end).min(chars.len()), start.max(end).min(chars.len()));
+    let (s, e) = (
+        start.min(end).min(chars.len()),
+        start.max(end).min(chars.len()),
+    );
     let ls = line_start_of(&chars, s);
-    let indent: String = chars[ls..s].iter().take_while(|c| **c == ' ' || **c == '\t').collect();
-    let opener = chars[ls..s].iter().rev().find(|c| !c.is_whitespace()).copied().filter(|c| closer_of(*c).is_some());
-    let between = opener.and_then(closer_of).is_some_and(|close| chars.get(e) == Some(&close));
+    let indent: String = chars[ls..s]
+        .iter()
+        .take_while(|c| **c == ' ' || **c == '\t')
+        .collect();
+    let opener = chars[ls..s]
+        .iter()
+        .rev()
+        .find(|c| !c.is_whitespace())
+        .copied()
+        .filter(|c| closer_of(*c).is_some());
+    let between = opener
+        .and_then(closer_of)
+        .is_some_and(|close| chars.get(e) == Some(&close));
     let mut ins = format!("\n{indent}");
     if opener.is_some() {
         ins.push_str(unit);
@@ -66,7 +82,11 @@ pub fn enter_key(text: &str, unit: &str, start: usize, end: usize) -> Edited {
     let mut out: String = chars[..s].iter().collect();
     out.push_str(&ins);
     out.extend(chars[e..].iter());
-    Edited { text: out, start: caret, end: caret }
+    Edited {
+        text: out,
+        start: caret,
+        end: caret,
+    }
 }
 
 /// Tab / Shift+Tab。
@@ -74,7 +94,10 @@ pub fn enter_key(text: &str, unit: &str, start: usize, end: usize) -> Edited {
 /// - 选区跨行，或 Shift+Tab：逐行缩进 / 反缩进，空行不缩进，选区跟着移动。
 pub fn tab_key(text: &str, unit: &str, start: usize, end: usize, shift: bool) -> Edited {
     let chars: Vec<char> = text.chars().collect();
-    let (s, e) = (start.min(end).min(chars.len()), start.max(end).min(chars.len()));
+    let (s, e) = (
+        start.min(end).min(chars.len()),
+        start.max(end).min(chars.len()),
+    );
     let multi = chars[s..e].contains(&'\n');
     if !shift && !multi {
         let col = s - line_start_of(&chars, s);
@@ -88,7 +111,11 @@ pub fn tab_key(text: &str, unit: &str, start: usize, end: usize, shift: bool) ->
         out.push_str(&pad);
         out.extend(chars[e..].iter());
         let caret = s + pad.chars().count();
-        return Edited { text: out, start: caret, end: caret };
+        return Edited {
+            text: out,
+            start: caret,
+            end: caret,
+        };
     }
 
     let lines: Vec<&[char]> = chars.split(|c| *c == '\n').collect();
@@ -109,7 +136,8 @@ pub fn tab_key(text: &str, unit: &str, start: usize, end: usize, shift: bool) ->
         last -= 1;
     }
     let unit_chars: Vec<char> = unit.chars().collect();
-    let mut out: Vec<char> = Vec::with_capacity(chars.len() + (last - first + 1) * unit_chars.len());
+    let mut out: Vec<char> =
+        Vec::with_capacity(chars.len() + (last - first + 1) * unit_chars.len());
     let (mut new_s, mut new_e) = (s, e);
     let mut old_start = 0usize;
     for (i, l) in lines.iter().enumerate() {
@@ -125,7 +153,14 @@ pub fn tab_key(text: &str, unit: &str, start: usize, end: usize, shift: bool) ->
                 (v, unit_chars.len() as isize)
             }
         } else {
-            let remove = if l.first() == Some(&'\t') { 1 } else { l.iter().take(unit_chars.len().max(1)).take_while(|c| **c == ' ').count() };
+            let remove = if l.first() == Some(&'\t') {
+                1
+            } else {
+                l.iter()
+                    .take(unit_chars.len().max(1))
+                    .take_while(|c| **c == ' ')
+                    .count()
+            };
             (l[remove..].to_vec(), -(remove as isize))
         };
         for (p, np) in [(s, &mut new_s), (e, &mut new_e)] {
@@ -140,7 +175,11 @@ pub fn tab_key(text: &str, unit: &str, start: usize, end: usize, shift: bool) ->
         }
         old_start += l.len() + 1;
     }
-    Edited { text: out.into_iter().collect(), start: new_s, end: new_e }
+    Edited {
+        text: out.into_iter().collect(),
+        start: new_s,
+        end: new_e,
+    }
 }
 
 #[cfg(test)]
@@ -156,7 +195,11 @@ mod tests {
         assert_eq!(indent_unit("fn a() {\n    x\n}\n"), "    ");
         assert_eq!(indent_unit("a:\n  b: 1\n  c:\n    d: 2\n"), "  ");
         assert_eq!(indent_unit("f() {\n\tx\n\ty\n}\n"), "\t");
-        assert_eq!(indent_unit("no indent\nat all\n"), "    ", "没有线索用 4 空格");
+        assert_eq!(
+            indent_unit("no indent\nat all\n"),
+            "    ",
+            "没有线索用 4 空格"
+        );
         assert_eq!(indent_unit("a\n     \nb\n"), "    ", "纯空格行不算缩进");
     }
 
@@ -165,31 +208,52 @@ mod tests {
         let e = caret("    let x = 1;", "    ", 14);
         assert_eq!((e.text.as_str(), e.start), ("    let x = 1;\n    ", 19));
         let e = caret("fn a() {", "    ", 8);
-        assert_eq!((e.text.as_str(), e.start), ("fn a() {\n    ", 13), "花括号后多缩一级");
+        assert_eq!(
+            (e.text.as_str(), e.start),
+            ("fn a() {\n    ", 13),
+            "花括号后多缩一级"
+        );
         let e = caret("fn a() {}", "    ", 8);
-        assert_eq!(e.text, "fn a() {\n    \n}", "夹在一对花括号之间：右括号落到下一行");
+        assert_eq!(
+            e.text, "fn a() {\n    \n}",
+            "夹在一对花括号之间：右括号落到下一行"
+        );
         assert_eq!(e.start, 13, "光标停在中间那行");
         let e = caret("\tif x {", "\t", 7);
         assert_eq!(e.text, "\tif x {\n\t\t", "制表符缩进");
         let e = enter_key("ab", "    ", 1, 1);
-        assert_eq!((e.text.as_str(), e.start), ("a\nb", 2), "光标在行中间，后半截带到新行");
+        assert_eq!(
+            (e.text.as_str(), e.start),
+            ("a\nb", 2),
+            "光标在行中间，后半截带到新行"
+        );
     }
 
     #[test]
     fn enter_replaces_the_selection() {
         let e = enter_key("  foo(bar)", "  ", 6, 9);
-        assert_eq!(e.text, "  foo(\n    \n  )", "选中的 bar 被换行替换：中间行多缩一级，右括号回到原缩进");
+        assert_eq!(
+            e.text, "  foo(\n    \n  )",
+            "选中的 bar 被换行替换：中间行多缩一级，右括号回到原缩进"
+        );
     }
 
     #[test]
     fn tab_at_caret_aligns_to_the_next_stop() {
         assert_eq!(tab_key("", "    ", 0, 0, false).text, "    ");
         let e = tab_key("ab", "    ", 2, 2, false);
-        assert_eq!((e.text.as_str(), e.start), ("ab  ", 4), "第 2 列补 2 个空格到 4 的倍数");
+        assert_eq!(
+            (e.text.as_str(), e.start),
+            ("ab  ", 4),
+            "第 2 列补 2 个空格到 4 的倍数"
+        );
         let e = tab_key("a", "\t", 1, 1, false);
         assert_eq!(e.text, "a\t");
         let e = tab_key("hello world", "    ", 0, 5, false);
-        assert_eq!(e.text, "     world", "单行选区被 4 个空格替换（后面原有的空格保留），不是缩进整行");
+        assert_eq!(
+            e.text, "     world",
+            "单行选区被 4 个空格替换（后面原有的空格保留），不是缩进整行"
+        );
     }
 
     #[test]
@@ -210,7 +274,11 @@ mod tests {
         let e = tab_key("\ta", "\t", 2, 2, true);
         assert_eq!((e.text.as_str(), e.start), ("a", 1), "光标在行内，跟着左移");
         let e = tab_key("  x", "    ", 1, 1, true);
-        assert_eq!((e.text.as_str(), e.start), ("x", 0), "光标落在被删的空格里时停在行首");
+        assert_eq!(
+            (e.text.as_str(), e.start),
+            ("x", 0),
+            "光标落在被删的空格里时停在行首"
+        );
         let e = tab_key("x", "    ", 1, 1, true);
         assert_eq!(e.text, "x", "没有缩进时什么也不做");
     }

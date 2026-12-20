@@ -46,7 +46,10 @@ pub struct SessionMeta {
 }
 
 pub fn is_shell_tool(name: &str) -> bool {
-    matches!(name, "shell" | "sh" | "bash" | "zsh" | "fish" | "powershell" | "pwsh" | "cmd")
+    matches!(
+        name,
+        "shell" | "sh" | "bash" | "zsh" | "fish" | "powershell" | "pwsh" | "cmd"
+    )
 }
 
 /// 多久重新找一次别的终端里的 AI 工具（要跑 `ps` 与 `lsof`，不能太勤）。
@@ -74,7 +77,9 @@ pub enum Assess {
 /// 评估一个外部进程能不能接管、有什么风险。与 `External::take_over` 的拒绝规则一致。
 pub fn assess(info: &ExternalInfo) -> Assess {
     if info.session_id.is_none() {
-        return Assess::Unavailable { no_mapping: info.tool == "agy" };
+        return Assess::Unavailable {
+            no_mapping: info.tool == "agy",
+        };
     }
     let mut caveats = vec![];
     match info.status {
@@ -148,12 +153,18 @@ impl Terminals {
 
     /// 仅 AI 工具列表（非 shell 工具）。
     pub fn ai_tool_names(host: &HostState) -> Vec<String> {
-        Self::tool_names(host).into_iter().filter(|n| !is_shell_tool(n)).collect()
+        Self::tool_names(host)
+            .into_iter()
+            .filter(|n| !is_shell_tool(n))
+            .collect()
     }
 
     /// 仅 Shell 工具列表。
     pub fn shell_tool_names(host: &HostState) -> Vec<String> {
-        Self::tool_names(host).into_iter().filter(|n| is_shell_tool(n)).collect()
+        Self::tool_names(host)
+            .into_iter()
+            .filter(|n| is_shell_tool(n))
+            .collect()
     }
 
     /// 没选过工具时默认第一个（有 AI 工具就是它）；同时确保 shell_tool 有合理默认值。
@@ -164,7 +175,11 @@ impl Terminals {
         }
         let shells = Self::shell_tool_names(host);
         if !shells.contains(&self.shell_tool) {
-            self.shell_tool = shells.first().cloned().or_else(|| names.last().cloned()).unwrap_or_default();
+            self.shell_tool = shells
+                .first()
+                .cloned()
+                .or_else(|| names.last().cloned())
+                .unwrap_or_default();
         }
     }
 
@@ -178,7 +193,11 @@ impl Terminals {
             .list()
             .into_iter()
             .filter(|s| {
-                let is_sh = self.meta.get(&s.id).map(|m| m.is_shell).unwrap_or_else(|| is_shell_tool(&s.name));
+                let is_sh = self
+                    .meta
+                    .get(&s.id)
+                    .map(|m| m.is_shell)
+                    .unwrap_or_else(|| is_shell_tool(&s.name));
                 match slot {
                     TermSlot::Ai => !is_sh,
                     TermSlot::Shell => is_sh,
@@ -209,7 +228,11 @@ impl Terminals {
     pub fn slot_of_active(&self, id: u64) -> Option<TermSlot> {
         if self.active.as_ref().is_some_and(|t| t.session_id() == id) {
             Some(TermSlot::Ai)
-        } else if self.shell_active.as_ref().is_some_and(|t| t.session_id() == id) {
+        } else if self
+            .shell_active
+            .as_ref()
+            .is_some_and(|t| t.session_id() == id)
+        {
             Some(TermSlot::Shell)
         } else {
             None
@@ -227,7 +250,14 @@ impl Terminals {
     }
 
     /// 在指定槽位新建会话并记录所属项目（显示名与稳定 ID）。返回新建成功的会话 ID。
-    pub fn create_in(&mut self, slot: TermSlot, host: &Arc<HostState>, cwd: Option<PathBuf>, project: Option<String>, project_id: Option<String>) -> Option<u64> {
+    pub fn create_in(
+        &mut self,
+        slot: TermSlot,
+        host: &Arc<HostState>,
+        cwd: Option<PathBuf>,
+        project: Option<String>,
+        project_id: Option<String>,
+    ) -> Option<u64> {
         let tool = match slot {
             TermSlot::Ai => self.tool.clone(),
             TermSlot::Shell => {
@@ -237,7 +267,11 @@ impl Terminals {
                 self.shell_tool.clone()
             }
         };
-        let proj_name = project.or_else(|| cwd.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()));
+        let proj_name = project.or_else(|| {
+            cwd.as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        });
         let (rows, cols) = self.initial_size[slot.index()];
         match handler::create_session(&host.mgr, &host.tools, &tool, cwd.clone(), rows, cols) {
             Ok(s) => {
@@ -272,7 +306,9 @@ impl Terminals {
             return existing;
         }
         self.error = None;
-        let Some(s) = host.mgr.get(id) else { return slot };
+        let Some(s) = host.mgr.get(id) else {
+            return slot;
+        };
         match TermCore::attach(s, self.notify.clone()) {
             Ok(t) => match slot {
                 TermSlot::Ai => self.active = Some(t),
@@ -297,7 +333,11 @@ impl Terminals {
         if self.active.as_ref().is_some_and(|t| t.session_id() == id) {
             self.active = None;
         }
-        if self.shell_active.as_ref().is_some_and(|t| t.session_id() == id) {
+        if self
+            .shell_active
+            .as_ref()
+            .is_some_and(|t| t.session_id() == id)
+        {
             self.shell_active = None;
         }
         // 名称等元数据不在这里清：记录真正移除后由 `sync` 清理；发信号失败时记录保留，名称也得还在。
@@ -349,15 +389,22 @@ impl Terminals {
                 self.ext_rx = None;
             }
         }
-        if visible && self.ext_rx.is_none() && self.ext_at.is_none_or(|t| t.elapsed() >= EXTERNAL_POLL) {
+        if visible
+            && self.ext_rx.is_none()
+            && self.ext_at.is_none_or(|t| t.elapsed() >= EXTERNAL_POLL)
+        {
             self.ext_at = Some(Instant::now());
             let (tx, rx) = channel();
             let (h, notify) = (host.clone(), self.notify.clone());
             std::thread::spawn(move || {
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
                     let ttys = h.mgr.ttys();
                     let pids = h.mgr.own_pids();
-                    let _ = tx.send(rt.block_on(h.external.list_excluding_all(&h.tools, &ttys, &pids)));
+                    let _ =
+                        tx.send(rt.block_on(h.external.list_excluding_all(&h.tools, &ttys, &pids)));
                 }
                 notify();
             });
@@ -369,7 +416,9 @@ impl Terminals {
                 self.taking = None;
                 self.ext_at = None; // 原进程没了，马上刷新列表
                 let cwd = self.take_cwd.take().unwrap_or_default();
-                let switched = !self.take_started_on.is_some_and(|started_on| started_on != self.active_id());
+                let switched = !self
+                    .take_started_on
+                    .is_some_and(|started_on| started_on != self.active_id());
                 match res {
                     // 等待期间用户已经主动切到别的会话（或关掉了当前的）：不替他切回来，但仍上报以便关联项目
                     Ok(s) if !switched => {
@@ -377,7 +426,10 @@ impl Terminals {
                             self.meta.entry(s.id).or_default().cwd = Some(PathBuf::from(&cwd));
                         }
                         self.taken_event = Some((s.id, cwd, false));
-                        self.error = Some(format!("接管完成：新会话 #{} 已在列表里，没有自动切换（你已经切到别的会话）", rd_core::proto::short_session_id(s.id)));
+                        self.error = Some(format!(
+                            "接管完成：新会话 #{} 已在列表里，没有自动切换（你已经切到别的会话）",
+                            rd_core::proto::short_session_id(s.id)
+                        ));
                     }
                     Ok(s) => {
                         if !cwd.is_empty() {
@@ -421,10 +473,27 @@ impl Terminals {
             self.error = Some("这个进程没有可恢复的会话，不能接管".into());
             return;
         };
-        let (h, notify, (pid, started), (rows, cols)) = (host.clone(), self.notify.clone(), (info.pid, info.started), self.initial_size[TermSlot::Ai.index()]);
+        let (h, notify, (pid, started), (rows, cols)) = (
+            host.clone(),
+            self.notify.clone(),
+            (info.pid, info.started),
+            self.initial_size[TermSlot::Ai.index()],
+        );
         std::thread::spawn(move || {
-            if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                let _ = tx.send(rt.block_on(h.external.take_over_checked(&h.mgr, &h.tools, pid, started, Some(&expect), force, rows, cols)));
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let _ = tx.send(rt.block_on(h.external.take_over_checked(
+                    &h.mgr,
+                    &h.tools,
+                    pid,
+                    started,
+                    Some(&expect),
+                    force,
+                    rows,
+                    cols,
+                )));
             }
             notify();
         });
@@ -509,18 +578,56 @@ mod tests {
 
     const SID: &str = "11111111-2222-3333-4444-555555555555";
 
-    fn info(tool: &str, session: Option<&str>, confirmed: bool, status: ExternalStatus) -> ExternalInfo {
-        ExternalInfo { pid: 1, started: 1, tool: tool.into(), cwd: "/x".into(), session_id: session.map(str::to_string), confirmed, status, tty: "ttys001".into() }
+    fn info(
+        tool: &str,
+        session: Option<&str>,
+        confirmed: bool,
+        status: ExternalStatus,
+    ) -> ExternalInfo {
+        ExternalInfo {
+            pid: 1,
+            started: 1,
+            tool: tool.into(),
+            cwd: "/x".into(),
+            session_id: session.map(str::to_string),
+            confirmed,
+            status,
+            tty: "ttys001".into(),
+        }
     }
 
     #[test]
     fn assess_matches_what_the_host_would_refuse() {
-        assert_eq!(assess(&info("claude", Some(SID), true, ExternalStatus::Idle)), Assess::Takeable { caveats: vec![] });
-        assert_eq!(assess(&info("claude", Some(SID), true, ExternalStatus::Busy)), Assess::Takeable { caveats: vec![Caveat::Busy] });
-        assert_eq!(assess(&info("codebuddy", Some(SID), true, ExternalStatus::Unknown)), Assess::Takeable { caveats: vec![Caveat::StatusUnknown] });
-        assert_eq!(assess(&info("codex", Some(SID), false, ExternalStatus::Unknown)), Assess::Takeable { caveats: vec![Caveat::StatusUnknown, Caveat::Inferred] });
-        assert_eq!(assess(&info("agy", None, false, ExternalStatus::Unknown)), Assess::Unavailable { no_mapping: true });
-        assert_eq!(assess(&info("codex", None, false, ExternalStatus::Unknown)), Assess::Unavailable { no_mapping: false });
+        assert_eq!(
+            assess(&info("claude", Some(SID), true, ExternalStatus::Idle)),
+            Assess::Takeable { caveats: vec![] }
+        );
+        assert_eq!(
+            assess(&info("claude", Some(SID), true, ExternalStatus::Busy)),
+            Assess::Takeable {
+                caveats: vec![Caveat::Busy]
+            }
+        );
+        assert_eq!(
+            assess(&info("codebuddy", Some(SID), true, ExternalStatus::Unknown)),
+            Assess::Takeable {
+                caveats: vec![Caveat::StatusUnknown]
+            }
+        );
+        assert_eq!(
+            assess(&info("codex", Some(SID), false, ExternalStatus::Unknown)),
+            Assess::Takeable {
+                caveats: vec![Caveat::StatusUnknown, Caveat::Inferred]
+            }
+        );
+        assert_eq!(
+            assess(&info("agy", None, false, ExternalStatus::Unknown)),
+            Assess::Unavailable { no_mapping: true }
+        );
+        assert_eq!(
+            assess(&info("codex", None, false, ExternalStatus::Unknown)),
+            Assess::Unavailable { no_mapping: false }
+        );
     }
 
     /// 假进程表：一个在别的终端里的 claude；收到 SIGTERM 就消失。
@@ -532,7 +639,12 @@ mod tests {
             self.0.lock().unwrap().clone()
         }
         fn process(&self, pid: u32) -> Option<ProcInfo> {
-            self.0.lock().unwrap().iter().find(|p| p.pid == pid).cloned()
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|p| p.pid == pid)
+                .cloned()
         }
         fn terminate(&self, pid: u32, _started: i64) -> std::io::Result<()> {
             self.0.lock().unwrap().retain(|p| p.pid != pid);
@@ -557,8 +669,14 @@ mod tests {
     fn a_background_close_failure_is_returned_once_by_poll() {
         let mut t = Terminals::new(Arc::new(|| {}));
         assert_eq!(t.poll(None, false), None);
-        t.failures.lock().unwrap().push("会话 #1 没能结束：x".into());
-        t.failures.lock().unwrap().push("会话 #2 等了 5 秒还没有结束".into());
+        t.failures
+            .lock()
+            .unwrap()
+            .push("会话 #1 没能结束：x".into());
+        t.failures
+            .lock()
+            .unwrap()
+            .push("会话 #2 等了 5 秒还没有结束".into());
         let got = t.poll(None, false).expect("应当返回失败原因");
         assert!(got.contains("#1") && got.contains("#2"), "{got}");
         assert_eq!(t.error.as_deref(), Some(got.as_str()));
@@ -581,12 +699,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn closing_a_session_keeps_its_name_until_the_record_is_really_gone() {
-        let host = HostState::new(Arc::new(Identity::generate().unwrap()), Arc::new(ToolRegistry::from_tools([])), rd_host::projects::ProjectRegistry::new());
+        let host = HostState::new(
+            Arc::new(Identity::generate().unwrap()),
+            Arc::new(ToolRegistry::from_tools([])),
+            rd_host::projects::ProjectRegistry::new(),
+        );
         let ready = std::env::temp_dir().join(format!("rd-term-keepname-{}", std::process::id()));
         let _ = std::fs::remove_file(&ready);
         let spec = rd_host::session::SpawnSpec {
             program: "/bin/sh".into(),
-            args: vec!["-c".into(), format!("trap '' HUP; touch '{}'; while :; do sleep 1; done", ready.display())],
+            args: vec![
+                "-c".into(),
+                format!(
+                    "trap '' HUP; touch '{}'; while :; do sleep 1; done",
+                    ready.display()
+                ),
+            ],
             cwd: None,
             env: Vec::new(),
             rows: 24,
@@ -598,8 +726,15 @@ mod tests {
         let mut t = Terminals::new(Arc::new(|| {}));
         t.rename(id, "我的会话".into());
         assert_eq!(t.close(id, &host), None);
-        assert!(host.mgr.get(id).is_some(), "忽略 SIGHUP 的会话在宽限期内记录还在");
-        assert_eq!(t.meta(id).and_then(|m| m.custom_name.as_deref()), Some("我的会话"), "记录还在，名称不能先被清掉");
+        assert!(
+            host.mgr.get(id).is_some(),
+            "忽略 SIGHUP 的会话在宽限期内记录还在"
+        );
+        assert_eq!(
+            t.meta(id).and_then(|m| m.custom_name.as_deref()),
+            Some("我的会话"),
+            "记录还在，名称不能先被清掉"
+        );
         wait(|| {
             t.sync(Some(&host));
             host.mgr.get(id).is_none().then_some(())
@@ -616,10 +751,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
-        let tool = Tool { program: "sh".into(), args: vec!["-c".into(), "echo RESUMED \"$@\"; exec cat".into(), "sh".into()], env: HashMap::new() };
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo {
+            pid: 100,
+            ppid: None,
+            started: 1_000_000_000,
+            tty: "ttys099".into(),
+            argv0: "claude".into(),
+            args: vec![],
+        }])));
+        let tool = Tool {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo RESUMED \"$@\"; exec cat".into(),
+                "sh".into(),
+            ],
+            env: HashMap::new(),
+        };
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), tool)]));
-        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(2)));
+        let host = HostState::new(
+            Arc::new(Identity::generate().unwrap()),
+            tools,
+            rd_host::projects::ProjectRegistry::new(),
+        )
+        .with_external(External::new(
+            sys.clone(),
+            Some(dir.clone()),
+            Duration::from_secs(2),
+        ));
 
         let mut t = Terminals::new(Arc::new(|| {}));
         t.poll(Some(&host), false);
@@ -630,7 +789,14 @@ mod tests {
             t.poll(Some(&host), true);
             (!t.externals().is_empty()).then(|| t.externals().to_vec())
         });
-        assert_eq!((list[0].tool.as_str(), list[0].session_id.as_deref(), assess(&list[0])), ("claude", Some(SID), Assess::Takeable { caveats: vec![] }));
+        assert_eq!(
+            (
+                list[0].tool.as_str(),
+                list[0].session_id.as_deref(),
+                assess(&list[0])
+            ),
+            ("claude", Some(SID), Assess::Takeable { caveats: vec![] })
+        );
 
         t.take_over(&host, &list[0], false);
         assert_eq!(t.taking.as_deref(), Some("claude"));
@@ -639,7 +805,11 @@ mod tests {
             t.active_id()
         });
         assert!(t.taking.is_none() && t.error.is_none(), "{:?}", t.error);
-        assert_eq!(host.mgr.list().len(), 1, "接管后宿主机里多了一个会话，手机也能看到");
+        assert_eq!(
+            host.mgr.list().len(),
+            1,
+            "接管后宿主机里多了一个会话，手机也能看到"
+        );
         // 原进程已被结束；下一轮扫描列表为空
         t.ext_at = None;
         wait(|| {
@@ -660,17 +830,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
-        let tool = Tool { program: "sh".into(), args: vec!["-c".into(), "echo RESUMED \"$@\"; exec cat".into(), "sh".into()], env: HashMap::new() };
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo {
+            pid: 100,
+            ppid: None,
+            started: 1_000_000_000,
+            tty: "ttys099".into(),
+            argv0: "claude".into(),
+            args: vec![],
+        }])));
+        let tool = Tool {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "echo RESUMED \"$@\"; exec cat".into(),
+                "sh".into(),
+            ],
+            env: HashMap::new(),
+        };
         let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), tool)]));
-        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(2)));
+        let host = HostState::new(
+            Arc::new(Identity::generate().unwrap()),
+            tools,
+            rd_host::projects::ProjectRegistry::new(),
+        )
+        .with_external(External::new(
+            sys.clone(),
+            Some(dir.clone()),
+            Duration::from_secs(2),
+        ));
         let mut t = Terminals::new(Arc::new(|| {}));
         let list = wait(|| {
             t.poll(Some(&host), true);
             (!t.externals().is_empty()).then(|| t.externals().to_vec())
         });
         // 用户已经有一个会话在看
-        let other = host.mgr.create("other", rd_host::session::SpawnSpec { program: "sh".into(), args: vec!["-c".into(), "exec cat".into()], cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap();
+        let other = host
+            .mgr
+            .create(
+                "other",
+                rd_host::session::SpawnSpec {
+                    program: "sh".into(),
+                    args: vec!["-c".into(), "exec cat".into()],
+                    cwd: None,
+                    env: vec![],
+                    rows: 24,
+                    cols: 80,
+                },
+            )
+            .unwrap();
         t.attach(other.id, &host);
         assert_eq!(t.active_id(), Some(other.id));
         t.take_over(&host, &list[0], false);
@@ -683,7 +890,13 @@ mod tests {
         });
         assert_eq!(t.active_id(), switched_to, "迟到的接管结果夺走了输入目标");
         assert_eq!(host.mgr.list().len(), 2, "接管本身是成功的，新会话在列表里");
-        assert!(t.error.as_deref().is_some_and(|e| e.contains("没有自动切换")), "{:?}", t.error);
+        assert!(
+            t.error
+                .as_deref()
+                .is_some_and(|e| e.contains("没有自动切换")),
+            "{:?}",
+            t.error
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -695,9 +908,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "idle"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
-        let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), Tool { program: "sh".into(), args: vec![], env: HashMap::new() })]));
-        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(1)));
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo {
+            pid: 100,
+            ppid: None,
+            started: 1_000_000_000,
+            tty: "ttys099".into(),
+            argv0: "claude".into(),
+            args: vec![],
+        }])));
+        let tools = Arc::new(ToolRegistry::from_tools([(
+            "claude".to_string(),
+            Tool {
+                program: "sh".into(),
+                args: vec![],
+                env: HashMap::new(),
+            },
+        )]));
+        let host = HostState::new(
+            Arc::new(Identity::generate().unwrap()),
+            tools,
+            rd_host::projects::ProjectRegistry::new(),
+        )
+        .with_external(External::new(
+            sys.clone(),
+            Some(dir.clone()),
+            Duration::from_secs(1),
+        ));
         let mut t = Terminals::new(Arc::new(|| {}));
         let mut list = wait(|| {
             t.poll(Some(&host), true);
@@ -717,7 +953,14 @@ mod tests {
         list[0].session_id = None;
         t.error = None;
         t.take_over(&host, &list[0], true);
-        assert!(t.taking.is_none() && t.error.as_deref().is_some_and(|e| e.contains("没有可恢复的会话")), "{:?}", t.error);
+        assert!(
+            t.taking.is_none()
+                && t.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("没有可恢复的会话")),
+            "{:?}",
+            t.error
+        );
         assert_eq!(sys.0.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -729,21 +972,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("100.json"), serde_json::json!({"pid": 100, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive", "status": "busy"}).to_string()).unwrap();
-        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "ttys099".into(), argv0: "claude".into(), args: vec![] }])));
-        let tools = Arc::new(ToolRegistry::from_tools([("claude".to_string(), Tool { program: "sh".into(), args: vec![], env: HashMap::new() })]));
-        let host = HostState::new(Arc::new(Identity::generate().unwrap()), tools, rd_host::projects::ProjectRegistry::new()).with_external(External::new(sys.clone(), Some(dir.clone()), Duration::from_secs(1)));
+        let sys = Arc::new(Sys(Mutex::new(vec![ProcInfo {
+            pid: 100,
+            ppid: None,
+            started: 1_000_000_000,
+            tty: "ttys099".into(),
+            argv0: "claude".into(),
+            args: vec![],
+        }])));
+        let tools = Arc::new(ToolRegistry::from_tools([(
+            "claude".to_string(),
+            Tool {
+                program: "sh".into(),
+                args: vec![],
+                env: HashMap::new(),
+            },
+        )]));
+        let host = HostState::new(
+            Arc::new(Identity::generate().unwrap()),
+            tools,
+            rd_host::projects::ProjectRegistry::new(),
+        )
+        .with_external(External::new(
+            sys.clone(),
+            Some(dir.clone()),
+            Duration::from_secs(1),
+        ));
         let mut t = Terminals::new(Arc::new(|| {}));
         let list = wait(|| {
             t.poll(Some(&host), true);
             (!t.externals().is_empty()).then(|| t.externals().to_vec())
         });
-        assert_eq!(assess(&list[0]), Assess::Takeable { caveats: vec![Caveat::Busy] });
+        assert_eq!(
+            assess(&list[0]),
+            Assess::Takeable {
+                caveats: vec![Caveat::Busy]
+            }
+        );
         t.take_over(&host, &list[0], false); // 没带 force：忙的进程被拒绝
         wait(|| {
             t.poll(Some(&host), true);
             t.error.clone()
         });
-        assert!(t.error.as_deref().unwrap().starts_with("busy"), "{:?}", t.error);
+        assert!(
+            t.error.as_deref().unwrap().starts_with("busy"),
+            "{:?}",
+            t.error
+        );
         assert_eq!(sys.0.lock().unwrap().len(), 1, "原进程还在");
         assert!(host.mgr.list().is_empty());
         let _ = std::fs::remove_dir_all(dir);

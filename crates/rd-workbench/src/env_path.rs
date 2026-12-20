@@ -30,12 +30,32 @@ pub fn parse_marked(output: &str) -> Option<String> {
 }
 
 fn user_shell() -> String {
-    std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/sh".into() })
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/bin/zsh".into()
+            } else {
+                "/bin/sh".into()
+            }
+        })
 }
 
 fn login_shell_path(shell: &str, timeout: Duration) -> Option<String> {
     // -l 读登录配置，-i 读交互配置（zsh 的 PATH 常设在 .zshrc 里）
-    let mut child = Command::new(shell).args(["-l", "-i", "-c", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = Command::new(shell)
+        .args([
+            "-l",
+            "-i",
+            "-c",
+            &format!("printf '{MARK}%s{MARK}' \"$PATH\""),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let mut out = child.stdout.take()?;
     // 在另一个线程读，主线程负责超时：rc 文件卡住（等输入、网络）时不能拖住启动
     let reader = std::thread::spawn(move || {
@@ -60,7 +80,9 @@ fn login_shell_path(shell: &str, timeout: Duration) -> Option<String> {
 
 /// 补全当前进程的 PATH。取不到就保持原样。必须在启动任何线程之前调用（修改环境变量）。
 pub fn extend_from_login_shell() {
-    let Some(shell_path) = login_shell_path(&user_shell(), Duration::from_secs(5)) else { return };
+    let Some(shell_path) = login_shell_path(&user_shell(), Duration::from_secs(5)) else {
+        return;
+    };
     let merged = merge_paths(&std::env::var("PATH").unwrap_or_default(), &shell_path);
     std::env::set_var("PATH", merged);
 }
@@ -71,18 +93,34 @@ mod tests {
 
     #[test]
     fn merge_puts_the_shell_order_first_keeps_extras_and_dedups() {
-        assert_eq!(merge_paths("/usr/bin:/bin", "/Users/a/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"), "/Users/a/.local/bin:/opt/homebrew/bin:/usr/bin:/bin");
-        assert_eq!(merge_paths("/usr/bin:/custom", "/opt/x:/usr/bin"), "/opt/x:/usr/bin:/custom");
+        assert_eq!(
+            merge_paths(
+                "/usr/bin:/bin",
+                "/Users/a/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+            ),
+            "/Users/a/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+        );
+        assert_eq!(
+            merge_paths("/usr/bin:/custom", "/opt/x:/usr/bin"),
+            "/opt/x:/usr/bin:/custom"
+        );
         assert_eq!(merge_paths("", "/a::/b"), "/a:/b");
         assert_eq!(merge_paths("/a:/b", ""), "/a:/b");
     }
 
     #[test]
     fn parse_ignores_noise_around_the_markers_and_rejects_missing_ones() {
-        assert_eq!(parse_marked("Welcome!\nmotd\n__RD_PATH__/a:/b__RD_PATH__trailing").as_deref(), Some("/a:/b"));
+        assert_eq!(
+            parse_marked("Welcome!\nmotd\n__RD_PATH__/a:/b__RD_PATH__trailing").as_deref(),
+            Some("/a:/b")
+        );
         assert_eq!(parse_marked("no markers here"), None);
         assert_eq!(parse_marked("__RD_PATH__only one"), None);
-        assert_eq!(parse_marked("__RD_PATH____RD_PATH__"), None, "空 PATH 不采用");
+        assert_eq!(
+            parse_marked("__RD_PATH____RD_PATH__"),
+            None,
+            "空 PATH 不采用"
+        );
     }
 
     #[test]
@@ -104,7 +142,10 @@ mod tests {
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let t = Instant::now();
-        assert_eq!(login_shell_path(fake.to_str().unwrap(), Duration::from_millis(400)), None);
+        assert_eq!(
+            login_shell_path(fake.to_str().unwrap(), Duration::from_millis(400)),
+            None
+        );
         assert!(t.elapsed() < Duration::from_secs(5), "应在超时后很快返回");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -22,7 +22,15 @@ fn byte_at(s: &str, col: usize) -> usize {
 
 impl TextBuffer {
     pub fn from_text(text: &str) -> Self {
-        Self { lines: text.split('\n').map(str::to_string).collect(), row: 0, col: 0, top: 0, left: 0, dirty: false, rev: 0 }
+        Self {
+            lines: text.split('\n').map(str::to_string).collect(),
+            row: 0,
+            col: 0,
+            top: 0,
+            left: 0,
+            dirty: false,
+            rev: 0,
+        }
     }
 
     pub fn to_text(&self) -> String {
@@ -68,14 +76,14 @@ impl TextBuffer {
             self.lines[self.row].remove(at);
             self.col -= 1;
             self.dirty = true;
-        self.rev += 1;
+            self.rev += 1;
         } else if self.row > 0 {
             let cur = self.lines.remove(self.row);
             self.row -= 1;
             self.col = self.len(self.row);
             self.lines[self.row].push_str(&cur);
             self.dirty = true;
-        self.rev += 1;
+            self.rev += 1;
         }
     }
 
@@ -84,12 +92,12 @@ impl TextBuffer {
             let at = byte_at(&self.lines[self.row], self.col);
             self.lines[self.row].remove(at);
             self.dirty = true;
-        self.rev += 1;
+            self.rev += 1;
         } else if self.row + 1 < self.lines.len() {
             let next = self.lines.remove(self.row + 1);
             self.lines[self.row].push_str(&next);
             self.dirty = true;
-        self.rev += 1;
+            self.rev += 1;
         }
     }
 
@@ -142,7 +150,12 @@ impl TextBuffer {
         }
         loop {
             let line = &self.lines[self.row];
-            let w = line.chars().skip(self.left).take(self.col - self.left).collect::<String>().width();
+            let w = line
+                .chars()
+                .skip(self.left)
+                .take(self.col - self.left)
+                .collect::<String>()
+                .width();
             if w < cols.max(1) || self.left >= self.col {
                 return w;
             }
@@ -169,7 +182,10 @@ mod tests {
         b.insert_char('中'); // a中b
         assert_eq!(b.lines[0], "a中b");
         b.enter();
-        assert_eq!((b.lines[0].as_str(), b.lines[1].as_str(), b.row, b.col), ("a中", "b", 1, 0));
+        assert_eq!(
+            (b.lines[0].as_str(), b.lines[1].as_str(), b.row, b.col),
+            ("a中", "b", 1, 0)
+        );
         b.backspace(); // 行首退格：并回上一行
         assert_eq!((b.lines[0].as_str(), b.row, b.col), ("a中b", 0, 2));
         b.end();
@@ -206,7 +222,11 @@ mod tests {
         let mut b = TextBuffer::from_text(&"中".repeat(30));
         b.end();
         let x = b.scroll_to_cursor(5, 20);
-        assert!(x < 20 && b.left > 0, "横向滚动后光标在窗口内：{x} left={}", b.left);
+        assert!(
+            x < 20 && b.left > 0,
+            "横向滚动后光标在窗口内：{x} left={}",
+            b.left
+        );
         let mut v = TextBuffer::from_text(&"x\n".repeat(50));
         v.down(40);
         v.scroll_to_cursor(10, 80);

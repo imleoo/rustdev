@@ -21,7 +21,9 @@ pub struct Out {
 
 async fn config(dir: &Path, key: &str) -> Option<String> {
     let mut cmd = Command::new("git");
-    cmd.args(["config", "--get", key]).current_dir(dir).stdin(Stdio::null());
+    cmd.args(["config", "--get", key])
+        .current_dir(dir)
+        .stdin(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let o = cmd.output().await.ok()?;
@@ -34,8 +36,13 @@ fn ssh_command() -> Option<&'static str> {
     static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let s = CACHE.get_or_init(|| {
         let in_path = |name: &str| {
-            let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&exe).is_file()))
+            let exe = if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_string()
+            };
+            std::env::var_os("PATH")
+                .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&exe).is_file()))
         };
         if in_path("ssh") {
             return "ssh -o BatchMode=yes".to_string();
@@ -43,7 +50,10 @@ fn ssh_command() -> Option<&'static str> {
         #[cfg(windows)]
         {
             // git --exec-path 类似 C:\Program Files\Git\mingw64\libexec\git-core；自带的 ssh.exe 在 Git\usr\bin 或 Git\bin
-            if let Ok(o) = std::process::Command::new("git").args(["--exec-path"]).output() {
+            if let Ok(o) = std::process::Command::new("git")
+                .args(["--exec-path"])
+                .output()
+            {
                 if o.status.success() {
                     let exec = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     for anc in Path::new(&exec).ancestors() {
@@ -64,10 +74,23 @@ fn ssh_command() -> Option<&'static str> {
 
 pub async fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Out> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never").stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).kill_on_drop(true);
+    cmd.args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .kill_on_drop(true);
     // ssh 要输入口令或确认主机指纹时直接失败，不去抢终端；用户自己配了 core.sshCommand / GIT_SSH_COMMAND 就不动。
     // 找不到 ssh 时不设 GIT_SSH_COMMAND（HTTPS 仍可用，ssh 推送由 git 报出原始错误）。
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() && config(dir, "core.sshCommand").await.is_none() {
+    if std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && config(dir, "core.sshCommand").await.is_none()
+    {
         if let Some(ssh) = ssh_command() {
             cmd.env("GIT_SSH_COMMAND", ssh);
         }
@@ -78,7 +101,10 @@ pub async fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Out> 
     if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
         si.write_all(text.as_bytes()).await.context("write stdin")?;
     }
-    let out = tokio::time::timeout(TIMEOUT, child.wait_with_output()).await.map_err(|_| anyhow!("git 超过 {} 秒没有结束，已中止", TIMEOUT.as_secs()))?.context("wait git")?;
+    let out = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| anyhow!("git 超过 {} 秒没有结束，已中止", TIMEOUT.as_secs()))?
+        .context("wait git")?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr);
     if !err.trim().is_empty() {
@@ -95,13 +121,23 @@ pub async fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Out> 
         text.truncate(end);
         text.push_str("\n…");
     }
-    Ok(Out { ok: out.status.success(), text: text.trim_end().to_string() })
+    Ok(Out {
+        ok: out.status.success(),
+        text: text.trim_end().to_string(),
+    })
 }
 
 async fn run_ok(dir: &Path, args: &[&str]) -> Result<String> {
     let o = run(dir, args, None).await?;
     if !o.ok {
-        bail!("{}", if o.text.is_empty() { format!("git {} 失败", args.first().copied().unwrap_or("")) } else { o.text });
+        bail!(
+            "{}",
+            if o.text.is_empty() {
+                format!("git {} 失败", args.first().copied().unwrap_or(""))
+            } else {
+                o.text
+            }
+        );
     }
     Ok(o.text)
 }
@@ -127,7 +163,12 @@ pub async fn stage_all(dir: &Path) -> Result<Out> {
 }
 
 pub async fn unstage_all(dir: &Path) -> Result<Out> {
-    run(dir, &["--literal-pathspecs", "reset", "-q", "--", "."], None).await
+    run(
+        dir,
+        &["--literal-pathspecs", "reset", "-q", "--", "."],
+        None,
+    )
+    .await
 }
 
 /// 提交已暂存的内容。说明从标准输入给，避免参数长度与引号问题；钩子照常执行，它们的输出会原样返回。
@@ -153,9 +194,17 @@ pub struct CommitBase {
 
 pub async fn commit_base(dir: &Path) -> Result<CommitBase> {
     let head = run(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).await?;
-    let head = if head.ok { head.text.trim().to_string() } else { String::new() };
+    let head = if head.ok {
+        head.text.trim().to_string()
+    } else {
+        String::new()
+    };
     let branch = run(dir, &["symbolic-ref", "-q", "--short", "HEAD"], None).await?;
-    let branch = if branch.ok { branch.text.trim().to_string() } else { String::new() };
+    let branch = if branch.ok {
+        branch.text.trim().to_string()
+    } else {
+        String::new()
+    };
     let tree = run_ok(dir, &["write-tree"]).await?.trim().to_string();
     Ok(CommitBase { head, branch, tree })
 }
@@ -200,7 +249,9 @@ pub struct PushPlan {
 /// `git remote get-url --push --all <remote>`：真正会推送到的地址列表。
 async fn push_urls(dir: &Path, remote: &str) -> Result<Vec<String>> {
     let mut cmd = Command::new("git");
-    cmd.args(["remote", "get-url", "--push", "--all", remote]).current_dir(dir).stdin(Stdio::null());
+    cmd.args(["remote", "get-url", "--push", "--all", remote])
+        .current_dir(dir)
+        .stdin(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let o = cmd.output().await.context("spawn git")?;
@@ -208,10 +259,19 @@ async fn push_urls(dir: &Path, remote: &str) -> Result<Vec<String>> {
         bail!("远端 {remote} 不存在");
     }
     if o.stdout.len() > OUTPUT_CAP {
-        bail!("远端 {remote} 的推送地址列表太长（超过 {} KiB），不能逐个确认", OUTPUT_CAP / 1024);
+        bail!(
+            "远端 {remote} 的推送地址列表太长（超过 {} KiB），不能逐个确认",
+            OUTPUT_CAP / 1024
+        );
     }
-    let text = String::from_utf8(o.stdout).map_err(|_| anyhow!("远端 {remote} 的推送地址不是有效的 UTF-8"))?;
-    let urls: Vec<String> = text.strip_suffix('\n').unwrap_or(&text).split('\n').map(str::to_string).collect();
+    let text = String::from_utf8(o.stdout)
+        .map_err(|_| anyhow!("远端 {remote} 的推送地址不是有效的 UTF-8"))?;
+    let urls: Vec<String> = text
+        .strip_suffix('\n')
+        .unwrap_or(&text)
+        .split('\n')
+        .map(str::to_string)
+        .collect();
     if urls.iter().any(String::is_empty) {
         bail!("远端 {remote} 的推送地址是空的，不知道该推到哪里");
     }
@@ -235,49 +295,114 @@ pub fn mask_url(url: &str) -> String {
 }
 
 pub async fn push_plan(dir: &Path) -> Result<PushPlan> {
-    let branch = run_ok(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await.map_err(|_| anyhow!("当前不在任何分支上（detached HEAD），不能推送"))?;
-    let upstream = run(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], None).await?;
-    let (remote, remote_branch, new_upstream, range): (String, String, bool, Vec<String>) = if upstream.ok && !upstream.text.is_empty() {
-        let remote = config(dir, &format!("branch.{branch}.remote")).await.ok_or_else(|| anyhow!("找不到分支 {branch} 的远端"))?;
-        let merge = config(dir, &format!("branch.{branch}.merge")).await.unwrap_or_else(|| format!("refs/heads/{branch}"));
-        let rb = merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_string();
-        (remote, rb, false, vec![format!("{}..HEAD", upstream.text)])
-    } else {
-        let remotes = run_ok(dir, &["remote"]).await.unwrap_or_default();
-        let list: Vec<&str> = remotes.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let remote = config(dir, &format!("branch.{branch}.pushRemote"))
-            .await
-            .or(config(dir, "remote.pushDefault").await)
-            .or_else(|| list.iter().find(|r| **r == "origin").or(list.first()).map(|r| r.to_string()))
-            .ok_or_else(|| anyhow!("没有配置远端：先 `git remote add origin <地址>`"))?;
-        (remote.clone(), branch.clone(), true, vec!["HEAD".into(), "--not".into(), format!("--remotes={remote}")])
-    };
+    let branch = run_ok(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(|_| anyhow!("当前不在任何分支上（detached HEAD），不能推送"))?;
+    let upstream = run(
+        dir,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        None,
+    )
+    .await?;
+    let (remote, remote_branch, new_upstream, range): (String, String, bool, Vec<String>) =
+        if upstream.ok && !upstream.text.is_empty() {
+            let remote = config(dir, &format!("branch.{branch}.remote"))
+                .await
+                .ok_or_else(|| anyhow!("找不到分支 {branch} 的远端"))?;
+            let merge = config(dir, &format!("branch.{branch}.merge"))
+                .await
+                .unwrap_or_else(|| format!("refs/heads/{branch}"));
+            let rb = merge
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&merge)
+                .to_string();
+            (remote, rb, false, vec![format!("{}..HEAD", upstream.text)])
+        } else {
+            let remotes = run_ok(dir, &["remote"]).await.unwrap_or_default();
+            let list: Vec<&str> = remotes
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let remote = config(dir, &format!("branch.{branch}.pushRemote"))
+                .await
+                .or(config(dir, "remote.pushDefault").await)
+                .or_else(|| {
+                    list.iter()
+                        .find(|r| **r == "origin")
+                        .or(list.first())
+                        .map(|r| r.to_string())
+                })
+                .ok_or_else(|| anyhow!("没有配置远端：先 `git remote add origin <地址>`"))?;
+            (
+                remote.clone(),
+                branch.clone(),
+                true,
+                vec!["HEAD".into(), "--not".into(), format!("--remotes={remote}")],
+            )
+        };
     let urls = push_urls(dir, &remote).await?;
-    let url = urls.iter().map(|u| mask_url(u)).collect::<Vec<_>>().join(", ");
-    let head = run_ok(dir, &["rev-parse", "HEAD"]).await?.trim().to_string();
+    let url = urls
+        .iter()
+        .map(|u| mask_url(u))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let head = run_ok(dir, &["rev-parse", "HEAD"])
+        .await?
+        .trim()
+        .to_string();
     let mut count_args: Vec<&str> = vec!["rev-list", "--count"];
     count_args.extend(range.iter().map(String::as_str));
     let ahead: usize = run_ok(dir, &count_args).await?.trim().parse().unwrap_or(0);
     let mut log_args: Vec<&str> = vec!["log", "--format=%h %s", "-n", "8"];
     log_args.extend(range.iter().map(String::as_str));
-    let commits = run_ok(dir, &log_args).await.unwrap_or_default().lines().map(str::to_string).collect();
-    Ok(PushPlan { branch, remote, remote_branch, new_upstream, ahead, commits, url, head, push_urls: urls })
+    let commits = run_ok(dir, &log_args)
+        .await
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    Ok(PushPlan {
+        branch,
+        remote,
+        remote_branch,
+        new_upstream,
+        ahead,
+        commits,
+        url,
+        head,
+        push_urls: urls,
+    })
 }
 
 /// 按确认过的计划推送。核对当前分支、HEAD 与推送地址未变，不加 `--force`。
 pub async fn push(dir: &Path, plan: &PushPlan) -> Result<Out> {
-    let now = run_ok(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await.unwrap_or_default();
+    let now = run_ok(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .unwrap_or_default();
     if now != plan.branch {
         bail!("当前分支已经不是 {}，请重新推送", plan.branch);
     }
-    let head_now = run_ok(dir, &["rev-parse", "HEAD"]).await.unwrap_or_default();
+    let head_now = run_ok(dir, &["rev-parse", "HEAD"])
+        .await
+        .unwrap_or_default();
     if head_now.trim() != plan.head {
-        bail!("分支 {} 上有了新的提交（确认的是 {}），请重新推送", plan.branch, plan.head.chars().take(8).collect::<String>());
+        bail!(
+            "分支 {} 上有了新的提交（确认的是 {}），请重新推送",
+            plan.branch,
+            plan.head.chars().take(8).collect::<String>()
+        );
     }
     if push_urls(dir, &plan.remote).await? != plan.push_urls {
-        bail!("远端 {} 的推送地址已经变了，请重新推送确认地址", plan.remote);
+        bail!(
+            "远端 {} 的推送地址已经变了，请重新推送确认地址",
+            plan.remote
+        );
     }
-    let refspec = format!("refs/heads/{}:refs/heads/{}", plan.branch, plan.remote_branch);
+    let refspec = format!(
+        "refs/heads/{}:refs/heads/{}",
+        plan.branch, plan.remote_branch
+    );
     let mut args = vec!["push"];
     if plan.new_upstream {
         args.push("-u");
@@ -293,14 +418,33 @@ mod tests {
 
     fn sh(dir: &Path, args: &[&str]) -> String {
         let o = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
             .args(args)
             .current_dir(dir)
-             .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-            .env("GIT_CONFIG_SYSTEM", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env(
+                "GIT_CONFIG_SYSTEM",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
             .output()
             .unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
@@ -323,8 +467,14 @@ mod tests {
 
     #[test]
     fn mask_url_hides_credentials() {
-        assert_eq!(mask_url("https://user:tok3n@github.com/a/b.git"), "https://github.com/a/b.git");
-        assert_eq!(mask_url("https://tok3n@github.com/a/b"), "https://github.com/a/b");
+        assert_eq!(
+            mask_url("https://user:tok3n@github.com/a/b.git"),
+            "https://github.com/a/b.git"
+        );
+        assert_eq!(
+            mask_url("https://tok3n@github.com/a/b"),
+            "https://github.com/a/b"
+        );
         assert_eq!(mask_url("git@github.com:a/b.git"), "git@github.com:a/b.git");
         assert_eq!(mask_url("ssh://git@host:2222/a/b"), "ssh://host:2222/a/b");
         assert_eq!(mask_url("/srv/git/x.git"), "/srv/git/x.git");
@@ -337,21 +487,37 @@ mod tests {
         std::fs::write(d.join("b.txt"), "2\n").unwrap();
         assert!(stage(&d, &["a.txt".into()]).await.unwrap().ok);
         assert_eq!(sh(&d, &["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(unstage(&d, &["a.txt".into()]).await.unwrap().ok, "还没有提交时 unstage 也要能用");
+        assert!(
+            unstage(&d, &["a.txt".into()]).await.unwrap().ok,
+            "还没有提交时 unstage 也要能用"
+        );
         assert_eq!(sh(&d, &["diff", "--cached", "--name-only"]), "");
         assert!(stage_all(&d).await.unwrap().ok);
         assert_eq!(sh(&d, &["diff", "--cached", "--name-only"]), "a.txt\nb.txt");
         assert!(commit(&d, "").await.is_err(), "空说明被拒绝");
-        let c = commit(&d, "第一行\n\n正文 \"带引号\" 和 $变量").await.unwrap();
+        let c = commit(&d, "第一行\n\n正文 \"带引号\" 和 $变量")
+            .await
+            .unwrap();
         assert!(c.ok, "{}", c.text);
-        assert_eq!(sh(&d, &["log", "-1", "--format=%B"]), "第一行\n\n正文 \"带引号\" 和 $变量");
+        assert_eq!(
+            sh(&d, &["log", "-1", "--format=%B"]),
+            "第一行\n\n正文 \"带引号\" 和 $变量"
+        );
 
         // 删除和重命名也能暂存
         std::fs::remove_file(d.join("a.txt")).unwrap();
         std::fs::rename(d.join("b.txt"), d.join("c.txt")).unwrap();
-        assert!(stage(&d, &["a.txt".into(), "b.txt".into(), "c.txt".into()]).await.unwrap().ok);
+        assert!(
+            stage(&d, &["a.txt".into(), "b.txt".into(), "c.txt".into()])
+                .await
+                .unwrap()
+                .ok
+        );
         let st = sh(&d, &["status", "--short"]);
-        assert!(st.contains("D  a.txt") && st.contains("R  b.txt -> c.txt"), "{st}");
+        assert!(
+            st.contains("D  a.txt") && st.contains("R  b.txt -> c.txt"),
+            "{st}"
+        );
         assert!(unstage_all(&d).await.unwrap().ok);
         let st = sh(&d, &["status", "--short"]); // sh 会去掉两端空白：未暂存的删除是 " D a.txt"，已暂存的是 "D  a.txt"
         assert!(st.contains("D a.txt") && !st.contains("D  a.txt"), "{st}");
@@ -364,7 +530,14 @@ mod tests {
         std::fs::write(d.join("a.txt"), "1\n").unwrap();
         std::fs::write(d.join("b.txt"), "2\n").unwrap();
         sh(&d, &["add", "a.txt"]);
-        let head = |d: &Path| std::process::Command::new("git").args(["rev-parse", "-q", "--verify", "HEAD"]).current_dir(d).output().unwrap().stdout;
+        let head = |d: &Path| {
+            std::process::Command::new("git")
+                .args(["rev-parse", "-q", "--verify", "HEAD"])
+                .current_dir(d)
+                .output()
+                .unwrap()
+                .stdout
+        };
 
         // 对照：什么都没变，照常提交
         let base = commit_base(&d).await.unwrap();
@@ -376,7 +549,10 @@ mod tests {
         sh(&d, &["add", "a.txt"]);
         let base = commit_base(&d).await.unwrap();
         sh(&d, &["add", "b.txt"]);
-        let e = commit_expecting(&d, "second", &base).await.unwrap_err().to_string();
+        let e = commit_expecting(&d, "second", &base)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("暂存区"), "{e}");
         assert_eq!(head(&d), first, "暂存区变了，不能产生提交");
         assert_eq!(sh(&d, &["diff", "--cached", "--name-only"]), "a.txt\nb.txt");
@@ -384,7 +560,10 @@ mod tests {
         // 2. 分支变了
         let base = commit_base(&d).await.unwrap();
         sh(&d, &["checkout", "-q", "-b", "other"]);
-        let e = commit_expecting(&d, "third", &base).await.unwrap_err().to_string();
+        let e = commit_expecting(&d, "third", &base)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("分支"), "{e}");
         assert_eq!(head(&d), first);
 
@@ -394,7 +573,10 @@ mod tests {
         sh(&d, &["commit", "-q", "-m", "elsewhere"]);
         std::fs::write(d.join("c.txt"), "3\n").unwrap();
         sh(&d, &["add", "c.txt"]);
-        let e = commit_expecting(&d, "fourth", &base).await.unwrap_err().to_string();
+        let e = commit_expecting(&d, "fourth", &base)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("HEAD") || e.contains("暂存区"), "{e}");
         assert_eq!(sh(&d, &["log", "--format=%s"]), "elsewhere\nfirst");
     }
@@ -403,13 +585,30 @@ mod tests {
     #[tokio::test]
     async fn a_failing_pre_commit_hook_blocks_the_commit_and_its_output_is_returned() {
         let d = repo("hook");
-        std::fs::write(d.join(".git/hooks/pre-commit"), "#!/bin/sh\necho 'HOOK-SAYS-NO' >&2\nexit 1\n").unwrap();
-        std::process::Command::new("chmod").args(["+x", ".git/hooks/pre-commit"]).current_dir(&d).status().unwrap();
+        std::fs::write(
+            d.join(".git/hooks/pre-commit"),
+            "#!/bin/sh\necho 'HOOK-SAYS-NO' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::process::Command::new("chmod")
+            .args(["+x", ".git/hooks/pre-commit"])
+            .current_dir(&d)
+            .status()
+            .unwrap();
         std::fs::write(d.join("a.txt"), "1\n").unwrap();
         stage_all(&d).await.unwrap();
         let c = commit(&d, "x").await.unwrap();
-        assert!(!c.ok && c.text.contains("HOOK-SAYS-NO"), "钩子照常执行、失败时输出可见：{}", c.text);
-        let has_head = std::process::Command::new("git").args(["rev-parse", "--verify", "-q", "HEAD"]).current_dir(&d).status().unwrap().success();
+        assert!(
+            !c.ok && c.text.contains("HOOK-SAYS-NO"),
+            "钩子照常执行、失败时输出可见：{}",
+            c.text
+        );
+        let has_head = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "-q", "HEAD"])
+            .current_dir(&d)
+            .status()
+            .unwrap()
+            .success();
         assert!(!has_head, "没有产生提交");
     }
 
@@ -424,10 +623,23 @@ mod tests {
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-q", "-m", "one"]);
 
-        assert!(push_plan(&d).await.unwrap_err().to_string().contains("没有配置远端"));
+        assert!(push_plan(&d)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("没有配置远端"));
         sh(&d, &["remote", "add", "origin", remote.to_str().unwrap()]);
         let plan = push_plan(&d).await.unwrap();
-        assert_eq!((plan.branch.as_str(), plan.remote.as_str(), plan.remote_branch.as_str(), plan.new_upstream, plan.ahead), ("main", "origin", "main", true, 1));
+        assert_eq!(
+            (
+                plan.branch.as_str(),
+                plan.remote.as_str(),
+                plan.remote_branch.as_str(),
+                plan.new_upstream,
+                plan.ahead
+            ),
+            ("main", "origin", "main", true, 1)
+        );
         assert!(plan.commits[0].ends_with("one"));
         let r = push(&d, &plan).await.unwrap();
         assert!(r.ok, "{}", r.text);
@@ -437,7 +649,11 @@ mod tests {
         std::fs::write(d.join("a.txt"), "2\n").unwrap();
         sh(&d, &["commit", "-qam", "two"]);
         let plan = push_plan(&d).await.unwrap();
-        assert_eq!((plan.new_upstream, plan.ahead, plan.commits.len()), (false, 1, 1), "{plan:?}");
+        assert_eq!(
+            (plan.new_upstream, plan.ahead, plan.commits.len()),
+            (false, 1, 1),
+            "{plan:?}"
+        );
         assert!(push(&d, &plan).await.unwrap().ok);
         assert_eq!(push_plan(&d).await.unwrap().ahead, 0, "已经全部推送");
 
@@ -446,18 +662,37 @@ mod tests {
         sh(&other, &["clone", "-q", remote.to_str().unwrap(), "."]);
         std::fs::write(other.join("o.txt"), "o\n").unwrap();
         sh(&other, &["add", "."]);
-        sh(&other, &["-c", "user.name=o", "-c", "user.email=o@o", "commit", "-qm", "theirs"]);
+        sh(
+            &other,
+            &[
+                "-c",
+                "user.name=o",
+                "-c",
+                "user.email=o@o",
+                "commit",
+                "-qm",
+                "theirs",
+            ],
+        );
         sh(&other, &["push", "-q", "origin", "main"]);
         std::fs::write(d.join("a.txt"), "3\n").unwrap();
         sh(&d, &["commit", "-qam", "three"]);
         let plan = push_plan(&d).await.unwrap();
         let r = push(&d, &plan).await.unwrap();
         assert!(!r.ok, "非快进推送被 git 拒绝：{}", r.text);
-        assert_eq!(sh(&remote, &["log", "-1", "--format=%s", "main"]), "theirs", "远端没被覆盖");
+        assert_eq!(
+            sh(&remote, &["log", "-1", "--format=%s", "main"]),
+            "theirs",
+            "远端没被覆盖"
+        );
 
         // 确认之后又切了分支：拒绝
         sh(&d, &["checkout", "-q", "-b", "other"]);
-        assert!(push(&d, &plan).await.unwrap_err().to_string().contains("已经不是"));
+        assert!(push(&d, &plan)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("已经不是"));
     }
 
     /// 确认的是“把提交 A 推到某个地址”。确认之后同一分支又多了提交 B（正常快进，git 自己不会拦），
@@ -478,7 +713,10 @@ mod tests {
         let r = unstage(&d, &["f[12].txt".to_string()]).await.unwrap();
         assert!(r.ok, "{}", r.text);
         let left = staged(&d);
-        assert!(left.contains("f1.txt") && left.contains("f2.txt") && !left.contains("f[12].txt"), "取消暂存也要字面匹配：{left}");
+        assert!(
+            left.contains("f1.txt") && left.contains("f2.txt") && !left.contains("f[12].txt"),
+            "取消暂存也要字面匹配：{left}"
+        );
     }
 
     /// 项目是仓库的子目录时，状态里的路径已统一成项目相对（见 `git::changes`）；暂存 / 取消暂存在项目目录里按这些路径执行，全部暂存 / 取消暂存只限项目子目录。
@@ -510,7 +748,15 @@ mod tests {
         std::fs::write(d.join("a.txt"), "1\n").unwrap();
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-q", "-m", "one"]);
-        sh(&d, &["remote", "add", "origin", &format!("file:///{}", "a".repeat(OUTPUT_CAP + 10))]);
+        sh(
+            &d,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("file:///{}", "a".repeat(OUTPUT_CAP + 10)),
+            ],
+        );
         let err = push_plan(&d).await.unwrap_err().to_string();
         assert!(err.contains("太长"), "{err}");
     }
@@ -532,25 +778,49 @@ mod tests {
 
         // 路径 A：确认之后同一分支多了一个提交
         let plan = push_plan(&d).await.unwrap();
-        assert_eq!(plan.head, sh(&d, &["rev-parse", "HEAD"]), "计划记着完整的提交号");
+        assert_eq!(
+            plan.head,
+            sh(&d, &["rev-parse", "HEAD"]),
+            "计划记着完整的提交号"
+        );
         std::fs::write(d.join("a.txt"), "2\n").unwrap();
         sh(&d, &["commit", "-qam", "two"]);
         let e = push(&d, &plan).await.unwrap_err().to_string();
         assert!(e.contains("新的提交") || e.contains("重新"), "{e}");
-        assert!(sh(&remote, &["branch", "--list"]).is_empty(), "什么都没推出去");
+        assert!(
+            sh(&remote, &["branch", "--list"]).is_empty(),
+            "什么都没推出去"
+        );
 
         // 路径 B：确认之后推送地址变了（独立的 pushurl 优先于 url）
         let plan = push_plan(&d).await.unwrap();
-        sh(&d, &["config", "remote.origin.pushurl", other_remote.to_str().unwrap()]);
+        sh(
+            &d,
+            &[
+                "config",
+                "remote.origin.pushurl",
+                other_remote.to_str().unwrap(),
+            ],
+        );
         let e = push(&d, &plan).await.unwrap_err().to_string();
         assert!(e.contains("地址") || e.contains("重新"), "{e}");
-        assert!(sh(&other_remote, &["branch", "--list"]).is_empty() && sh(&remote, &["branch", "--list"]).is_empty());
+        assert!(
+            sh(&other_remote, &["branch", "--list"]).is_empty()
+                && sh(&remote, &["branch", "--list"]).is_empty()
+        );
 
         // 计划里展示的就是实际会推的地址（pushurl），不是 url
         let plan = push_plan(&d).await.unwrap();
-        assert!(plan.url.contains("other.git") && !plan.url.contains("remote.git"), "{}", plan.url);
+        assert!(
+            plan.url.contains("other.git") && !plan.url.contains("remote.git"),
+            "{}",
+            plan.url
+        );
         assert!(push(&d, &plan).await.unwrap().ok);
-        assert_eq!(sh(&other_remote, &["log", "-1", "--format=%s", "main"]), "two");
+        assert_eq!(
+            sh(&other_remote, &["log", "-1", "--format=%s", "main"]),
+            "two"
+        );
     }
 
     #[tokio::test]
@@ -560,6 +830,10 @@ mod tests {
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-qm", "x"]);
         sh(&d, &["checkout", "-q", "--detach"]);
-        assert!(push_plan(&d).await.unwrap_err().to_string().contains("detached"));
+        assert!(push_plan(&d)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("detached"));
     }
 }

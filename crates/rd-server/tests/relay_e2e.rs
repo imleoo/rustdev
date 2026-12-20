@@ -23,15 +23,33 @@ async fn start() -> Env {
     let server_key = identity.public.clone();
     let (tx, tap) = mpsc::unbounded_channel();
     // 本文件测试转发与端到端行为，不涉及账号授权；路由授权与防护见 hardening.rs 与 accounts.rs
-    let limits = Limits { require_account: false, ..Limits::default() };
-    tokio::spawn(serve(listener, ServerOpts { identity, tap: Some(tx), limits , accounts: None, admin: None }));
-    Env { url, tap, server_key }
+    let limits = Limits {
+        require_account: false,
+        ..Limits::default()
+    };
+    tokio::spawn(serve(
+        listener,
+        ServerOpts {
+            identity,
+            tap: Some(tx),
+            limits,
+            accounts: None,
+            admin: None,
+        },
+    ));
+    Env {
+        url,
+        tap,
+        server_key,
+    }
 }
 
 /// 连接并等到 server 已登记该设备（Ping 往返说明认证后的主循环已在运行）。
 async fn online(url: &str, id: &Identity) -> Link {
     let mut l = Link::connect(url, id, None).await.unwrap();
-    l.tx.send(Frame::new(FrameType::Ping, 0, vec![])).await.unwrap();
+    l.tx.send(Frame::new(FrameType::Ping, 0, vec![]))
+        .await
+        .unwrap();
     let f = timeout(T, l.rx.recv()).await.unwrap().unwrap();
     assert_eq!(f.ftype, FrameType::Ping);
     l
@@ -77,9 +95,15 @@ fn run_host(mut link: Link, id: Arc<Identity>) {
 
 /// 向目标设备发起路由，返回 server 分配的连接。
 async fn route(link: &mut Link, dst: &[u8]) -> Result<Conn, String> {
-    link.tx.send(Frame::new(FrameType::Route, 0, dst.to_vec())).await.unwrap();
+    link.tx
+        .send(Frame::new(FrameType::Route, 0, dst.to_vec()))
+        .await
+        .unwrap();
     loop {
-        let f = timeout(T, link.rx.recv()).await.map_err(|_| "timeout")?.ok_or("link closed")?;
+        let f = timeout(T, link.rx.recv())
+            .await
+            .map_err(|_| "timeout")?
+            .ok_or("link closed")?;
         match f.ftype {
             FrameType::ConnOpen => {
                 // 把 rx 临时挪给 Conn：此后该 Link 只服务这一条连接
@@ -124,9 +148,14 @@ async fn echo_through_relay_and_server_sees_only_ciphertext() {
     while let Ok(p) = env.tap.try_recv() {
         seen.push(p);
     }
-    assert!(seen.len() > 8, "握手 + 数据至少应经过 server 若干帧，实际 {}", seen.len());
     assert!(
-        seen.iter().all(|p| !p.windows(marker.len()).any(|w| w == marker)),
+        seen.len() > 8,
+        "握手 + 数据至少应经过 server 若干帧，实际 {}",
+        seen.len()
+    );
+    assert!(
+        seen.iter()
+            .all(|p| !p.windows(marker.len()).any(|w| w == marker)),
         "server 看到了明文"
     );
 }
@@ -137,7 +166,9 @@ async fn pinned_server_key_mismatch_is_rejected() {
     let id = Identity::generate().unwrap();
     let wrong = Identity::generate().unwrap().public;
     assert!(Link::connect(&env.url, &id, Some(&wrong)).await.is_err());
-    assert!(Link::connect(&env.url, &id, Some(&env.server_key)).await.is_ok());
+    assert!(Link::connect(&env.url, &id, Some(&env.server_key))
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -183,14 +214,27 @@ async fn non_participant_cannot_inject_or_close() {
 
     let evil = online(&env.url, &attacker).await;
     for _ in 0..3 {
-        evil.tx.send(Frame::new(FrameType::Data, conn_id, vec![0xAA; 64])).await.unwrap();
+        evil.tx
+            .send(Frame::new(FrameType::Data, conn_id, vec![0xAA; 64]))
+            .await
+            .unwrap();
     }
-    evil.tx.send(Frame::new(FrameType::Close, conn_id, vec![])).await.unwrap();
+    evil.tx
+        .send(Frame::new(FrameType::Close, conn_id, vec![]))
+        .await
+        .unwrap();
     // 让 server 先处理攻击者的帧
-    evil.tx.send(Frame::new(FrameType::Ping, 0, vec![])).await.unwrap();
+    evil.tx
+        .send(Frame::new(FrameType::Ping, 0, vec![]))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    assert_eq!(echo(&mut sc, b"after").await, b"after", "原会话必须不受影响");
+    assert_eq!(
+        echo(&mut sc, b"after").await,
+        b"after",
+        "原会话必须不受影响"
+    );
 }
 
 #[tokio::test]

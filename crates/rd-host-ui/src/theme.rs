@@ -61,8 +61,18 @@ impl Palette {
                 selection_bg: rgb(41, 70, 116),
                 selection_fg: rgb(180, 210, 255),
                 scrim: Color32::from_black_alpha(150),
-                popup_shadow: Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(110) },
-                dialog_shadow: Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(140) },
+                popup_shadow: Shadow {
+                    offset: [0, 6],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(110),
+                },
+                dialog_shadow: Shadow {
+                    offset: [0, 14],
+                    blur: 40,
+                    spread: 0,
+                    color: Color32::from_black_alpha(140),
+                },
             }
         } else {
             Self {
@@ -80,8 +90,18 @@ impl Palette {
                 selection_bg: rgb(218, 232, 255),
                 selection_fg: rgb(26, 76, 174),
                 scrim: Color32::from_black_alpha(90),
-                popup_shadow: Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(40) },
-                dialog_shadow: Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(60) },
+                popup_shadow: Shadow {
+                    offset: [0, 6],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(40),
+                },
+                dialog_shadow: Shadow {
+                    offset: [0, 14],
+                    blur: 40,
+                    spread: 0,
+                    color: Color32::from_black_alpha(60),
+                },
             }
         }
     }
@@ -110,7 +130,13 @@ pub fn apply_to_style(style: &mut egui::Style) {
 
     let r = CornerRadius::same(7);
     let w = &mut v.widgets;
-    for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+    for s in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
         s.corner_radius = r;
     }
     v.window_corner_radius = CornerRadius::same(14);
@@ -127,7 +153,10 @@ pub fn install(ctx: &egui::Context, mode: ThemeMode) {
 /// 解析 XDG portal `color-scheme` 的 gdbus 输出：1 = 深色，2 = 浅色。
 #[allow(dead_code)]
 pub fn parse_portal_color_scheme(output: &str) -> Option<bool> {
-    let mut nums = output.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse::<u32>().ok());
+    let mut nums = output
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u32>().ok());
     nums.find_map(|n| match n {
         Some(1) => Some(true),
         Some(2) => Some(false),
@@ -233,7 +262,11 @@ pub fn poll_system_theme(ctx: &egui::Context, mode: ThemeMode) {
             if cur != prev {
                 *last = Some((now, cur));
                 if let Some(dark) = cur {
-                    ctx.set_theme(if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
+                    ctx.set_theme(if dark {
+                        egui::ThemePreference::Dark
+                    } else {
+                        egui::ThemePreference::Light
+                    });
                     ctx.request_repaint();
                 }
                 return;
@@ -256,7 +289,11 @@ mod tests {
     fn luminance(c: Color32) -> f32 {
         let ch = |v: u8| {
             let s = v as f32 / 255.0;
-            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
     }
@@ -271,8 +308,14 @@ mod tests {
         for dark in [false, true] {
             let p = Palette::for_mode(dark);
             for bg in [p.panel_fill, p.extreme_bg, p.window_fill] {
-                assert!(contrast(p.text, bg) >= 4.5, "正文对比度不足 (dark={dark}, bg={bg:?})");
-                assert!(contrast(p.muted, bg) >= 4.5, "弱化文字对比度不足 (dark={dark}, bg={bg:?})");
+                assert!(
+                    contrast(p.text, bg) >= 4.5,
+                    "正文对比度不足 (dark={dark}, bg={bg:?})"
+                );
+                assert!(
+                    contrast(p.muted, bg) >= 4.5,
+                    "弱化文字对比度不足 (dark={dark}, bg={bg:?})"
+                );
             }
         }
     }
@@ -281,13 +324,22 @@ mod tests {
     fn apply_preference_sets_expected_theme() {
         let ctx = egui::Context::default();
         install(&ctx, ThemeMode::Light);
-        assert_eq!(ctx.options(|o| o.theme_preference), egui::ThemePreference::Light);
+        assert_eq!(
+            ctx.options(|o| o.theme_preference),
+            egui::ThemePreference::Light
+        );
         assert!(!ctx.global_style().visuals.dark_mode);
         apply_preference(&ctx, ThemeMode::Dark);
-        assert_eq!(ctx.options(|o| o.theme_preference), egui::ThemePreference::Dark);
+        assert_eq!(
+            ctx.options(|o| o.theme_preference),
+            egui::ThemePreference::Dark
+        );
         assert!(ctx.global_style().visuals.dark_mode);
         apply_preference(&ctx, ThemeMode::System);
-        assert_eq!(ctx.options(|o| o.theme_preference), egui::ThemePreference::System);
+        assert_eq!(
+            ctx.options(|o| o.theme_preference),
+            egui::ThemePreference::System
+        );
     }
 
     #[test]
@@ -296,9 +348,11 @@ mod tests {
         assert_eq!(parse_portal_color_scheme("(<uint32 2>,)"), Some(false));
         assert_eq!(parse_portal_color_scheme("error"), None);
         assert_eq!(parse_gsettings_color_scheme("'prefer-dark'\n"), Some(true));
-        assert_eq!(parse_gsettings_color_scheme("'prefer-light'\n"), Some(false));
+        assert_eq!(
+            parse_gsettings_color_scheme("'prefer-light'\n"),
+            Some(false)
+        );
         assert_eq!(parse_gsettings_color_scheme("'default'\n"), Some(false));
         assert_eq!(parse_gsettings_color_scheme("garbage"), None);
     }
-
 }

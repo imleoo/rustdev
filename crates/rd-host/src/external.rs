@@ -93,15 +93,22 @@ impl System for NoSystem {
         None
     }
     fn terminate(&self, _pid: u32, _started: i64) -> std::io::Result<()> {
-        Err(Error::new(ErrorKind::Unsupported, "not supported on this platform"))
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "not supported on this platform",
+        ))
     }
 }
 
 /// 会话 ID 要拼进命令行，所以只接受一个很窄的字符集，且不能以 `-` 开头（否则会被当成选项）。
 pub fn valid_session_id(id: &str) -> bool {
     let mut chars = id.chars();
-    let Some(first) = chars.next() else { return false };
-    id.len() <= 128 && first.is_ascii_alphanumeric() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    id.len() <= 128
+        && first.is_ascii_alphanumeric()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
 }
 
 /// 每个工具的 resume 参数。固定模板，不接受客户端传入。
@@ -126,7 +133,18 @@ struct PidFile {
 }
 
 /// codex 的这些子命令不是用户在终端里交互使用的那种（后台服务、一次性执行等）。
-const CODEX_NON_INTERACTIVE: &[&str] = &["app-server", "exec", "mcp-server", "mcp", "proto", "login", "logout", "completion", "apply", "cloud"];
+const CODEX_NON_INTERACTIVE: &[&str] = &[
+    "app-server",
+    "exec",
+    "mcp-server",
+    "mcp",
+    "proto",
+    "login",
+    "logout",
+    "completion",
+    "apply",
+    "cloud",
+];
 
 /// 跨平台取程序名：同时按 `/` 与 `\\` 切，去掉首尾引号，并转小写。
 fn program_base(s: &str) -> &str {
@@ -156,11 +174,17 @@ fn script_tool_name(s: &str) -> String {
 }
 
 fn is_launcher(name: &str) -> bool {
-    matches!(name, "node" | "nodejs" | "bun" | "deno" | "python" | "python3" | "ruby") || name.starts_with("python3.")
+    matches!(
+        name,
+        "node" | "nodejs" | "bun" | "deno" | "python" | "python3" | "ruby"
+    ) || name.starts_with("python3.")
 }
 
 fn is_shell_wrapper(p: &ProcInfo) -> bool {
-    matches!(normalized_program(&p.argv0).as_str(), "cmd" | "powershell" | "pwsh")
+    matches!(
+        normalized_program(&p.argv0).as_str(),
+        "cmd" | "powershell" | "pwsh"
+    )
 }
 
 /// 按 Windows `CommandLineToArgvW` 的引号规则拆命令行（纯函数，可在 macOS 上单测）。
@@ -250,7 +274,11 @@ fn unwrap_cmd_args(args: &[String]) -> Option<Vec<String>> {
     // cmd 的 /c 之后本质是一条命令串；Windows 命令行解析器已经拆过一遍，若只剩一个参数可能带引号/空格，重新按规则拆一次。
     let joined = tail.join(" ");
     let reparsed = split_windows_command_line(&joined);
-    Some(if reparsed.is_empty() { tail.to_vec() } else { reparsed })
+    Some(if reparsed.is_empty() {
+        tail.to_vec()
+    } else {
+        reparsed
+    })
 }
 
 /// 进程对应哪个登记过的工具；不是交互式用法的返回 `None`。
@@ -280,15 +308,26 @@ fn detect_tool(p: &ProcInfo, names: &[String]) -> Option<String> {
     if !names.iter().any(|n| n == &tool) {
         return None;
     }
-    if tool == "codex" && rest.iter().take(3).any(|a| CODEX_NON_INTERACTIVE.contains(&a.as_str())) {
+    if tool == "codex"
+        && rest
+            .iter()
+            .take(3)
+            .any(|a| CODEX_NON_INTERACTIVE.contains(&a.as_str()))
+    {
         return None;
     }
     Some(tool)
 }
 
-fn is_descendant(mut pid: u32, ancestor: u32, ppid: &std::collections::HashMap<u32, Option<u32>>) -> bool {
+fn is_descendant(
+    mut pid: u32,
+    ancestor: u32,
+    ppid: &std::collections::HashMap<u32, Option<u32>>,
+) -> bool {
     for _ in 0..64 {
-        let Some(Some(parent)) = ppid.get(&pid) else { return false };
+        let Some(Some(parent)) = ppid.get(&pid) else {
+            return false;
+        };
         if *parent == ancestor {
             return true;
         }
@@ -306,7 +345,10 @@ fn parse_iso8601_utc(s: &str) -> Option<i64> {
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
     let mut t = time.split(':');
-    let (h, mi) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
+    let (h, mi) = (
+        t.next()?.parse::<i64>().ok()?,
+        t.next()?.parse::<i64>().ok()?,
+    );
     let sec = t.next()?.split('.').next()?.parse::<i64>().ok()?;
     if !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || mi > 59 || sec > 60 {
         return None;
@@ -334,14 +376,27 @@ const MAX_META_LINE: u64 = 1024 * 1024;
 fn read_codex_meta(path: &Path) -> Option<CodexMeta> {
     use std::io::{BufRead, Read};
     let mut line = String::new();
-    std::io::BufReader::new(std::fs::File::open(path).ok()?.take(MAX_META_LINE)).read_line(&mut line).ok()?;
+    std::io::BufReader::new(std::fs::File::open(path).ok()?.take(MAX_META_LINE))
+        .read_line(&mut line)
+        .ok()?;
     let v: serde_json::Value = serde_json::from_str(&line).ok()?;
-    if v.get("type").and_then(|t| t.as_str()).is_some_and(|t| t != "session_meta") {
+    if v.get("type")
+        .and_then(|t| t.as_str())
+        .is_some_and(|t| t != "session_meta")
+    {
         return None;
     }
     let payload = v.get("payload").unwrap_or(&v);
-    let ts = payload.get("timestamp").or_else(|| v.get("timestamp")).and_then(|t| t.as_str()).and_then(parse_iso8601_utc);
-    Some(CodexMeta { id: payload.get("id")?.as_str()?.to_string(), cwd: payload.get("cwd")?.as_str()?.to_string(), ts })
+    let ts = payload
+        .get("timestamp")
+        .or_else(|| v.get("timestamp"))
+        .and_then(|t| t.as_str())
+        .and_then(parse_iso8601_utc);
+    Some(CodexMeta {
+        id: payload.get("id")?.as_str()?.to_string(),
+        cwd: payload.get("cwd")?.as_str()?.to_string(),
+        ts,
+    })
 }
 
 /// 在 `root`（`~/.codex/sessions`）里找这个进程对应的会话：工作目录相同，文件在进程启动之后还有写入；
@@ -353,7 +408,9 @@ fn find_codex_session(root: &Path, cwd: &Path, started: i64) -> Option<String> {
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut visited = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             visited += 1;
             if visited > MAX_VISITED {
@@ -363,8 +420,18 @@ fn find_codex_session(root: &Path, cwd: &Path, started: i64) -> Option<String> {
             let path = e.path();
             if ft.is_dir() && depth < 4 {
                 stack.push((path, depth + 1));
-            } else if ft.is_file() && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl")) {
-                let mtime = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+            } else if ft.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
+            {
+                let mtime = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs() as i64);
                 if mtime >= started - START_SLACK_SECS {
                     files.push((mtime, path));
                 }
@@ -376,14 +443,20 @@ fn find_codex_session(root: &Path, cwd: &Path, started: i64) -> Option<String> {
     let mut best_new: Option<(i64, String)> = None; // (与进程启动时间的差, id)
     let mut newest: Option<String> = None;
     for (_, path) in files.into_iter().take(MAX_READ_FILES) {
-        let Some(m) = read_codex_meta(&path) else { continue };
-        if !valid_session_id(&m.id) || std::fs::canonicalize(&m.cwd).unwrap_or_else(|_| PathBuf::from(&m.cwd)) != want {
+        let Some(m) = read_codex_meta(&path) else {
+            continue;
+        };
+        if !valid_session_id(&m.id)
+            || std::fs::canonicalize(&m.cwd).unwrap_or_else(|_| PathBuf::from(&m.cwd)) != want
+        {
             continue;
         }
         newest.get_or_insert_with(|| m.id.clone()); // files 已按写入时间从新到旧排好
         if let Some(ts) = m.ts {
             let d = ts - started;
-            if (-START_SLACK_SECS..=300).contains(&d) && best_new.as_ref().is_none_or(|(bd, _)| d.abs() < *bd) {
+            if (-START_SLACK_SECS..=300).contains(&d)
+                && best_new.as_ref().is_none_or(|(bd, _)| d.abs() < *bd)
+            {
                 best_new = Some((d.abs(), m.id.clone()));
             }
         }
@@ -403,7 +476,11 @@ pub struct Expected {
 
 impl Expected {
     pub fn of(info: &ExternalInfo) -> Option<Self> {
-        Some(Self { tool: info.tool.clone(), cwd: info.cwd.clone(), session_id: info.session_id.clone()? })
+        Some(Self {
+            tool: info.tool.clone(),
+            cwd: info.cwd.clone(),
+            session_id: info.session_id.clone()?,
+        })
     }
 }
 
@@ -427,14 +504,22 @@ struct TakeClaim {
 
 impl Drop for TakeClaim {
     fn drop(&mut self) {
-        self.set.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        self.set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
     }
 }
 
 impl External {
     /// 用本机的真实进程表与各工具的默认目录（`CLAUDE_CONFIG_DIR` / `CODEBUDDY_CONFIG_DIR` / `CODEX_HOME` 或 `~` 下的默认位置）。
     pub fn real() -> Self {
-        let dir = |var: &str, default: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| crate::home_dir().map(|h| h.join(default)));
+        let dir = |var: &str, default: &str| {
+            std::env::var_os(var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| crate::home_dir().map(|h| h.join(default)))
+        };
         let base = dir("CLAUDE_CONFIG_DIR", ".claude");
         #[cfg(unix)]
         let sys: Arc<dyn System> = Arc::new(RealSystem);
@@ -445,7 +530,8 @@ impl External {
         Self {
             sys,
             claude_sessions: base.map(|b| b.join("sessions")),
-            codebuddy_sessions: dir("CODEBUDDY_CONFIG_DIR", ".codebuddy").map(|b| b.join("sessions")),
+            codebuddy_sessions: dir("CODEBUDDY_CONFIG_DIR", ".codebuddy")
+                .map(|b| b.join("sessions")),
             codex_sessions: dir("CODEX_HOME", ".codex").map(|b| b.join("sessions")),
             grace: DEFAULT_GRACE,
             taking: Arc::default(),
@@ -453,7 +539,14 @@ impl External {
     }
 
     pub fn new(sys: Arc<dyn System>, claude_sessions: Option<PathBuf>, grace: Duration) -> Self {
-        Self { sys, claude_sessions, codebuddy_sessions: None, codex_sessions: None, grace, taking: Arc::default() }
+        Self {
+            sys,
+            claude_sessions,
+            codebuddy_sessions: None,
+            codex_sessions: None,
+            grace,
+            taking: Arc::default(),
+        }
     }
 
     pub fn with_codebuddy(mut self, sessions: PathBuf) -> Self {
@@ -472,19 +565,41 @@ impl External {
     }
 
     /// 同 [`list`]，另外排除占用 `own_ttys` 这些终端的进程：宿主机自己会话里跑的工具不是“别的终端里的”，接管它们等于杀掉自己的会话。
-    pub async fn list_excluding(&self, tools: &ToolRegistry, own_ttys: &[String]) -> Vec<ExternalInfo> {
+    pub async fn list_excluding(
+        &self,
+        tools: &ToolRegistry,
+        own_ttys: &[String],
+    ) -> Vec<ExternalInfo> {
         self.list_excluding_all(tools, own_ttys, &[]).await
     }
 
     /// 同 [`list_excluding`]，再按 PID 排除宿主机自己会话里的进程（Windows 用 Job 的活动进程列表代替 tty）。
-    pub async fn list_excluding_all(&self, tools: &ToolRegistry, own_ttys: &[String], own_pids: &[u32]) -> Vec<ExternalInfo> {
-        let (me, names, own, pids) = (self.clone(), tools.names(), own_ttys.to_vec(), own_pids.to_vec());
-        tokio::task::spawn_blocking(move || me.discover(&names, &own, &pids)).await.unwrap_or_default()
+    pub async fn list_excluding_all(
+        &self,
+        tools: &ToolRegistry,
+        own_ttys: &[String],
+        own_pids: &[u32],
+    ) -> Vec<ExternalInfo> {
+        let (me, names, own, pids) = (
+            self.clone(),
+            tools.names(),
+            own_ttys.to_vec(),
+            own_pids.to_vec(),
+        );
+        tokio::task::spawn_blocking(move || me.discover(&names, &own, &pids))
+            .await
+            .unwrap_or_default()
     }
 
-    fn discover(&self, tool_names: &[String], own_ttys: &[String], own_pids: &[u32]) -> Vec<ExternalInfo> {
+    fn discover(
+        &self,
+        tool_names: &[String],
+        own_ttys: &[String],
+        own_pids: &[u32],
+    ) -> Vec<ExternalInfo> {
         let all = self.sys.processes();
-        let ppid: std::collections::HashMap<u32, Option<u32>> = all.iter().map(|p| (p.pid, p.ppid)).collect();
+        let ppid: std::collections::HashMap<u32, Option<u32>> =
+            all.iter().map(|p| (p.pid, p.ppid)).collect();
         let detected: Vec<(ProcInfo, String)> = all
             .into_iter()
             .filter(|p| !own_ttys.contains(&p.tty) && !own_pids.contains(&p.pid))
@@ -496,7 +611,9 @@ impl External {
             .iter()
             .filter(|(p, t)| {
                 is_shell_wrapper(p)
-                    && detected.iter().any(|(q, qt)| qt == t && q.pid != p.pid && is_descendant(q.pid, p.pid, &ppid))
+                    && detected.iter().any(|(q, qt)| {
+                        qt == t && q.pid != p.pid && is_descendant(q.pid, p.pid, &ppid)
+                    })
             })
             .map(|(p, _)| p.pid)
             .collect();
@@ -512,7 +629,9 @@ impl External {
     fn describe_tool(&self, p: &ProcInfo, tool: &str) -> Option<ExternalInfo> {
         match tool {
             "claude" => self.describe_pid_file("claude", self.claude_sessions.as_ref()?, p),
-            "codebuddy" => self.describe_pid_file("codebuddy", self.codebuddy_sessions.as_ref()?, p),
+            "codebuddy" => {
+                self.describe_pid_file("codebuddy", self.codebuddy_sessions.as_ref()?, p)
+            }
             "codex" => Some(self.describe_codex(p)),
             "agy" => Some(self.unmapped("agy", p)),
             _ => None,
@@ -558,7 +677,11 @@ impl External {
             pid: p.pid,
             started: p.started,
             tool: tool.into(),
-            cwd: self.sys.cwd(p.pid).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default(),
+            cwd: self
+                .sys
+                .cwd(p.pid)
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             session_id: None,
             confirmed: false,
             status: ExternalStatus::Unknown,
@@ -576,18 +699,44 @@ impl External {
     }
 
     /// 重新发现并取出 `pid` 对应的那一项；进程不在了或已不是当时那个（pid 被复用）时报错。
-    async fn find(&self, tools: &ToolRegistry, own_ttys: &[String], own_pids: &[u32], pid: u32, started: i64) -> Result<ExternalInfo, String> {
+    async fn find(
+        &self,
+        tools: &ToolRegistry,
+        own_ttys: &[String],
+        own_pids: &[u32],
+        pid: u32,
+        started: i64,
+    ) -> Result<ExternalInfo, String> {
         // 不经过 `list_excluding`：它会把“用户确认时的恢复目录身份”覆盖成此刻的目录
-        let (me, names, own, pids) = (self.clone(), tools.names(), own_ttys.to_vec(), own_pids.to_vec());
-        let list = tokio::task::spawn_blocking(move || me.discover(&names, &own, &pids)).await.unwrap_or_default();
-        list.into_iter().find(|i| i.pid == pid && i.started == started).ok_or_else(|| "not found: 进程已退出、已被替换，或不是可接管的工具".to_string())
+        let (me, names, own, pids) = (
+            self.clone(),
+            tools.names(),
+            own_ttys.to_vec(),
+            own_pids.to_vec(),
+        );
+        let list = tokio::task::spawn_blocking(move || me.discover(&names, &own, &pids))
+            .await
+            .unwrap_or_default();
+        list.into_iter()
+            .find(|i| i.pid == pid && i.started == started)
+            .ok_or_else(|| "not found: 进程已退出、已被替换，或不是可接管的工具".to_string())
     }
 
     /// 接管：校验 → 预检能否建会话 → 结束原进程并确认已退出 → 在 host 的 PTY 里 resume。
     /// 不核对用户确认的对象（旧客户端的 `Takeover` 走这里）；新客户端用 [`External::take_over_checked`]。
     #[allow(clippy::too_many_arguments)]
-    pub async fn take_over(&self, mgr: &SessionManager, tools: &ToolRegistry, pid: u32, started: i64, force: bool, rows: u16, cols: u16) -> Result<Arc<Session>, String> {
-        self.take_over_checked(mgr, tools, pid, started, None, force, rows, cols).await
+    pub async fn take_over(
+        &self,
+        mgr: &SessionManager,
+        tools: &ToolRegistry,
+        pid: u32,
+        started: i64,
+        force: bool,
+        rows: u16,
+        cols: u16,
+    ) -> Result<Arc<Session>, String> {
+        self.take_over_checked(mgr, tools, pid, started, None, force, rows, cols)
+            .await
     }
 
     /// 同 [`External::take_over`]，另带用户**确认时看到的**恢复对象：宿主机重新发现之后，工具、工作目录、会话 ID
@@ -613,22 +762,41 @@ impl External {
             if !set.insert((pid, started)) {
                 return Err("busy: 这个进程正在被另一个客户端接管".into());
             }
-            TakeClaim { set: self.taking.clone(), key: (pid, started) }
+            TakeClaim {
+                set: self.taking.clone(),
+                key: (pid, started),
+            }
         };
-        let info = self.find(tools, &mgr.ttys(), &mgr.own_pids(), pid, started).await?;
+        let info = self
+            .find(tools, &mgr.ttys(), &mgr.own_pids(), pid, started)
+            .await?;
         if let Some(e) = expect {
-            if e.tool != info.tool || e.cwd != info.cwd || info.session_id.as_deref() != Some(e.session_id.as_str()) {
+            if e.tool != info.tool
+                || e.cwd != info.cwd
+                || info.session_id.as_deref() != Some(e.session_id.as_str())
+            {
                 return Err(format!("changed: 这个进程现在对应的是 {} 在 {} 的会话 {}，和你确认的不一样；没有动原进程，请刷新列表后重新确认", info.tool, info.cwd, info.session_id.as_deref().unwrap_or("（无）")));
             }
         }
-        let id = info.session_id.clone().ok_or("no session id: 无法确定要恢复的会话")?;
-        let args = resume_args(&info.tool, &id).filter(|_| valid_session_id(&id)).ok_or("unsupported: 这个工具暂不支持接管")?;
+        let id = info
+            .session_id
+            .clone()
+            .ok_or("no session id: 无法确定要恢复的会话")?;
+        let args = resume_args(&info.tool, &id)
+            .filter(|_| valid_session_id(&id))
+            .ok_or("unsupported: 这个工具暂不支持接管")?;
         if !info.confirmed && !force {
             return Err("unconfirmed: 会话是推测出来的，需要确认后再接管".into());
         }
         if !force && info.status != ExternalStatus::Idle {
-            let what = if info.status == ExternalStatus::Busy { "正在工作" } else { "状态未知" };
-            return Err(format!("busy: 原进程{what}，现在结束会丢失进行中的内容；确认要接管请带上 force"));
+            let what = if info.status == ExternalStatus::Busy {
+                "正在工作"
+            } else {
+                "状态未知"
+            };
+            return Err(format!(
+                "busy: 原进程{what}，现在结束会丢失进行中的内容；确认要接管请带上 force"
+            ));
         }
         let cwd = PathBuf::from(&info.cwd);
         if !cwd.is_dir() {
@@ -648,34 +816,59 @@ impl External {
             return Err(format!("host is shutting down: 原进程已结束，宿主机正在关闭所以没有启动新会话。可手动执行 `{} {}` 继续该对话", info.tool, args.join(" ")));
         }
 
-        create_session_reserved(mgr, reservation, tools, &info.tool, &args, Some(cwd), rows, cols)
-            .map_err(|e| format!("原进程已结束，但重新启动失败：{e}。可在宿主机上手动执行 `{} {}` 继续该对话", info.tool, args.join(" ")))
+        create_session_reserved(
+            mgr,
+            reservation,
+            tools,
+            &info.tool,
+            &args,
+            Some(cwd),
+            rows,
+            cols,
+        )
+        .map_err(|e| {
+            format!(
+                "原进程已结束，但重新启动失败：{e}。可在宿主机上手动执行 `{} {}` 继续该对话",
+                info.tool,
+                args.join(" ")
+            )
+        })
     }
 
     /// 结束进程并等它真的退出。超时返回错误，不会强杀。
     async fn stop(&self, pid: u32, started: i64) -> Result<(), String> {
         let sys = self.sys.clone();
-        let sent = tokio::task::spawn_blocking(move || sys.terminate(pid, started)).await.map_err(|e| e.to_string())?;
+        let sent = tokio::task::spawn_blocking(move || sys.terminate(pid, started))
+            .await
+            .map_err(|e| e.to_string())?;
         if let Err(e) = sent {
             return Err(format!("无法结束原进程：{e}"));
         }
         let deadline = tokio::time::Instant::now() + self.grace;
         loop {
             let sys = self.sys.clone();
-            let state = tokio::task::spawn_blocking(move || sys.liveness(pid, started)).await.map_err(|e| e.to_string())?;
+            let state = tokio::task::spawn_blocking(move || sys.liveness(pid, started))
+                .await
+                .map_err(|e| e.to_string())?;
             // 只有确认退出才算退出；查不到（Unknown）和还活着一样继续等，到期限仍确认不了就放弃，不启动替代进程
             if state == Liveness::Gone {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
-                let why = if state == Liveness::Unknown { "没能确认原进程是否已经退出" } else { "原进程没有退出" };
-                return Err(format!("timeout: {why}（{} 秒内），未恢复会话，也没有强制结束它", self.grace.as_secs()));
+                let why = if state == Liveness::Unknown {
+                    "没能确认原进程是否已经退出"
+                } else {
+                    "原进程没有退出"
+                };
+                return Err(format!(
+                    "timeout: {why}（{} 秒内），未恢复会话，也没有强制结束它",
+                    self.grace.as_secs()
+                ));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 }
-
 
 #[cfg(windows)]
 pub use win::RealSystem;
@@ -690,7 +883,10 @@ mod win {
         System::{
             Diagnostics::{
                 Debug::ReadProcessMemory,
-                ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+                ToolHelp::{
+                    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                    TH32CS_SNAPPROCESS,
+                },
             },
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
             RemoteDesktop::ProcessIdToSessionId,
@@ -700,13 +896,17 @@ mod win {
 
     pub struct RealSystem;
 
-    type NtQueryInformationProcess = unsafe extern "system" fn(HANDLE, u32, *mut core::ffi::c_void, u32, *mut u32) -> i32;
+    type NtQueryInformationProcess =
+        unsafe extern "system" fn(HANDLE, u32, *mut core::ffi::c_void, u32, *mut u32) -> i32;
 
     static NT_QUERY: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
 
     fn nt_query() -> Option<NtQueryInformationProcess> {
         let raw = *NT_QUERY.get_or_init(|| {
-            let module: Vec<u16> = "ntdll.dll".encode_utf16().chain(std::iter::once(0)).collect();
+            let module: Vec<u16> = "ntdll.dll"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             // SAFETY: GetModuleHandleW 只查已加载模块；名字以 NUL 结尾。
             let h = unsafe { GetModuleHandleW(module.as_ptr()) };
             if h.is_null() {
@@ -736,7 +936,13 @@ mod win {
     unsafe fn read_mem(h: HANDLE, addr: usize, buf: &mut [u8]) -> bool {
         let mut got = 0usize;
         // SAFETY: 目标地址由调用方从系统结构读出；buf 合法；失败时 got 不保证完整。
-        ReadProcessMemory(h, addr as *const core::ffi::c_void, buf.as_mut_ptr() as *mut core::ffi::c_void, buf.len(), &mut got) != 0
+        ReadProcessMemory(
+            h,
+            addr as *const core::ffi::c_void,
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            buf.len(),
+            &mut got,
+        ) != 0
             && got == buf.len()
     }
 
@@ -746,7 +952,11 @@ mod win {
         if !read_mem(h, addr, &mut b[..n]) {
             return None;
         }
-        Some(if wide { usize::from_ne_bytes(b) } else { u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize })
+        Some(if wide {
+            usize::from_ne_bytes(b)
+        } else {
+            u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize
+        })
     }
 
     unsafe fn read_unicode(h: HANDLE, addr: usize, wide: bool, max_units: usize) -> Option<String> {
@@ -771,7 +981,10 @@ mod win {
         if !read_mem(h, ptr, &mut buf) {
             return None;
         }
-        let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+            .collect();
         Some(String::from_utf16_lossy(&units))
     }
 
@@ -779,7 +992,14 @@ mod win {
         let h = crate::win_proc::open_process(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
         let result = (|| {
             let query = nt_query()?;
-            let mut pbi = Pbi { exit_status: 0, peb: std::ptr::null_mut(), affinity: 0, base_priority: 0, unique_pid: 0, inherited_pid: 0 };
+            let mut pbi = Pbi {
+                exit_status: 0,
+                peb: std::ptr::null_mut(),
+                affinity: 0,
+                base_priority: 0,
+                unique_pid: 0,
+                inherited_pid: 0,
+            };
             let mut ret = 0u32;
             // SAFETY: query 是 ntdll 导出函数；pbi 是本函数栈结构，大小匹配。
             let status = unsafe {
@@ -807,7 +1027,11 @@ mod win {
                     &mut ret2,
                 )
             };
-            let (peb, wide) = if s32 >= 0 && wow != 0 { (wow, false) } else { (pbi.peb as usize, true) };
+            let (peb, wide) = if s32 >= 0 && wow != 0 {
+                (wow, false)
+            } else {
+                (pbi.peb as usize, true)
+            };
             // SAFETY: peb 指向目标进程 PEB；所有地址都来自目标进程结构。
             unsafe {
                 let params_off = if wide { 0x20 } else { 0x10 };
@@ -843,7 +1067,9 @@ mod win {
 
     fn wide_to_string(buf: &[u16]) -> String {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        std::ffi::OsString::from_wide(&buf[..end]).to_string_lossy().into_owned()
+        std::ffi::OsString::from_wide(&buf[..end])
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn snapshot() -> Vec<(u32, Option<u32>, String)> {
@@ -885,7 +1111,14 @@ mod win {
             }
             _ => (exe, Vec::new()),
         };
-        Some(ProcInfo { pid, ppid, started, tty: format!("win-session-{sid}"), argv0, args })
+        Some(ProcInfo {
+            pid,
+            ppid,
+            started,
+            tty: format!("win-session-{sid}"),
+            argv0,
+            args,
+        })
     }
 
     impl System for RealSystem {
@@ -959,7 +1192,9 @@ mod unix {
         }
 
         fn process(&self, pid: u32) -> Option<ProcInfo> {
-            run_ps(&["-p", &pid.to_string(), "-o", COLUMNS]).into_iter().find(|p| p.pid == pid)
+            run_ps(&["-p", &pid.to_string(), "-o", COLUMNS])
+                .into_iter()
+                .find(|p| p.pid == pid)
         }
 
         fn liveness(&self, pid: u32, started: i64) -> Liveness {
@@ -991,8 +1226,14 @@ mod unix {
                 return Some(p); // Linux
             }
             // macOS：lsof 的 -Fn 输出里以 n 开头的行是路径
-            let o = Command::new("lsof").args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]).output().ok()?;
-            String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from)
+            let o = Command::new("lsof")
+                .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+                .output()
+                .ok()?;
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .find_map(|l| l.strip_prefix('n'))
+                .map(PathBuf::from)
         }
 
         fn terminate(&self, pid: u32, started: i64) -> std::io::Result<()> {
@@ -1017,12 +1258,20 @@ mod unix {
     /// `ps` 读一个进程的启动时间与是否僵尸：`None` = `ps` 起不来或输出看不懂；`Some(None)` = 没有这一行；
     /// `Some(Some((启动时间, 是否僵尸)))`。
     fn query_start_and_state(pid: u32) -> Option<Option<(i64, bool)>> {
-        let o = Command::new("ps").env("LC_ALL", "C").args(["-p", &pid.to_string(), "-o", "lstart=,stat="]).output().ok()?;
+        let o = Command::new("ps")
+            .env("LC_ALL", "C")
+            .args(["-p", &pid.to_string(), "-o", "lstart=,stat="])
+            .output()
+            .ok()?;
         let text = String::from_utf8_lossy(&o.stdout);
         let line = text.lines().find(|l| !l.trim().is_empty());
         let Some(line) = line else {
             // 没有输出：进程不存在时 ps 退出码是 1；其他情况（起不来、被拒绝）看不出来
-            return if o.status.code() == Some(1) { Some(None) } else { None };
+            return if o.status.code() == Some(1) {
+                Some(None)
+            } else {
+                None
+            };
         };
         parse_lstart_and_stat(line).map(Some)
     }
@@ -1055,7 +1304,14 @@ mod unix {
         if t.len() < 9 || t[1].parse::<u32>().ok()? != uid || matches!(t[2], "??" | "?" | "-") {
             return None;
         }
-        Some(ProcInfo { pid: t[0].parse().ok()?, ppid: None, started: parse_lstart(&t[3..8].join(" "))?, tty: t[2].to_string(), argv0: t[8].to_string(), args: t[9..].iter().map(|s| s.to_string()).collect() })
+        Some(ProcInfo {
+            pid: t[0].parse().ok()?,
+            ppid: None,
+            started: parse_lstart(&t[3..8].join(" "))?,
+            tty: t[2].to_string(),
+            argv0: t[8].to_string(),
+            args: t[9..].iter().map(|s| s.to_string()).collect(),
+        })
     }
 
     /// `Fri Dec 11 22:29:21 2026`（本地时区）→ Unix 秒。
@@ -1084,11 +1340,21 @@ mod unix {
         fn real_liveness_distinguishes_alive_zombie_gone_and_reused() {
             let mut child = Command::new("sleep").arg("30").spawn().unwrap();
             let pid = child.id();
-            let (started, zombie) = query_start_and_state(pid).expect("ps 要能用").expect("子进程在表里");
+            let (started, zombie) = query_start_and_state(pid)
+                .expect("ps 要能用")
+                .expect("子进程在表里");
             assert!(!zombie);
             let sys = RealSystem;
-            assert_eq!(sys.liveness(pid, started), Liveness::Alive, "没有控制终端的进程也要认出它还活着");
-            assert_eq!(sys.liveness(pid, started + 100), Liveness::Gone, "启动时间对不上：号码已被别的进程占用");
+            assert_eq!(
+                sys.liveness(pid, started),
+                Liveness::Alive,
+                "没有控制终端的进程也要认出它还活着"
+            );
+            assert_eq!(
+                sys.liveness(pid, started + 100),
+                Liveness::Gone,
+                "启动时间对不上：号码已被别的进程占用"
+            );
             child.kill().unwrap();
             // 刚被杀、还没回收：僵尸，对话已经不在写了
             let mut state = Liveness::Alive;
@@ -1103,7 +1369,11 @@ mod unix {
             child.wait().unwrap();
             assert_eq!(sys.liveness(pid, started), Liveness::Gone);
             assert_eq!(sys.liveness(0, 0), Liveness::Gone);
-            assert_eq!(sys.liveness(1, 0), Liveness::Gone, "1 号进程永远不是接管对象");
+            assert_eq!(
+                sys.liveness(1, 0),
+                Liveness::Gone,
+                "1 号进程永远不是接管对象"
+            );
         }
 
         #[test]
@@ -1118,11 +1388,19 @@ mod unix {
 ";
             let v = parse_ps_output(out, 501);
             let pids: Vec<u32> = v.iter().map(|p| p.pid).collect();
-            assert_eq!(pids, vec![27414, 4002], "无终端的、别的用户的、乱行都要排除：{v:?}");
+            assert_eq!(
+                pids,
+                vec![27414, 4002],
+                "无终端的、别的用户的、乱行都要排除：{v:?}"
+            );
             assert_eq!(v[0].tty, "ttys002");
             assert_eq!(v[0].argv0, "claude");
             assert_eq!(v[1].argv0, "/Users/me/.local/bin/claude");
-            assert_eq!(v[1].args, vec!["--resume", "abc"], "其余的词保留下来，用来认由解释器启动的工具");
+            assert_eq!(
+                v[1].args,
+                vec!["--resume", "abc"],
+                "其余的词保留下来，用来认由解释器启动的工具"
+            );
             assert!(v[0].args.is_empty());
         }
 
@@ -1136,8 +1414,16 @@ mod unix {
                     let mut tm: libc::tm = std::mem::zeroed();
                     libc::localtime_r(&t, &mut tm);
                     let fmt = std::ffi::CString::new("%a %b %e %H:%M:%S %Y").unwrap();
-                    let n = libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), fmt.as_ptr(), &tm);
-                    String::from_utf8_lossy(&buf[..n]).split_whitespace().collect::<Vec<_>>().join(" ")
+                    let n = libc::strftime(
+                        buf.as_mut_ptr() as *mut libc::c_char,
+                        buf.len(),
+                        fmt.as_ptr(),
+                        &tm,
+                    );
+                    String::from_utf8_lossy(&buf[..n])
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 };
                 assert_eq!(parse_lstart(&s), Some(epoch), "{s}");
             }
@@ -1164,22 +1450,41 @@ mod pure_tests {
     fn reg(names: &[&str]) -> ToolRegistry {
         let mut tools = BTreeMap::new();
         for n in names {
-            tools.insert(n.to_string(), Tool { program: n.to_string(), args: vec![], env: Default::default() });
+            tools.insert(
+                n.to_string(),
+                Tool {
+                    program: n.to_string(),
+                    args: vec![],
+                    env: Default::default(),
+                },
+            );
         }
         ToolRegistry::from_tools(tools)
     }
 
     fn p(argv0: &str, args: &[&str]) -> ProcInfo {
-        ProcInfo { pid: 10, ppid: Some(1), started: 1_700_000_000, tty: "win-session-1".into(), argv0: argv0.into(), args: args.iter().map(|s| s.to_string()).collect() }
+        ProcInfo {
+            pid: 10,
+            ppid: Some(1),
+            started: 1_700_000_000,
+            tty: "win-session-1".into(),
+            argv0: argv0.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+        }
     }
 
     #[test]
     fn windows_command_line_quoting_rules() {
         assert_eq!(
-            split_windows_command_line(r#""C:\Program Files\Claude\claude.exe" --resume "abc def""#),
+            split_windows_command_line(
+                r#""C:\Program Files\Claude\claude.exe" --resume "abc def""#
+            ),
             vec![r"C:\Program Files\Claude\claude.exe", "--resume", "abc def"]
         );
-        assert_eq!(split_windows_command_line(r#""a\"b" c"#), vec![r#"a"b"#, "c"]);
+        assert_eq!(
+            split_windows_command_line(r#""a\"b" c"#),
+            vec![r#"a"b"#, "c"]
+        );
         assert_eq!(split_windows_command_line(r#""a\\" b"#), vec![r"a\", "b"]);
         assert_eq!(split_windows_command_line("\"\" empty"), vec!["", "empty"]);
         assert_eq!(split_windows_command_line("   "), Vec::<String>::new());
@@ -1187,13 +1492,68 @@ mod pure_tests {
 
     #[test]
     fn windows_tool_names_recognize_exe_cmd_shims_and_launchers() {
-        let names = vec!["claude".to_string(), "codex".to_string(), "codebuddy".to_string(), "agy".to_string()];
-        assert_eq!(detect_tool(&p(r"C:\Users\me\AppData\Roaming\npm\claude.CMD", &["--resume", "x"]), &names).as_deref(), Some("claude"));
-        assert_eq!(detect_tool(&p("node.exe", &[r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js", "--x"]), &names).as_deref(), Some("claude"));
-        assert_eq!(detect_tool(&p(r"C:\Windows\System32\cmd.exe", &["/d", "/c", r"C:\Users\me\bin\codebuddy.cmd", "--y"]), &names).as_deref(), Some("codebuddy"));
-        assert_eq!(detect_tool(&p("cmd.exe", &["/d", "/c", r"C:\tools\codex.exe", "exec", "hello"]), &names), None, "非交互 codex 子命令");
-        assert_eq!(detect_tool(&p("powershell.exe", &["-NoLogo"]), &names), None, "PowerShell 外壳不重复列出");
-        assert_eq!(detect_tool(&p(r"C:\tools\agy.exe", &[]), &names).as_deref(), Some("agy"));
+        let names = vec![
+            "claude".to_string(),
+            "codex".to_string(),
+            "codebuddy".to_string(),
+            "agy".to_string(),
+        ];
+        assert_eq!(
+            detect_tool(
+                &p(
+                    r"C:\Users\me\AppData\Roaming\npm\claude.CMD",
+                    &["--resume", "x"]
+                ),
+                &names
+            )
+            .as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            detect_tool(
+                &p(
+                    "node.exe",
+                    &[
+                        r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js",
+                        "--x"
+                    ]
+                ),
+                &names
+            )
+            .as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            detect_tool(
+                &p(
+                    r"C:\Windows\System32\cmd.exe",
+                    &["/d", "/c", r"C:\Users\me\bin\codebuddy.cmd", "--y"]
+                ),
+                &names
+            )
+            .as_deref(),
+            Some("codebuddy")
+        );
+        assert_eq!(
+            detect_tool(
+                &p(
+                    "cmd.exe",
+                    &["/d", "/c", r"C:\tools\codex.exe", "exec", "hello"]
+                ),
+                &names
+            ),
+            None,
+            "非交互 codex 子命令"
+        );
+        assert_eq!(
+            detect_tool(&p("powershell.exe", &["-NoLogo"]), &names),
+            None,
+            "PowerShell 外壳不重复列出"
+        );
+        assert_eq!(
+            detect_tool(&p(r"C:\tools\agy.exe", &[]), &names).as_deref(),
+            Some("agy")
+        );
     }
 
     struct Fake(Vec<ProcInfo>);
@@ -1215,7 +1575,11 @@ mod pure_tests {
         (wrapper.pid, wrapper.ppid) = (10, Some(1));
         let mut child = p(r"C:\tools\agy.exe", &[]);
         (child.pid, child.ppid) = (11, Some(10));
-        let ext = External::new(Arc::new(Fake(vec![wrapper, child])), None, Duration::from_secs(1));
+        let ext = External::new(
+            Arc::new(Fake(vec![wrapper, child])),
+            None,
+            Duration::from_secs(1),
+        );
         let v = ext.list(&reg(&["agy"])).await;
         assert_eq!(v.len(), 1, "只保留真正的 agy 进程: {v:?}");
         assert_eq!(v[0].pid, 11);
@@ -1247,7 +1611,13 @@ mod tests {
 
     impl Fake {
         fn new(procs: Vec<ProcInfo>, exits: bool) -> Arc<Self> {
-            Arc::new(Self { procs: Mutex::new(procs), terminated: Mutex::new(vec![]), exits, cwds: Mutex::new(HashMap::new()), on_terminate: Mutex::new(None) })
+            Arc::new(Self {
+                procs: Mutex::new(procs),
+                terminated: Mutex::new(vec![]),
+                exits,
+                cwds: Mutex::new(HashMap::new()),
+                on_terminate: Mutex::new(None),
+            })
         }
         fn terminated(&self) -> Vec<u32> {
             self.terminated.lock().unwrap().clone()
@@ -1262,13 +1632,24 @@ mod tests {
             self.procs.lock().unwrap().clone()
         }
         fn process(&self, pid: u32) -> Option<ProcInfo> {
-            self.procs.lock().unwrap().iter().find(|p| p.pid == pid).cloned()
+            self.procs
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|p| p.pid == pid)
+                .cloned()
         }
         fn cwd(&self, pid: u32) -> Option<PathBuf> {
             self.cwds.lock().unwrap().get(&pid).cloned()
         }
         fn terminate(&self, pid: u32, started: i64) -> std::io::Result<()> {
-            if !self.procs.lock().unwrap().iter().any(|p| p.pid == pid && p.started == started) {
+            if !self
+                .procs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.pid == pid && p.started == started)
+            {
                 return Err(Error::new(ErrorKind::NotFound, "gone"));
             }
             self.terminated.lock().unwrap().push(pid);
@@ -1283,11 +1664,21 @@ mod tests {
     }
 
     fn proc(pid: u32, started: i64, argv0: &str) -> ProcInfo {
-        ProcInfo { pid, ppid: None, started, tty: "ttys001".into(), argv0: argv0.into(), args: vec![] }
+        ProcInfo {
+            pid,
+            ppid: None,
+            started,
+            tty: "ttys001".into(),
+            argv0: argv0.into(),
+            args: vec![],
+        }
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let d = std::env::temp_dir().join(format!("rdx-{}-{tag}-{n}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -1295,9 +1686,19 @@ mod tests {
 
     /// claude 的“resume”由 `sh` 假装：把收到的参数和工作目录打出来，然后像交互程序一样等着。
     fn registry() -> ToolRegistry {
-        let t = |program: &str, args: &[&str]| Tool { program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), env: HashMap::new() };
+        let t = |program: &str, args: &[&str]| Tool {
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: HashMap::new(),
+        };
         ToolRegistry::from_tools([
-            ("claude".to_string(), t("sh", &["-c", "echo RESUMED \"$@\" PWD=$PWD; exec cat", "sh"])),
+            (
+                "claude".to_string(),
+                t(
+                    "sh",
+                    &["-c", "echo RESUMED \"$@\" PWD=$PWD; exec cat", "sh"],
+                ),
+            ),
             ("sleeper".to_string(), t("sh", &["-c", "sleep 30"])),
         ])
     }
@@ -1316,7 +1717,15 @@ mod tests {
         let dir = scratch(tag);
         pid_file(&dir, 100, |_| {});
         let fake = Fake::new(vec![proc(100, 1_000_000_000, "claude")], exits);
-        (External::new(fake.clone(), Some(dir.clone()), Duration::from_millis(grace_ms)), fake, dir)
+        (
+            External::new(
+                fake.clone(),
+                Some(dir.clone()),
+                Duration::from_millis(grace_ms),
+            ),
+            fake,
+            dir,
+        )
     }
 
     #[test]
@@ -1324,7 +1733,20 @@ mod tests {
         for ok in [SID, "abc", "A1_b:c-d", "0"] {
             assert!(valid_session_id(ok), "{ok}");
         }
-        for bad in ["", "-x", "--resume", "a b", "a;b", "a\nb", "a/b", "../x", "a$b", "a'b", "é", &"a".repeat(129)] {
+        for bad in [
+            "",
+            "-x",
+            "--resume",
+            "a b",
+            "a;b",
+            "a\nb",
+            "a/b",
+            "../x",
+            "a$b",
+            "a'b",
+            "é",
+            &"a".repeat(129),
+        ] {
             assert!(!valid_session_id(bad), "{bad:?}");
         }
         assert!(valid_session_id(&"a".repeat(128)));
@@ -1336,7 +1758,10 @@ mod tests {
         let v = ext.list(&registry()).await;
         assert_eq!(v.len(), 1, "{v:?}");
         let i = &v[0];
-        assert_eq!((i.pid, i.started, i.tool.as_str()), (100, 1_000_000_000, "claude"));
+        assert_eq!(
+            (i.pid, i.started, i.tool.as_str()),
+            (100, 1_000_000_000, "claude")
+        );
         assert_eq!(i.session_id.as_deref(), Some(SID));
         assert_eq!(i.cwd, dir.to_string_lossy());
         assert!(i.confirmed);
@@ -1346,7 +1771,12 @@ mod tests {
 
     #[tokio::test]
     async fn status_mapping() {
-        for (raw, want) in [("idle", ExternalStatus::Idle), ("busy", ExternalStatus::Busy), ("waiting", ExternalStatus::Unknown), ("", ExternalStatus::Unknown)] {
+        for (raw, want) in [
+            ("idle", ExternalStatus::Idle),
+            ("busy", ExternalStatus::Busy),
+            ("waiting", ExternalStatus::Unknown),
+            ("", ExternalStatus::Unknown),
+        ] {
             let (ext, _f, dir) = setup("status", true, 100);
             pid_file(&dir, 100, |v| v["status"] = raw.into());
             assert_eq!(ext.list(&registry()).await[0].status, want, "{raw}");
@@ -1358,7 +1788,9 @@ mod tests {
         let reg = registry();
         // 陈旧的 pid 文件：进程启动时间与文件里的对不上
         let (ext, _f, dir) = setup("stale", true, 100);
-        pid_file(&dir, 100, |v| v["startedAt"] = 1_000_000_000_000_i64.saturating_add(3_600_000).into());
+        pid_file(&dir, 100, |v| {
+            v["startedAt"] = 1_000_000_000_000_i64.saturating_add(3_600_000).into()
+        });
         assert!(ext.list(&reg).await.is_empty(), "陈旧文件");
         // 误差之内仍可用
         pid_file(&dir, 100, |v| v["startedAt"] = 1_000_000_005_000_i64.into());
@@ -1369,7 +1801,13 @@ mod tests {
         // 非交互式
         pid_file(&dir, 100, |v| v["kind"] = "sdk".into());
         assert!(ext.list(&reg).await.is_empty(), "非交互式");
-        pid_file(&dir, 100, |v| v.as_object_mut().unwrap().remove("kind").map(|_| ()).unwrap());
+        pid_file(&dir, 100, |v| {
+            v.as_object_mut()
+                .unwrap()
+                .remove("kind")
+                .map(|_| ())
+                .unwrap()
+        });
         assert!(ext.list(&reg).await.is_empty(), "缺 kind");
         // 会话 ID 非法
         for bad in ["--dangerous", "a b", "x;y", ""] {
@@ -1383,17 +1821,38 @@ mod tests {
         assert!(ext.list(&reg).await.is_empty());
         // 没有 pid 文件的 claude、不是登记工具的进程、命令名不同的进程
         let (ext, _f, _d) = setup("others", true, 100);
-        let fake = Fake::new(vec![proc(101, 1_000_000_000, "claude"), proc(100, 1_000_000_000, "codex"), proc(102, 1_000_000_000, "vim")], true);
-        let ext = External::new(fake, ext.claude_sessions.clone(), Duration::from_millis(100));
+        let fake = Fake::new(
+            vec![
+                proc(101, 1_000_000_000, "claude"),
+                proc(100, 1_000_000_000, "codex"),
+                proc(102, 1_000_000_000, "vim"),
+            ],
+            true,
+        );
+        let ext = External::new(
+            fake,
+            ext.claude_sessions.clone(),
+            Duration::from_millis(100),
+        );
         assert!(ext.list(&reg).await.is_empty());
         // claude 没有登记在工具注册表里：即使文件齐全也不列出
         let (ext, _f, _d) = setup("unreg", true, 100);
-        let only_sleeper = ToolRegistry::from_tools([("sleeper".to_string(), reg.get("sleeper").unwrap().clone())]);
+        let only_sleeper = ToolRegistry::from_tools([(
+            "sleeper".to_string(),
+            reg.get("sleeper").unwrap().clone(),
+        )]);
         assert!(ext.list(&only_sleeper).await.is_empty());
         // 路径形式的命令名（/path/to/claude）也认
         let (ext, _f, dir) = setup("path", true, 100);
-        let fake = Fake::new(vec![proc(100, 1_000_000_000, "/Users/x/.local/bin/claude")], true);
-        let ext = External::new(fake, ext.claude_sessions.clone(), Duration::from_millis(100));
+        let fake = Fake::new(
+            vec![proc(100, 1_000_000_000, "/Users/x/.local/bin/claude")],
+            true,
+        );
+        let ext = External::new(
+            fake,
+            ext.claude_sessions.clone(),
+            Duration::from_millis(100),
+        );
         let _ = dir;
         assert_eq!(ext.list(&reg).await.len(), 1);
     }
@@ -1405,7 +1864,11 @@ mod tests {
         for status in ["busy", "waiting"] {
             let (ext, fake, dir) = setup("busy", true, 500);
             pid_file(&dir, 100, |v| v["status"] = status.into());
-            let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+            let e = ext
+                .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+                .await
+                .err()
+                .expect("must refuse");
             assert!(e.starts_with("busy:"), "{e}");
             assert!(fake.terminated().is_empty(), "未带 force 不得结束进程");
             assert!(mgr.list().is_empty());
@@ -1413,7 +1876,10 @@ mod tests {
         // 带 force 才执行
         let (ext, fake, dir) = setup("force", true, 500);
         pid_file(&dir, 100, |v| v["status"] = "busy".into());
-        let s = ext.take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80).await.unwrap();
+        let s = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80)
+            .await
+            .unwrap();
         assert_eq!(fake.terminated(), vec![100]);
         assert!(s.is_running());
     }
@@ -1429,18 +1895,39 @@ mod tests {
         let want = Expected::of(&confirmed).expect("有会话 ID");
         assert_eq!(want.session_id, SID);
         // 确认之后、执行之前：重新发现得到的会话变了
-        pid_file(&dir, 100, |v| v["sessionId"] = "99999999-aaaa-bbbb-cccc-dddddddddddd".into());
-        let e = ext.take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), true, 24, 80).await.err().expect("会话变了必须拒绝");
+        pid_file(&dir, 100, |v| {
+            v["sessionId"] = "99999999-aaaa-bbbb-cccc-dddddddddddd".into()
+        });
+        let e = ext
+            .take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), true, 24, 80)
+            .await
+            .err()
+            .expect("会话变了必须拒绝");
         assert!(e.starts_with("changed:"), "{e}");
-        assert!(fake.terminated().is_empty(), "原进程不能被结束（force 也不行）");
+        assert!(
+            fake.terminated().is_empty(),
+            "原进程不能被结束（force 也不行）"
+        );
         assert!(mgr.list().is_empty(), "不能启动任何恢复会话");
         // 工作目录变了同样拒绝
-        pid_file(&dir, 100, |v| v["cwd"] = std::env::temp_dir().to_string_lossy().to_string().into());
-        let e = ext.take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), true, 24, 80).await.err().expect("目录变了必须拒绝");
-        assert!(e.starts_with("changed:") && fake.terminated().is_empty() && mgr.list().is_empty(), "{e}");
+        pid_file(&dir, 100, |v| {
+            v["cwd"] = std::env::temp_dir().to_string_lossy().to_string().into()
+        });
+        let e = ext
+            .take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), true, 24, 80)
+            .await
+            .err()
+            .expect("目录变了必须拒绝");
+        assert!(
+            e.starts_with("changed:") && fake.terminated().is_empty() && mgr.list().is_empty(),
+            "{e}"
+        );
         // 对象没变：正常接管，恢复的正是确认的那个会话
         pid_file(&dir, 100, |_| {});
-        let s = ext.take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), false, 24, 80).await.expect("没变就正常接管");
+        let s = ext
+            .take_over_checked(&mgr, &reg, 100, 1_000_000_000, Some(&want), false, 24, 80)
+            .await
+            .expect("没变就正常接管");
         assert_eq!(fake.terminated(), vec![100]);
         assert!(s.is_running());
     }
@@ -1450,7 +1937,10 @@ mod tests {
         let reg = registry();
         let mgr = SessionManager::new();
         let (ext, fake, dir) = setup("ok", true, 500);
-        let s = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.unwrap();
+        let s = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .unwrap();
         assert_eq!(fake.terminated(), vec![100], "恰好结束一次");
         assert_eq!(mgr.list().len(), 1);
         assert_eq!(s.info().name, "claude");
@@ -1461,13 +1951,19 @@ mod tests {
         let want = format!("RESUMED --resume {SID}");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !seen.contains(&want) && tokio::time::Instant::now() < deadline {
-            if let Ok(Some(crate::session::SessionEvent::Output(b))) = tokio::time::timeout(Duration::from_millis(300), att.events.recv()).await {
+            if let Ok(Some(crate::session::SessionEvent::Output(b))) =
+                tokio::time::timeout(Duration::from_millis(300), att.events.recv()).await
+            {
                 seen.push_str(&String::from_utf8_lossy(&b));
             }
         }
         assert!(seen.contains(&want), "应以 --resume <id> 启动：{seen:?}");
         let real_dir = dir.canonicalize().unwrap();
-        assert!(seen.contains(&format!("PWD={}", real_dir.display())) || seen.contains(&format!("PWD={}", dir.display())), "应在原目录启动：{seen:?}");
+        assert!(
+            seen.contains(&format!("PWD={}", real_dir.display()))
+                || seen.contains(&format!("PWD={}", dir.display())),
+            "应在原目录启动：{seen:?}"
+        );
     }
 
     #[tokio::test]
@@ -1476,10 +1972,17 @@ mod tests {
         let mgr = SessionManager::new();
         let (ext, fake, _d) = setup("reuse", true, 300);
         // 客户端手里是旧的启动时间：pid 现在是另一个进程
-        let e = ext.take_over(&mgr, &reg, 100, 999_999_000, false, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg, 100, 999_999_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("not found"), "{e}");
         // pid 根本不存在
-        assert!(ext.take_over(&mgr, &reg, 4242, 1_000_000_000, false, 24, 80).await.is_err());
+        assert!(ext
+            .take_over(&mgr, &reg, 4242, 1_000_000_000, false, 24, 80)
+            .await
+            .is_err());
         assert!(fake.terminated().is_empty());
         assert!(mgr.list().is_empty());
     }
@@ -1489,15 +1992,21 @@ mod tests {
         let reg = registry();
         let mgr = SessionManager::new();
         let (ext, fake, dir) = setup("inject", true, 300);
-        pid_file(&dir, 100, |v| v["sessionId"] = "--dangerously-skip-permissions".into());
-        assert!(ext.take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80).await.is_err());
+        pid_file(&dir, 100, |v| {
+            v["sessionId"] = "--dangerously-skip-permissions".into()
+        });
+        assert!(ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80)
+            .await
+            .is_err());
         assert!(fake.terminated().is_empty());
     }
 
     /// 等原进程退出的这段时间里宿主机开始关闭：不再启动新会话（建出来马上又要被结束），归还许可，
     /// 错误里给出的手动恢复命令要和这个工具的真实参数一致（codex 是 `resume <id>`，不是 `--resume`）。
     #[tokio::test]
-    async fn a_takeover_does_not_start_a_session_when_the_host_began_closing_while_the_original_exited() {
+    async fn a_takeover_does_not_start_a_session_when_the_host_began_closing_while_the_original_exited(
+    ) {
         let reg = registry();
         let mgr = Arc::new(SessionManager::new());
         let (ext, fake, _d) = setup("closing", true, 500);
@@ -1506,16 +2015,28 @@ mod tests {
             // 许可被接管持有：shutdown 等不到它，到期放弃，但封闭已经生效
             closer.shutdown_with(Duration::from_millis(50), Duration::from_millis(100));
         }));
-        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("host is shutting down:"), "{e}");
-        assert!(e.contains(&format!("claude --resume {SID}")), "手动恢复命令要和工具的真实参数一致：{e}");
-        assert_eq!(fake.terminated(), vec![100], "原进程这时已经结束（不可恢复），所以错误里要给手动恢复的办法");
+        assert!(
+            e.contains(&format!("claude --resume {SID}")),
+            "手动恢复命令要和工具的真实参数一致：{e}"
+        );
+        assert_eq!(
+            fake.terminated(),
+            vec![100],
+            "原进程这时已经结束（不可恢复），所以错误里要给手动恢复的办法"
+        );
         assert!(mgr.list().is_empty(), "关闭中不能再登记新会话");
     }
 
     /// 查不到原进程是否退出（`ps` 起不来之类）不能当成“已退出”——否则替代进程会和还没退出的原进程同时操作同一段对话。
     #[tokio::test]
-    async fn a_takeover_never_starts_a_replacement_when_it_cannot_tell_whether_the_original_exited() {
+    async fn a_takeover_never_starts_a_replacement_when_it_cannot_tell_whether_the_original_exited()
+    {
         struct Blind(Arc<Fake>);
         impl System for Blind {
             fn processes(&self) -> Vec<ProcInfo> {
@@ -1536,11 +2057,22 @@ mod tests {
         let dir = scratch("blind");
         pid_file(&dir, 100, |_| {});
         let fake = Fake::new(vec![proc(100, 1_000_000_000, "claude")], true); // 进程其实已经退出了——但这边看不出来
-        let ext = External::new(Arc::new(Blind(fake.clone())), Some(dir), Duration::from_millis(300));
-        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        let ext = External::new(
+            Arc::new(Blind(fake.clone())),
+            Some(dir),
+            Duration::from_millis(300),
+        );
+        let e = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("timeout:") && e.contains("没能确认"), "{e}");
         assert_eq!(fake.terminated(), vec![100]);
-        assert!(mgr.list().is_empty(), "确认不了原进程退出，就不能启动替代进程");
+        assert!(
+            mgr.list().is_empty(),
+            "确认不了原进程退出，就不能启动替代进程"
+        );
     }
 
     /// 同一个原进程同一时刻只允许一个接管。两个客户端同时接管、原进程退得慢时，以前两边都通过检查、
@@ -1551,7 +2083,8 @@ mod tests {
         let mgr = SessionManager::new();
         let (ext, fake, _d) = setup("race", true, 2000);
         // 结束请求发出后，原进程要 400 毫秒才真正走完——这段时间里第二个客户端的请求到达
-        *fake.on_terminate.lock().unwrap() = Some(Box::new(|| std::thread::sleep(Duration::from_millis(400))));
+        *fake.on_terminate.lock().unwrap() =
+            Some(Box::new(|| std::thread::sleep(Duration::from_millis(400))));
         let (a, b) = tokio::join!(
             ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80),
             ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80),
@@ -1563,14 +2096,21 @@ mod tests {
         assert_eq!(fake.terminated(), vec![100], "原进程只被结束一次");
         assert_eq!(mgr.list().len(), 1, "只有一个恢复会话");
         // 占用记录在结束后释放：之后（原进程已经没了）再接管得到的是“找不到”，不是一直“正在被接管”
-        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("not found"), "{e}");
     }
 
     #[test]
     fn the_manual_resume_hint_matches_each_tools_own_arguments() {
         assert_eq!(resume_args("codex", "abc").unwrap().join(" "), "resume abc");
-        assert_eq!(resume_args("claude", "abc").unwrap().join(" "), "--resume abc");
+        assert_eq!(
+            resume_args("claude", "abc").unwrap().join(" "),
+            "--resume abc"
+        );
     }
 
     #[tokio::test]
@@ -1578,9 +2118,17 @@ mod tests {
         let reg = registry();
         let mgr = SessionManager::new();
         let (ext, fake, _d) = setup("stuck", false, 300);
-        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must fail");
+        let e = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must fail");
         assert!(e.starts_with("timeout:"), "{e}");
-        assert_eq!(fake.terminated(), vec![100], "只发一次 SIGTERM，不升级成强杀");
+        assert_eq!(
+            fake.terminated(),
+            vec![100],
+            "只发一次 SIGTERM，不升级成强杀"
+        );
         assert!(mgr.list().is_empty(), "原进程还在，不能再起 resume 的那个");
     }
 
@@ -1591,14 +2139,41 @@ mod tests {
         // 占满会话上限
         let sleeper = reg.get("sleeper").unwrap();
         let keep: Vec<_> = (0..crate::handler::MAX_RUNNING_SESSIONS)
-            .map(|_| mgr.create("sleeper", crate::session::SpawnSpec { program: sleeper.program.clone(), args: sleeper.args.clone(), cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap())
+            .map(|_| {
+                mgr.create(
+                    "sleeper",
+                    crate::session::SpawnSpec {
+                        program: sleeper.program.clone(),
+                        args: sleeper.args.clone(),
+                        cwd: None,
+                        env: vec![],
+                        rows: 24,
+                        cols: 80,
+                    },
+                )
+                .unwrap()
+            })
             .collect();
         // 这些会话是真实 PTY，macOS 可能分到 ttys001 这种名字；目标进程用独特的 tty，避免被当成自己的终端过滤掉
         let dir = scratch("full");
         pid_file(&dir, 100, |_| {});
-        let fake = Fake::new(vec![ProcInfo { pid: 100, ppid: None, started: 1_000_000_000, tty: "rdx-test-only-tty".into(), argv0: "claude".into(), args: vec![] }], true);
+        let fake = Fake::new(
+            vec![ProcInfo {
+                pid: 100,
+                ppid: None,
+                started: 1_000_000_000,
+                tty: "rdx-test-only-tty".into(),
+                argv0: "claude".into(),
+                args: vec![],
+            }],
+            true,
+        );
         let ext = External::new(fake.clone(), Some(dir.clone()), Duration::from_millis(300));
-        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.contains("too many"), "{e}");
         assert!(fake.terminated().is_empty(), "建不出会话就不能先杀掉原进程");
         drop(keep);
@@ -1610,7 +2185,11 @@ mod tests {
         let mgr = SessionManager::new();
         let (ext, fake, dir) = setup("nocwd", true, 300);
         pid_file(&dir, 100, |v| v["cwd"] = "/definitely/not/here".into());
-        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("cwd missing"), "{e}");
         assert!(fake.terminated().is_empty());
     }
@@ -1618,10 +2197,24 @@ mod tests {
     #[tokio::test]
     async fn if_resume_cannot_start_the_error_says_how_to_continue_by_hand() {
         let mgr = SessionManager::new();
-        let broken = ToolRegistry::from_tools([("claude".to_string(), Tool { program: "/no/such/program".into(), args: vec![], env: HashMap::new() })]);
+        let broken = ToolRegistry::from_tools([(
+            "claude".to_string(),
+            Tool {
+                program: "/no/such/program".into(),
+                args: vec![],
+                env: HashMap::new(),
+            },
+        )]);
         let (ext, fake, _d) = setup("spawnfail", true, 300);
-        let e = ext.take_over(&mgr, &broken, 100, 1_000_000_000, false, 24, 80).await.err().expect("must fail");
-        assert!(e.contains("原进程已结束") && e.contains(&format!("--resume {SID}")), "{e}");
+        let e = ext
+            .take_over(&mgr, &broken, 100, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must fail");
+        assert!(
+            e.contains("原进程已结束") && e.contains(&format!("--resume {SID}")),
+            "{e}"
+        );
         assert_eq!(fake.terminated(), vec![100]);
     }
 
@@ -1635,34 +2228,100 @@ mod tests {
     // ───────────── M3：codebuddy、codex、agy ─────────────
 
     fn reg_all() -> ToolRegistry {
-        let t = |program: &str, args: &[&str]| Tool { program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), env: HashMap::new() };
+        let t = |program: &str, args: &[&str]| Tool {
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: HashMap::new(),
+        };
         // 三个工具都由 sh 假装：把收到的参数和目录打出来，然后等着
-        let fake = |name: &str| (name.to_string(), t("sh", &["-c", "echo RESUMED \"$@\" PWD=$PWD; exec cat", "sh"]));
-        ToolRegistry::from_tools([fake("claude"), fake("codebuddy"), fake("codex"), fake("agy")])
+        let fake = |name: &str| {
+            (
+                name.to_string(),
+                t(
+                    "sh",
+                    &["-c", "echo RESUMED \"$@\" PWD=$PWD; exec cat", "sh"],
+                ),
+            )
+        };
+        ToolRegistry::from_tools([
+            fake("claude"),
+            fake("codebuddy"),
+            fake("codex"),
+            fake("agy"),
+        ])
     }
 
     fn proc_args(pid: u32, started: i64, argv0: &str, args: &[&str]) -> ProcInfo {
-        ProcInfo { pid, ppid: None, started, tty: "ttys002".into(), argv0: argv0.into(), args: args.iter().map(|s| s.to_string()).collect() }
+        ProcInfo {
+            pid,
+            ppid: None,
+            started,
+            tty: "ttys002".into(),
+            argv0: argv0.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+        }
     }
 
     #[test]
     fn iso8601_timestamps_parse_to_unix_seconds() {
         assert_eq!(parse_iso8601_utc("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_iso8601_utc("2026-12-12T14:29:07.721Z"), Some(1_797_085_747));
-        assert_eq!(parse_iso8601_utc("2000-02-29T23:59:59Z"), Some(951_868_799), "闰日");
-        for bad in ["", "2026-12-12", "2026-12-12T14:29:07", "2026-13-01T00:00:00Z", "2026-12-12T25:00:00Z", "x-y-zT00:00:00Z"] {
+        assert_eq!(
+            parse_iso8601_utc("2026-12-12T14:29:07.721Z"),
+            Some(1_797_085_747)
+        );
+        assert_eq!(
+            parse_iso8601_utc("2000-02-29T23:59:59Z"),
+            Some(951_868_799),
+            "闰日"
+        );
+        for bad in [
+            "",
+            "2026-12-12",
+            "2026-12-12T14:29:07",
+            "2026-13-01T00:00:00Z",
+            "2026-12-12T25:00:00Z",
+            "x-y-zT00:00:00Z",
+        ] {
             assert_eq!(parse_iso8601_utc(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn tools_launched_through_an_interpreter_are_recognized_and_background_modes_are_not() {
-        let names: Vec<String> = ["claude", "codebuddy", "codex", "agy"].iter().map(|s| s.to_string()).collect();
+        let names: Vec<String> = ["claude", "codebuddy", "codex", "agy"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let d = |p: &ProcInfo| detect_tool(p, &names);
         // 真实命令行：node /opt/homebrew/bin/codebuddy --dangerously-skip-permissions
-        assert_eq!(d(&proc_args(1, 0, "node", &["/opt/homebrew/bin/codebuddy", "--dangerously-skip-permissions"])).as_deref(), Some("codebuddy"));
-        assert_eq!(d(&proc_args(1, 0, "node", &["--no-warnings", "/x/y/codebuddy"])).as_deref(), Some("codebuddy"), "解释器自己的选项先跳过");
-        assert_eq!(d(&proc_args(1, 0, "/Users/me/.local/bin/codex", &[])).as_deref(), Some("codex"));
+        assert_eq!(
+            d(&proc_args(
+                1,
+                0,
+                "node",
+                &[
+                    "/opt/homebrew/bin/codebuddy",
+                    "--dangerously-skip-permissions"
+                ]
+            ))
+            .as_deref(),
+            Some("codebuddy")
+        );
+        assert_eq!(
+            d(&proc_args(
+                1,
+                0,
+                "node",
+                &["--no-warnings", "/x/y/codebuddy"]
+            ))
+            .as_deref(),
+            Some("codebuddy"),
+            "解释器自己的选项先跳过"
+        );
+        assert_eq!(
+            d(&proc_args(1, 0, "/Users/me/.local/bin/codex", &[])).as_deref(),
+            Some("codex")
+        );
         assert_eq!(d(&proc_args(1, 0, "agy", &[])).as_deref(), Some("agy"));
         // 解释器跑的不是登记的工具
         assert_eq!(d(&proc_args(1, 0, "node", &["/x/vite", "dev"])), None);
@@ -1671,7 +2330,17 @@ mod tests {
         for sub in ["app-server", "exec", "mcp-server", "login"] {
             assert_eq!(d(&proc_args(1, 0, "codex", &[sub, "--x"])), None, "{sub}");
         }
-        assert_eq!(d(&proc_args(1, 0, "codex", &["-c", "features.x=true", "resume", "abc"])).as_deref(), Some("codex"), "带选项的交互用法仍然认");
+        assert_eq!(
+            d(&proc_args(
+                1,
+                0,
+                "codex",
+                &["-c", "features.x=true", "resume", "abc"]
+            ))
+            .as_deref(),
+            Some("codex"),
+            "带选项的交互用法仍然认"
+        );
     }
 
     #[tokio::test]
@@ -1683,11 +2352,30 @@ mod tests {
             std::fs::write(dir.join("200.json"), v.to_string()).unwrap();
         };
         mk(&|_| {});
-        let fake = Fake::new(vec![proc_args(200, 1_000_000_000, "node", &["/opt/homebrew/bin/codebuddy", "--dangerously-skip-permissions"])], true);
+        let fake = Fake::new(
+            vec![proc_args(
+                200,
+                1_000_000_000,
+                "node",
+                &[
+                    "/opt/homebrew/bin/codebuddy",
+                    "--dangerously-skip-permissions",
+                ],
+            )],
+            true,
+        );
         let ext = External::new(fake, None, Duration::from_millis(300)).with_codebuddy(dir.clone());
         let v = ext.list(&reg_all()).await;
         assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!((v[0].tool.as_str(), v[0].session_id.as_deref(), v[0].confirmed, v[0].status), ("codebuddy", Some(SID), true, ExternalStatus::Unknown));
+        assert_eq!(
+            (
+                v[0].tool.as_str(),
+                v[0].session_id.as_deref(),
+                v[0].confirmed,
+                v[0].status
+            ),
+            ("codebuddy", Some(SID), true, ExternalStatus::Unknown)
+        );
         // 陈旧、pid 不符、非交互式、会话 ID 非法：都不列出
         mk(&|v| v["startedAt"] = 5_000_000_000_000_i64.into());
         assert!(ext.list(&reg_all()).await.is_empty());
@@ -1700,16 +2388,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn taking_over_codebuddy_needs_force_because_its_status_is_unknown_then_resumes_with_the_session() {
+    async fn taking_over_codebuddy_needs_force_because_its_status_is_unknown_then_resumes_with_the_session(
+    ) {
         let dir = scratch("cb2");
         std::fs::write(dir.join("200.json"), serde_json::json!({"pid": 200, "sessionId": SID, "cwd": dir.to_string_lossy(), "startedAt": 1_000_000_000_000_i64, "kind": "interactive"}).to_string()).unwrap();
-        let fake = Fake::new(vec![proc_args(200, 1_000_000_000, "node", &["/opt/homebrew/bin/codebuddy"])], true);
-        let ext = External::new(fake.clone(), None, Duration::from_millis(500)).with_codebuddy(dir.clone());
+        let fake = Fake::new(
+            vec![proc_args(
+                200,
+                1_000_000_000,
+                "node",
+                &["/opt/homebrew/bin/codebuddy"],
+            )],
+            true,
+        );
+        let ext = External::new(fake.clone(), None, Duration::from_millis(500))
+            .with_codebuddy(dir.clone());
         let mgr = SessionManager::new();
-        let e = ext.take_over(&mgr, &reg_all(), 200, 1_000_000_000, false, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg_all(), 200, 1_000_000_000, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("busy"), "{e}");
         assert!(fake.terminated().is_empty(), "被拒绝时原进程没被动过");
-        let s = ext.take_over(&mgr, &reg_all(), 200, 1_000_000_000, true, 24, 80).await.expect("force");
+        let s = ext
+            .take_over(&mgr, &reg_all(), 200, 1_000_000_000, true, 24, 80)
+            .await
+            .expect("force");
         assert_eq!(fake.terminated(), vec![200]);
         let mut out = String::new();
         for _ in 0..100 {
@@ -1723,14 +2428,23 @@ mod tests {
     }
 
     /// 写一个 codex 会话文件：首行 session_meta，之后几行对话；mtime 设为 `mtime` 秒。
-    fn rollout(root: &Path, day: &str, id: &str, cwd: &str, ts: &str, mtime: i64, pad: usize) -> PathBuf {
+    fn rollout(
+        root: &Path,
+        day: &str,
+        id: &str,
+        cwd: &str,
+        ts: &str,
+        mtime: i64,
+        pad: usize,
+    ) -> PathBuf {
         let dir = root.join(day);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("rollout-{}-{id}.jsonl", ts.replace(':', "-")));
         let meta = serde_json::json!({"timestamp": ts, "type": "session_meta", "payload": {"id": id, "cwd": cwd, "timestamp": ts, "instructions": "x".repeat(pad)}});
         std::fs::write(&path, format!("{meta}\n{{\"type\":\"event\"}}\n")).unwrap();
         let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(mtime as u64)).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(mtime as u64))
+            .unwrap();
         path
     }
 
@@ -1743,36 +2457,117 @@ mod tests {
         let cwd = work.to_string_lossy().into_owned();
         let other = scratch("cxother").to_string_lossy().into_owned();
         // 目标：创建于进程启动后 6 秒，之后还在写
-        rollout(&root, "2026/12/12", "aaaaaaaa-0000-0000-0000-000000000001", &cwd, "2026-12-12T14:29:07.721Z", T0 + 300, 600_000);
+        rollout(
+            &root,
+            "2026/12/12",
+            "aaaaaaaa-0000-0000-0000-000000000001",
+            &cwd,
+            "2026-12-12T14:29:07.721Z",
+            T0 + 300,
+            600_000,
+        );
         // 同目录但更早的会话（进程启动之前就没再写过）：不是它
-        rollout(&root, "2026/12/02", "bbbbbbbb-0000-0000-0000-000000000002", &cwd, "2026-12-02T03:56:08.522Z", T0 - 86_400, 10);
+        rollout(
+            &root,
+            "2026/12/02",
+            "bbbbbbbb-0000-0000-0000-000000000002",
+            &cwd,
+            "2026-12-02T03:56:08.522Z",
+            T0 - 86_400,
+            10,
+        );
         // 别的目录的会话，哪怕更新
-        rollout(&root, "2026/12/12", "cccccccc-0000-0000-0000-000000000003", &other, "2026-12-12T14:29:09.000Z", T0 + 400, 10);
-        assert_eq!(find_codex_session(&root, &work, T0).as_deref(), Some("aaaaaaaa-0000-0000-0000-000000000001"), "超大的首行也能解析");
+        rollout(
+            &root,
+            "2026/12/12",
+            "cccccccc-0000-0000-0000-000000000003",
+            &other,
+            "2026-12-12T14:29:09.000Z",
+            T0 + 400,
+            10,
+        );
+        assert_eq!(
+            find_codex_session(&root, &work, T0).as_deref(),
+            Some("aaaaaaaa-0000-0000-0000-000000000001"),
+            "超大的首行也能解析"
+        );
 
         // 没有“新开”的会话时（接着旧会话聊）：选最近写入过的同目录会话
         let root2 = scratch("cx2");
-        rollout(&root2, "2026/11/20", "dddddddd-0000-0000-0000-000000000004", &cwd, "2026-11-20T01:00:00.000Z", T0 + 900, 10);
-        rollout(&root2, "2026/11/21", "eeeeeeee-0000-0000-0000-000000000005", &cwd, "2026-11-21T01:00:00.000Z", T0 + 100, 10);
-        assert_eq!(find_codex_session(&root2, &work, T0).as_deref(), Some("dddddddd-0000-0000-0000-000000000004"));
+        rollout(
+            &root2,
+            "2026/11/20",
+            "dddddddd-0000-0000-0000-000000000004",
+            &cwd,
+            "2026-11-20T01:00:00.000Z",
+            T0 + 900,
+            10,
+        );
+        rollout(
+            &root2,
+            "2026/11/21",
+            "eeeeeeee-0000-0000-0000-000000000005",
+            &cwd,
+            "2026-11-21T01:00:00.000Z",
+            T0 + 100,
+            10,
+        );
+        assert_eq!(
+            find_codex_session(&root2, &work, T0).as_deref(),
+            Some("dddddddd-0000-0000-0000-000000000004")
+        );
 
         // 两个候选都像新开的：取创建时间离进程启动最近的
         let root3 = scratch("cx3");
-        rollout(&root3, "2026/12/12", "11111111-0000-0000-0000-00000000000a", &cwd, "2026-12-12T14:29:50.000Z", T0 + 500, 10);
-        rollout(&root3, "2026/12/12", "22222222-0000-0000-0000-00000000000b", &cwd, "2026-12-12T14:29:07.000Z", T0 + 400, 10);
-        assert_eq!(find_codex_session(&root3, &work, T0).as_deref(), Some("22222222-0000-0000-0000-00000000000b"));
+        rollout(
+            &root3,
+            "2026/12/12",
+            "11111111-0000-0000-0000-00000000000a",
+            &cwd,
+            "2026-12-12T14:29:50.000Z",
+            T0 + 500,
+            10,
+        );
+        rollout(
+            &root3,
+            "2026/12/12",
+            "22222222-0000-0000-0000-00000000000b",
+            &cwd,
+            "2026-12-12T14:29:07.000Z",
+            T0 + 400,
+            10,
+        );
+        assert_eq!(
+            find_codex_session(&root3, &work, T0).as_deref(),
+            Some("22222222-0000-0000-0000-00000000000b")
+        );
 
         // 没有任何匹配、目录不存在、文件损坏：都是 None，不 panic
         assert_eq!(find_codex_session(&root, &scratch("empty"), T0), None);
-        assert_eq!(find_codex_session(Path::new("/no/such/dir"), &work, T0), None);
+        assert_eq!(
+            find_codex_session(Path::new("/no/such/dir"), &work, T0),
+            None
+        );
         let bad = scratch("cxbad");
         std::fs::create_dir_all(bad.join("2026/12/12")).unwrap();
         std::fs::write(bad.join("2026/12/12/rollout-x.jsonl"), b"{not json\n").unwrap();
-        std::fs::write(bad.join("2026/12/12/rollout-y.jsonl"), br#"{"type":"event","payload":{"id":"abc","cwd":"/x"}}"#).unwrap();
+        std::fs::write(
+            bad.join("2026/12/12/rollout-y.jsonl"),
+            br#"{"type":"event","payload":{"id":"abc","cwd":"/x"}}"#,
+        )
+        .unwrap();
         assert_eq!(find_codex_session(&bad, &work, 0), None);
         // 会话 ID 非法的文件不采用
         let evil = scratch("cxevil");
-        rollout(&evil, "2026/12/12", "--resume", &cwd, "2026-12-12T14:29:07.000Z", T0 + 10, 10);
+        rollout(
+            &evil,
+            "2026/12/12",
+            "--resume",
+            &cwd,
+            "2026-12-12T14:29:07.000Z",
+            T0 + 10,
+            10,
+        );
         assert_eq!(find_codex_session(&evil, &work, T0), None);
     }
 
@@ -1780,21 +2575,50 @@ mod tests {
     async fn codex_is_listed_as_unconfirmed_and_taking_it_over_needs_force() {
         let root = scratch("cx4");
         let work = scratch("cx4work");
-        rollout(&root, "2026/12/12", SID, &work.to_string_lossy(), "2026-12-12T14:29:07.000Z", T0 + 60, 10);
-        let fake = Fake::new(vec![proc_args(300, T0, "/Users/me/.local/bin/codex", &[]), proc_args(301, T0, "codex", &["app-server", "daemon"])], true);
+        rollout(
+            &root,
+            "2026/12/12",
+            SID,
+            &work.to_string_lossy(),
+            "2026-12-12T14:29:07.000Z",
+            T0 + 60,
+            10,
+        );
+        let fake = Fake::new(
+            vec![
+                proc_args(300, T0, "/Users/me/.local/bin/codex", &[]),
+                proc_args(301, T0, "codex", &["app-server", "daemon"]),
+            ],
+            true,
+        );
         fake.set_cwd(300, &work);
         fake.set_cwd(301, &work);
         let ext = External::new(fake.clone(), None, Duration::from_millis(500)).with_codex(root);
         let v = ext.list(&reg_all()).await;
         assert_eq!(v.len(), 1, "app-server 不是交互会话：{v:?}");
-        assert_eq!((v[0].tool.as_str(), v[0].session_id.as_deref(), v[0].confirmed, v[0].status), ("codex", Some(SID), false, ExternalStatus::Unknown));
+        assert_eq!(
+            (
+                v[0].tool.as_str(),
+                v[0].session_id.as_deref(),
+                v[0].confirmed,
+                v[0].status
+            ),
+            ("codex", Some(SID), false, ExternalStatus::Unknown)
+        );
         assert_eq!(v[0].cwd, work.to_string_lossy());
 
         let mgr = SessionManager::new();
-        let e = ext.take_over(&mgr, &reg_all(), 300, T0, false, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg_all(), 300, T0, false, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("unconfirmed"), "{e}");
         assert!(fake.terminated().is_empty());
-        let s = ext.take_over(&mgr, &reg_all(), 300, T0, true, 24, 80).await.expect("force");
+        let s = ext
+            .take_over(&mgr, &reg_all(), 300, T0, true, 24, 80)
+            .await
+            .expect("force");
         assert_eq!(fake.terminated(), vec![300]);
         let mut out = String::new();
         for _ in 0..100 {
@@ -1804,34 +2628,66 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        assert!(out.contains(&format!("resume {SID}")), "codex 用 `resume <id>`：{out}");
+        assert!(
+            out.contains(&format!("resume {SID}")),
+            "codex 用 `resume <id>`：{out}"
+        );
     }
 
     #[tokio::test]
     async fn codex_without_a_saved_session_and_agy_are_listed_but_cannot_be_taken_over() {
         let work = scratch("agywork");
-        let fake = Fake::new(vec![proc_args(400, T0, "agy", &[]), proc_args(401, T0, "codex", &[])], true);
+        let fake = Fake::new(
+            vec![
+                proc_args(400, T0, "agy", &[]),
+                proc_args(401, T0, "codex", &[]),
+            ],
+            true,
+        );
         fake.set_cwd(400, &work);
         fake.set_cwd(401, &work);
-        let ext = External::new(fake.clone(), None, Duration::from_millis(300)).with_codex(scratch("emptyroot"));
+        let ext = External::new(fake.clone(), None, Duration::from_millis(300))
+            .with_codex(scratch("emptyroot"));
         let v = ext.list(&reg_all()).await;
         assert_eq!(v.len(), 2, "{v:?}");
         for i in &v {
-            assert!(i.session_id.is_none() && !i.confirmed && i.cwd == work.to_string_lossy(), "{i:?}");
+            assert!(
+                i.session_id.is_none() && !i.confirmed && i.cwd == work.to_string_lossy(),
+                "{i:?}"
+            );
         }
         let mgr = SessionManager::new();
         for pid in [400, 401] {
-            let e = ext.take_over(&mgr, &reg_all(), pid, T0, true, 24, 80).await.err().expect("must refuse");
+            let e = ext
+                .take_over(&mgr, &reg_all(), pid, T0, true, 24, 80)
+                .await
+                .err()
+                .expect("must refuse");
             assert!(e.starts_with("no session id"), "{pid}: {e}");
         }
-        assert!(fake.terminated().is_empty(), "拒绝时不会结束任何进程，即使带了 force");
+        assert!(
+            fake.terminated().is_empty(),
+            "拒绝时不会结束任何进程，即使带了 force"
+        );
     }
 
     #[tokio::test]
     async fn tools_running_inside_the_hosts_own_sessions_are_never_listed_or_taken_over() {
         use crate::session::SpawnSpec;
         let mgr = SessionManager::new();
-        let own = mgr.create("own", SpawnSpec { program: "sh".into(), args: vec!["-c".into(), "exec cat".into()], cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap();
+        let own = mgr
+            .create(
+                "own",
+                SpawnSpec {
+                    program: "sh".into(),
+                    args: vec!["-c".into(), "exec cat".into()],
+                    cwd: None,
+                    env: vec![],
+                    rows: 24,
+                    cols: 80,
+                },
+            )
+            .unwrap();
         let tty = own.tty.clone().expect("unix 上 PTY 有终端名");
         assert!(!tty.starts_with("/dev/") && mgr.ttys() == vec![tty.clone()]);
 
@@ -1849,7 +2705,11 @@ mod tests {
         let v = ext.list_excluding(&reg, &mgr.ttys()).await;
         assert_eq!(v.iter().map(|i| i.pid).collect::<Vec<_>>(), vec![101]);
         // 接管宿主机自己会话里的进程：当作不存在，原进程不会被碰
-        let e = ext.take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80).await.err().expect("must refuse");
+        let e = ext
+            .take_over(&mgr, &reg, 100, 1_000_000_000, true, 24, 80)
+            .await
+            .err()
+            .expect("must refuse");
         assert!(e.starts_with("not found"), "{e}");
         assert!(fake.terminated().is_empty());
 
@@ -1864,8 +2724,16 @@ mod tests {
         }
         assert!(!own.is_running(), "会话应当已经结束");
         assert_eq!(mgr.list().len(), 1, "历史会话还在管理器里");
-        assert!(mgr.ttys().is_empty(), "结束的会话不再占用终端名：{:?}", mgr.ttys());
+        assert!(
+            mgr.ttys().is_empty(),
+            "结束的会话不再占用终端名：{:?}",
+            mgr.ttys()
+        );
         let v = ext.list_excluding(&reg, &mgr.ttys()).await;
-        assert_eq!(v.iter().map(|i| i.pid).collect::<Vec<_>>(), vec![100, 101], "复用旧终端名的外部工具要能被发现");
+        assert_eq!(
+            v.iter().map(|i| i.pid).collect::<Vec<_>>(),
+            vec![100, 101],
+            "复用旧终端名的外部工具要能被发现"
+        );
     }
 }

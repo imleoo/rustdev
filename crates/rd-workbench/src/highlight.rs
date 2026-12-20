@@ -69,11 +69,23 @@ fn scopes() -> &'static Scopes {
             keyword_op: s("keyword.operator"),
             keyword: s("keyword"),
             storage: s("storage"),
-            function: [s("entity.name.function"), s("support.function"), s("variable.function"), s("meta.function-call"), s("support.macro")],
+            function: [
+                s("entity.name.function"),
+                s("support.function"),
+                s("variable.function"),
+                s("meta.function-call"),
+                s("support.macro"),
+            ],
             variable_language: s("variable.language"),
             variable: s("variable"),
             tag: s("entity.name.tag"),
-            types: [s("entity.name"), s("support.type"), s("support.class"), s("entity.other.inherited-class"), s("storage.type.class")],
+            types: [
+                s("entity.name"),
+                s("support.type"),
+                s("support.class"),
+                s("entity.other.inherited-class"),
+                s("storage.type.class"),
+            ],
             attr: s("entity.other.attribute-name"),
             heading: s("markup.heading"),
             raw: s("markup.raw"),
@@ -105,7 +117,11 @@ fn classify(stack: &[Scope]) -> Class {
         if is(&c.keyword_op) {
             return Class::Operator;
         }
-        if is(&c.keyword) || is(&c.storage) && !is(&c.types[4]) || is(&c.tag) || is(&c.variable_language) {
+        if is(&c.keyword)
+            || is(&c.storage) && !is(&c.types[4])
+            || is(&c.tag)
+            || is(&c.variable_language)
+        {
             return Class::Keyword;
         }
         if c.function.iter().any(is) || is(&c.link) {
@@ -126,7 +142,26 @@ fn classify(stack: &[Scope]) -> Class {
 fn guesses_identifiers(syntax_name: &str) -> bool {
     matches!(
         syntax_name,
-        "Rust" | "Dart" | "Go" | "Java" | "Kotlin" | "Swift" | "C" | "C++" | "C#" | "Objective-C" | "Objective-C++" | "Scala" | "Ruby" | "PHP" | "Lua" | "Python" | "JavaScript" | "TypeScript" | "TypeScriptReact" | "JavaScript (Babel)"
+        "Rust"
+            | "Dart"
+            | "Go"
+            | "Java"
+            | "Kotlin"
+            | "Swift"
+            | "C"
+            | "C++"
+            | "C#"
+            | "Objective-C"
+            | "Objective-C++"
+            | "Scala"
+            | "Ruby"
+            | "PHP"
+            | "Lua"
+            | "Python"
+            | "JavaScript"
+            | "TypeScript"
+            | "TypeScriptReact"
+            | "JavaScript (Babel)"
     )
 }
 
@@ -153,7 +188,11 @@ fn guess_runs(body: &str, range: Range<usize>, shift: u32, runs: &mut Vec<Run>) 
         }
         let class = if body[end..].trim_start().starts_with('(') {
             Class::Function
-        } else if word.len() > 1 && word.chars().all(|c| c.is_uppercase() || c.is_ascii_digit() || c == '_') {
+        } else if word.len() > 1
+            && word
+                .chars()
+                .all(|c| c.is_uppercase() || c.is_ascii_digit() || c == '_')
+        {
             Class::Constant
         } else if word.chars().next().is_some_and(char::is_uppercase) {
             Class::Type
@@ -167,7 +206,11 @@ fn guess_runs(body: &str, range: Range<usize>, shift: u32, runs: &mut Vec<Run>) 
 fn push_run(runs: &mut Vec<Run>, class: Class, s: u32, e: u32) {
     match runs.last_mut() {
         Some(last) if last.class == class && last.end == s => last.end = e,
-        _ => runs.push(Run { class, start: s, end: e }),
+        _ => runs.push(Run {
+            class,
+            start: s,
+            end: e,
+        }),
     }
 }
 
@@ -181,7 +224,17 @@ fn find_syntax(rel: &str) -> Option<&'static SyntaxReference> {
     let ss = syntaxes();
     let mut name = rel.rsplit('/').next().unwrap_or(rel);
     // `server.yaml.example`、`.env.local`、`a.json.bak`：按去掉后缀之后的名字找
-    for suffix in [".example", ".sample", ".template", ".tmpl", ".dist", ".local", ".bak", ".backup", ".orig"] {
+    for suffix in [
+        ".example",
+        ".sample",
+        ".template",
+        ".tmpl",
+        ".dist",
+        ".local",
+        ".bak",
+        ".backup",
+        ".orig",
+    ] {
         if let Some(inner) = name.strip_suffix(suffix).filter(|n| n.contains('.')) {
             name = inner;
             break;
@@ -193,16 +246,26 @@ fn find_syntax(rel: &str) -> Option<&'static SyntaxReference> {
         Some("jsx" | "mjs" | "cjs") => Some("js"),
         Some("jsonc" | "jsonl" | "ndjson" | "webmanifest") => Some("json"),
         Some("mdx") => Some("md"),
-        Some("wxml" | "plist" | "storyboard" | "xib" | "entitlements" | "svg" | "xsd" | "xsl") => Some("xml"),
+        Some("wxml" | "plist" | "storyboard" | "xib" | "entitlements" | "svg" | "xsd" | "xsl") => {
+            Some("xml")
+        }
         Some("wxss") => Some("css"),
         Some("astro") => Some("html"),
-        Some("service" | "timer" | "socket" | "mount" | "path" | "npmrc" | "editorconfig") => Some("ini"),
-        Some("dockerignore" | "eslintignore" | "prettierignore" | "npmignore" | "gitkeep") => Some("gitignore"),
+        Some("service" | "timer" | "socket" | "mount" | "path" | "npmrc" | "editorconfig") => {
+            Some("ini")
+        }
+        Some("dockerignore" | "eslintignore" | "prettierignore" | "npmignore" | "gitkeep") => {
+            Some("gitignore")
+        }
         Some("lock") if name == "Cargo.lock" => Some("toml"),
         Some("zsh") => Some("sh"),
         _ => None,
     };
-    [Some(name), alias, ext].into_iter().flatten().find_map(|e| ss.find_syntax_by_extension(e)).filter(|s| s.name != "Plain Text")
+    [Some(name), alias, ext]
+        .into_iter()
+        .flatten()
+        .find_map(|e| ss.find_syntax_by_extension(e))
+        .filter(|s| s.name != "Plain Text")
 }
 
 /// 这个文件名对应的语言名（状态栏显示，如 `Rust`、`Python`）；没有语法返回 `None`。
@@ -216,7 +279,11 @@ pub fn supported(rel: &str) -> bool {
 }
 
 fn is_diff_meta(l: &str) -> bool {
-    l.starts_with("diff ") || l.starts_with("index ") || l.starts_with("--- ") || l.starts_with("+++ ") || l.starts_with("\\ ")
+    l.starts_with("diff ")
+        || l.starts_with("index ")
+        || l.starts_with("--- ")
+        || l.starts_with("+++ ")
+        || l.starts_with("\\ ")
 }
 
 /// 高亮 `lines`（已去掉换行、tab 已展开）。`diff` 为真时 `lines` 是 `git diff` 的输出：
@@ -228,7 +295,9 @@ pub fn highlight(rel: &str, lines: &[String], diff: bool) -> Option<Vec<Vec<Run>
 
 /// 按语言名（Markdown 围栏代码块的 info string：`rust`、`py`、`ts`、`bash`……）找语法。
 fn find_syntax_by_token(token: &str) -> Option<&'static SyntaxReference> {
-    syntaxes().find_syntax_by_token(token).filter(|s| s.name != "Plain Text")
+    syntaxes()
+        .find_syntax_by_token(token)
+        .filter(|s| s.name != "Plain Text")
 }
 
 /// 这个语言名有没有高亮语法。
@@ -241,7 +310,11 @@ pub fn highlight_token(token: &str, lines: &[String]) -> Option<Vec<Vec<Run>>> {
     highlight_with(find_syntax_by_token(token)?, lines, false)
 }
 
-fn highlight_with(syntax: &'static SyntaxReference, lines: &[String], diff: bool) -> Option<Vec<Vec<Run>>> {
+fn highlight_with(
+    syntax: &'static SyntaxReference,
+    lines: &[String],
+    diff: bool,
+) -> Option<Vec<Vec<Run>>> {
     let ss = syntaxes();
     let guess = guesses_identifiers(&syntax.name);
     let mut state = ParseState::new(syntax);
@@ -285,7 +358,12 @@ fn highlight_with(syntax: &'static SyntaxReference, lines: &[String], diff: bool
                 }
                 return;
             }
-            push_run(&mut runs, class, range.start as u32 + shift, end as u32 + shift);
+            push_run(
+                &mut runs,
+                class,
+                range.start as u32 + shift,
+                end as u32 + shift,
+            );
         };
         let mut last = 0;
         for (pos, op) in &ops {
@@ -332,12 +410,42 @@ mod tests {
     }
 
     fn classes(line: &str, runs: &[Run]) -> Vec<(Class, String)> {
-        segments(line, runs).into_iter().filter(|(c, _)| *c != Class::Plain).map(|(c, t)| (c, t.to_string())).collect()
+        segments(line, runs)
+            .into_iter()
+            .filter(|(c, _)| *c != Class::Plain)
+            .map(|(c, t)| (c, t.to_string()))
+            .collect()
     }
 
     #[test]
     fn common_project_files_have_a_syntax() {
-        for f in ["src/main.rs", "Cargo.toml", "Cargo.lock", "a.ts", "b.tsx", "c.js", "d.yaml", "e.yml", "f.dart", "g.sh", "h.py", "i.md", "j.json", "k.kt", "l.swift", "m.go", "n.html", "o.css", "Makefile", "Dockerfile", "p.c", "q.cpp", "r.java", "s.sql", ".gitignore"] {
+        for f in [
+            "src/main.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+            "a.ts",
+            "b.tsx",
+            "c.js",
+            "d.yaml",
+            "e.yml",
+            "f.dart",
+            "g.sh",
+            "h.py",
+            "i.md",
+            "j.json",
+            "k.kt",
+            "l.swift",
+            "m.go",
+            "n.html",
+            "o.css",
+            "Makefile",
+            "Dockerfile",
+            "p.c",
+            "q.cpp",
+            "r.java",
+            "s.sql",
+            ".gitignore",
+        ] {
             assert!(supported(f), "{f} 没有语法");
         }
         assert!(!supported("data.bin") && !supported("noext") && !supported("notes.txt"));
@@ -355,16 +463,35 @@ mod tests {
     fn rust_tokens_get_the_expected_classes() {
         let src = lines("// note\nfn main() {\n    let s = \"hi\"; let n = 42;\n}");
         let h = highlight("a.rs", &src, false).unwrap();
-        assert!(classes(&src[0], &h[0]).iter().all(|(c, _)| *c == Class::Comment), "整行注释");
+        assert!(
+            classes(&src[0], &h[0])
+                .iter()
+                .all(|(c, _)| *c == Class::Comment),
+            "整行注释"
+        );
         let l1 = classes(&src[1], &h[1]);
         assert!(l1.contains(&(Class::Keyword, "fn".into())), "{l1:?}");
-        assert!(l1.iter().any(|(c, t)| *c == Class::Function && t == "main"), "{l1:?}");
+        assert!(
+            l1.iter().any(|(c, t)| *c == Class::Function && t == "main"),
+            "{l1:?}"
+        );
         let l2 = classes(&src[2], &h[2]);
-        assert!(l2.contains(&(Class::Keyword, "let".into())) && l2.contains(&(Class::Number, "42".into())), "{l2:?}");
-        assert!(l2.iter().any(|(c, t)| *c == Class::String && t.contains("hi")), "{l2:?}");
+        assert!(
+            l2.contains(&(Class::Keyword, "let".into()))
+                && l2.contains(&(Class::Number, "42".into())),
+            "{l2:?}"
+        );
+        assert!(
+            l2.iter()
+                .any(|(c, t)| *c == Class::String && t.contains("hi")),
+            "{l2:?}"
+        );
         // 每段偏移都落在字符边界且不越界，拼回去等于原文
         for (l, r) in src.iter().zip(&h) {
-            assert_eq!(segments(l, r).iter().map(|(_, t)| *t).collect::<String>(), *l);
+            assert_eq!(
+                segments(l, r).iter().map(|(_, t)| *t).collect::<String>(),
+                *l
+            );
         }
     }
 
@@ -372,9 +499,17 @@ mod tests {
     fn multiline_state_carries_across_lines_and_non_ascii_is_safe() {
         let src = lines("/* 注释开始\n   还在注释里 */\nlet 名字 = \"中文\";");
         let h = highlight("a.js", &src, false).unwrap();
-        assert!(classes(&src[1], &h[1]).iter().any(|(c, _)| *c == Class::Comment), "块注释跨行");
+        assert!(
+            classes(&src[1], &h[1])
+                .iter()
+                .any(|(c, _)| *c == Class::Comment),
+            "块注释跨行"
+        );
         for (l, r) in src.iter().zip(&h) {
-            assert_eq!(segments(l, r).iter().map(|(_, t)| *t).collect::<String>(), *l);
+            assert_eq!(
+                segments(l, r).iter().map(|(_, t)| *t).collect::<String>(),
+                *l
+            );
         }
     }
 
@@ -382,20 +517,43 @@ mod tests {
     fn toml_and_yaml_and_markdown_work() {
         let t = lines("[package]\nname = \"x\" # c\nn = 3");
         let h = highlight("Cargo.toml", &t, false).unwrap();
-        assert!(classes(&t[1], &h[1]).iter().any(|(c, _)| *c == Class::String) && classes(&t[1], &h[1]).iter().any(|(c, _)| *c == Class::Comment));
+        assert!(
+            classes(&t[1], &h[1])
+                .iter()
+                .any(|(c, _)| *c == Class::String)
+                && classes(&t[1], &h[1])
+                    .iter()
+                    .any(|(c, _)| *c == Class::Comment)
+        );
         let m = lines("# 标题\n\ntext `code`");
         let h = highlight("a.md", &m, false).unwrap();
-        assert!(classes(&m[0], &h[0]).iter().any(|(c, _)| *c == Class::Heading), "{:?}", classes(&m[0], &h[0]));
+        assert!(
+            classes(&m[0], &h[0])
+                .iter()
+                .any(|(c, _)| *c == Class::Heading),
+            "{:?}",
+            classes(&m[0], &h[0])
+        );
     }
 
     #[test]
     fn diff_lines_are_highlighted_with_the_column_shift_and_hunks_reset_state() {
         let d = lines("diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,3 @@ fn x\n fn main() {}\n+    let n = 7;\n-    let m = 1;");
         let h = highlight("a.rs", &d, true).unwrap();
-        assert!(h[0].is_empty() && h[2].is_empty() && h[4].is_empty(), "文件头与 @@ 行不着色");
+        assert!(
+            h[0].is_empty() && h[2].is_empty() && h[4].is_empty(),
+            "文件头与 @@ 行不着色"
+        );
         let added = classes(&d[6], &h[6]);
-        assert!(added.contains(&(Class::Number, "7".into())) && added.contains(&(Class::Keyword, "let".into())), "{added:?}");
-        assert!(!added.iter().any(|(_, t)| t.starts_with('+')), "第一列的 + 不被当成代码");
+        assert!(
+            added.contains(&(Class::Number, "7".into()))
+                && added.contains(&(Class::Keyword, "let".into())),
+            "{added:?}"
+        );
+        assert!(
+            !added.iter().any(|(_, t)| t.starts_with('+')),
+            "第一列的 + 不被当成代码"
+        );
         assert!(classes(&d[7], &h[7]).contains(&(Class::Number, "1".into())));
     }
 
@@ -413,36 +571,98 @@ mod tests {
     #[test]
     fn python_java_go_and_other_languages_really_get_colored() {
         let cases: &[(&str, &str, &[(Class, &str)])] = &[
-            ("a.py", "def add(a, b): return a + 1  # sum", &[(Class::Keyword, "def"), (Class::Function, "add"), (Class::Number, "1"), (Class::Comment, "# sum")]),
-            ("A.java", "public class A { String s = \"x\"; int n = 5; }", &[(Class::Keyword, "public"), (Class::Keyword, "class"), (Class::Number, "5")]),
-            ("a.go", "func main() { x := \"hi\" // c", &[(Class::Keyword, "func"), (Class::Function, "main"), (Class::Comment, "// c")]),
-            ("a.c", "int main() { return 0; }", &[(Class::Keyword, "return"), (Class::Number, "0")]),
-            ("a.ts", "const x: number = 1;", &[(Class::Keyword, "const"), (Class::Number, "1")]),
-            ("a.dart", "void main() { var s = 'hi'; }", &[(Class::Keyword, "void"), (Class::Keyword, "var")]),
+            (
+                "a.py",
+                "def add(a, b): return a + 1  # sum",
+                &[
+                    (Class::Keyword, "def"),
+                    (Class::Function, "add"),
+                    (Class::Number, "1"),
+                    (Class::Comment, "# sum"),
+                ],
+            ),
+            (
+                "A.java",
+                "public class A { String s = \"x\"; int n = 5; }",
+                &[
+                    (Class::Keyword, "public"),
+                    (Class::Keyword, "class"),
+                    (Class::Number, "5"),
+                ],
+            ),
+            (
+                "a.go",
+                "func main() { x := \"hi\" // c",
+                &[
+                    (Class::Keyword, "func"),
+                    (Class::Function, "main"),
+                    (Class::Comment, "// c"),
+                ],
+            ),
+            (
+                "a.c",
+                "int main() { return 0; }",
+                &[(Class::Keyword, "return"), (Class::Number, "0")],
+            ),
+            (
+                "a.ts",
+                "const x: number = 1;",
+                &[(Class::Keyword, "const"), (Class::Number, "1")],
+            ),
+            (
+                "a.dart",
+                "void main() { var s = 'hi'; }",
+                &[(Class::Keyword, "void"), (Class::Keyword, "var")],
+            ),
             ("a.sh", "echo \"hi\" # c", &[(Class::Comment, "# c")]),
-            ("a.json", "{\"k\": 1, \"b\": true}", &[(Class::Number, "1"), (Class::Constant, "true")]),
+            (
+                "a.json",
+                "{\"k\": 1, \"b\": true}",
+                &[(Class::Number, "1"), (Class::Constant, "true")],
+            ),
         ];
         for (file, code, want) in cases {
             let src = vec![code.to_string()];
             let h = highlight(file, &src, false).unwrap_or_else(|| panic!("{file} 没有语法"));
             let got = classes(&src[0], &h[0]);
             for (class, text) in *want {
-                assert!(got.iter().any(|(c, t)| c == class && t.contains(text)), "{file}：没有识别出 {class:?} {text:?}，实际 {got:?}");
+                assert!(
+                    got.iter().any(|(c, t)| c == class && t.contains(text)),
+                    "{file}：没有识别出 {class:?} {text:?}，实际 {got:?}"
+                );
             }
         }
     }
 
     #[test]
     fn segments_ignore_invalid_runs() {
-        let bad = [Run { class: Class::Keyword, start: 1, end: 99 }, Run { class: Class::String, start: 0, end: 1 }];
+        let bad = [
+            Run {
+                class: Class::Keyword,
+                start: 1,
+                end: 99,
+            },
+            Run {
+                class: Class::String,
+                start: 0,
+                end: 1,
+            },
+        ];
         let s = segments("中文", &bad);
-        assert_eq!(s.iter().map(|(_, t)| *t).collect::<String>(), "中文", "非字符边界的偏移被忽略，不会 panic");
+        assert_eq!(
+            s.iter().map(|(_, t)| *t).collect::<String>(),
+            "中文",
+            "非字符边界的偏移被忽略，不会 panic"
+        );
     }
 
     fn class_of(file: &str, line: &str, word: &str) -> Class {
         let runs = highlight(file, &[line.to_string()], false).unwrap();
         let at = line.find(word).unwrap() as u32;
-        runs[0].iter().find(|r| r.start <= at && at < r.end).map_or(Class::Plain, |r| r.class)
+        runs[0]
+            .iter()
+            .find(|r| r.start <= at && at < r.end)
+            .map_or(Class::Plain, |r| r.class)
     }
 
     #[test]
@@ -467,7 +687,10 @@ mod tests {
         assert_eq!(class_of("a.dart", dart, "map"), Class::Function);
         assert_eq!(class_of("a.dart", dart, "toList"), Class::Function);
         assert_eq!(class_of("a.dart", dart, "final"), Class::Keyword);
-        assert_eq!(class_of("a.dart", "  String title = 'x';", "String"), Class::Type);
+        assert_eq!(
+            class_of("a.dart", "  String title = 'x';", "String"),
+            Class::Type
+        );
     }
 
     #[test]
@@ -476,13 +699,36 @@ mod tests {
         assert_eq!(class_of("a.rs", rs, "plain"), Class::String);
         assert_eq!(class_of("a.rs", rs, "some"), Class::Comment);
         // Markdown 正文不是代码，不猜；YAML 的值本来就是语法认出的字符串，不受启发式影响
-        assert_eq!(class_of("a.md", "just some words in a paragraph", "words"), Class::Plain);
-        assert_eq!(class_of("a.yaml", "name: some plain value", "plain"), Class::String);
+        assert_eq!(
+            class_of("a.md", "just some words in a paragraph", "words"),
+            Class::Plain
+        );
+        assert_eq!(
+            class_of("a.yaml", "name: some plain value", "plain"),
+            Class::String
+        );
     }
 
     #[test]
     fn more_common_project_files_find_a_syntax() {
-        for f in ["a.jsonc", "events.jsonl", "page.mdx", "rustdev.service", "x.timer", ".dockerignore", ".eslintignore", "Info.plist", "a.wxml", "a.wxss", "server.yaml.example", "config.example.yaml", ".env.example", "a.json.bak", "page.astro", ".npmrc"] {
+        for f in [
+            "a.jsonc",
+            "events.jsonl",
+            "page.mdx",
+            "rustdev.service",
+            "x.timer",
+            ".dockerignore",
+            ".eslintignore",
+            "Info.plist",
+            "a.wxml",
+            "a.wxss",
+            "server.yaml.example",
+            "config.example.yaml",
+            ".env.example",
+            "a.json.bak",
+            "page.astro",
+            ".npmrc",
+        ] {
             assert!(supported(f), "{f} 没有语法");
         }
         assert_eq!(language_name("server.yaml.example"), Some("YAML"));

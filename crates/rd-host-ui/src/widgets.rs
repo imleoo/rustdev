@@ -3,7 +3,9 @@
 //! 约定：每个部件占且只占自己的那一行，**宽度取 `ui.available_width()`，文字超出时截断**，
 //! 所以放进侧栏不会把面板撑宽（egui 会把撑出来的宽度存下来，不再缩回去），也不会占满剩下的高度。
 
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, TextFormat, Ui, Vec2};
+use eframe::egui::{
+    self, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, TextFormat, Ui, Vec2,
+};
 
 pub const ROW_H: f32 = 27.0;
 pub const INDENT: f32 = 14.0;
@@ -20,11 +22,28 @@ fn small_font(ui: &Ui) -> FontId {
 }
 
 /// 一行文字排成单行，放不下就在末尾用省略号截断。`parts` 是（文字，字体，颜色）。
-fn one_line(ui: &Ui, max_width: f32, parts: &[(&str, FontId, Color32)]) -> std::sync::Arc<egui::Galley> {
+fn one_line(
+    ui: &Ui,
+    max_width: f32,
+    parts: &[(&str, FontId, Color32)],
+) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
-    job.wrap = egui::text::TextWrapping { max_width: max_width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
     for (text, font, color) in parts {
-        job.append(text, 0.0, TextFormat { font_id: font.clone(), color: *color, ..Default::default() });
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: font.clone(),
+                color: *color,
+                ..Default::default()
+            },
+        );
     }
     ui.fonts_mut(|f| f.layout_job(job))
 }
@@ -35,17 +54,44 @@ pub fn search_button(ui: &mut Ui, label: &str, shortcut: &str, reserve: f32) -> 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let p = ui.painter_at(rect);
     let v = ui.visuals();
-    let color = if v.dark_mode { Color32::from_rgb(170, 185, 208) } else { Color32::from_rgb(87, 103, 129) };
-    p.rect_filled(rect, 7.0, if resp.hovered() { v.widgets.hovered.weak_bg_fill } else { v.panel_fill });
-    p.rect_stroke(rect, 7.0, v.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+    let color = if v.dark_mode {
+        Color32::from_rgb(170, 185, 208)
+    } else {
+        Color32::from_rgb(87, 103, 129)
+    };
+    p.rect_filled(
+        rect,
+        7.0,
+        if resp.hovered() {
+            v.widgets.hovered.weak_bg_fill
+        } else {
+            v.panel_fill
+        },
+    );
+    p.rect_stroke(
+        rect,
+        7.0,
+        v.widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
     let c = rect.left_center() + Vec2::new(14.0, -1.0);
     let stroke = Stroke::new(1.5, color);
     p.circle_stroke(c, 4.5, stroke);
     p.line_segment([c + Vec2::splat(3.0), c + Vec2::splat(7.0)], stroke);
     if width > 100.0 {
         let g = one_line(ui, width - 87.0, &[(label, small_font(ui), color)]);
-        p.galley(rect.left_center() + Vec2::new(29.0, -g.size().y / 2.0), g, color);
-        p.text(rect.right_center() - Vec2::new(10.0, 0.0), egui::Align2::RIGHT_CENTER, shortcut, small_font(ui), color);
+        p.galley(
+            rect.left_center() + Vec2::new(29.0, -g.size().y / 2.0),
+            g,
+            color,
+        );
+        p.text(
+            rect.right_center() - Vec2::new(10.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            shortcut,
+            small_font(ui),
+            color,
+        );
     }
     resp.on_hover_text(label)
 }
@@ -61,7 +107,11 @@ pub fn spark(ui: &mut Ui) {
             let tip = c + axis * size;
             let side = axis.rot90() * size * 0.28;
             let base = c + axis * size * 0.28;
-            p.add(egui::Shape::convex_polygon(vec![c - axis * size * 0.14, base + side, tip, base - side], color, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(
+                vec![c - axis * size * 0.14, base + side, tip, base - side],
+                color,
+                Stroke::NONE,
+            ));
         }
     }
 }
@@ -85,7 +135,18 @@ pub struct Row<'a> {
 
 impl<'a> Row<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { tree_entry: false, depth: 0, chevron: None, label, color: None, strong: false, hint: None, selected: false, right: None, guides: true }
+        Self {
+            tree_entry: false,
+            depth: 0,
+            chevron: None,
+            label,
+            color: None,
+            strong: false,
+            hint: None,
+            selected: false,
+            right: None,
+            guides: true,
+        }
     }
 }
 
@@ -111,14 +172,27 @@ pub mod uitest {
     use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
 
     pub fn frame(ctx: &egui::Context, events: Vec<egui::Event>, f: &mut dyn FnMut(&mut Ui)) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0))), events, ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0))),
+            events,
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(input, |ui| f(ui));
         out.textures_delta.clear();
     }
 
     /// 在 `pos` 点一下（移动、按下、松开各一帧），返回松开那一帧 `draw` 的结果（点击事件在这一帧才会被控件读到）。
-    pub fn click<R: Default>(ctx: &egui::Context, pos: Pos2, draw: &mut dyn FnMut(&mut Ui) -> R) -> R {
-        let btn = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    pub fn click<R: Default>(
+        ctx: &egui::Context,
+        pos: Pos2,
+        draw: &mut dyn FnMut(&mut Ui) -> R,
+    ) -> R {
+        let btn = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
         frame(ctx, vec![egui::Event::PointerMoved(pos)], &mut |ui| {
             draw(ui);
         });
@@ -151,14 +225,30 @@ pub fn row(ui: &mut Ui, r: &Row, actions: &[(&str, &str)]) -> RowOut {
     let visuals = ui.visuals().clone();
     let painter = ui.painter_at(rect);
     if r.selected {
-        painter.rect_filled(rect.shrink2(Vec2::new(0.0, 1.0)), 5.0, visuals.selection.bg_fill);
+        painter.rect_filled(
+            rect.shrink2(Vec2::new(0.0, 1.0)),
+            5.0,
+            visuals.selection.bg_fill,
+        );
     } else if hover {
-        painter.rect_filled(rect.shrink2(Vec2::new(0.0, 1.0)), 5.0, visuals.widgets.hovered.weak_bg_fill);
+        painter.rect_filled(
+            rect.shrink2(Vec2::new(0.0, 1.0)),
+            5.0,
+            visuals.widgets.hovered.weak_bg_fill,
+        );
     }
     let base = visuals.text_color();
     // 缩进线
     if r.guides {
-        let stroke = Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color.gamma_multiply(0.7));
+        let stroke = Stroke::new(
+            1.0,
+            visuals
+                .widgets
+                .noninteractive
+                .bg_stroke
+                .color
+                .gamma_multiply(0.7),
+        );
         for d in 0..r.depth {
             let x = rect.left() + 10.0 + d as f32 * INDENT;
             painter.vline(x, rect.y_range(), stroke);
@@ -168,13 +258,22 @@ pub fn row(ui: &mut Ui, r: &Row, actions: &[(&str, &str)]) -> RowOut {
     let mut right_x = rect.right() - 6.0;
     if hover && !actions.is_empty() {
         for (i, (glyph, tip)) in actions.iter().enumerate() {
-            let ar = Rect::from_min_size(Pos2::new(right_x - 20.0, rect.top() + 1.0), Vec2::new(20.0, ROW_H - 2.0));
+            let ar = Rect::from_min_size(
+                Pos2::new(right_x - 20.0, rect.top() + 1.0),
+                Vec2::new(20.0, ROW_H - 2.0),
+            );
             let id = response.id.with(("action", i));
             let ar_resp = ui.interact(ar, id, Sense::click()).on_hover_text(*tip);
             if ar_resp.hovered() {
                 painter.rect_filled(ar, 3.0, visuals.widgets.hovered.bg_fill);
             }
-            painter.text(ar.center(), egui::Align2::CENTER_CENTER, *glyph, body_font(ui), base);
+            painter.text(
+                ar.center(),
+                egui::Align2::CENTER_CENTER,
+                *glyph,
+                body_font(ui),
+                base,
+            );
             if ar_resp.clicked() {
                 action = Some(i);
             }
@@ -184,30 +283,66 @@ pub fn row(ui: &mut Ui, r: &Row, actions: &[(&str, &str)]) -> RowOut {
     if let Some((text, color)) = r.right {
         let g = one_line(ui, 80.0, &[(text, small_font(ui), color)]);
         let w = g.size().x;
-        painter.galley(Pos2::new(right_x - w, rect.center().y - g.size().y / 2.0), g, color);
+        painter.galley(
+            Pos2::new(right_x - w, rect.center().y - g.size().y / 2.0),
+            g,
+            color,
+        );
         right_x -= w + 6.0;
     }
     // 折叠箭头与名字
     let mut x = rect.left() + 6.0 + r.depth as f32 * INDENT;
     if let Some(open) = r.chevron {
         let c = Pos2::new(x + 5.0, rect.center().y);
-        let pts = if open { vec![c + Vec2::new(-3.5, -2.0), c + Vec2::new(3.5, -2.0), c + Vec2::new(0.0, 2.5)] } else { vec![c + Vec2::new(-2.0, -3.5), c + Vec2::new(-2.0, 3.5), c + Vec2::new(2.5, 0.0)] };
-        painter.add(egui::Shape::convex_polygon(pts, base.gamma_multiply(0.85), Stroke::NONE));
+        let pts = if open {
+            vec![
+                c + Vec2::new(-3.5, -2.0),
+                c + Vec2::new(3.5, -2.0),
+                c + Vec2::new(0.0, 2.5),
+            ]
+        } else {
+            vec![
+                c + Vec2::new(-2.0, -3.5),
+                c + Vec2::new(-2.0, 3.5),
+                c + Vec2::new(2.5, 0.0),
+            ]
+        };
+        painter.add(egui::Shape::convex_polygon(
+            pts,
+            base.gamma_multiply(0.85),
+            Stroke::NONE,
+        ));
     }
     x += 14.0;
     if r.tree_entry {
         let c = Pos2::new(x + 6.0, rect.center().y);
         if r.chevron.is_some() {
             let blue = Color32::from_rgb(105, 151, 224);
-            painter.rect_filled(Rect::from_min_size(c - Vec2::new(7.0, 6.0), Vec2::new(7.0, 5.0)), 1.5, blue);
-            painter.rect_filled(Rect::from_min_size(c - Vec2::new(7.0, 4.0), Vec2::new(14.0, 10.0)), 2.0, blue);
+            painter.rect_filled(
+                Rect::from_min_size(c - Vec2::new(7.0, 6.0), Vec2::new(7.0, 5.0)),
+                1.5,
+                blue,
+            );
+            painter.rect_filled(
+                Rect::from_min_size(c - Vec2::new(7.0, 4.0), Vec2::new(14.0, 10.0)),
+                2.0,
+                blue,
+            );
         } else {
             paint_document(&painter, c, r.label);
         }
         x += 20.0;
     }
-    let label_color = r.color.unwrap_or(if r.selected { visuals.selection.stroke.color } else { base });
-    let font = if r.strong { egui::FontId::new(body_font(ui).size, egui::FontFamily::Proportional) } else { body_font(ui) };
+    let label_color = r.color.unwrap_or(if r.selected {
+        visuals.selection.stroke.color
+    } else {
+        base
+    });
+    let font = if r.strong {
+        egui::FontId::new(body_font(ui).size, egui::FontFamily::Proportional)
+    } else {
+        body_font(ui)
+    };
     let mut parts: Vec<(&str, FontId, Color32)> = vec![(r.label, font, label_color)];
     let hint_text;
     if let Some(h) = r.hint.filter(|h| !h.is_empty()) {
@@ -215,7 +350,11 @@ pub fn row(ui: &mut Ui, r: &Row, actions: &[(&str, &str)]) -> RowOut {
         parts.push((&hint_text, small_font(ui), base.gamma_multiply(0.5)));
     }
     let g = one_line(ui, right_x - x - 4.0, &parts);
-    painter.galley(Pos2::new(x, rect.center().y - g.size().y / 2.0), g, label_color);
+    painter.galley(
+        Pos2::new(x, rect.center().y - g.size().y / 2.0),
+        g,
+        label_color,
+    );
     RowOut { response, action }
 }
 
@@ -239,47 +378,91 @@ pub struct TabsOut {
 pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
     let mut out = TabsOut::default();
     let visuals = ui.visuals().clone();
-    egui::ScrollArea::horizontal().id_salt("tab-strip").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (i, t) in specs.iter().enumerate() {
-                let g_probe = one_line(ui, 1000.0, &[(t.title, body_font(ui), visuals.text_color())]);
-                let w = (g_probe.size().x + 60.0).clamp(96.0, 220.0);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TAB_H), Sense::click());
-                let hover = resp.hovered() || ui.rect_contains_pointer(rect);
-                let bg = if t.active { visuals.extreme_bg_color } else { visuals.faint_bg_color };
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, if hover && !t.active { visuals.widgets.hovered.weak_bg_fill } else { bg });
-                painter.vline(rect.right(), rect.y_range(), Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color));
-                if t.active {
-                    painter.hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, ACCENT));
-                }
-                let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(18.0));
-                let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
-                let color = if t.active { visuals.text_color() } else { visuals.text_color().gamma_multiply(0.7) };
-                paint_document(&painter, rect.left_center() + Vec2::new(16.0, 0.0), t.tooltip);
-                let g = one_line(ui, w - 54.0, &[(t.title, body_font(ui), color)]);
-                painter.galley(Pos2::new(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, color);
-                if close.hovered() {
-                    painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
-                }
-                if t.dirty && !close.hovered() {
-                    painter.circle_filled(close_rect.center(), 4.0, color);
-                } else if t.active || hover || close.hovered() {
-                    for dy in [-3.5, 3.5] {
-                        let d = Vec2::new(3.5, dy);
-                        painter.line_segment([close_rect.center() - d, close_rect.center() + d], Stroke::new(1.3, color));
+    egui::ScrollArea::horizontal()
+        .id_salt("tab-strip")
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (i, t) in specs.iter().enumerate() {
+                    let g_probe = one_line(
+                        ui,
+                        1000.0,
+                        &[(t.title, body_font(ui), visuals.text_color())],
+                    );
+                    let w = (g_probe.size().x + 60.0).clamp(96.0, 220.0);
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TAB_H), Sense::click());
+                    let hover = resp.hovered() || ui.rect_contains_pointer(rect);
+                    let bg = if t.active {
+                        visuals.extreme_bg_color
+                    } else {
+                        visuals.faint_bg_color
+                    };
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(
+                        rect,
+                        0.0,
+                        if hover && !t.active {
+                            visuals.widgets.hovered.weak_bg_fill
+                        } else {
+                            bg
+                        },
+                    );
+                    painter.vline(
+                        rect.right(),
+                        rect.y_range(),
+                        Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+                    );
+                    if t.active {
+                        painter.hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, ACCENT));
+                    }
+                    let close_rect = Rect::from_center_size(
+                        Pos2::new(rect.right() - 14.0, rect.center().y),
+                        Vec2::splat(18.0),
+                    );
+                    let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
+                    let color = if t.active {
+                        visuals.text_color()
+                    } else {
+                        visuals.text_color().gamma_multiply(0.7)
+                    };
+                    paint_document(
+                        &painter,
+                        rect.left_center() + Vec2::new(16.0, 0.0),
+                        t.tooltip,
+                    );
+                    let g = one_line(ui, w - 54.0, &[(t.title, body_font(ui), color)]);
+                    painter.galley(
+                        Pos2::new(rect.left() + 28.0, rect.center().y - g.size().y / 2.0),
+                        g,
+                        color,
+                    );
+                    if close.hovered() {
+                        painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
+                    }
+                    if t.dirty && !close.hovered() {
+                        painter.circle_filled(close_rect.center(), 4.0, color);
+                    } else if t.active || hover || close.hovered() {
+                        for dy in [-3.5, 3.5] {
+                            let d = Vec2::new(3.5, dy);
+                            painter.line_segment(
+                                [close_rect.center() - d, close_rect.center() + d],
+                                Stroke::new(1.3, color),
+                            );
+                        }
+                    }
+                    resp.on_hover_text(t.tooltip);
+                    if close.clicked() {
+                        out.close = Some(i);
+                    } else if ui.rect_contains_pointer(rect)
+                        && ui.input(|inp| inp.pointer.primary_clicked())
+                    {
+                        out.activate = Some(i);
                     }
                 }
-                resp.on_hover_text(t.tooltip);
-                if close.clicked() {
-                    out.close = Some(i);
-                } else if ui.rect_contains_pointer(rect) && ui.input(|inp| inp.pointer.primary_clicked()) {
-                    out.activate = Some(i);
-                }
-            }
+            });
         });
-    });
     out
 }
 
@@ -308,57 +491,107 @@ pub struct SessionTabsOut {
 /// 一个会话一个标签，横向排在面板顶部（和 VS Code 终端面板一样）：激活的有顶部强调线，底色与终端相同，
 /// 标签太多时横向滚动，选中的标签会被滚进可见范围。右键菜单内容由 `menu(会话号, ui)` 提供。
 /// `id_salt` 区分同一界面里的多条标签（AI 栏、底部终端）。
-pub fn session_tabs(ui: &mut Ui, id_salt: &str, specs: &[SessionTab], mut menu: impl FnMut(u64, &mut Ui)) -> SessionTabsOut {
+pub fn session_tabs(
+    ui: &mut Ui,
+    id_salt: &str,
+    specs: &[SessionTab],
+    mut menu: impl FnMut(u64, &mut Ui),
+) -> SessionTabsOut {
     let mut out = SessionTabsOut::default();
     let visuals = ui.visuals().clone();
     let last_id = ui.scope_id().with((id_salt, "last-active"));
     let last_active: Option<u64> = ui.data(|d| d.get_temp(last_id));
-    egui::ScrollArea::horizontal().id_salt((id_salt, "scroll")).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for t in specs {
-                let probe = one_line(ui, 1000.0, &[(t.title, body_font(ui), visuals.text_color())]);
-                let w = (probe.size().x + 54.0).clamp(SESSION_TAB_MIN_W, SESSION_TAB_MAX_W);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, SESSION_TAB_H), Sense::click());
-                #[cfg(test)]
-                probe::push(rect);
-                let hover = resp.hovered() || ui.rect_contains_pointer(rect);
-                let bg = if t.active { visuals.extreme_bg_color } else { visuals.faint_bg_color };
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, if hover && !t.active { visuals.widgets.hovered.weak_bg_fill } else { bg });
-                painter.vline(rect.right(), rect.y_range(), Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color));
-                if t.active {
-                    painter.hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, ACCENT));
-                }
-                let color = if t.active { visuals.text_color() } else { visuals.text_color().gamma_multiply(0.7) };
-                let dot = if t.running { REMOTE_ACCENT } else { visuals.text_color().gamma_multiply(0.35) };
-                painter.circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.5, dot);
-                let g = one_line(ui, w - 50.0, &[(t.title, body_font(ui), color)]);
-                painter.galley(Pos2::new(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, color);
-                let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(18.0));
-                let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
-                if close.hovered() {
-                    painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
-                }
-                if t.active || hover || close.hovered() {
-                    for dy in [-3.5, 3.5] {
-                        let d = Vec2::new(3.5, dy);
-                        painter.line_segment([close_rect.center() - d, close_rect.center() + d], Stroke::new(1.3, color));
+    egui::ScrollArea::horizontal()
+        .id_salt((id_salt, "scroll"))
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for t in specs {
+                    let probe = one_line(
+                        ui,
+                        1000.0,
+                        &[(t.title, body_font(ui), visuals.text_color())],
+                    );
+                    let w = (probe.size().x + 54.0).clamp(SESSION_TAB_MIN_W, SESSION_TAB_MAX_W);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(w, SESSION_TAB_H), Sense::click());
+                    #[cfg(test)]
+                    probe::push(rect);
+                    let hover = resp.hovered() || ui.rect_contains_pointer(rect);
+                    let bg = if t.active {
+                        visuals.extreme_bg_color
+                    } else {
+                        visuals.faint_bg_color
+                    };
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(
+                        rect,
+                        0.0,
+                        if hover && !t.active {
+                            visuals.widgets.hovered.weak_bg_fill
+                        } else {
+                            bg
+                        },
+                    );
+                    painter.vline(
+                        rect.right(),
+                        rect.y_range(),
+                        Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+                    );
+                    if t.active {
+                        painter.hline(rect.x_range(), rect.top() + 1.0, Stroke::new(2.0, ACCENT));
+                    }
+                    let color = if t.active {
+                        visuals.text_color()
+                    } else {
+                        visuals.text_color().gamma_multiply(0.7)
+                    };
+                    let dot = if t.running {
+                        REMOTE_ACCENT
+                    } else {
+                        visuals.text_color().gamma_multiply(0.35)
+                    };
+                    painter.circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.5, dot);
+                    let g = one_line(ui, w - 50.0, &[(t.title, body_font(ui), color)]);
+                    painter.galley(
+                        Pos2::new(rect.left() + 26.0, rect.center().y - g.size().y / 2.0),
+                        g,
+                        color,
+                    );
+                    let close_rect = Rect::from_center_size(
+                        Pos2::new(rect.right() - 14.0, rect.center().y),
+                        Vec2::splat(18.0),
+                    );
+                    let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
+                    if close.hovered() {
+                        painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
+                    }
+                    if t.active || hover || close.hovered() {
+                        for dy in [-3.5, 3.5] {
+                            let d = Vec2::new(3.5, dy);
+                            painter.line_segment(
+                                [close_rect.center() - d, close_rect.center() + d],
+                                Stroke::new(1.3, color),
+                            );
+                        }
+                    }
+                    if t.active && last_active != Some(t.id) {
+                        resp.scroll_to_me(None);
+                    }
+                    resp.context_menu(|ui| menu(t.id, ui));
+                    resp.on_hover_text(t.tooltip);
+                    if close.clicked() {
+                        out.close = Some(t.id);
+                    } else if ui.rect_contains_pointer(rect)
+                        && ui.input(|inp| inp.pointer.primary_clicked())
+                    {
+                        out.activate = Some(t.id);
                     }
                 }
-                if t.active && last_active != Some(t.id) {
-                    resp.scroll_to_me(None);
-                }
-                resp.context_menu(|ui| menu(t.id, ui));
-                resp.on_hover_text(t.tooltip);
-                if close.clicked() {
-                    out.close = Some(t.id);
-                } else if ui.rect_contains_pointer(rect) && ui.input(|inp| inp.pointer.primary_clicked()) {
-                    out.activate = Some(t.id);
-                }
-            }
+            });
         });
-    });
     ui.data_mut(|d| match specs.iter().find(|t| t.active) {
         Some(t) => {
             d.insert_temp(last_id, t.id);
@@ -385,20 +618,58 @@ pub struct ChipSegment<'a> {
 
 /// 状态栏里一个工具的额度：`名字` + 每个窗口一小段胶囊。整组是一个控件，悬停看详情。
 /// `stale` 有值表示最近一次刷新失败（数据可能是旧的），名字前画一个这个颜色的小圆点。
-pub fn quota_group(ui: &mut Ui, name: &str, segments: &[ChipSegment], name_color: Color32, label_color: Color32, value_color: Color32, stale: Option<Color32>) -> Response {
+pub fn quota_group(
+    ui: &mut Ui,
+    name: &str,
+    segments: &[ChipSegment],
+    name_color: Color32,
+    label_color: Color32,
+    value_color: Color32,
+    stale: Option<Color32>,
+) -> Response {
     let font = small_font(ui);
     let dark = ui.visuals().dark_mode;
     let name_g = one_line(ui, 300.0, &[(name, font.clone(), name_color)]);
     let seg_g: Vec<_> = segments
         .iter()
         .map(|s| {
-            let value_c = if s.level == 2 { if dark { Color32::from_rgb(255, 170, 160) } else { Color32::from_rgb(185, 28, 28) } } else { value_color };
-            one_line(ui, 300.0, &[(s.label, font.clone(), label_color), (if s.label.is_empty() || s.value.is_empty() { "" } else { " " }, font.clone(), label_color), (s.value, font.clone(), value_c)])
+            let value_c = if s.level == 2 {
+                if dark {
+                    Color32::from_rgb(255, 170, 160)
+                } else {
+                    Color32::from_rgb(185, 28, 28)
+                }
+            } else {
+                value_color
+            };
+            one_line(
+                ui,
+                300.0,
+                &[
+                    (s.label, font.clone(), label_color),
+                    (
+                        if s.label.is_empty() || s.value.is_empty() {
+                            ""
+                        } else {
+                            " "
+                        },
+                        font.clone(),
+                        label_color,
+                    ),
+                    (s.value, font.clone(), value_c),
+                ],
+            )
         })
         .collect();
     let (name_gap, seg_gap, pad): (f32, f32, f32) = (6.0, 4.0, 7.0);
     let dot_w = if stale.is_some() { 10.0 } else { 0.0 };
-    let total = dot_w + name_g.size().x + seg_g.iter().enumerate().map(|(i, g)| if i == 0 { name_gap } else { seg_gap } + g.size().x + pad * 2.0).sum::<f32>();
+    let total = dot_w
+        + name_g.size().x
+        + seg_g
+            .iter()
+            .enumerate()
+            .map(|(i, g)| if i == 0 { name_gap } else { seg_gap } + g.size().x + pad * 2.0)
+            .sum::<f32>();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total, QUOTA_CHIP_H), Sense::hover());
     #[cfg(test)]
     probe::push(rect);
@@ -406,23 +677,45 @@ pub fn quota_group(ui: &mut Ui, name: &str, segments: &[ChipSegment], name_color
     if let Some(c) = stale {
         p.circle_filled(Pos2::new(rect.left() + 3.5, rect.center().y), 3.0, c);
     }
-    p.galley(Pos2::new(rect.left() + dot_w, rect.center().y - name_g.size().y / 2.0), name_g.clone(), name_color);
+    p.galley(
+        Pos2::new(rect.left() + dot_w, rect.center().y - name_g.size().y / 2.0),
+        name_g.clone(),
+        name_color,
+    );
     let radius = QUOTA_CHIP_H / 2.0;
     let mut x = rect.left() + dot_w + name_g.size().x + name_gap;
     for (s, g) in segments.iter().zip(seg_g) {
-        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(g.size().x + pad * 2.0, QUOTA_CHIP_H));
+        let r = Rect::from_min_size(
+            Pos2::new(x, rect.top()),
+            Vec2::new(g.size().x + pad * 2.0, QUOTA_CHIP_H),
+        );
         let hover = resp.hovered();
-        p.rect_filled(r, radius, if dark { Color32::from_white_alpha(if hover { 30 } else { 20 }) } else { Color32::from_black_alpha(if hover { 24 } else { 14 }) });
+        p.rect_filled(
+            r,
+            radius,
+            if dark {
+                Color32::from_white_alpha(if hover { 30 } else { 20 })
+            } else {
+                Color32::from_black_alpha(if hover { 24 } else { 14 })
+            },
+        );
         if let Some(f) = s.fill.filter(|f| *f > 0.0) {
             let color = match s.level {
                 2 => Color32::from_rgba_unmultiplied(255, 120, 110, 135),
                 1 => Color32::from_rgba_unmultiplied(230, 190, 90, 120),
                 _ => Color32::from_rgba_unmultiplied(90, 190, 130, 105),
             };
-            let part = Rect::from_min_size(r.min, Vec2::new((r.width() * f.clamp(0.0, 1.0)).max(radius), r.height()));
+            let part = Rect::from_min_size(
+                r.min,
+                Vec2::new((r.width() * f.clamp(0.0, 1.0)).max(radius), r.height()),
+            );
             p.with_clip_rect(part).rect_filled(r, radius, color);
         }
-        p.galley(Pos2::new(r.left() + pad, r.center().y - g.size().y / 2.0), g, value_color);
+        p.galley(
+            Pos2::new(r.left() + pad, r.center().y - g.size().y / 2.0),
+            g,
+            value_color,
+        );
         x = r.right() + seg_gap;
     }
     resp
@@ -461,19 +754,45 @@ pub struct ProjectTabsOut {
 /// 窗口顶部的项目标签栏：激活的标签与下方顶栏同色相连，其余标签放在底色条上；
 /// 标签放不下时整体等比变窄（最窄 56 点），关闭按钮在悬停或激活时出现，中键也能关闭；
 /// 末尾的 ＋ 打开目录，没有任何项目时 ＋ 旁边带文字提示。
-pub fn project_tabs(ui: &mut Ui, specs: &[ProjectTab], new_tip: &str, empty_label: &str, remote_tip: &str) -> ProjectTabsOut {
+pub fn project_tabs(
+    ui: &mut Ui,
+    specs: &[ProjectTab],
+    new_tip: &str,
+    empty_label: &str,
+    remote_tip: &str,
+) -> ProjectTabsOut {
     let mut out = ProjectTabsOut::default();
     let visuals = ui.visuals().clone();
     let strip_bg = project_strip_fill(&visuals);
     let active_bg = visuals.extreme_bg_color;
     let sep = visuals.widgets.noninteractive.bg_stroke.color;
-    let plus_w = if specs.is_empty() { 30.0 + one_line(ui, 1000.0, &[(empty_label, body_font(ui), visuals.text_color())]).size().x + 12.0 } else { 34.0 };
+    let plus_w = if specs.is_empty() {
+        30.0 + one_line(
+            ui,
+            1000.0,
+            &[(empty_label, body_font(ui), visuals.text_color())],
+        )
+        .size()
+        .x + 12.0
+    } else {
+        34.0
+    };
     let remote_w = 34.0;
     let left_pad = 8.0;
     let room = (ui.available_width() - plus_w - remote_w - left_pad - 8.0).max(56.0);
     let natural: Vec<f32> = specs
         .iter()
-        .map(|t| (one_line(ui, 1000.0, &[(t.title, body_font(ui), visuals.text_color())]).size().x + 56.0 + if t.remote { 16.0 } else { 0.0 }).clamp(110.0, 236.0))
+        .map(|t| {
+            (one_line(
+                ui,
+                1000.0,
+                &[(t.title, body_font(ui), visuals.text_color())],
+            )
+            .size()
+            .x + 56.0
+                + if t.remote { 16.0 } else { 0.0 })
+            .clamp(110.0, 236.0)
+        })
         .collect();
     let total: f32 = natural.iter().sum();
     let scale = if total > room { room / total } else { 1.0 };
@@ -488,27 +807,78 @@ pub fn project_tabs(ui: &mut Ui, specs: &[ProjectTab], new_tip: &str, empty_labe
             let rect = Rect::from_min_max(slot.min + Vec2::new(0.0, 4.0), slot.max);
             let hover = ui.rect_contains_pointer(rect);
             let painter = ui.painter_at(slot);
-            let radius = egui::CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+            let radius = egui::CornerRadius {
+                nw: 9,
+                ne: 9,
+                sw: 0,
+                se: 0,
+            };
             if t.active {
                 painter.rect_filled(rect, radius, active_bg);
-                painter.rect_filled(Rect::from_min_max(rect.min + Vec2::new(9.0, 0.0), Pos2::new(rect.right() - 9.0, rect.top() + 2.5)), 1.0, if t.remote { REMOTE_ACCENT } else { ACCENT });
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        rect.min + Vec2::new(9.0, 0.0),
+                        Pos2::new(rect.right() - 9.0, rect.top() + 2.5),
+                    ),
+                    1.0,
+                    if t.remote { REMOTE_ACCENT } else { ACCENT },
+                );
             } else if hover {
-                painter.rect_filled(rect.shrink2(Vec2::new(2.0, 0.0)), radius, strip_bg.lerp_to_gamma(active_bg, 0.55));
+                painter.rect_filled(
+                    rect.shrink2(Vec2::new(2.0, 0.0)),
+                    radius,
+                    strip_bg.lerp_to_gamma(active_bg, 0.55),
+                );
             } else if i + 1 < specs.len() && !specs[i + 1].active {
-                painter.vline(rect.right(), Rect::from_center_size(Pos2::new(rect.right(), rect.center().y), Vec2::new(0.0, 16.0)).y_range(), Stroke::new(1.0, sep));
+                painter.vline(
+                    rect.right(),
+                    Rect::from_center_size(
+                        Pos2::new(rect.right(), rect.center().y),
+                        Vec2::new(0.0, 16.0),
+                    )
+                    .y_range(),
+                    Stroke::new(1.0, sep),
+                );
             }
-            let base = if t.missing { visuals.text_color().gamma_multiply(0.45) } else { visuals.text_color() };
-            let color = if t.active { if t.missing { base } else { visuals.strong_text_color() } } else { base.gamma_multiply(0.62) };
+            let base = if t.missing {
+                visuals.text_color().gamma_multiply(0.45)
+            } else {
+                visuals.text_color()
+            };
+            let color = if t.active {
+                if t.missing {
+                    base
+                } else {
+                    visuals.strong_text_color()
+                }
+            } else {
+                base.gamma_multiply(0.62)
+            };
             let show_close = w >= 72.0 && (t.active || hover);
-            let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 16.0, rect.center().y), Vec2::splat(18.0));
+            let close_rect = Rect::from_center_size(
+                Pos2::new(rect.right() - 16.0, rect.center().y),
+                Vec2::splat(18.0),
+            );
             let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
             let text_right = rect.right() - if w >= 72.0 { 30.0 } else { 8.0 };
             let text_left = rect.left() + if t.remote { 32.0 } else { 14.0 };
             if t.remote {
-                paint_monitor(&painter, Pos2::new(rect.left() + 21.0, rect.center().y), color);
+                paint_monitor(
+                    &painter,
+                    Pos2::new(rect.left() + 21.0, rect.center().y),
+                    color,
+                );
             }
-            let g = one_line(ui, (text_right - text_left).max(1.0), &[(t.title, body_font(ui), color)]);
-            painter.galley(Pos2::new(text_left, rect.center().y - g.size().y / 2.0), g, color);
+            let g = one_line(
+                ui,
+                (text_right - text_left).max(1.0),
+                &[(t.title, body_font(ui), color)],
+            );
+            painter.galley(
+                Pos2::new(text_left, rect.center().y - g.size().y / 2.0),
+                g,
+                color,
+            );
             if w >= 72.0 {
                 if close.hovered() {
                     painter.rect_filled(close_rect, 9.0, visuals.widgets.hovered.bg_fill);
@@ -518,7 +888,10 @@ pub fn project_tabs(ui: &mut Ui, specs: &[ProjectTab], new_tip: &str, empty_labe
                 } else if show_close || close.hovered() {
                     for dy in [-3.5, 3.5] {
                         let d = Vec2::new(3.5, dy);
-                        painter.line_segment([close_rect.center() - d, close_rect.center() + d], Stroke::new(1.3, color));
+                        painter.line_segment(
+                            [close_rect.center() - d, close_rect.center() + d],
+                            Stroke::new(1.3, color),
+                        );
                     }
                 }
             }
@@ -532,7 +905,10 @@ pub fn project_tabs(ui: &mut Ui, specs: &[ProjectTab], new_tip: &str, empty_labe
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(plus_w, PROJECT_TAB_H), Sense::click());
         #[cfg(test)]
         probe::push(rect);
-        let btn = Rect::from_min_max(rect.min + Vec2::new(4.0, 7.0), Pos2::new(rect.right() - 2.0, rect.bottom() - 3.0));
+        let btn = Rect::from_min_max(
+            rect.min + Vec2::new(4.0, 7.0),
+            Pos2::new(rect.right() - 2.0, rect.bottom() - 3.0),
+        );
         let painter = ui.painter_at(rect);
         if resp.hovered() {
             painter.rect_filled(btn, 8.0, visuals.widgets.hovered.weak_bg_fill);
@@ -543,20 +919,33 @@ pub fn project_tabs(ui: &mut Ui, specs: &[ProjectTab], new_tip: &str, empty_labe
         painter.vline(c.x, c.y - 5.0..=c.y + 5.0, Stroke::new(1.5, color));
         if specs.is_empty() {
             let g = one_line(ui, plus_w - 30.0, &[(empty_label, body_font(ui), color)]);
-            painter.galley(Pos2::new(btn.left() + 26.0, btn.center().y - g.size().y / 2.0), g, color);
+            painter.galley(
+                Pos2::new(btn.left() + 26.0, btn.center().y - g.size().y / 2.0),
+                g,
+                color,
+            );
         }
         if resp.on_hover_text(new_tip).clicked() {
             out.new = true;
         }
         // 连接远程宿主机
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(remote_w, PROJECT_TAB_H), Sense::click());
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(remote_w, PROJECT_TAB_H), Sense::click());
         #[cfg(test)]
         probe::push(rect);
-        let btn = Rect::from_min_max(rect.min + Vec2::new(2.0, 7.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 3.0));
+        let btn = Rect::from_min_max(
+            rect.min + Vec2::new(2.0, 7.0),
+            Pos2::new(rect.right() - 4.0, rect.bottom() - 3.0),
+        );
         if resp.hovered() {
-            ui.painter_at(rect).rect_filled(btn, 8.0, visuals.widgets.hovered.weak_bg_fill);
+            ui.painter_at(rect)
+                .rect_filled(btn, 8.0, visuals.widgets.hovered.weak_bg_fill);
         }
-        paint_monitor(&ui.painter_at(rect), btn.center(), visuals.text_color().gamma_multiply(0.75));
+        paint_monitor(
+            &ui.painter_at(rect),
+            btn.center(),
+            visuals.text_color().gamma_multiply(0.75),
+        );
         if resp.on_hover_text(remote_tip).clicked() {
             out.new_remote = true;
         }
@@ -572,8 +961,20 @@ pub fn paint_monitor(p: &egui::Painter, c: Pos2, color: Color32) {
     let stroke = Stroke::new(1.3, color);
     let screen = Rect::from_center_size(c - Vec2::new(0.0, 1.5), Vec2::new(13.0, 9.0));
     p.rect_stroke(screen, 1.5, stroke, egui::StrokeKind::Inside);
-    p.line_segment([Pos2::new(c.x, screen.bottom()), Pos2::new(c.x, screen.bottom() + 3.0)], stroke);
-    p.line_segment([Pos2::new(c.x - 3.5, screen.bottom() + 3.0), Pos2::new(c.x + 3.5, screen.bottom() + 3.0)], stroke);
+    p.line_segment(
+        [
+            Pos2::new(c.x, screen.bottom()),
+            Pos2::new(c.x, screen.bottom() + 3.0),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            Pos2::new(c.x - 3.5, screen.bottom() + 3.0),
+            Pos2::new(c.x + 3.5, screen.bottom() + 3.0),
+        ],
+        stroke,
+    );
 }
 
 /// 面包屑：`src › main › lib.rs`，最后一段是当前文件。超出宽度时截断。
@@ -587,12 +988,26 @@ pub fn breadcrumb(ui: &mut Ui, rel: &str) {
         if i > 0 {
             parts.push((" › ".into(), dim));
         }
-        parts.push((s.to_string(), if i + 1 == segs.len() { visuals.text_color() } else { dim }));
+        parts.push((
+            s.to_string(),
+            if i + 1 == segs.len() {
+                visuals.text_color()
+            } else {
+                dim
+            },
+        ));
     }
-    let refs: Vec<(&str, FontId, Color32)> = parts.iter().map(|(t, c)| (t.as_str(), small_font(ui), *c)).collect();
+    let refs: Vec<(&str, FontId, Color32)> = parts
+        .iter()
+        .map(|(t, c)| (t.as_str(), small_font(ui), *c))
+        .collect();
     let g = one_line(ui, width, &refs);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, g.size().y + 6.0), Sense::hover());
-    ui.painter_at(rect).galley(Pos2::new(rect.left() + 4.0, rect.center().y - g.size().y / 2.0), g, dim);
+    ui.painter_at(rect).galley(
+        Pos2::new(rect.left() + 4.0, rect.center().y - g.size().y / 2.0),
+        g,
+        dim,
+    );
 }
 
 // ───────────── 矢量图标（不依赖字体里有没有这个字形） ─────────────
@@ -605,7 +1020,12 @@ fn paint_document(p: &egui::Painter, c: Pos2, name: &str) {
         _ => Color32::from_rgb(130, 145, 169),
     };
     let s = Stroke::new(1.2, color);
-    p.rect_stroke(Rect::from_center_size(c, Vec2::new(10.0, 13.0)), 1.5, s, egui::StrokeKind::Middle);
+    p.rect_stroke(
+        Rect::from_center_size(c, Vec2::new(10.0, 13.0)),
+        1.5,
+        s,
+        egui::StrokeKind::Middle,
+    );
     for y in [-1.5, 1.5] {
         p.hline(c.x - 2.5..=c.x + 2.5, c.y + y, s);
     }
@@ -625,7 +1045,11 @@ pub fn paint_files_icon(p: &egui::Painter, c: Pos2, color: Color32) {
 pub fn paint_branch_icon(p: &egui::Painter, c: Pos2, size: f32, color: Color32) {
     let k = size / 20.0;
     let s = Stroke::new(1.6 * k.max(0.6), color);
-    let (a, b, d) = (c + Vec2::new(-4.0, -7.0) * k, c + Vec2::new(-4.0, 7.0) * k, c + Vec2::new(5.0, -3.0) * k);
+    let (a, b, d) = (
+        c + Vec2::new(-4.0, -7.0) * k,
+        c + Vec2::new(-4.0, 7.0) * k,
+        c + Vec2::new(5.0, -3.0) * k,
+    );
     p.line_segment([a, b], s);
     p.line_segment([d, c + Vec2::new(-4.0, 3.0) * k], s);
     for pt in [a, b, d] {
@@ -643,24 +1067,53 @@ pub fn paint_settings(p: &egui::Painter, c: Pos2, color: Color32) {
 }
 
 /// 图标栏里的一个按钮：激活时高亮背景；`badge` 是右上角的数字。
-pub fn activity_button(ui: &mut Ui, active: bool, badge: usize, tip: &str, paint: impl FnOnce(&egui::Painter, Pos2, Color32)) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
+pub fn activity_button(
+    ui: &mut Ui,
+    active: bool,
+    badge: usize,
+    tip: &str,
+    paint: impl FnOnce(&egui::Painter, Pos2, Color32),
+) -> Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
     let visuals = ui.visuals().clone();
-    let color = if active { visuals.selection.stroke.color } else { visuals.text_color() };
+    let color = if active {
+        visuals.selection.stroke.color
+    } else {
+        visuals.text_color()
+    };
     let painter = ui.painter_at(rect);
     if active {
-        painter.rect_filled(Rect::from_center_size(rect.center(), Vec2::splat(36.0)), 9.0, visuals.selection.bg_fill);
+        painter.rect_filled(
+            Rect::from_center_size(rect.center(), Vec2::splat(36.0)),
+            9.0,
+            visuals.selection.bg_fill,
+        );
     } else if resp.hovered() {
-        painter.rect_filled(Rect::from_center_size(rect.center(), Vec2::splat(36.0)), 9.0, visuals.widgets.hovered.weak_bg_fill);
+        painter.rect_filled(
+            Rect::from_center_size(rect.center(), Vec2::splat(36.0)),
+            9.0,
+            visuals.widgets.hovered.weak_bg_fill,
+        );
     }
     paint(&painter, rect.center(), color);
     if badge > 0 {
         let c = Pos2::new(rect.right() - 11.0, rect.top() + 12.0);
-        let text = if badge > 99 { "99+".to_string() } else { badge.to_string() };
+        let text = if badge > 99 {
+            "99+".to_string()
+        } else {
+            badge.to_string()
+        };
         let w = (text.len() as f32 * 6.0 + 8.0).max(16.0);
         painter.rect_filled(Rect::from_center_size(c, Vec2::new(w, 14.0)), 7.0, ACCENT);
-        painter.text(c, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(10.0), Color32::WHITE);
+        painter.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(10.0),
+            Color32::WHITE,
+        );
     }
     resp.on_hover_text(tip)
 }
@@ -671,7 +1124,10 @@ mod tests {
 
     fn run(w: f32, h: f32, f: impl FnOnce(&mut Ui)) {
         let ctx = egui::Context::default();
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
+            ..Default::default()
+        };
         let mut f = Some(f);
         let mut out = ctx.run_ui(input, |ui| {
             if let Some(f) = f.take() {
@@ -697,13 +1153,27 @@ mod tests {
                     r.right = Some(("M", Color32::YELLOW));
                     r.chevron = if depth % 2 == 0 { Some(true) } else { None };
                     let out = row(ui, &r, &[("+", "stage")]);
-                    assert!((out.response.rect.height() - ROW_H).abs() < 0.01, "每行恰好一行高");
-                    assert!(out.response.rect.width() <= avail + 0.5, "行宽 {} 超出可用宽度 {avail}", out.response.rect.width());
+                    assert!(
+                        (out.response.rect.height() - ROW_H).abs() < 0.01,
+                        "每行恰好一行高"
+                    );
+                    assert!(
+                        out.response.rect.width() <= avail + 0.5,
+                        "行宽 {} 超出可用宽度 {avail}",
+                        out.response.rect.width()
+                    );
                     ys.push(out.response.rect.top());
                 }
-                assert!(ys.windows(2).all(|w| (w[1] - w[0] - ROW_H).abs() < 0.01), "自上而下紧挨着排：{ys:?}");
+                assert!(
+                    ys.windows(2).all(|w| (w[1] - w[0] - ROW_H).abs() < 0.01),
+                    "自上而下紧挨着排：{ys:?}"
+                );
                 let used = ui.min_rect();
-                assert!(used.height() <= 4.0 * ROW_H + 0.5 && used.width() <= avail + 0.5, "内容 {:?} 不能比 4 行更高或比可用宽度更宽", used.size());
+                assert!(
+                    used.height() <= 4.0 * ROW_H + 0.5 && used.width() <= avail + 0.5,
+                    "内容 {:?} 不能比 4 行更高或比可用宽度更宽",
+                    used.size()
+                );
                 assert!((ys[0] - top).abs() < 0.01, "第一行贴着顶部");
             });
         }
@@ -712,14 +1182,28 @@ mod tests {
     #[test]
     fn tab_strip_is_one_tab_high_even_with_many_long_tabs() {
         run(500.0, 600.0, |ui| {
-            let titles: Vec<String> = (0..12).map(|i| format!("a-pretty-long-file-name-number-{i}.rs")).collect();
-            let specs: Vec<TabSpec> = titles.iter().enumerate().map(|(i, t)| TabSpec { title: t, tooltip: t, active: i == 3, dirty: i == 5 }).collect();
+            let titles: Vec<String> = (0..12)
+                .map(|i| format!("a-pretty-long-file-name-number-{i}.rs"))
+                .collect();
+            let specs: Vec<TabSpec> = titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| TabSpec {
+                    title: t,
+                    tooltip: t,
+                    active: i == 3,
+                    dirty: i == 5,
+                })
+                .collect();
             let before = ui.cursor().top();
             let out = tabs(ui, &specs);
             assert!(out.activate.is_none() && out.close.is_none());
             let h = ui.min_rect().height() - (before - ui.min_rect().top());
             assert!(h <= TAB_H + 14.0, "标签条高度 {h}");
-            assert!(ui.min_rect().width() <= 500.0 + 0.5, "标签太多时横向滚动，不撑宽");
+            assert!(
+                ui.min_rect().width() <= 500.0 + 0.5,
+                "标签太多时横向滚动，不撑宽"
+            );
         });
     }
 
@@ -728,18 +1212,79 @@ mod tests {
         run(900.0, 100.0, |ui| {
             let _ = probe::take();
             ui.horizontal(|ui| {
-                let two = [ChipSegment { label: "5h", value: "43%", fill: Some(0.43), level: 0 }, ChipSegment { label: "7d", value: "92%", fill: Some(0.92), level: 2 }];
-                let cost = [ChipSegment { label: "24h", value: "232", fill: None, level: 0 }, ChipSegment { label: "7d", value: "2118", fill: None, level: 0 }];
-                let none = [ChipSegment { label: "", value: "—", fill: None, level: 0 }];
-                for (name, segs) in [("claude", &two[..]), ("codex", &two[..]), ("agy", &two[..]), ("codebuddy", &cost[..]), ("x", &none[..])] {
-                    quota_group(ui, name, segs, Color32::GRAY, Color32::GRAY, Color32::WHITE, if name == "x" { Some(Color32::YELLOW) } else { None });
+                let two = [
+                    ChipSegment {
+                        label: "5h",
+                        value: "43%",
+                        fill: Some(0.43),
+                        level: 0,
+                    },
+                    ChipSegment {
+                        label: "7d",
+                        value: "92%",
+                        fill: Some(0.92),
+                        level: 2,
+                    },
+                ];
+                let cost = [
+                    ChipSegment {
+                        label: "24h",
+                        value: "232",
+                        fill: None,
+                        level: 0,
+                    },
+                    ChipSegment {
+                        label: "7d",
+                        value: "2118",
+                        fill: None,
+                        level: 0,
+                    },
+                ];
+                let none = [ChipSegment {
+                    label: "",
+                    value: "—",
+                    fill: None,
+                    level: 0,
+                }];
+                for (name, segs) in [
+                    ("claude", &two[..]),
+                    ("codex", &two[..]),
+                    ("agy", &two[..]),
+                    ("codebuddy", &cost[..]),
+                    ("x", &none[..]),
+                ] {
+                    quota_group(
+                        ui,
+                        name,
+                        segs,
+                        Color32::GRAY,
+                        Color32::GRAY,
+                        Color32::WHITE,
+                        if name == "x" {
+                            Some(Color32::YELLOW)
+                        } else {
+                            None
+                        },
+                    );
                 }
             });
             let groups = probe::take();
             assert_eq!(groups.len(), 5);
-            assert!(groups.iter().all(|r| (r.height() - QUOTA_CHIP_H).abs() < 0.01), "{groups:?}");
-            assert!(groups.windows(2).all(|w| w[0].right() <= w[1].left() + 0.5 && (w[0].center().y - w[1].center().y).abs() < 0.5), "{groups:?}");
-            assert!(groups[4].right() < 900.0, "五组应该放得进 900 点宽：{groups:?}");
+            assert!(
+                groups
+                    .iter()
+                    .all(|r| (r.height() - QUOTA_CHIP_H).abs() < 0.01),
+                "{groups:?}"
+            );
+            assert!(
+                groups.windows(2).all(|w| w[0].right() <= w[1].left() + 0.5
+                    && (w[0].center().y - w[1].center().y).abs() < 0.5),
+                "{groups:?}"
+            );
+            assert!(
+                groups[4].right() < 900.0,
+                "五组应该放得进 900 点宽：{groups:?}"
+            );
         });
     }
 
@@ -748,8 +1293,14 @@ mod tests {
         run(300.0, 400.0, |ui| {
             ui.set_max_width(180.0);
             let top = ui.min_rect().top();
-            breadcrumb(ui, "crates/rd-host-ui/src/some/very/deeply/nested/directory/with/a-long-name.rs");
-            assert!(ui.min_rect().height() - (ui.min_rect().top() - top) < 30.0 && ui.min_rect().width() <= 180.5);
+            breadcrumb(
+                ui,
+                "crates/rd-host-ui/src/some/very/deeply/nested/directory/with/a-long-name.rs",
+            );
+            assert!(
+                ui.min_rect().height() - (ui.min_rect().top() - top) < 30.0
+                    && ui.min_rect().width() <= 180.5
+            );
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
             paint_files_icon(&ui.painter_at(rect), rect.center(), Color32::WHITE);
             paint_branch_icon(&ui.painter_at(rect), rect.center(), 16.0, Color32::WHITE);
@@ -767,7 +1318,17 @@ mod tests {
         let origin = std::cell::Cell::new(Pos2::ZERO);
         let draw = |ui: &mut Ui| -> SessionTabsOut {
             origin.set(ui.cursor().min);
-            let specs: Vec<SessionTab> = ids.iter().zip(&titles).map(|(id, t)| SessionTab { id: *id, title: t, tooltip: t, active: *id == 11, running: *id != 33 }).collect();
+            let specs: Vec<SessionTab> = ids
+                .iter()
+                .zip(&titles)
+                .map(|(id, t)| SessionTab {
+                    id: *id,
+                    title: t,
+                    tooltip: t,
+                    active: *id == 11,
+                    running: *id != 33,
+                })
+                .collect();
             session_tabs(ui, "t", &specs, |_, _| {})
         };
         let ctx = egui::Context::default();
@@ -777,27 +1338,67 @@ mod tests {
         let o = origin.get();
         let y = o.y + SESSION_TAB_H / 2.0;
 
-        let out = click_at(&ctx, Pos2::new(o.x + SESSION_TAB_MAX_W + 60.0, y), &mut |ui| draw(ui));
-        assert_eq!((out.activate, out.close), (Some(22), None), "点第二个标签：切到它的会话号，不是下标 1");
+        let out = click_at(
+            &ctx,
+            Pos2::new(o.x + SESSION_TAB_MAX_W + 60.0, y),
+            &mut |ui| draw(ui),
+        );
+        assert_eq!(
+            (out.activate, out.close),
+            (Some(22), None),
+            "点第二个标签：切到它的会话号，不是下标 1"
+        );
 
-        let out = click_at(&ctx, Pos2::new(o.x + SESSION_TAB_MAX_W * 3.0 - 14.0, y), &mut |ui| draw(ui));
-        assert_eq!((out.activate, out.close), (None, Some(33)), "点第三个标签的 ×：只关它，不顺带激活");
+        let out = click_at(
+            &ctx,
+            Pos2::new(o.x + SESSION_TAB_MAX_W * 3.0 - 14.0, y),
+            &mut |ui| draw(ui),
+        );
+        assert_eq!(
+            (out.activate, out.close),
+            (None, Some(33)),
+            "点第三个标签的 ×：只关它，不顺带激活"
+        );
 
-        let out = click_at(&ctx, Pos2::new(o.x + SESSION_TAB_MAX_W * 3.0 + 40.0, y), &mut |ui| draw(ui));
-        assert_eq!((out.activate, out.close), (None, None), "点在标签外面什么也不报");
+        let out = click_at(
+            &ctx,
+            Pos2::new(o.x + SESSION_TAB_MAX_W * 3.0 + 40.0, y),
+            &mut |ui| draw(ui),
+        );
+        assert_eq!(
+            (out.activate, out.close),
+            (None, None),
+            "点在标签外面什么也不报"
+        );
     }
 
     #[test]
     fn session_tabs_stay_one_tab_high_and_scroll_when_there_are_many() {
         run(360.0, 400.0, |ui| {
-            let titles: Vec<String> = (0..15).map(|i| format!("claude-session-with-a-long-name-{i}")).collect();
-            let specs: Vec<SessionTab> = titles.iter().enumerate().map(|(i, t)| SessionTab { id: i as u64, title: t, tooltip: t, active: i == 9, running: i % 2 == 0 }).collect();
+            let titles: Vec<String> = (0..15)
+                .map(|i| format!("claude-session-with-a-long-name-{i}"))
+                .collect();
+            let specs: Vec<SessionTab> = titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| SessionTab {
+                    id: i as u64,
+                    title: t,
+                    tooltip: t,
+                    active: i == 9,
+                    running: i % 2 == 0,
+                })
+                .collect();
             let top = ui.min_rect().top();
             let out = session_tabs(ui, "many", &specs, |_, _| {});
             assert!(out.activate.is_none() && out.close.is_none());
             let h = ui.min_rect().bottom() - top;
             assert!(h <= SESSION_TAB_H + 14.0, "标签条高度 {h}");
-            assert!(ui.min_rect().width() <= 360.0 + 0.5, "标签太多时横向滚动，不撑宽面板：{}", ui.min_rect().width());
+            assert!(
+                ui.min_rect().width() <= 360.0 + 0.5,
+                "标签太多时横向滚动，不撑宽面板：{}",
+                ui.min_rect().width()
+            );
         });
     }
 
@@ -833,7 +1434,10 @@ pub fn scrim(ctx: &egui::Context) -> bool {
 
 /// 用户按了 Esc（对话框用它当"取消"）。
 pub fn escape_pressed(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Escape)) || ctx.data(|d| d.get_temp::<bool>(modal_escape_id())).unwrap_or(false)
+    ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        || ctx
+            .data(|d| d.get_temp::<bool>(modal_escape_id()))
+            .unwrap_or(false)
 }
 
 /// 终端里有一个多行粘贴在等确认时，终端每帧把它记在这里；应用把它当模态对话框（别的面板不得消费快捷键）。
@@ -849,17 +1453,47 @@ pub fn modal_escape_id() -> egui::Id {
 
 /// 对话框：居中的圆角卡片，上面是大标题，下面是 `body` 画的内容。`id` 要在整个程序里唯一。
 /// 内容宽度固定为 `width`；按钮请放进 [`dialog_actions`]。
-pub fn dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    dialog_at(ctx, id, Some(title), width, egui::Align2::CENTER_CENTER, [0.0, -24.0], body)
+pub fn dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    dialog_at(
+        ctx,
+        id,
+        Some(title),
+        width,
+        egui::Align2::CENTER_CENTER,
+        [0.0, -24.0],
+        body,
+    )
 }
 
 /// 同 [`dialog`]，但可以指定位置，也可以没有标题（快速打开这类浮层）。
-pub fn dialog_at<R>(ctx: &egui::Context, id: &str, title: Option<&str>, width: f32, anchor: egui::Align2, offset: [f32; 2], body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+pub fn dialog_at<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: Option<&str>,
+    width: f32,
+    anchor: egui::Align2,
+    offset: [f32; 2],
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     dialog_overlay(ctx, id, title, width, anchor, offset, body).0
 }
 
 /// 同 [`dialog_at`]，另外返回"点在了对话框外面"，快速打开、搜索这类浮层用它来关闭自己。
-pub fn dialog_overlay<R>(ctx: &egui::Context, id: &str, title: Option<&str>, width: f32, anchor: egui::Align2, offset: [f32; 2], body: impl FnOnce(&mut Ui) -> R) -> (Option<R>, bool) {
+pub fn dialog_overlay<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: Option<&str>,
+    width: f32,
+    anchor: egui::Align2,
+    offset: [f32; 2],
+    body: impl FnOnce(&mut Ui) -> R,
+) -> (Option<R>, bool) {
     let outside = scrim(ctx);
     let v = ctx.global_style().visuals.clone();
     let frame = egui::Frame::new()
@@ -899,7 +1533,11 @@ pub fn dialog_actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 const BUTTON_MIN: Vec2 = Vec2::new(84.0, 32.0);
 
 fn filled_button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
-    ui.add(egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong()).fill(fill).min_size(BUTTON_MIN))
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong())
+            .fill(fill)
+            .min_size(BUTTON_MIN),
+    )
 }
 
 /// 主要操作（蓝色）。
@@ -919,5 +1557,12 @@ pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
 
 /// 对话框里的说明文字：次要颜色、自动换行。
 pub fn dialog_hint(ui: &mut Ui, text: impl Into<String>) {
-    ui.add(egui::Label::new(egui::RichText::new(text.into()).small().color(crate::panes::weak_color())).wrap());
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text.into())
+                .small()
+                .color(crate::panes::weak_color()),
+        )
+        .wrap(),
+    );
 }

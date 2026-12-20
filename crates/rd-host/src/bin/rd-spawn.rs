@@ -38,7 +38,10 @@ fn real_main() -> anyhow::Result<()> {
     };
     let (mut cwd, mut rows, mut cols, mut pipe) = (None, 24u16, 100u16, None::<String>);
     while let Some(a) = args.next() {
-        let mut val = || args.next().ok_or_else(|| anyhow::anyhow!("{a} needs a value"));
+        let mut val = || {
+            args.next()
+                .ok_or_else(|| anyhow::anyhow!("{a} needs a value"))
+        };
         match a.as_str() {
             "--cwd" => cwd = Some(val()?),
             "--rows" => rows = val()?.parse()?,
@@ -53,7 +56,9 @@ fn real_main() -> anyhow::Result<()> {
     }
     let pipe = pipe.map_or_else(|| pipe_name(&default_host_dir()), String::from);
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     let reply = rt.block_on(async {
         // ERROR_PIPE_BUSY：所有管道实例都在忙，短暂重试几次
         let mut client = None;

@@ -16,7 +16,14 @@ fn serial() -> MutexGuard<'static, ()> {
 }
 
 fn sh(script: &str) -> SpawnSpec {
-    SpawnSpec { program: "sh".into(), args: vec!["-c".into(), script.into()], cwd: None, env: vec![], rows: 24, cols: 80 }
+    SpawnSpec {
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: vec![],
+        rows: 24,
+        cols: 80,
+    }
 }
 
 /// 忽略 SIGHUP、进入 raw 模式后永远不读输入、不退出的程序。
@@ -26,7 +33,9 @@ fn deaf_and_hup_proof() -> SpawnSpec {
 
 fn open_fds() -> usize {
     // 读不到就直接失败：返回 0 会让“描述符回落”的断言永远成立
-    std::fs::read_dir("/dev/fd").expect("读不了 /dev/fd，描述符数量的断言没有意义").count()
+    std::fs::read_dir("/dev/fd")
+        .expect("读不了 /dev/fd，描述符数量的断言没有意义")
+        .count()
 }
 
 /// 等本进程的描述符数不再高于 `limit`（线程退出、句柄关闭需要一点时间）。
@@ -70,7 +79,11 @@ fn read_until(att: &mut rd_host::session::Attachment, needle: &str, secs: u64) -
 }
 
 /// 读到输出里出现 `needle`，返回到那时为止收到的全部文字。
-fn read_text_until(att: &mut rd_host::session::Attachment, needle: &str, secs: u64) -> Option<String> {
+fn read_text_until(
+    att: &mut rd_host::session::Attachment,
+    needle: &str,
+    secs: u64,
+) -> Option<String> {
     let mut seen = att.snapshot.clone();
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
@@ -99,7 +112,11 @@ fn process_exists(pid: i32) -> bool {
 /// 从输出里取 `CHILD=<pid>`。
 fn child_pid(text: &str) -> i32 {
     let rest = text.split("CHILD=").nth(1).expect("输出里没有 CHILD=");
-    rest.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().expect("CHILD 后面不是数字")
+    rest.chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .expect("CHILD 后面不是数字")
 }
 
 /// 把输入压到队列报满，证明写线程此刻确实卡在 write_all 上。
@@ -120,19 +137,33 @@ fn exited_sessions_give_back_their_pty_and_threads_but_keep_the_screen() {
     let _g = serial();
     let m = SessionManager::new();
     let base = wait_fds_at_most(0, 0);
-    let sessions: Vec<_> = (0..6).map(|i| m.create(&format!("s{i}"), sh(&format!("echo done-{i}"))).unwrap()).collect();
-    assert!(open_fds() > base, "运行中的会话应当占着描述符（测试自身的前提）");
+    let sessions: Vec<_> = (0..6)
+        .map(|i| {
+            m.create(&format!("s{i}"), sh(&format!("echo done-{i}")))
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        open_fds() > base,
+        "运行中的会话应当占着描述符（测试自身的前提）"
+    );
     for s in &sessions {
         assert!(wait_until(5, || !s.is_running()), "会话没有退出");
     }
     // 会话对象仍然被管理器保留（手机还要看历史），但终端设备与读写线程都要还回去
     let after = wait_fds_at_most(base, 5);
-    assert!(after <= base, "已退出的会话仍占着描述符：基线 {base}，现在 {after}");
+    assert!(
+        after <= base,
+        "已退出的会话仍占着描述符：基线 {base}，现在 {after}"
+    );
     assert_eq!(m.list().len(), 6);
     // 画面和退出码保留：之后挂接的客户端仍能看到最后的输出
     let mut late = sessions[3].attach(24, 80).unwrap();
     assert_eq!(late.exited, Some(Some(0)));
-    assert!(read_until(&mut late, "done-3", 2), "已退出会话的快照里应当还有最后的输出");
+    assert!(
+        read_until(&mut late, "done-3", 2),
+        "已退出会话的快照里应当还有最后的输出"
+    );
     // 退出后改尺寸、输入、结束都不会出错也不会碰已释放的终端
     sessions[3].resize(40, 100).unwrap();
     assert!(format!("{}", sessions[3].write_input(b"x").unwrap_err()).contains("exited"));
@@ -146,18 +177,31 @@ fn kill_ends_a_program_that_ignores_sighup_and_never_reads_input() {
     let base = wait_fds_at_most(0, 0);
     let s = m.create("deaf", deaf_and_hup_proof()).unwrap();
     let mut att = s.attach(24, 80).unwrap();
-    assert!(read_until(&mut att, "RAW-READY", 5), "程序没有进入 raw 模式");
+    assert!(
+        read_until(&mut att, "RAW-READY", 5),
+        "程序没有进入 raw 模式"
+    );
     fill_input_queue(&s);
 
     let started = Instant::now();
     s.kill_with_grace(Duration::from_millis(300)).unwrap();
-    assert!(started.elapsed() < Duration::from_millis(200), "kill 不能阻塞调用方：{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "kill 不能阻塞调用方：{:?}",
+        started.elapsed()
+    );
     // SIGHUP 被忽略：要靠超时后的强制结束
-    assert!(wait_until(8, || !s.is_running()), "忽略 SIGHUP 的程序没有被结束");
+    assert!(
+        wait_until(8, || !s.is_running()),
+        "忽略 SIGHUP 的程序没有被结束"
+    );
     assert!(s.pid().is_none(), "已退出的会话不应再持有 PID");
     // 写线程不再卡在 write_all 上、终端设备也还了
     let after = wait_fds_at_most(base, 5);
-    assert!(after <= base, "结束后仍占着描述符：基线 {base}，现在 {after}");
+    assert!(
+        after <= base,
+        "结束后仍占着描述符：基线 {base}，现在 {after}"
+    );
     assert!(format!("{}", s.write_input(b"x").unwrap_err()).contains("exited"));
     // 订阅者收到了退出事件
     let mut got_exit = false;
@@ -179,7 +223,11 @@ fn a_refusal_is_remembered_on_the_session_until_it_is_acknowledged() {
     assert_eq!(s.input_refusal(), None, "成功的写入不留痕迹");
     fill_input_queue(&s);
     let first = s.input_refusal().expect("队列满后应当记下被拒绝");
-    assert!(first.why.contains("not accepting input") && first.why.contains("Ctrl-C"), "第一次被拒绝就要带上恢复方法：{}", first.why);
+    assert!(
+        first.why.contains("not accepting input") && first.why.contains("Ctrl-C"),
+        "第一次被拒绝就要带上恢复方法：{}",
+        first.why
+    );
     // 只有明确确认才算处理
     s.ack_input_refusal(first.seq);
     assert_eq!(s.input_refusal(), None);
@@ -190,9 +238,17 @@ fn a_refusal_is_remembered_on_the_session_until_it_is_acknowledged() {
     s.kill_with_grace(Duration::from_millis(200)).unwrap();
     assert!(wait_until(8, || !s.is_running()));
     // 不用再确认：会话结束了，没有命令行需要处理，拒绝状态随之清掉
-    assert_eq!(s.input_refusal(), None, "会话退出时旧的“输入被拒绝”要自己消失");
+    assert_eq!(
+        s.input_refusal(),
+        None,
+        "会话退出时旧的“输入被拒绝”要自己消失"
+    );
     assert!(s.write_input(b"x").is_err());
-    assert_eq!(s.input_refusal(), None, "已退出会话的输入错误不该再制造拒绝提示");
+    assert_eq!(
+        s.input_refusal(),
+        None,
+        "已退出会话的输入错误不该再制造拒绝提示"
+    );
 }
 
 /// 过期的确认不能清掉新的拒绝（R16-02）：用户看到的是第 N 次，在他点“确认”的同时别处又发生了第 N+1 次，
@@ -216,7 +272,10 @@ fn acknowledging_an_old_refusal_does_not_clear_a_newer_one() {
     assert!(newer.seq > seen_by_user.seq);
     s.ack_input_refusal(seen_by_user.seq); // 用户确认的是自己看到的那一次
     assert_eq!(s.input_refusal(), Some(newer), "新的拒绝不能被旧的确认清掉");
-    assert_eq!(format!("{}", s.write_input(b"\r").unwrap_err()), HELD_MESSAGE);
+    assert_eq!(
+        format!("{}", s.write_input(b"\r").unwrap_err()),
+        HELD_MESSAGE
+    );
     let _ = s.kill_with_grace(Duration::from_millis(200));
     assert!(wait_until(8, || s.is_settled()));
 }
@@ -232,7 +291,29 @@ fn after_a_refusal_all_input_is_paused_until_ctrl_c() {
     assert!(read_until(&mut att, "RAW-READY", 5));
     fill_input_queue(&s);
     // 提交字符、编辑键、Zsh 的 `Esc a`（分开发或合在一起）、中文、普通字符：一律暂停
-    for held in [&b"\r"[..], b"\n", b"\x04", b"\x04\x04", b"ab\x04", b"\x0f", b"\x18", b"\x18\x05", b"\x7f", b"\x15", b"\x17", b"\x0b", b"\x1b[D", b"abc", b"\x1b", b"a", b"\x1ba", "上".as_bytes(), b"\x01", b"\x03\x03", b"\x03a"] {
+    for held in [
+        &b"\r"[..],
+        b"\n",
+        b"\x04",
+        b"\x04\x04",
+        b"ab\x04",
+        b"\x0f",
+        b"\x18",
+        b"\x18\x05",
+        b"\x7f",
+        b"\x15",
+        b"\x17",
+        b"\x0b",
+        b"\x1b[D",
+        b"abc",
+        b"\x1b",
+        b"a",
+        b"\x1ba",
+        "上".as_bytes(),
+        b"\x01",
+        b"\x03\x03",
+        b"\x03a",
+    ] {
         let e = s.write_input(held).unwrap_err();
         assert_eq!(format!("{e}"), HELD_MESSAGE, "{held:?} 没有被暂停");
     }
@@ -255,15 +336,29 @@ fn a_custom_eof_character_never_gets_through_after_a_refusal() {
     fill_input_queue(&s);
     // raw 模式：Ctrl-A 是普通的编辑键，不是提交（队列还满着，所以报“满”，但不是被门控拦下）
     let e = s.write_input(b"\x01").unwrap_err();
-    assert_eq!(format!("{e}"), HELD_MESSAGE, "暂停期间 raw 模式下的 Ctrl-A 也不送出");
+    assert_eq!(
+        format!("{e}"),
+        HELD_MESSAGE,
+        "暂停期间 raw 模式下的 Ctrl-A 也不送出"
+    );
     // 程序把终端切回按行模式、EOF 改成 Ctrl-A
-    assert!(read_until(&mut att, "CANON-READY", 15), "程序没有切回按行模式");
+    assert!(
+        read_until(&mut att, "CANON-READY", 15),
+        "程序没有切回按行模式"
+    );
     for held in [&b"\x01"[..], b"\x01\x01", b"ab\x01"] {
         let e = s.write_input(held).unwrap_err();
-        assert_eq!(format!("{e}"), HELD_MESSAGE, "{held:?} 在按行模式下会提交残缺命令，必须拦下");
+        assert_eq!(
+            format!("{e}"),
+            HELD_MESSAGE,
+            "{held:?} 在按行模式下会提交残缺命令，必须拦下"
+        );
     }
     // 暂停期间普通字符也不送出
-    assert_eq!(format!("{}", s.write_input(b"abc").unwrap_err()), HELD_MESSAGE);
+    assert_eq!(
+        format!("{}", s.write_input(b"abc").unwrap_err()),
+        HELD_MESSAGE
+    );
     let _ = s.kill_with_grace(Duration::from_millis(200));
     assert!(wait_until(8, || s.is_settled()));
 }
@@ -279,13 +374,23 @@ fn input_that_the_kernel_turns_into_a_newline_by_stripping_the_high_bit_is_still
     assert!(read_until(&mut att, "RAW-READY", 5));
     fill_input_queue(&s);
     let shang = "上".as_bytes(); // E4 B8 8A
-    // raw 模式、没有 ISTRIP：中文是普通输入（队列还满着，报“满”，但不是被门控拦下）
+                                 // raw 模式、没有 ISTRIP：中文是普通输入（队列还满着，报“满”，但不是被门控拦下）
     let e = s.write_input(shang).unwrap_err();
     assert_eq!(format!("{e}"), HELD_MESSAGE, "暂停期间中文也不送出");
-    assert!(read_until(&mut att, "STRIP-READY", 15), "程序没有切到 ISTRIP + 按行模式");
+    assert!(
+        read_until(&mut att, "STRIP-READY", 15),
+        "程序没有切到 ISTRIP + 按行模式"
+    );
     let e = s.write_input(shang).unwrap_err();
-    assert_eq!(format!("{e}"), HELD_MESSAGE, "ISTRIP 下 8A 会变成换行，必须拦下");
-    assert_eq!(format!("{}", s.write_input(b"abc").unwrap_err()), HELD_MESSAGE);
+    assert_eq!(
+        format!("{e}"),
+        HELD_MESSAGE,
+        "ISTRIP 下 8A 会变成换行，必须拦下"
+    );
+    assert_eq!(
+        format!("{}", s.write_input(b"abc").unwrap_err()),
+        HELD_MESSAGE
+    );
     let _ = s.kill_with_grace(Duration::from_millis(200));
     assert!(wait_until(8, || s.is_settled()));
 }
@@ -304,7 +409,11 @@ fn nul_is_held_when_it_is_the_eof_character() {
     assert!(read_until(&mut att, "NUL-READY", 15));
     for held in [&b"\0"[..], b"\0\0", b"ab\0"] {
         let e = s.write_input(held).unwrap_err();
-        assert_eq!(format!("{e}"), HELD_MESSAGE, "{held:?}：EOF 是 NUL 时会提交残缺命令");
+        assert_eq!(
+            format!("{e}"),
+            HELD_MESSAGE,
+            "{held:?}：EOF 是 NUL 时会提交残缺命令"
+        );
     }
     let _ = s.kill_with_grace(Duration::from_millis(200));
     assert!(wait_until(8, || s.is_settled()));
@@ -323,15 +432,22 @@ fn queued_input_is_bounded_in_bytes_not_only_in_blocks() {
     // 再排一块大的：总量超过上限，拒绝；按块数算的话要 256 块才会满，4 MiB 一块就是 1 GiB
     let e = s.write_input(&vec![b'b'; 700 * 1024]).unwrap_err();
     assert!(format!("{e}").contains("not accepting input"), "{e}");
-    assert!(s.pending_input_bytes() <= 700 * 1024, "被拒绝的那一块不能留在队列里或计入字节数：{}", s.pending_input_bytes());
+    assert!(
+        s.pending_input_bytes() <= 700 * 1024,
+        "被拒绝的那一块不能留在队列里或计入字节数：{}",
+        s.pending_input_bytes()
+    );
     s.write_input(&[0x03]).unwrap(); // 拒绝之后输入暂停：单独一个 Ctrl-C 清行（队列里还有余量）
-    // 小块在上限内还能继续排，直到总量到顶
+                                     // 小块在上限内还能继续排，直到总量到顶
     let mut small_ok = 0;
     while s.write_input(&[b'c'; 1024]).is_ok() {
         small_ok += 1;
         assert!(small_ok < 2000, "字节上限没有生效");
     }
-    assert!(small_ok > 0 && small_ok < 400, "还剩约 300 KiB 的额度：{small_ok}");
+    assert!(
+        small_ok > 0 && small_ok < 400,
+        "还剩约 300 KiB 的额度：{small_ok}"
+    );
     let _ = s.kill_with_grace(Duration::from_millis(200));
     assert!(wait_until(8, || !s.is_running()));
 }
@@ -341,15 +457,30 @@ fn queued_input_is_bounded_in_bytes_not_only_in_blocks() {
 fn input_accounting_returns_to_zero_when_the_program_reads_everything() {
     let _g = serial();
     let m = SessionManager::new();
-    let s = m.create("cat", SpawnSpec { program: "cat".into(), args: vec![], cwd: None, env: vec![], rows: 24, cols: 80 }).unwrap();
+    let s = m
+        .create(
+            "cat",
+            SpawnSpec {
+                program: "cat".into(),
+                args: vec![],
+                cwd: None,
+                env: vec![],
+                rows: 24,
+                cols: 80,
+            },
+        )
+        .unwrap();
     let mut att = s.attach(24, 80).unwrap();
     // 一直读走 cat 回显的输出，免得它写不出去反过来堵住读输入
-    let drain = std::thread::spawn(move || {
-        while let Some(_ev) = att.events.blocking_recv() {}
-    });
+    let drain = std::thread::spawn(move || while let Some(_ev) = att.events.blocking_recv() {});
     for round in 0..8 {
-        s.write_input(&vec![b'x'; 200 * 1024]).unwrap_or_else(|e| panic!("第 {round} 轮被拒绝：{e}"));
-        assert!(wait_until(10, || s.pending_input_bytes() == 0), "第 {round} 轮后记账没有归零：{}", s.pending_input_bytes());
+        s.write_input(&vec![b'x'; 200 * 1024])
+            .unwrap_or_else(|e| panic!("第 {round} 轮被拒绝：{e}"));
+        assert!(
+            wait_until(10, || s.pending_input_bytes() == 0),
+            "第 {round} 轮后记账没有归零：{}",
+            s.pending_input_bytes()
+        );
     }
     let _ = s.kill_with_grace(Duration::from_millis(200));
     assert!(wait_until(8, || !s.is_running()));
@@ -361,16 +492,27 @@ fn input_accounting_returns_to_zero_when_the_program_reads_everything() {
 fn kill_takes_the_whole_process_group_not_just_the_leader() {
     let _g = serial();
     let m = SessionManager::new();
-    let s = m.create("grp", sh("trap '' HUP; sleep 60 & echo CHILD=$!; stty raw -echo; echo RAW-READY; wait")).unwrap();
+    let s = m
+        .create(
+            "grp",
+            sh("trap '' HUP; sleep 60 & echo CHILD=$!; stty raw -echo; echo RAW-READY; wait"),
+        )
+        .unwrap();
     let mut att = s.attach(24, 80).unwrap();
     let text = read_text_until(&mut att, "RAW-READY", 5).expect("没有就绪");
     let child = child_pid(&text);
     assert!(process_exists(child), "后代应当在运行");
     // 同一时刻旁观：一个不属于这个会话的进程，结束会话不能碰它
-    let mut bystander = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let mut bystander = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
 
     s.kill_with_grace(Duration::from_millis(300)).unwrap();
-    assert!(wait_until(8, || s.is_settled()), "会话没有收尾（进程组没有清空）");
+    assert!(
+        wait_until(8, || s.is_settled()),
+        "会话没有收尾（进程组没有清空）"
+    );
     assert!(!process_exists(child), "后代 {child} 没有被带走");
     assert!(bystander.try_wait().unwrap().is_none(), "旁观进程被误杀");
     let _ = bystander.kill();
@@ -383,7 +525,9 @@ fn kill_takes_the_whole_process_group_not_just_the_leader() {
 fn a_descendant_that_outlives_the_leader_is_still_killed() {
     let _g = serial();
     let m = SessionManager::new();
-    let s = m.create("orphan", sh(&format!("{HUP_PROOF_DESCENDANT} wait"))).unwrap();
+    let s = m
+        .create("orphan", sh(&format!("{HUP_PROOF_DESCENDANT} wait")))
+        .unwrap();
     let mut att = s.attach(24, 80).unwrap();
     let text = read_text_until(&mut att, "READY", 5).expect("没有就绪");
     let child = child_pid(&text);
@@ -392,21 +536,29 @@ fn a_descendant_that_outlives_the_leader_is_still_killed() {
     s.kill_with_grace(Duration::from_secs(4)).unwrap();
     // 组长（sh）因 SIGHUP 很快就退出：会话先报告已退出，但后代还在，所以还没有“收尾”
     assert!(wait_until(5, || !s.is_running()), "组长没有因 SIGHUP 退出");
-    assert!(process_exists(child), "后代忽略了 SIGHUP，此时应当还活着（测试前提）");
+    assert!(
+        process_exists(child),
+        "后代忽略了 SIGHUP，此时应当还活着（测试前提）"
+    );
     assert!(!s.is_settled(), "后代还在，会话不能算收尾");
     // 期限一到整组 SIGKILL，后代被带走，会话才算收尾
     assert!(wait_until(10, || s.is_settled()), "后代没有被清掉");
-    assert!(!wait_until(1, || process_exists(child)), "后代 {child} 仍然活着");
+    assert!(
+        !wait_until(1, || process_exists(child)),
+        "后代 {child} 仍然活着"
+    );
 }
 
 /// 忽略 SIGHUP 的后代：**由它自己**在装好忽略之后才打印就绪标记（之前由首进程抢先打印，
 /// 后代可能还没来得及忽略 SIGHUP 就被收到的信号杀了，测试的前提时有时无）。
 /// 输出 `CHILD=<它的进程号>` 与 `READY`，之后一直睡着。
-const HUP_PROOF_DESCENDANT: &str = "sh -c 'trap \"\" HUP; echo CHILD=$$; echo READY; exec sleep 60' &";
+const HUP_PROOF_DESCENDANT: &str =
+    "sh -c 'trap \"\" HUP; echo CHILD=$$; echo READY; exec sleep 60' &";
 
 /// 首进程**自然退出**（没人 kill 过），同组里忽略 SIGHUP 的后代还活着：之后的首次 Kill 照样要能把它带走。
 /// 以前进程组只在第一次 Kill 时才登记，自然退出之后 PID 清空、组号从未登记，后代成了谁也管不到的孤儿（R16-03）。
-const EXITS_LEAVING_A_DESCENDANT: &str = "sh -c 'trap \"\" HUP; echo CHILD=$$; echo READY; exec sleep 60' & sleep 0.5; exit 0";
+const EXITS_LEAVING_A_DESCENDANT: &str =
+    "sh -c 'trap \"\" HUP; echo CHILD=$$; echo READY; exec sleep 60' & sleep 0.5; exit 0";
 
 #[test]
 fn a_descendant_left_behind_by_a_natural_exit_can_still_be_killed() {
@@ -420,8 +572,14 @@ fn a_descendant_left_behind_by_a_natural_exit_can_still_be_killed() {
     assert!(!s.is_settled(), "后代还在，会话不能算收尾");
     // 首次 Kill 就在自然退出之后：必须找得到后代
     s.kill_with_grace(Duration::from_millis(300)).unwrap();
-    assert!(wait_until(5, || s.is_settled()), "自然退出之后的 Kill 没有处理掉后代");
-    assert!(!wait_until(1, || process_exists(child)), "后代 {child} 仍然活着");
+    assert!(
+        wait_until(5, || s.is_settled()),
+        "自然退出之后的 Kill 没有处理掉后代"
+    );
+    assert!(
+        !wait_until(1, || process_exists(child)),
+        "后代 {child} 仍然活着"
+    );
     assert_eq!(s.termination_failure(), None);
 }
 
@@ -431,15 +589,23 @@ fn a_descendant_left_behind_by_a_natural_exit_can_still_be_killed() {
 fn a_descendant_left_behind_by_a_natural_exit_is_cleaned_up_without_anyone_asking() {
     let _g = serial();
     let m = SessionManager::new();
-    let s = m.create("natural-auto", sh(EXITS_LEAVING_A_DESCENDANT)).unwrap();
+    let s = m
+        .create("natural-auto", sh(EXITS_LEAVING_A_DESCENDANT))
+        .unwrap();
     let mut att = s.attach(24, 80).unwrap();
     let child = child_pid(&read_text_until(&mut att, "READY", 5).expect("没有就绪"));
     assert!(wait_until(5, || !s.is_running()));
     assert!(process_exists(child));
     assert!(!s.is_settled());
     // 默认宽限 3 秒之后整组 SIGKILL
-    assert!(wait_until(12, || s.is_settled()), "自然退出留下的后代没有被收尾");
-    assert!(!wait_until(1, || process_exists(child)), "后代 {child} 仍然活着");
+    assert!(
+        wait_until(12, || s.is_settled()),
+        "自然退出留下的后代没有被收尾"
+    );
+    assert!(
+        !wait_until(1, || process_exists(child)),
+        "后代 {child} 仍然活着"
+    );
 }
 
 /// 一个已经结束、进程组里也没有后代的会话：不留下过期的组号，之后 Kill 是空操作。
@@ -448,7 +614,10 @@ fn a_session_whose_group_is_empty_after_exit_gives_up_its_group_number() {
     let _g = serial();
     let m = SessionManager::new();
     let s = m.create("clean", sh("echo done")).unwrap();
-    assert!(wait_until(5, || s.is_settled()), "没有后代的会话应当马上收尾");
+    assert!(
+        wait_until(5, || s.is_settled()),
+        "没有后代的会话应当马上收尾"
+    );
     s.kill().unwrap();
     s.kill_with_grace(Duration::from_millis(1)).unwrap();
     assert!(s.is_settled());
@@ -464,11 +633,22 @@ fn shutdown_gives_up_on_a_stuck_permit_reports_it_and_the_late_session_ends_itse
     let permit = m.reserve(16).expect("许可");
     let started = Instant::now();
     let left = m.shutdown_with(Duration::from_millis(200), Duration::from_millis(400));
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-    assert!(left >= 1, "在途创建没有等到，必须计入残留，不能报 0：{left}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        left >= 1,
+        "在途创建没有等到，必须计入残留，不能报 0：{left}"
+    );
     // 许可这时才用：会话建得出来，但已经没有人清点它了——它必须自己结束。
     // 用一个独一无二的 sleep 参数当标记：不依赖它有没有来得及写文件，按进程列表判断有没有孤儿
-    let marker = format!("sleep 7{}{}", std::process::id(), started.elapsed().subsec_nanos() % 1000);
+    let marker = format!(
+        "sleep 7{}{}",
+        std::process::id(),
+        started.elapsed().subsec_nanos() % 1000
+    );
     let spec = sh(&format!("exec {marker}"));
     match m.create_reserved(permit, "late", spec) {
         Err(e) => assert!(format!("{e}").contains("shutting down"), "{e}"),
@@ -476,12 +656,20 @@ fn shutdown_gives_up_on_a_stuck_permit_reports_it_and_the_late_session_ends_itse
     }
     assert!(m.list().is_empty());
     let alive = || {
-        let out = std::process::Command::new("ps").args(["-A", "-o", "args="]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == marker)
+        let out = std::process::Command::new("ps")
+            .args(["-A", "-o", "args="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l.trim() == marker)
     };
     // 已经建成并开始跑（等它 exec 成 sleep），再看它被结束：自己结束的是 500ms 宽限之后的 SIGKILL
     std::thread::sleep(Duration::from_millis(300));
-    assert!(wait_until(10, || !alive()), "迟到创建出来的进程（{marker}）没有被结束，成了孤儿");
+    assert!(
+        wait_until(10, || !alive()),
+        "迟到创建出来的进程（{marker}）没有被结束，成了孤儿"
+    );
 }
 
 /// 并发入口的“数量上限”检查与创建是一体的：运行中的会话加上在途的许可不能超过上限，
@@ -501,7 +689,10 @@ fn the_running_limit_counts_permits_in_flight_not_just_running_sessions() {
     drop((b, c));
     // 运行中的会话同样占名额
     let s = m.create("one", sh("exec sleep 60")).unwrap();
-    assert!(m.reserve(1).is_err(), "已经有一个会话在运行，上限 1 时不能再给许可");
+    assert!(
+        m.reserve(1).is_err(),
+        "已经有一个会话在运行，上限 1 时不能再给许可"
+    );
     let ok = m.reserve(2).expect("上限 2：还剩一个名额");
     drop(ok);
     let _ = s.kill_with_grace(Duration::from_millis(100));
@@ -524,7 +715,9 @@ fn shutdown_waits_for_a_creation_that_already_holds_a_permit() {
             let permit = m.reserve(16).expect("关闭之前应当拿得到许可");
             reserved_tx.send(()).unwrap();
             go_rx.recv().unwrap(); // 卡在“已经有许可、还没创建”的状态，等主线程发令
-            m.create_reserved(permit, "inflight", sh("exec sleep 60")).map(|s| s.id).map_err(|e| e.to_string())
+            m.create_reserved(permit, "inflight", sh("exec sleep 60"))
+                .map(|s| s.id)
+                .map_err(|e| e.to_string())
         })
     };
     reserved_rx.recv().unwrap();
@@ -537,14 +730,20 @@ fn shutdown_waits_for_a_creation_that_already_holds_a_permit() {
         })
     };
     std::thread::sleep(Duration::from_millis(500));
-    assert!(!shutting.is_finished(), "有创建许可在途，shutdown 不能先返回");
+    assert!(
+        !shutting.is_finished(),
+        "有创建许可在途，shutdown 不能先返回"
+    );
     // 关闭已经开始：新的许可被拒绝
     match m.reserve(16) {
         Err(e) => assert!(e.contains("shutting down"), "{e}"),
         Ok(_) => panic!("关闭之后不应再给创建许可"),
     }
     go_tx.send(()).unwrap();
-    let id = creator.join().unwrap().expect("拿到许可的创建应当成功（许可是承诺）");
+    let id = creator
+        .join()
+        .unwrap()
+        .expect("拿到许可的创建应当成功（许可是承诺）");
     let (left, took) = shutting.join().unwrap();
     assert_eq!(left, 0);
     assert!(took >= Duration::from_millis(500), "{took:?}");
@@ -558,40 +757,78 @@ fn shutdown_waits_for_a_creation_that_already_holds_a_permit() {
 fn after_a_refusal_enter_is_held_for_every_client_even_once_the_queue_drains() {
     let _g = serial();
     let m = SessionManager::new();
-    let sink = std::env::temp_dir().join(format!("rd-held-{}-{}", std::process::id(), Instant::now().elapsed().subsec_nanos()));
+    let sink = std::env::temp_dir().join(format!(
+        "rd-held-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().subsec_nanos()
+    ));
     let _ = std::fs::remove_file(&sink);
     // 前 2 秒不读输入（队列会满），之后用 cat 把积压的输入读走，写进文件
-    let s = m.create("late-reader", sh(&format!("stty raw -echo; echo READY; sleep 2; exec cat > {}", sink.display()))).unwrap();
+    let s = m
+        .create(
+            "late-reader",
+            sh(&format!(
+                "stty raw -echo; echo READY; sleep 2; exec cat > {}",
+                sink.display()
+            )),
+        )
+        .unwrap();
     let mut att = s.attach(24, 80).unwrap();
     assert!(read_until(&mut att, "READY", 5));
     fill_input_queue(&s);
     assert!(s.input_refusal().is_some());
     // 队列排空、程序又在读输入了：拒绝状态还在（只有明确处理才解除）
-    assert!(wait_until(15, || s.pending_input_bytes() == 0), "积压的输入没有被读走：{}", s.pending_input_bytes());
+    assert!(
+        wait_until(15, || s.pending_input_bytes() == 0),
+        "积压的输入没有被读走：{}",
+        s.pending_input_bytes()
+    );
     assert!(s.input_refusal().is_some());
-    let landed = |needle: &[u8]| std::fs::read(&sink).map(|b| b.windows(needle.len()).any(|w| w == needle)).unwrap_or(false);
-    assert!(wait_until(5, || landed(b"xxxx")), "积压的输入应当已经被程序读到");
+    let landed = |needle: &[u8]| {
+        std::fs::read(&sink)
+            .map(|b| b.windows(needle.len()).any(|w| w == needle))
+            .unwrap_or(false)
+    };
+    assert!(
+        wait_until(5, || landed(b"xxxx")),
+        "积压的输入应当已经被程序读到"
+    );
 
     // 两个“客户端”（这里都直接对会话写）：带提交字符的一律被挡下，什么都没有入队、更没有到达程序
-    for submit in [&b"rm -rf x\r"[..], b"\r", b"a\nb", b"\x1b[200~a\rb\x1b[201~", b"echo hi\x04"] {
+    for submit in [
+        &b"rm -rf x\r"[..],
+        b"\r",
+        b"a\nb",
+        b"\x1b[200~a\rb\x1b[201~",
+        b"echo hi\x04",
+    ] {
         let e = s.write_input(submit).unwrap_err();
         assert_eq!(format!("{e}"), HELD_MESSAGE);
         assert_eq!(s.pending_input_bytes(), 0, "被挡下的输入不能入队");
     }
     std::thread::sleep(Duration::from_millis(600));
-    assert!(!landed(b"rm -rf") && !landed(b"echo hi") && !landed(b"\r") && !landed(b"\x04"), "被挡下的输入到达了程序");
+    assert!(
+        !landed(b"rm -rf") && !landed(b"echo hi") && !landed(b"\r") && !landed(b"\x04"),
+        "被挡下的输入到达了程序"
+    );
     // 普通按键也暂停（以前放行，Zsh 的 `Esc a` 就能这样提交残缺命令）：什么都不入队、不到达程序
     for key in [&b"abc"[..], b"\x1b", b"a", b"\x1ba"] {
         assert_eq!(format!("{}", s.write_input(key).unwrap_err()), HELD_MESSAGE);
     }
     std::thread::sleep(Duration::from_millis(300));
-    assert!(!landed(b"abc") && !landed(b"\x1ba"), "暂停期间的输入到达了程序");
+    assert!(
+        !landed(b"abc") && !landed(b"\x1ba"),
+        "暂停期间的输入到达了程序"
+    );
     assert!(s.input_refusal().is_some());
     // Ctrl-C 清行：解除门控并送达，之后回车正常送达
     s.write_input(&[0x03]).unwrap();
     assert!(s.input_refusal().is_none());
     s.write_input(b"\r").unwrap();
-    assert!(wait_until(5, || landed(b"\x03\r")), "清行之后的回车应当送达");
+    assert!(
+        wait_until(5, || landed(b"\x03\r")),
+        "清行之后的回车应当送达"
+    );
     s.write_input(b"abc").unwrap();
     assert!(wait_until(5, || landed(b"abc")), "清行之后普通按键恢复");
     let _ = s.kill_with_grace(Duration::from_millis(200));
@@ -604,7 +841,9 @@ fn a_closing_session_stays_listed_until_it_is_really_gone() {
     use std::sync::Arc;
     let _g = serial();
     let m = Arc::new(SessionManager::new());
-    let s = m.create("closing", sh(&format!("{HUP_PROOF_DESCENDANT} wait"))).unwrap();
+    let s = m
+        .create("closing", sh(&format!("{HUP_PROOF_DESCENDANT} wait")))
+        .unwrap();
     let mut att = s.attach(24, 80).unwrap();
     let child = child_pid(&read_text_until(&mut att, "READY", 5).expect("没有就绪"));
     let id = s.id;
@@ -614,7 +853,10 @@ fn a_closing_session_stays_listed_until_it_is_really_gone() {
     assert!(process_exists(child), "测试前提：后代还活着");
     std::thread::sleep(Duration::from_millis(300));
     assert!(m.get(id).is_some(), "进程组里还有后代，记录不能先消失");
-    assert!(m.list().iter().any(|i| i.id == id && !i.running), "组长已退出，列表里显示已结束");
+    assert!(
+        m.list().iter().any(|i| i.id == id && !i.running),
+        "组长已退出，列表里显示已结束"
+    );
     // 此时退出宿主机：shutdown 要把这个“已退出但没收尾”的会话清点进去，并等它收尾
     let left = m.shutdown(Duration::from_millis(300));
     assert_eq!(left, 0);
@@ -631,13 +873,19 @@ fn a_session_removed_after_it_ended_disappears_by_itself() {
     let s = m.create("quick", sh("echo bye")).unwrap();
     assert!(wait_until(5, || s.is_settled()));
     m.remove_when_ended(s.id, |_| {});
-    assert!(wait_until(5, || m.get(s.id).is_none()), "已经结束的会话应当很快被移除");
+    assert!(
+        wait_until(5, || m.get(s.id).is_none()),
+        "已经结束的会话应当很快被移除"
+    );
 }
 
 /// 宿主机关闭与创建交错：关闭之后不再有新会话，关闭过程中创建出来的也一并被结束，不留孤儿（R15-05）。
 #[test]
 fn shutdown_racing_with_creation_leaves_no_session_running() {
-    use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
     let _g = serial();
     let m = Arc::new(SessionManager::new());
     let made: Arc<Mutex<Vec<Arc<Session>>>> = Arc::default();
@@ -672,7 +920,11 @@ fn shutdown_racing_with_creation_leaves_no_session_running() {
     let all = made.lock().unwrap().clone();
     assert!(!all.is_empty(), "测试前提：关闭之前应当创建出过会话");
     for s in &all {
-        assert!(wait_until(8, || s.is_settled()), "会话 {} 在关闭后仍然没有结束", s.id);
+        assert!(
+            wait_until(8, || s.is_settled()),
+            "会话 {} 在关闭后仍然没有结束",
+            s.id
+        );
     }
     assert!(m.list().is_empty());
 }
@@ -689,14 +941,25 @@ fn default_kill_also_escalates_without_blocking() {
     assert!(started.elapsed() < Duration::from_millis(200));
     // 默认宽限 3 秒：宽限期内程序（忽略了 SIGHUP）还活着，给它收尾的机会；之后才被强制结束
     std::thread::sleep(Duration::from_millis(1200));
-    assert!(s.is_running(), "宽限期内就被强制结束了：没有给程序收尾的机会");
-    assert!(wait_until(10, || s.is_settled()), "默认的 kill 没能结束忽略 SIGHUP 的程序");
-    assert!(started.elapsed() >= Duration::from_secs(2), "默认宽限应当约 3 秒，实际 {:?}", started.elapsed());
+    assert!(
+        s.is_running(),
+        "宽限期内就被强制结束了：没有给程序收尾的机会"
+    );
+    assert!(
+        wait_until(10, || s.is_settled()),
+        "默认的 kill 没能结束忽略 SIGHUP 的程序"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "默认宽限应当约 3 秒，实际 {:?}",
+        started.elapsed()
+    );
 }
 
 /// 前台进程退出了，但它留下一个脱离会话、仍握着这个终端的后台程序：读取端迟迟没有 EOF。
 #[cfg(target_os = "linux")]
-const LEAVES_DETACHED_HOLDER: &str = "echo parent-done; perl -MPOSIX -e 'if (fork() == 0) { POSIX::setsid(); sleep 6 }'; exit 7";
+const LEAVES_DETACHED_HOLDER: &str =
+    "echo parent-done; perl -MPOSIX -e 'if (fork() == 0) { POSIX::setsid(); sleep 6 }'; exit 7";
 
 // macOS 上会话首进程一退出，系统就挂断它的控制终端（连同 setsid 出去的后台程序握着的那一份），读取端马上 EOF，
 // 复现不了“进程已退出但读取端没有 EOF”。这个场景只在 Linux 上成立；其余平台由 session.rs 里的
@@ -704,7 +967,11 @@ const LEAVES_DETACHED_HOLDER: &str = "echo parent-done; perl -MPOSIX -e 'if (for
 #[cfg(target_os = "linux")]
 #[test]
 fn session_ends_even_when_a_background_program_keeps_the_terminal_open() {
-    if std::process::Command::new("perl").arg("-v").output().is_err() {
+    if std::process::Command::new("perl")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
         eprintln!("没有 perl，跳过");
         return;
     }
@@ -715,17 +982,33 @@ fn session_ends_even_when_a_background_program_keeps_the_terminal_open() {
     let mut att = s.attach(24, 80).unwrap();
     let started = Instant::now();
     // 进程退出的瞬间 PID 就要置空，哪怕会话还在等输出读完：此后不会再向这个号码发信号
-    assert!(wait_until(3, || s.pid().is_none()), "进程已退出，PID 却没有清掉");
+    assert!(
+        wait_until(3, || s.pid().is_none()),
+        "进程已退出，PID 却没有清掉"
+    );
     let pid_cleared_while_draining = s.is_running();
-    assert!(wait_until(5, || !s.is_running()), "后台程序握着终端时，会话一直没有被判定结束");
-    assert!(started.elapsed() < Duration::from_secs(4), "不能等到后台程序退出（约 6 秒）才结束：{:?}", started.elapsed());
-    assert!(pid_cleared_while_draining, "测试前提不成立：PID 清掉时会话应当还在等输出");
+    assert!(
+        wait_until(5, || !s.is_running()),
+        "后台程序握着终端时，会话一直没有被判定结束"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "不能等到后台程序退出（约 6 秒）才结束：{:?}",
+        started.elapsed()
+    );
+    assert!(
+        pid_cleared_while_draining,
+        "测试前提不成立：PID 清掉时会话应当还在等输出"
+    );
     assert_eq!(s.info().exit_code, Some(7));
     // 退出前的输出先于退出事件送到
     assert!(read_until(&mut att, "parent-done", 2));
     // 后台程序还握着终端（约 6 秒后才退出）：读写线程不能陪着它等，描述符要在排空期之后很快还回来（R15-04）
     let after = wait_fds_at_most(base, 3);
-    assert!(after <= base, "后台程序握着终端时，读写线程没有结束：基线 {base}，现在 {after}");
+    assert!(
+        after <= base,
+        "后台程序握着终端时，读写线程没有结束：基线 {base}，现在 {after}"
+    );
 }
 
 #[test]
@@ -760,7 +1043,11 @@ fn shutdown_ends_every_session_including_the_ones_that_ignore_sighup() {
     let started = Instant::now();
     let left = m.shutdown(Duration::from_millis(500));
     assert_eq!(left, 0, "仍有会话没有结束");
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(m.list().is_empty(), "退出时要把会话从管理器里清掉");
     assert!(!a.is_running() && !b.is_running() && !c.is_running());
 }
@@ -776,7 +1063,7 @@ fn dropping_a_running_session_still_ends_its_process() {
     let id = s.id;
     drop(s);
     assert!(m.remove(id)); // 最后一个引用没了：Drop 发出结束信号并安排强制结束
-    // 进程要真的消失：kill(pid, 0) 失败（ESRCH）
+                           // 进程要真的消失：kill(pid, 0) 失败（ESRCH）
     assert!(
         wait_until(8, || unsafe { libc_kill0(pid) } != 0),
         "会话对象丢弃后，进程 {pid} 仍然活着"

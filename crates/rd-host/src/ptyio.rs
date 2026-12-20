@@ -46,12 +46,20 @@ pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
 
 /// 等描述符就绪（或超时）。被信号打断当作超时，由调用方的循环重试。
 fn wait(fd: RawFd, events: i16) -> io::Result<i16> {
-    let mut p = libc::pollfd { fd, events, revents: 0 };
+    let mut p = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
     // SAFETY: p 是有效的 pollfd，数量为 1。
     let n = unsafe { libc::poll(&mut p, 1, POLL_MS) };
     if n < 0 {
         let e = io::Error::last_os_error();
-        return if e.kind() == io::ErrorKind::Interrupted { Ok(0) } else { Err(e) };
+        return if e.kind() == io::ErrorKind::Interrupted {
+            Ok(0)
+        } else {
+            Err(e)
+        };
     }
     Ok(if n == 0 { 0 } else { p.revents })
 }
@@ -179,7 +187,10 @@ mod tests {
         drop(w);
         let stop = AtomicBool::new(false);
         let mut got = Vec::new();
-        assert_eq!(read_loop(&r, &stop, |b| got.extend_from_slice(b)), ReadEnd::Eof);
+        assert_eq!(
+            read_loop(&r, &stop, |b| got.extend_from_slice(b)),
+            ReadEnd::Eof
+        );
         assert_eq!(got, b"hello");
     }
 
@@ -198,7 +209,11 @@ mod tests {
         let t0 = Instant::now();
         stop.store(true, Relaxed);
         assert_eq!(t.join().unwrap(), ReadEnd::Stopped);
-        assert!(t0.elapsed() < Duration::from_millis(1000), "{:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            t0.elapsed()
+        );
     }
 
     /// 管道写满、没人读：写线程卡在写上，停止后要在一轮之内结束，并且把没写的块的记账清零。
@@ -220,11 +235,19 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(250));
         assert!(!t.is_finished(), "写不动：应当还卡着");
-        assert!(queued.load(Relaxed) >= 4 * 256 * 1024, "{}", queued.load(Relaxed));
+        assert!(
+            queued.load(Relaxed) >= 4 * 256 * 1024,
+            "{}",
+            queued.load(Relaxed)
+        );
         let t0 = Instant::now();
         stop.store(true, Relaxed);
         t.join().unwrap();
-        assert!(t0.elapsed() < Duration::from_millis(1000), "{:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            t0.elapsed()
+        );
         assert_eq!(queued.load(Relaxed), 0, "收尾时没写的块也要把记账还回去");
         // 写线程已经结束：之后再排会因为通道断开而失败，由调用方回滚
         assert!(tx.try_send(vec![1]).is_err());
@@ -258,11 +281,20 @@ mod tests {
         }
         assert_eq!(got.len(), 1000);
         for i in 0..10u8 {
-            assert!(got[i as usize * 100..(i as usize + 1) * 100].iter().all(|b| *b == i), "第 {i} 块没有按入队顺序写出");
+            assert!(
+                got[i as usize * 100..(i as usize + 1) * 100]
+                    .iter()
+                    .all(|b| *b == i),
+                "第 {i} 块没有按入队顺序写出"
+            );
         }
         let t0 = Instant::now();
         while queued.load(Relaxed) != 0 {
-            assert!(t0.elapsed() < Duration::from_secs(2), "记账没有归零：{}", queued.load(Relaxed));
+            assert!(
+                t0.elapsed() < Duration::from_secs(2),
+                "记账没有归零：{}",
+                queued.load(Relaxed)
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         drop(tx);
@@ -286,7 +318,9 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let t = {
             let stop = stop.clone();
-            std::thread::spawn(move || write_all_cancellable(&w, &vec![0u8; 4 * 1024 * 1024], &stop))
+            std::thread::spawn(move || {
+                write_all_cancellable(&w, &vec![0u8; 4 * 1024 * 1024], &stop)
+            })
         };
         std::thread::sleep(Duration::from_millis(250));
         assert!(!t.is_finished());

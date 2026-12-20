@@ -51,11 +51,24 @@ pub fn doc_kind(rel: &str) -> Option<DocKind> {
         Some(DocKind::Markdown)
     } else if lower.ends_with(".html") || lower.ends_with(".htm") {
         Some(DocKind::Html)
-    } else if [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif"].iter().any(|ext| lower.ends_with(ext)) {
+    } else if [
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+    {
         Some(DocKind::Image)
-    } else if [".mp4", ".webm", ".mov", ".m4v", ".ogv", ".mkv"].iter().any(|ext| lower.ends_with(ext)) {
+    } else if [".mp4", ".webm", ".mov", ".m4v", ".ogv", ".mkv"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
         Some(DocKind::Video)
-    } else if [".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus", ".weba"].iter().any(|ext| lower.ends_with(ext)) {
+    } else if [
+        ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus", ".weba",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+    {
         Some(DocKind::Audio)
     } else {
         None
@@ -66,7 +79,9 @@ fn percent_encode_path(rel: &str) -> String {
     let mut out = String::with_capacity(rel.len());
     for b in rel.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -80,7 +95,10 @@ fn percent_decode_path(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16)) {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
                 out.push(((hi << 4) | lo) as u8);
                 i += 3;
                 continue;
@@ -93,13 +111,21 @@ fn percent_decode_path(s: &str) -> String {
 }
 
 /// 解析文档内相对资源引用，拒绝越界路径（`..` 逃逸项目根目录）和远程 URL。
-pub fn resolve_local_asset(project_dir: &Path, doc_rel: &str, href: &str) -> Result<String, &'static str> {
+pub fn resolve_local_asset(
+    project_dir: &Path,
+    doc_rel: &str,
+    href: &str,
+) -> Result<String, &'static str> {
     let h = href.trim();
     if h.is_empty() {
         return Err("空路径");
     }
     let low = h.to_lowercase();
-    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("javascript:") || low.starts_with("data:") {
+    if low.starts_with("http://")
+        || low.starts_with("https://")
+        || low.starts_with("javascript:")
+        || low.starts_with("data:")
+    {
         return Err("禁止外部或脚本资源");
     }
     let base_dir = Path::new(doc_rel).parent().unwrap_or_else(|| Path::new(""));
@@ -130,18 +156,65 @@ fn html_escape(s: &str) -> String {
 /// 检测源码中是否包含脚本或动态事件属性（用于展示“仅显示静态内容”提示）。
 pub fn contains_active_content(raw: &str) -> bool {
     let lower = raw.to_lowercase();
-    lower.contains("<script") || lower.contains("javascript:") || lower.contains("onclick=") || lower.contains("onload=") || lower.contains("onerror=") || lower.contains("<iframe")
+    lower.contains("<script")
+        || lower.contains("javascript:")
+        || lower.contains("onclick=")
+        || lower.contains("onload=")
+        || lower.contains("onerror=")
+        || lower.contains("<iframe")
 }
 
 /// 构造 `ammonia` 安全净化器：保留完整 GFM、内嵌 HTML 排版/表格/折叠/SVG/样式，彻底移除脚本与事件。
 fn build_sanitizer() -> ammonia::Builder<'static> {
     let mut b = ammonia::Builder::default();
     let extra_tags = [
-        "div", "span", "section", "article", "header", "footer", "nav", "aside", "main", "figure", "figcaption", "details", "summary", "mark", "kbd", "ins", "del", "s", "sub", "sup", "input", "col", "colgroup", "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "defs", "marker", "lineargradient", "radialgradient", "stop", "title", "style",
+        "div",
+        "span",
+        "section",
+        "article",
+        "header",
+        "footer",
+        "nav",
+        "aside",
+        "main",
+        "figure",
+        "figcaption",
+        "details",
+        "summary",
+        "mark",
+        "kbd",
+        "ins",
+        "del",
+        "s",
+        "sub",
+        "sup",
+        "input",
+        "col",
+        "colgroup",
+        "svg",
+        "g",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "defs",
+        "marker",
+        "lineargradient",
+        "radialgradient",
+        "stop",
+        "title",
+        "style",
     ];
     b.rm_clean_content_tags(["style"]);
     b.add_tags(extra_tags);
-    b.add_generic_attributes(["class", "id", "style", "title", "align", "valign", "width", "height", "dir"]);
+    b.add_generic_attributes([
+        "class", "id", "style", "title", "align", "valign", "width", "height", "dir",
+    ]);
     b.add_tag_attributes("td", ["colspan", "rowspan", "align", "valign"]);
     b.add_tag_attributes("th", ["colspan", "rowspan", "align", "valign", "scope"]);
     b.add_tag_attributes("col", ["span", "width"]);
@@ -149,15 +222,65 @@ fn build_sanitizer() -> ammonia::Builder<'static> {
     b.add_tag_attributes("input", ["type", "checked", "disabled"]);
     b.add_tag_attributes("img", ["src", "alt", "width", "height", "title"]);
     b.add_tag_attributes("a", ["href", "title", "name"]);
-    b.add_tag_attributes("svg", ["viewbox", "viewBox", "xmlns", "width", "height", "fill", "stroke"]);
-    b.add_tag_attributes("path", ["d", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "transform"]);
-    b.add_tag_attributes("rect", ["x", "y", "rx", "ry", "width", "height", "fill", "stroke", "stroke-width", "transform"]);
-    b.add_tag_attributes("circle", ["cx", "cy", "r", "fill", "stroke", "stroke-width"]);
-    b.add_tag_attributes("ellipse", ["cx", "cy", "rx", "ry", "fill", "stroke", "stroke-width"]);
-    b.add_tag_attributes("line", ["x1", "y1", "x2", "y2", "stroke", "stroke-width", "stroke-dasharray"]);
+    b.add_tag_attributes(
+        "svg",
+        [
+            "viewbox", "viewBox", "xmlns", "width", "height", "fill", "stroke",
+        ],
+    );
+    b.add_tag_attributes(
+        "path",
+        [
+            "d",
+            "fill",
+            "stroke",
+            "stroke-width",
+            "stroke-linecap",
+            "stroke-linejoin",
+            "transform",
+        ],
+    );
+    b.add_tag_attributes(
+        "rect",
+        [
+            "x",
+            "y",
+            "rx",
+            "ry",
+            "width",
+            "height",
+            "fill",
+            "stroke",
+            "stroke-width",
+            "transform",
+        ],
+    );
+    b.add_tag_attributes(
+        "circle",
+        ["cx", "cy", "r", "fill", "stroke", "stroke-width"],
+    );
+    b.add_tag_attributes(
+        "ellipse",
+        ["cx", "cy", "rx", "ry", "fill", "stroke", "stroke-width"],
+    );
+    b.add_tag_attributes(
+        "line",
+        [
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+        ],
+    );
     b.add_tag_attributes("polyline", ["points", "fill", "stroke", "stroke-width"]);
     b.add_tag_attributes("polygon", ["points", "fill", "stroke", "stroke-width"]);
-    b.add_tag_attributes("text", ["x", "y", "dx", "dy", "text-anchor", "font-size", "fill"]);
+    b.add_tag_attributes(
+        "text",
+        ["x", "y", "dx", "dy", "text-anchor", "font-size", "fill"],
+    );
     b.add_tag_attributes("g", ["fill", "stroke", "transform", "opacity"]);
     b.url_relative(ammonia::UrlRelative::PassThrough);
     let mut schemes = HashSet::new();
@@ -169,7 +292,11 @@ fn build_sanitizer() -> ammonia::Builder<'static> {
 
 /// 围栏代码块 info string 里的语言名（```rust、```py title="x"、```{.ts}）；没有或没有对应语法时返回 `None`。
 fn fence_language(info: &str) -> Option<String> {
-    let token = info.split(|c: char| c.is_whitespace() || c == ',' || c == '{' || c == '}').find(|w| !w.is_empty())?.trim_start_matches('.').to_ascii_lowercase();
+    let token = info
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '{' || c == '}')
+        .find(|w| !w.is_empty())?
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     rd_workbench::highlight::token_supported(&token).then_some(token)
 }
 
@@ -195,13 +322,20 @@ fn highlight_class_name(c: rd_workbench::highlight::Class) -> Option<&'static st
 fn render_code_block(token: &str, code: &str) -> String {
     let code = code.strip_suffix('\n').unwrap_or(code);
     let lines: Vec<String> = code.split('\n').map(|l| l.replace('\t', "    ")).collect();
-    let runs = if lines.len() <= MAX_HIGHLIGHT_BLOCK_LINES { rd_workbench::highlight::highlight_token(token, &lines) } else { None };
+    let runs = if lines.len() <= MAX_HIGHLIGHT_BLOCK_LINES {
+        rd_workbench::highlight::highlight_token(token, &lines)
+    } else {
+        None
+    };
     let mut out = format!("<pre><code class=\"language-{}\">", html_escape(token));
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        let line_runs = runs.as_ref().and_then(|r| r.get(i)).map_or(&[][..], |r| r.as_slice());
+        let line_runs = runs
+            .as_ref()
+            .and_then(|r| r.get(i))
+            .map_or(&[][..], |r| r.as_slice());
         for (class, seg) in rd_workbench::highlight::segments(line, line_runs) {
             match highlight_class_name(class) {
                 Some(name) => {
@@ -242,7 +376,12 @@ pub fn compile_markdown_body(markdown: &str) -> (String, bool, bool) {
 
     for ev in parser {
         match ev {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info))) if info.split_whitespace().next().is_some_and(|l| l.eq_ignore_ascii_case("mermaid")) => {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)))
+                if info
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("mermaid")) =>
+            {
                 if !buf_events.is_empty() {
                     pulldown_cmark::html::push_html(&mut raw_html, buf_events.drain(..));
                 }
@@ -260,7 +399,9 @@ pub fn compile_markdown_body(markdown: &str) -> (String, bool, bool) {
             Event::Text(t) if in_mermaid => {
                 mermaid_buf.push_str(&t);
             }
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info))) if fence_language(info).is_some() => {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)))
+                if fence_language(info).is_some() =>
+            {
                 if !buf_events.is_empty() {
                     pulldown_cmark::html::push_html(&mut raw_html, buf_events.drain(..));
                 }
@@ -294,7 +435,13 @@ pub fn compile_markdown_body(markdown: &str) -> (String, bool, bool) {
 /// 将文档编译为可加载进嵌入式 WebView 的 HTML5 页面：
 /// - `.html` / `.htm`：直接作为嵌入式浏览器页面原样预览（支持 JS、CSS、图表库与交互，本地相对资源走 `rdasset`）；
 /// - `.md` / `.markdown`：经 `pulldown-cmark` + `ammonia` 安全渲染，内置 GitHub 双主题样式与离线 Mermaid v11。
-pub fn build_preview_document(kind: DocKind, content: &str, doc_rel: &str, dark: bool, cjk: bool) -> String {
+pub fn build_preview_document(
+    kind: DocKind,
+    content: &str,
+    doc_rel: &str,
+    dark: bool,
+    cjk: bool,
+) -> String {
     if kind == DocKind::Html {
         return content.to_string();
     }
@@ -316,15 +463,25 @@ pub fn build_preview_document(kind: DocKind, content: &str, doc_rel: &str, dark:
     };
 
     let (bg, fg, muted, border, code_bg, quote_bg, link, banner_bg, banner_fg) = if dark {
-        ("#18181b", "#e4e4e7", "#a1a1aa", "#2e3138", "#23262e", "#1f232b", "#60a5fa", "#3b2f14", "#facc15")
+        (
+            "#18181b", "#e4e4e7", "#a1a1aa", "#2e3138", "#23262e", "#1f232b", "#60a5fa", "#3b2f14",
+            "#facc15",
+        )
     } else {
-        ("#ffffff", "#1f2328", "#656d76", "#d0d7de", "#f6f8fa", "#f6f8fa", "#0969da", "#fff8c5", "#9a6700")
+        (
+            "#ffffff", "#1f2328", "#656d76", "#d0d7de", "#f6f8fa", "#f6f8fa", "#0969da", "#fff8c5",
+            "#9a6700",
+        )
     };
     // 与编辑器同一套颜色（接近 VS Code 的 Dark+ / Light+）
     let (hl_c, hl_s, hl_n, hl_k, hl_kw, hl_t, hl_f, hl_v) = if dark {
-        ("#6a9955", "#ce9178", "#b5cea8", "#4fc1ff", "#569cd6", "#4ec9b0", "#dcdcaa", "#9cdcfe")
+        (
+            "#6a9955", "#ce9178", "#b5cea8", "#4fc1ff", "#569cd6", "#4ec9b0", "#dcdcaa", "#9cdcfe",
+        )
     } else {
-        ("#527767", "#a83f33", "#098658", "#0070c1", "#6445b8", "#146799", "#795e26", "#001080")
+        (
+            "#527767", "#a83f33", "#098658", "#0070c1", "#6445b8", "#146799", "#795e26", "#001080",
+        )
     };
     let mermaid_theme = if dark { "dark" } else { "default" };
     let doc_key = html_escape(doc_rel);
@@ -444,16 +601,24 @@ pub fn build_preview_document(kind: DocKind, content: &str, doc_rel: &str, dark:
 /// 生成图片 / 视频 / 音频的嵌入式原生预览页面（底层通过 `/__raw__/<rel>` 按 Range 流式读取本地文件）。
 fn build_media_document(kind: DocKind, doc_rel: &str, dark: bool, cjk: bool) -> String {
     let (bg, card, fg, muted, border, check_a, check_b) = if dark {
-        ("#18181b", "#22242c", "#e4e4e7", "#a1a1aa", "#2e3138", "#202228", "#282b33")
+        (
+            "#18181b", "#22242c", "#e4e4e7", "#a1a1aa", "#2e3138", "#202228", "#282b33",
+        )
     } else {
-        ("#f4f5f7", "#ffffff", "#1f2328", "#656d76", "#d0d7de", "#f0f0f0", "#e2e2e2")
+        (
+            "#f4f5f7", "#ffffff", "#1f2328", "#656d76", "#d0d7de", "#f0f0f0", "#e2e2e2",
+        )
     };
     let raw_url = format!("/__raw__/{}", percent_encode_path(doc_rel));
     let name = html_escape(doc_rel.rsplit('/').next().unwrap_or(doc_rel));
     let rel_esc = html_escape(doc_rel);
     let body = match kind {
         DocKind::Image => {
-            let hint = if cjk { "点击图片切换 适应窗口 / 原始大小" } else { "Click image to toggle Fit / 100%" };
+            let hint = if cjk {
+                "点击图片切换 适应窗口 / 原始大小"
+            } else {
+                "Click image to toggle Fit / 100%"
+            };
             format!(
                 r#"<div class="stage img-stage"><img id="img" class="fit" src="{raw_url}" alt="{name}"></div>
 <div class="meta"><span class="name">{name}</span><span id="dim"></span><span class="hint">{hint}</span></div>
@@ -547,20 +712,30 @@ pub struct PreviewRequest {
 pub fn overlay_intersects(ctx: &egui::Context, rect: Rect) -> bool {
     ctx.memory(|m| {
         m.areas().visible_layer_ids().into_iter().any(|layer| {
-            matches!(layer.order, egui::Order::Middle | egui::Order::Foreground | egui::Order::Tooltip)
-                && m.area_rect(layer.id).is_some_and(|area| area.intersects(rect))
+            matches!(
+                layer.order,
+                egui::Order::Middle | egui::Order::Foreground | egui::Order::Tooltip
+            ) && m
+                .area_rect(layer.id)
+                .is_some_and(|area| area.intersects(rect))
         })
     })
 }
 
-static PREVIEW_ERROR: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+static PREVIEW_ERROR: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
 
 fn preview_error() -> Option<String> {
-    PREVIEW_ERROR.get().and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+    PREVIEW_ERROR
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.clone()))
 }
 
 fn set_preview_error(msg: impl Into<String>) {
-    if let Ok(mut g) = PREVIEW_ERROR.get_or_init(|| std::sync::Mutex::new(None)).lock() {
+    if let Ok(mut g) = PREVIEW_ERROR
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+    {
         if g.is_none() {
             *g = Some(msg.into());
         }
@@ -568,15 +743,30 @@ fn set_preview_error(msg: impl Into<String>) {
 }
 
 /// 在 `egui` 布局中占好预览区域：返回 `PreviewRequest`，由 WebPreview 在原位置绘制原生 WebView。
-pub fn reserve_pane(ui: &mut egui::Ui, kind: DocKind, content: &str, project_dir: Option<PathBuf>, doc_rel: &str, cjk: bool) -> PreviewRequest {
+pub fn reserve_pane(
+    ui: &mut egui::Ui,
+    kind: DocKind,
+    content: &str,
+    project_dir: Option<PathBuf>,
+    doc_rel: &str,
+    cjk: bool,
+) -> PreviewRequest {
     let dark = ui.visuals().dark_mode;
     let avail = ui.available_size();
     let (rect, _resp) = ui.allocate_exact_size(avail, egui::Sense::hover());
     // 给 WebView 尚未就绪/初始化失败的环境提供底色
-    let bg = if dark { Color32::from_rgb(24, 24, 27) } else { Color32::WHITE };
+    let bg = if dark {
+        Color32::from_rgb(24, 24, 27)
+    } else {
+        Color32::WHITE
+    };
     ui.painter().rect_filled(rect, 0.0, bg);
     if let Some(err) = preview_error() {
-        let fg = if dark { Color32::from_rgb(218, 226, 240) } else { Color32::from_rgb(44, 57, 79) };
+        let fg = if dark {
+            Color32::from_rgb(218, 226, 240)
+        } else {
+            Color32::from_rgb(44, 57, 79)
+        };
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -623,7 +813,11 @@ impl Default for WebPreview {
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             webview: None,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            shared: Arc::new(Mutex::new(SharedBundle { html: String::new(), project_dir: None, doc_rel: String::new() })),
+            shared: Arc::new(Mutex::new(SharedBundle {
+                html: String::new(),
+                project_dir: None,
+                doc_rel: String::new(),
+            })),
             last_bounds: None,
             visible: false,
             version: 0,
@@ -696,13 +890,23 @@ fn mime_for(path: &str) -> &'static str {
 
 /// 按 HTTP Range（206 Partial Content）或完整文件（200 OK）返回本地项目文件，支持音视频拖拽进度条。
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-fn serve_local_file(abs: &Path, rel: &str, range_header: Option<&str>) -> wry::http::Response<Cow<'static, [u8]>> {
+fn serve_local_file(
+    abs: &Path,
+    rel: &str,
+    range_header: Option<&str>,
+) -> wry::http::Response<Cow<'static, [u8]>> {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(abs) else {
-        return wry::http::Response::builder().status(404).body(Cow::Borrowed(&b"Not Found"[..])).unwrap();
+        return wry::http::Response::builder()
+            .status(404)
+            .body(Cow::Borrowed(&b"Not Found"[..]))
+            .unwrap();
     };
     let Ok(meta) = f.metadata() else {
-        return wry::http::Response::builder().status(500).body(Cow::Borrowed(&b"IO Error"[..])).unwrap();
+        return wry::http::Response::builder()
+            .status(500)
+            .body(Cow::Borrowed(&b"IO Error"[..]))
+            .unwrap();
     };
     let total = meta.len();
     let mime = mime_for(rel);
@@ -746,7 +950,10 @@ fn serve_local_file(abs: &Path, rel: &str, range_header: Option<&str>) -> wry::h
             .body(Cow::Owned(buf))
             .unwrap();
     }
-    wry::http::Response::builder().status(500).body(Cow::Borrowed(&b"IO Error"[..])).unwrap()
+    wry::http::Response::builder()
+        .status(500)
+        .body(Cow::Borrowed(&b"IO Error"[..]))
+        .unwrap()
 }
 
 fn content_hash(req: &PreviewRequest) -> u64 {
@@ -794,7 +1001,12 @@ impl WebPreview {
         }
     }
 
-    pub fn sync(&mut self, frame: Option<&eframe::Frame>, req: Option<&PreviewRequest>, occluded: bool) {
+    pub fn sync(
+        &mut self,
+        frame: Option<&eframe::Frame>,
+        req: Option<&PreviewRequest>,
+        occluded: bool,
+    ) {
         #[cfg(target_os = "linux")]
         pump_gtk();
         let Some(req) = req else {
@@ -825,8 +1037,16 @@ impl WebPreview {
                 let shared = self.shared.clone();
                 let builder = wry::WebViewBuilder::new()
                     .with_bounds(wry::Rect {
-                        position: wry::dpi::LogicalPosition::new(req.rect.min.x as f64, req.rect.min.y as f64).into(),
-                        size: wry::dpi::LogicalSize::new(req.rect.width() as f64, req.rect.height() as f64).into(),
+                        position: wry::dpi::LogicalPosition::new(
+                            req.rect.min.x as f64,
+                            req.rect.min.y as f64,
+                        )
+                        .into(),
+                        size: wry::dpi::LogicalSize::new(
+                            req.rect.width() as f64,
+                            req.rect.height() as f64,
+                        )
+                        .into(),
                     })
                     .with_custom_protocol("rdasset".into(), move |_id, http_req| {
                         let raw_path = http_req.uri().path();
@@ -837,10 +1057,18 @@ impl WebPreview {
                                 .body(Cow::Borrowed(MERMAID_JS))
                                 .unwrap();
                         }
-                        let range_hdr = http_req.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_string);
+                        let range_hdr = http_req
+                            .headers()
+                            .get("range")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
                         let (html_opt, proj_dir, doc_rel) = {
                             let guard = shared.lock().unwrap();
-                            (guard.html.clone(), guard.project_dir.clone(), guard.doc_rel.clone())
+                            (
+                                guard.html.clone(),
+                                guard.project_dir.clone(),
+                                guard.doc_rel.clone(),
+                            )
                         };
                         if let Some(sub) = raw_path.strip_prefix("/__raw__/") {
                             let decoded = percent_decode_path(sub);
@@ -849,10 +1077,15 @@ impl WebPreview {
                                     return serve_local_file(&abs, &decoded, range_hdr.as_deref());
                                 }
                             }
-                            return wry::http::Response::builder().status(403).body(Cow::Borrowed(&b"Forbidden"[..])).unwrap();
+                            return wry::http::Response::builder()
+                                .status(403)
+                                .body(Cow::Borrowed(&b"Forbidden"[..]))
+                                .unwrap();
                         }
                         if raw_path == "/__doc__" || raw_path.starts_with("/__doc__/") {
-                            let sub = percent_decode_path(raw_path.strip_prefix("/__doc__/").unwrap_or(""));
+                            let sub = percent_decode_path(
+                                raw_path.strip_prefix("/__doc__/").unwrap_or(""),
+                            );
                             if sub.is_empty() || sub == doc_rel {
                                 return wry::http::Response::builder()
                                     .status(200)
@@ -866,7 +1099,10 @@ impl WebPreview {
                                 }
                             }
                         }
-                        wry::http::Response::builder().status(403).body(Cow::Borrowed(&b"Forbidden"[..])).unwrap()
+                        wry::http::Response::builder()
+                            .status(403)
+                            .body(Cow::Borrowed(&b"Forbidden"[..]))
+                            .unwrap()
                     });
 
                 match builder.build_as_child(frame) {
@@ -883,10 +1119,16 @@ impl WebPreview {
             let Some(wv) = &self.webview else { return };
 
             // 同步几何区域
-            let bounds = (req.rect.min.x.round() as i32, req.rect.min.y.round() as i32, req.rect.width().round().max(1.0) as u32, req.rect.height().round().max(1.0) as u32);
+            let bounds = (
+                req.rect.min.x.round() as i32,
+                req.rect.min.y.round() as i32,
+                req.rect.width().round().max(1.0) as u32,
+                req.rect.height().round().max(1.0) as u32,
+            );
             if self.last_bounds != Some(bounds) {
                 let _ = wv.set_bounds(wry::Rect {
-                    position: wry::dpi::LogicalPosition::new(bounds.0 as f64, bounds.1 as f64).into(),
+                    position: wry::dpi::LogicalPosition::new(bounds.0 as f64, bounds.1 as f64)
+                        .into(),
                     size: wry::dpi::LogicalSize::new(bounds.2 as f64, bounds.3 as f64).into(),
                 });
                 self.last_bounds = Some(bounds);
@@ -913,7 +1155,8 @@ impl WebPreview {
                 self.last_hash = hash;
                 self.pending_hash = None;
                 self.version += 1;
-                let html = build_preview_document(req.kind, &req.content, &req.doc_rel, req.dark, req.cjk);
+                let html =
+                    build_preview_document(req.kind, &req.content, &req.doc_rel, req.dark, req.cjk);
                 {
                     let mut g = self.shared.lock().unwrap();
                     g.html = html;
@@ -922,7 +1165,10 @@ impl WebPreview {
                 }
                 let enc_rel = percent_encode_path(&req.doc_rel);
                 let url = if cfg!(target_os = "windows") {
-                    format!("http://rdasset.localhost/__doc__/{enc_rel}?v={}", self.version)
+                    format!(
+                        "http://rdasset.localhost/__doc__/{enc_rel}?v={}",
+                        self.version
+                    )
                 } else {
                     format!("rdasset://localhost/__doc__/{enc_rel}?v={}", self.version)
                 };
@@ -972,10 +1218,19 @@ flowchart LR
         let (body, has_mermaid, has_active) = compile_markdown_body(md);
         assert!(has_mermaid);
         assert!(has_active);
-        assert!(body.contains("<details open"), "应保留内嵌 HTML details: {body}");
+        assert!(
+            body.contains("<details open"),
+            "应保留内嵌 HTML details: {body}"
+        );
         assert!(body.contains("<table>"), "应保留内嵌 HTML 表格: {body}");
-        assert!(body.contains("class=\"mermaid\""), "应生成 Mermaid 容器: {body}");
-        assert!(body.contains("flowchart LR"), "应保留 Mermaid 图表定义: {body}");
+        assert!(
+            body.contains("class=\"mermaid\""),
+            "应生成 Mermaid 容器: {body}"
+        );
+        assert!(
+            body.contains("flowchart LR"),
+            "应保留 Mermaid 图表定义: {body}"
+        );
         assert!(!body.contains("<script"), "必须剥离 script: {body}");
         assert!(!body.contains("onclick"), "必须剥离事件属性: {body}");
         assert!(!body.contains("alert("), "必须剥离脚本内容: {body}");
@@ -1028,13 +1283,26 @@ flowchart LR
         let (html, has_mermaid, _) = compile_markdown_body(md);
         assert!(html.contains("<code class=\"language-rust\">"), "{html}");
         assert!(html.contains("<span class=\"hl-kw\">fn</span>"), "{html}");
-        assert!(html.contains("<span class=\"hl-s\">") && html.contains("&lt;b&gt;&amp;"), "字符串里的特殊字符要转义：{html}");
+        assert!(
+            html.contains("<span class=\"hl-s\">") && html.contains("&lt;b&gt;&amp;"),
+            "字符串里的特殊字符要转义：{html}"
+        );
         assert!(html.contains("<span class=\"hl-c\">// c</span>"), "{html}");
         // 不认识的语言不上色，脚本照旧被转义
-        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !html.contains("<script>"), "{html}");
-        assert!(has_mermaid && html.contains("class=\"mermaid\""), "mermaid 不受影响：{html}");
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !html.contains("<script>"),
+            "{html}"
+        );
+        assert!(
+            has_mermaid && html.contains("class=\"mermaid\""),
+            "mermaid 不受影响：{html}"
+        );
         // 前后文的顺序不乱
-        let (a, b, c) = (html.find("前文").unwrap(), html.find("language-rust").unwrap(), html.find("后文").unwrap());
+        let (a, b, c) = (
+            html.find("前文").unwrap(),
+            html.find("language-rust").unwrap(),
+            html.find("后文").unwrap(),
+        );
         assert!(a < b && b < c, "{html}");
         assert_eq!(fence_language("py title=\"x\"").as_deref(), Some("py"));
         assert_eq!(fence_language("{.ts}").as_deref(), Some("ts"));
@@ -1047,13 +1315,21 @@ flowchart LR
         let ctx = egui::Context::default();
         let pane = Rect::from_min_size(egui::pos2(300.0, 100.0), egui::vec2(600.0, 500.0));
         let mut run = |show: bool| {
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), ..Default::default() };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
             let mut out = ctx.run_ui(input, |ui| {
                 if show {
                     // 终端的“确认多行粘贴”就是这样的 egui::Window（Order::Middle）
-                    egui::Window::new("确认多行粘贴").anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
-                        ui.label("x");
-                    });
+                    egui::Window::new("确认多行粘贴")
+                        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                        .show(ui.ctx(), |ui| {
+                            ui.label("x");
+                        });
                 }
             });
             out.textures_delta.clear();
@@ -1063,7 +1339,10 @@ flowchart LR
         assert!(!overlay_intersects(&ctx, pane), "没有弹窗时不避让");
         run(true);
         run(true);
-        assert!(overlay_intersects(&ctx, pane), "弹窗压在预览上时 WebView 必须避让");
+        assert!(
+            overlay_intersects(&ctx, pane),
+            "弹窗压在预览上时 WebView 必须避让"
+        );
         let far = Rect::from_min_size(egui::pos2(0.0, 600.0), egui::vec2(100.0, 50.0));
         assert!(!overlay_intersects(&ctx, far), "弹窗没碰到的区域不避让");
     }

@@ -28,7 +28,11 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn tool(program: &str, args: &[&str]) -> Tool {
-    Tool { program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), env: HashMap::new() }
+    Tool {
+        program: program.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        env: HashMap::new(),
+    }
 }
 
 fn registry() -> Arc<ToolRegistry> {
@@ -49,13 +53,23 @@ async fn start(tag: &str) -> (PathBuf, Arc<SessionManager>) {
 
 async fn connect(sock: &Path) -> Conn {
     let mut c = LocalConn::new(UnixStream::connect(sock).await.unwrap());
-    c.send(&ClientMsg::Hello { version: PROTO_VERSION }).await.unwrap();
-    assert!(matches!(c.recv::<HostMsg>().await.unwrap(), HostMsg::Hello { .. }));
+    c.send(&ClientMsg::Hello {
+        version: PROTO_VERSION,
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        c.recv::<HostMsg>().await.unwrap(),
+        HostMsg::Hello { .. }
+    ));
     c
 }
 
 async fn recv(c: &mut Conn) -> HostMsg {
-    timeout(Duration::from_secs(5), c.recv::<HostMsg>()).await.expect("timed out").unwrap()
+    timeout(Duration::from_secs(5), c.recv::<HostMsg>())
+        .await
+        .expect("timed out")
+        .unwrap()
 }
 
 /// 一直读到收到的输出里包含 `needle`；Snapshot 与 Output 都计入。
@@ -63,7 +77,9 @@ async fn read_until(c: &mut Conn, needle: &str) -> String {
     let mut text = String::new();
     while !text.contains(needle) {
         match recv(c).await {
-            HostMsg::Snapshot(b) | HostMsg::Output(b) => text.push_str(&String::from_utf8_lossy(&b)),
+            HostMsg::Snapshot(b) | HostMsg::Output(b) => {
+                text.push_str(&String::from_utf8_lossy(&b))
+            }
             HostMsg::Exited { .. } => panic!("session exited early, got {text:?}"),
             _ => {}
         }
@@ -72,7 +88,14 @@ async fn read_until(c: &mut Conn, needle: &str) -> String {
 }
 
 async fn new_cat(c: &mut Conn) -> u64 {
-    c.send(&ClientMsg::NewSession { tool: "cat".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
+    c.send(&ClientMsg::NewSession {
+        tool: "cat".into(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
     match recv(c).await {
         HostMsg::Attached { session, .. } => {
             assert!(matches!(recv(c).await, HostMsg::Snapshot(_)));
@@ -92,15 +115,29 @@ async fn b1_local_and_other_attachers_see_the_same_session() {
     let mut b = connect(&sock).await;
     b.send(&ClientMsg::ListSessions).await.unwrap();
     match recv(&mut b).await {
-        HostMsg::Sessions(list) => assert!(list.iter().any(|s| s.id == id && s.running && s.attached == 1), "{list:?}"),
+        HostMsg::Sessions(list) => assert!(
+            list.iter()
+                .any(|s| s.id == id && s.running && s.attached == 1),
+            "{list:?}"
+        ),
         other => panic!("{other:?}"),
     }
-    b.send(&ClientMsg::Attach { session: id, rows: 24, cols: 80 }).await.unwrap();
+    b.send(&ClientMsg::Attach {
+        session: id,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
     assert!(matches!(recv(&mut b).await, HostMsg::Attached { session, .. } if session == id));
     assert!(matches!(recv(&mut b).await, HostMsg::Snapshot(_)));
 
     // 模拟手机：直接走 host 内部的 SessionManager（远端通道用的就是它），同样挂在这个会话上
-    let mut phone = mgr.get(id).expect("session visible to the remote side").attach(24, 80).unwrap();
+    let mut phone = mgr
+        .get(id)
+        .expect("session visible to the remote side")
+        .attach(24, 80)
+        .unwrap();
 
     // 本机 a 打字，三边都能看到
     a.send(&ClientMsg::Input(b"ping\n".to_vec())).await.unwrap();
@@ -108,7 +145,10 @@ async fn b1_local_and_other_attachers_see_the_same_session() {
     read_until(&mut b, "ping").await;
     let mut seen = String::new();
     while !seen.contains("ping") {
-        match timeout(Duration::from_secs(5), phone.events.recv()).await.unwrap() {
+        match timeout(Duration::from_secs(5), phone.events.recv())
+            .await
+            .unwrap()
+        {
             Some(SessionEvent::Output(o)) => seen.push_str(&String::from_utf8_lossy(&o)),
             other => panic!("{other:?}"),
         }
@@ -132,9 +172,17 @@ async fn b2_closing_the_local_terminal_keeps_the_session_running() {
     assert_eq!(s.info().attached, 0, "断开后订阅应被摘除");
 
     let mut b = connect(&sock).await;
-    b.send(&ClientMsg::Attach { session: id, rows: 24, cols: 80 }).await.unwrap();
+    b.send(&ClientMsg::Attach {
+        session: id,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
     assert!(matches!(recv(&mut b).await, HostMsg::Attached { .. }));
-    b.send(&ClientMsg::Input(b"again\n".to_vec())).await.unwrap();
+    b.send(&ClientMsg::Input(b"again\n".to_vec()))
+        .await
+        .unwrap();
     read_until(&mut b, "again").await;
 }
 
@@ -143,7 +191,9 @@ async fn b3_detach_then_attach_restores_the_screen() {
     let (sock, _mgr) = start("b3").await;
     let mut a = connect(&sock).await;
     let id = new_cat(&mut a).await;
-    a.send(&ClientMsg::Input(b"remember-me\n".to_vec())).await.unwrap();
+    a.send(&ClientMsg::Input(b"remember-me\n".to_vec()))
+        .await
+        .unwrap();
     read_until(&mut a, "remember-me").await;
     a.send(&ClientMsg::Detach).await.unwrap();
     loop {
@@ -153,7 +203,13 @@ async fn b3_detach_then_attach_restores_the_screen() {
     }
 
     let mut b = connect(&sock).await;
-    b.send(&ClientMsg::Attach { session: id, rows: 24, cols: 80 }).await.unwrap();
+    b.send(&ClientMsg::Attach {
+        session: id,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
     assert!(matches!(recv(&mut b).await, HostMsg::Attached { .. }));
     match recv(&mut b).await {
         HostMsg::Snapshot(s) => assert!(String::from_utf8_lossy(&s).contains("remember-me")),
@@ -165,7 +221,14 @@ async fn b3_detach_then_attach_restores_the_screen() {
 async fn exit_code_is_reported() {
     let (sock, _mgr) = start("exit").await;
     let mut a = connect(&sock).await;
-    a.send(&ClientMsg::NewSession { tool: "exit3".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
+    a.send(&ClientMsg::NewSession {
+        tool: "exit3".into(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
     loop {
         match recv(&mut a).await {
             HostMsg::Exited { code, .. } => {
@@ -183,21 +246,53 @@ async fn b6_unknown_tool_and_remote_only_messages_are_rejected() {
     let (sock, mgr) = start("b6").await;
     let mut a = connect(&sock).await;
 
-    a.send(&ClientMsg::NewSession { tool: "rm".into(), cwd: None, rows: 24, cols: 80 }).await.unwrap();
+    a.send(&ClientMsg::NewSession {
+        tool: "rm".into(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
     assert!(matches!(recv(&mut a).await, HostMsg::Error(e) if e == "unknown tool"));
 
-    a.send(&ClientMsg::NewSession { tool: "cat".into(), cwd: Some("/definitely/not/here".into()), rows: 24, cols: 80 }).await.unwrap();
+    a.send(&ClientMsg::NewSession {
+        tool: "cat".into(),
+        cwd: Some("/definitely/not/here".into()),
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
     assert!(matches!(recv(&mut a).await, HostMsg::Error(e) if e.contains("cwd")));
 
     for m in [
         ClientMsg::ListProjects,
-        ClientMsg::ReadFile { project: "0:x".into(), path: "a".into() },
-        ClientMsg::WriteFile { project: "0:x".into(), path: "a.md".into(), data: vec![], base_rev: String::new() },
-        ClientMsg::GitStatus { project: "0:x".into() },
-        ClientMsg::NewSessionInProject { tool: "cat".into(), project: "0:x".into(), rows: 24, cols: 80 },
+        ClientMsg::ReadFile {
+            project: "0:x".into(),
+            path: "a".into(),
+        },
+        ClientMsg::WriteFile {
+            project: "0:x".into(),
+            path: "a.md".into(),
+            data: vec![],
+            base_rev: String::new(),
+        },
+        ClientMsg::GitStatus {
+            project: "0:x".into(),
+        },
+        ClientMsg::NewSessionInProject {
+            tool: "cat".into(),
+            project: "0:x".into(),
+            rows: 24,
+            cols: 80,
+        },
     ] {
         a.send(&m).await.unwrap();
-        assert!(matches!(recv(&mut a).await, HostMsg::Error(e) if e.contains("not available")), "{m:?}");
+        assert!(
+            matches!(recv(&mut a).await, HostMsg::Error(e) if e.contains("not available")),
+            "{m:?}"
+        );
     }
     assert!(mgr.list().is_empty(), "被拒绝的请求不能创建会话");
 }
@@ -206,7 +301,11 @@ async fn b6_unknown_tool_and_remote_only_messages_are_rejected() {
 async fn bad_hello_is_rejected() {
     let (sock, _mgr) = start("hello").await;
     let mut c = LocalConn::new(UnixStream::connect(&sock).await.unwrap());
-    c.send(&ClientMsg::Hello { version: PROTO_VERSION + 1 }).await.unwrap();
+    c.send(&ClientMsg::Hello {
+        version: PROTO_VERSION + 1,
+    })
+    .await
+    .unwrap();
     assert!(matches!(recv(&mut c).await, HostMsg::Error(_)));
 }
 

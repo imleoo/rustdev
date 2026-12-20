@@ -37,7 +37,10 @@ pub struct Capture(Mutex<Vec<(String, String)>>);
 impl CodeSender for Capture {
     fn send<'a>(&'a self, to: &'a Contact, code: &'a str, _ttl: u32) -> SendFuture<'a> {
         Box::pin(async move {
-            self.0.lock().unwrap().push((to.canonical.clone(), code.to_string()));
+            self.0
+                .lock()
+                .unwrap()
+                .push((to.canonical.clone(), code.to_string()));
             Ok(())
         })
     }
@@ -45,7 +48,14 @@ impl CodeSender for Capture {
 
 impl Capture {
     pub fn code(&self, who: &str) -> String {
-        self.0.lock().unwrap().iter().rev().find(|(t, _)| t == who).map(|(_, c)| c.clone()).expect("没有发过码")
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(t, _)| t == who)
+            .map(|(_, c)| c.clone())
+            .expect("没有发过码")
     }
 }
 
@@ -61,20 +71,41 @@ impl Clock for Manual {
 /// 每次调用都给一个独占的目录：测试并行跑，账号库是嵌入式的，同一目录只能一个实例打开。
 fn data_dir(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let dir = std::env::temp_dir().join(format!("rd-host-acct-{}-{tag}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "rd-host-acct-{}-{tag}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
 
 /// 启动带账号库的 server，返回地址、验证码记录与时钟。
-pub async fn start_server_with_clock(tag: &str, limits: Limits) -> (String, Arc<Capture>, Arc<Manual>) {
+pub async fn start_server_with_clock(
+    tag: &str,
+    limits: Limits,
+) -> (String, Arc<Capture>, Arc<Manual>) {
     let sms = Arc::new(Capture::default());
     let clock = Arc::new(Manual(AtomicU64::new(1_000_000)));
-    let cfg = AccountConfig { registration: Registration::Open, allowed_country_codes: vec!["86".into()], ..Default::default() };
-    let accounts = Accounts::open(&data_dir(tag), cfg, Some(sms.clone()), None, clock.clone()).unwrap();
+    let cfg = AccountConfig {
+        registration: Registration::Open,
+        allowed_country_codes: vec!["86".into()],
+        ..Default::default()
+    };
+    let accounts =
+        Accounts::open(&data_dir(tag), cfg, Some(sms.clone()), None, clock.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-    tokio::spawn(serve(listener, ServerOpts { identity: Identity::generate().unwrap(), tap: None, limits, accounts: Some(accounts), admin: None }));
+    tokio::spawn(serve(
+        listener,
+        ServerOpts {
+            identity: Identity::generate().unwrap(),
+            tap: None,
+            limits,
+            accounts: Some(accounts),
+            admin: None,
+        },
+    ));
     (url, sms, clock)
 }
 
@@ -84,10 +115,38 @@ pub async fn start_server(tag: &str) -> (String, Arc<Capture>) {
 }
 
 /// 用手机号登录，返回保持在线的链路（用来发 ClaimHost 等）。
-pub async fn phone_login(url: &str, sms: &Capture, id: &Identity, number: &str, canonical: &str) -> Link {
+pub async fn phone_login(
+    url: &str,
+    sms: &Capture,
+    id: &Identity,
+    number: &str,
+    canonical: &str,
+) -> Link {
     let mut l = Link::connect(url, id, None).await.unwrap();
-    assert!(matches!(ctl_call(&mut l, &CtlRequest::SendCode { target: number.into() }, T).await.unwrap(), CtlReply::CodeSent { .. }));
-    let r = ctl_call(&mut l, &CtlRequest::Verify { target: number.into(), code: sms.code(canonical), device_name: "测试手机".into(), kind: DeviceKind::Phone }, T).await.unwrap();
+    assert!(matches!(
+        ctl_call(
+            &mut l,
+            &CtlRequest::SendCode {
+                target: number.into()
+            },
+            T
+        )
+        .await
+        .unwrap(),
+        CtlReply::CodeSent { .. }
+    ));
+    let r = ctl_call(
+        &mut l,
+        &CtlRequest::Verify {
+            target: number.into(),
+            code: sms.code(canonical),
+            device_name: "测试手机".into(),
+            kind: DeviceKind::Phone,
+        },
+        T,
+    )
+    .await
+    .unwrap();
     assert!(matches!(r, CtlReply::LoggedIn { .. }), "{r:?}");
     l
 }
@@ -96,8 +155,14 @@ pub async fn phone_login(url: &str, sms: &Capture, id: &Identity, number: &str, 
 pub async fn attach_host(url: &str, state: &Arc<HostState>) {
     let mut link = Link::connect(url, &state.id, None).await.unwrap();
     // Ping 往返说明认证后的主循环已在运行
-    link.tx.send(Frame::new(FrameType::Ping, 0, vec![])).await.unwrap();
-    assert_eq!(timeout(T, link.rx.recv()).await.unwrap().unwrap().ftype, FrameType::Ping);
+    link.tx
+        .send(Frame::new(FrameType::Ping, 0, vec![]))
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(T, link.rx.recv()).await.unwrap().unwrap().ftype,
+        FrameType::Ping
+    );
     tokio::spawn(serve_link(link, state.clone()));
 }
 
@@ -113,7 +178,12 @@ pub async fn claim_host(phone: &mut Link, state: &Arc<HostState>) {
     })
     .await
     .expect("宿主机应自动申请设备码");
-    assert!(matches!(ctl_call(phone, &CtlRequest::ClaimHost { code }, T).await.unwrap(), CtlReply::Claimed(_)));
+    assert!(matches!(
+        ctl_call(phone, &CtlRequest::ClaimHost { code }, T)
+            .await
+            .unwrap(),
+        CtlReply::Claimed(_)
+    ));
     timeout(T, async {
         while !matches!(state.status().account, AccountState::Joined { .. }) {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -124,7 +194,12 @@ pub async fn claim_host(phone: &mut Link, state: &Arc<HostState>) {
 }
 
 /// 启动 server 与 host，并把 `clients` 里的设备都登记进宿主机所在的账号。没有列出的设备会被 server 拒绝。
-pub async fn start_stack(tag: &str, limits: Limits, state: Arc<HostState>, clients: &[&Identity]) -> String {
+pub async fn start_stack(
+    tag: &str,
+    limits: Limits,
+    state: Arc<HostState>,
+    clients: &[&Identity],
+) -> String {
     let (url, sms, clock) = start_server_with_clock(tag, limits).await;
     attach_host(&url, &state).await;
     for (i, c) in clients.iter().enumerate() {

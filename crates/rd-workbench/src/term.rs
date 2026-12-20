@@ -31,9 +31,16 @@ pub trait RemoteIo: Send + Sync {
 
 /// 终端背后的会话：宿主机本机的 PTY，或经 server 连到的另一台宿主机上的会话。
 enum Backend {
-    Local { session: Arc<Session>, sub_id: u64 },
+    Local {
+        session: Arc<Session>,
+        sub_id: u64,
+    },
     /// `size` 是已通知对端的行列数（远程没有"会话当前尺寸"可查，自己记）。
-    Remote { id: u64, io: Arc<dyn RemoteIo>, size: (u16, u16) },
+    Remote {
+        id: u64,
+        io: Arc<dyn RemoteIo>,
+        size: (u16, u16),
+    },
 }
 
 pub struct TermCore {
@@ -63,23 +70,60 @@ impl TermCore {
         let mut events = att.events;
         let wake = notify.clone();
         // 把会话事件转到 std 通道，并在有输出时唤醒界面
-        std::thread::Builder::new().name("term-bridge".into()).spawn(move || {
-            while let Some(ev) = events.blocking_recv() {
-                if tx.send(ev).is_err() {
-                    break;
+        std::thread::Builder::new()
+            .name("term-bridge".into())
+            .spawn(move || {
+                while let Some(ev) = events.blocking_recv() {
+                    if tx.send(ev).is_err() {
+                        break;
+                    }
+                    wake();
                 }
-                wake();
-            }
-            wake(); // 订阅被丢弃或会话结束，也让界面刷新一次
-        })?;
-        Ok(Self { backend: Backend::Local { session, sub_id: att.sub_id }, parser, rx, exited: att.exited, notify, sel: None, unseen_output: false, last_fit: None, last_attached: 0 })
+                wake(); // 订阅被丢弃或会话结束，也让界面刷新一次
+            })?;
+        Ok(Self {
+            backend: Backend::Local {
+                session,
+                sub_id: att.sub_id,
+            },
+            parser,
+            rx,
+            exited: att.exited,
+            notify,
+            sel: None,
+            unseen_output: false,
+            last_fit: None,
+            last_attached: 0,
+        })
     }
 
     /// 挂接远程会话：`snapshot` 是对端 `Attach` 后给的整屏还原序列，之后的输出从 `rx` 进来。
-    pub fn remote(id: u64, rows: u16, cols: u16, snapshot: &[u8], io: Arc<dyn RemoteIo>, rx: mpsc::Receiver<SessionEvent>, notify: Notify) -> Self {
+    pub fn remote(
+        id: u64,
+        rows: u16,
+        cols: u16,
+        snapshot: &[u8],
+        io: Arc<dyn RemoteIo>,
+        rx: mpsc::Receiver<SessionEvent>,
+        notify: Notify,
+    ) -> Self {
         let mut parser = vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK);
         parser.process(snapshot);
-        Self { backend: Backend::Remote { id, io, size: (rows, cols) }, parser, rx, exited: None, notify, sel: None, unseen_output: false, last_fit: None, last_attached: 0 }
+        Self {
+            backend: Backend::Remote {
+                id,
+                io,
+                size: (rows, cols),
+            },
+            parser,
+            rx,
+            exited: None,
+            notify,
+            sel: None,
+            unseen_output: false,
+            last_fit: None,
+            last_attached: 0,
+        }
     }
 
     pub fn is_remote(&self) -> bool {
@@ -119,7 +163,8 @@ impl TermCore {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     // 订阅被宿主机丢掉（消费太慢）而会话还在：重新挂接，快照会还原当前整屏
-                    lost = self.exited.is_none() && matches!(&self.backend, Backend::Local { session, .. } if session.is_running());
+                    lost = self.exited.is_none()
+                        && matches!(&self.backend, Backend::Local { session, .. } if session.is_running());
                     break;
                 }
             }
@@ -297,7 +342,14 @@ impl TermCore {
                 .cell(row, c)
                 .map(|cell| {
                     let s = cell.contents();
-                    !s.is_empty() && !s.chars().all(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\''))
+                    !s.is_empty()
+                        && !s.chars().all(|ch| {
+                            ch.is_whitespace()
+                                || matches!(
+                                    ch,
+                                    '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\''
+                                )
+                        })
                 })
                 .unwrap_or(false)
         };
@@ -328,7 +380,11 @@ impl TermCore {
     /// 提取选区文字（支持历史回滚区和跨屏选区）。
     pub fn selected_text(&mut self) -> Option<String> {
         let ((r1, c1), (r2, c2)) = self.sel?;
-        let ((sr, sc), (er, ec)) = if (r1, c1) <= (r2, c2) { ((r1, c1), (r2, c2)) } else { ((r2, c2), (r1, c1)) };
+        let ((sr, sc), (er, ec)) = if (r1, c1) <= (r2, c2) {
+            ((r1, c1), (r2, c2))
+        } else {
+            ((r2, c2), (r1, c1))
+        };
         let orig_sb = self.scrollback();
         let (rows, cols) = self.size();
         let mut out = String::new();
@@ -344,8 +400,15 @@ impl TermCore {
             }
             let vr = vr as u16;
             let start_c = if lr == sr { sc } else { 0 };
-            let end_c = if lr == er { ec.min(cols.saturating_sub(1)) } else { cols.saturating_sub(1) };
-            let line = self.parser.screen().contents_between(vr, start_c, vr, end_c + 1);
+            let end_c = if lr == er {
+                ec.min(cols.saturating_sub(1))
+            } else {
+                cols.saturating_sub(1)
+            };
+            let line = self
+                .parser
+                .screen()
+                .contents_between(vr, start_c, vr, end_c + 1);
             if idx > 0 && !prev_wrapped {
                 out.push('\n');
             }
@@ -380,7 +443,10 @@ impl TermCore {
             if vr < 0 || vr >= rows as i32 {
                 continue;
             }
-            let line = self.parser.screen().contents_between(vr as u16, 0, vr as u16, cols);
+            let line = self
+                .parser
+                .screen()
+                .contents_between(vr as u16, 0, vr as u16, cols);
             for (col, len) in find_in_line(&line, &q_chars) {
                 hits.push((lr, col, len));
                 if hits.len() >= 500 {
@@ -498,10 +564,20 @@ mod tests {
 
     fn idle_spec() -> SpawnSpec {
         #[cfg(windows)]
-        let (program, args) = ("cmd.exe".to_string(), vec!["/C".into(), "ping -n 6 127.0.0.1 >nul".into()]);
+        let (program, args) = (
+            "cmd.exe".to_string(),
+            vec!["/C".into(), "ping -n 6 127.0.0.1 >nul".into()],
+        );
         #[cfg(not(windows))]
         let (program, args) = ("/bin/sh".to_string(), vec!["-c".into(), "sleep 5".into()]);
-        SpawnSpec { program, args, cwd: None, env: Vec::new(), rows: 24, cols: 80 }
+        SpawnSpec {
+            program,
+            args,
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+        }
     }
 
     fn size_of(session: &Session) -> (u16, u16) {
@@ -581,7 +657,10 @@ mod tests {
         let mgr = SessionManager::new();
         let spec = SpawnSpec {
             program: "/bin/sh".into(),
-            args: vec!["-c".into(), "stty raw -echo; echo RAW-READY; sleep 30".into()],
+            args: vec![
+                "-c".into(),
+                "stty raw -echo; echo RAW-READY; sleep 30".into(),
+            ],
             cwd: None,
             env: Vec::new(),
             rows: 24,
@@ -610,7 +689,9 @@ mod tests {
             }
         }
         assert!(refused, "队列一直没有报满");
-        assert!(pane.input_refused().is_some_and(|r| r.why.contains("not accepting input")));
+        assert!(pane
+            .input_refused()
+            .is_some_and(|r| r.why.contains("not accepting input")));
 
         // 回车和带换行的粘贴被拦下，不会把残缺的命令提交出去
         assert!(!pane.send(b"\r"));
@@ -624,7 +705,11 @@ mod tests {
         // 用户确认之后恢复（这里队列仍是满的，所以输入本身还会再被拒绝，但回车不再被“拦下”）
         let seq = again.input_refused().unwrap().seq;
         again.ack_input_refused(seq);
-        assert_eq!(pane.input_refused(), None, "确认记在会话上，两个面板同时生效");
+        assert_eq!(
+            pane.input_refused(),
+            None,
+            "确认记在会话上，两个面板同时生效"
+        );
         let _ = session.kill_with_grace(std::time::Duration::from_millis(100));
     }
 
@@ -660,15 +745,28 @@ mod tests {
         let notify: Notify = Arc::new(|| {});
         let mut pane = TermCore::attach(session.clone(), notify).unwrap();
         pane.fit(5, 40);
-        pane.parser.process("ΣΑΣ 中abc\r\nHello WORLD\r\n".as_bytes());
+        pane.parser
+            .process("ΣΑΣ 中abc\r\nHello WORLD\r\n".as_bytes());
         let only_row = |hits: Vec<(i32, u16, u16)>| -> (u16, u16) {
             assert_eq!(hits.len(), 1, "{hits:?}");
             (hits[0].1, hits[0].2)
         };
-        assert_eq!(only_row(pane.search_history("ΣΑΣ")), (0, 3), "词尾 Σ：查询与正文用同一种转换");
+        assert_eq!(
+            only_row(pane.search_history("ΣΑΣ")),
+            (0, 3),
+            "词尾 Σ：查询与正文用同一种转换"
+        );
         assert_eq!(only_row(pane.search_history("σασ")), (0, 3), "大小写不敏感");
-        assert_eq!(only_row(pane.search_history("abc")), (6, 3), "中文占两格：abc 从第 6 格开始");
-        assert_eq!(only_row(pane.search_history("中")), (4, 2), "全角字符本身占两格");
+        assert_eq!(
+            only_row(pane.search_history("abc")),
+            (6, 3),
+            "中文占两格：abc 从第 6 格开始"
+        );
+        assert_eq!(
+            only_row(pane.search_history("中")),
+            (4, 2),
+            "全角字符本身占两格"
+        );
         assert_eq!(only_row(pane.search_history("world")), (6, 5));
         assert!(pane.search_history("不存在").is_empty());
         assert!(pane.search_history("   ").is_empty(), "只有空白不搜");
