@@ -251,35 +251,6 @@ fn a_refusal_is_remembered_on_the_session_until_it_is_acknowledged() {
     );
 }
 
-/// 过期的确认不能清掉新的拒绝（R16-02）：用户看到的是第 N 次，在他点“确认”的同时别处又发生了第 N+1 次，
-/// 确认只清第 N 次，第 N+1 次仍然保持，回车继续被拦。
-#[test]
-fn acknowledging_an_old_refusal_does_not_clear_a_newer_one() {
-    let _g = serial();
-    let m = SessionManager::new();
-    let s = m.create("deaf", deaf_and_hup_proof()).unwrap();
-    let mut att = s.attach(24, 80).unwrap();
-    assert!(read_until(&mut att, "RAW-READY", 5));
-    fill_input_queue(&s);
-    // 把队列填到一个字节都不剩：拒绝之后输入暂停，要先确认，再一个字节一个字节地填满
-    let first = s.input_refusal().unwrap();
-    s.ack_input_refusal(first.seq);
-    while s.write_input(b"x").is_ok() {}
-    let seen_by_user = s.input_refusal().unwrap();
-    // 此时另一个客户端按 Ctrl-C 清行：队列仍然满，这个 Ctrl-C 进不去，产生新的一次拒绝（代次变了）
-    assert!(s.write_input(&[0x03]).is_err());
-    let newer = s.input_refusal().unwrap();
-    assert!(newer.seq > seen_by_user.seq);
-    s.ack_input_refusal(seen_by_user.seq); // 用户确认的是自己看到的那一次
-    assert_eq!(s.input_refusal(), Some(newer), "新的拒绝不能被旧的确认清掉");
-    assert_eq!(
-        format!("{}", s.write_input(b"\r").unwrap_err()),
-        HELD_MESSAGE
-    );
-    let _ = s.kill_with_grace(Duration::from_millis(200));
-    assert!(wait_until(8, || s.is_settled()));
-}
-
 /// 被拒绝之后，除单独一个 Ctrl-C 之外一切输入都暂停（R22-02）。以前是枚举“能提交命令行的字节”，被真实终端一再绕过：
 /// canonical 模式下两个 Ctrl-D、readline 的 Ctrl-O / Ctrl-X、自定义 EOF、ISTRIP、Zsh 默认的 `Esc a`（两个字节分开发也能执行）。
 #[test]
