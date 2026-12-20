@@ -10,7 +10,7 @@ OUT="$ROOT/dist/aarch64-darwin"
 APP="$OUT/RustDev Host.app"
 NAME_ZH="RustDev 宿主机"
 VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
-[ "$(uname -s)" = Darwin ] || { echo "只能在 macOS 上打包" >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || { echo "此脚本仅打包 macOS arm64" >&2; exit 1; }
 
 . "$ROOT/scripts/lib/cfg.sh"
 if [ -z "${RD_SERVER:-}" ]; then
@@ -28,12 +28,14 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 # 单独的命令行程序也一并刷新，保证 SHA256SUMS 对得上
 ( cd "$ROOT" && cargo build --release --locked -p rd-host -p rd-cli -p rd-host-tui )
+mkdir -p "$OUT"
 cp "$ROOT/target/release/rd-host" "$ROOT/target/release/rd-cli" "$ROOT/target/release/rd-host-ui" "$ROOT/target/release/rd-host-tui" "$OUT/"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/target/release/rd-host-ui" "$APP/Contents/MacOS/rd-host-ui"
 cp "$ROOT/scripts/macos/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
