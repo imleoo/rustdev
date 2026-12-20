@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
@@ -37,7 +38,7 @@ void main() {
         serverPinHex: pin.isEmpty ? null : pin,
         keyPath: '${dir.path}/device-test.key',
       );
-      print('本机公钥: ${loadOrCreateIdentity(keyPath: params.keyPath)}');
+      debugPrint('本机公钥: ${loadOrCreateIdentity(keyPath: params.keyPath)}');
 
       // 第一次连接：新建会话，执行命令
       final a = RemoteTerminal(params: params);
@@ -58,7 +59,7 @@ void main() {
       await waitFor(() => b.terminal.buffer.getText().contains('hi-42'), '重新挂接后快照还原了 hi-42');
       b.sendText('echo again-\$((1+1))\n');
       await waitFor(() => b.terminal.buffer.getText().contains('again-2'), '重连后继续输入');
-      print('终端内容:\n${b.terminal.buffer.getText()}');
+      debugPrint('终端内容:\n${b.terminal.buffer.getText()}');
       b.close();
     });
   });

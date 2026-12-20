@@ -46,7 +46,7 @@ class _SessionsPageState extends State<SessionsPage> {
       builder: (ctx) => SafeArea(
         child: ValueListenableBuilder<List<String>>(
           valueListenable: r.tools,
-          builder: (_, tools, __) => ListView(
+          builder: (_, tools, _) => ListView(
             shrinkWrap: true,
             children: [
               const ListTile(title: Text('选择工具', style: TextStyle(fontWeight: FontWeight.bold))),
@@ -86,7 +86,7 @@ class _SessionsPageState extends State<SessionsPage> {
           IconButton(icon: const Icon(Icons.refresh), onPressed: r.refreshSessions),
           ValueListenableBuilder<LinkState>(
             valueListenable: r.state,
-            builder: (_, st, __) => Padding(
+            builder: (_, st, _) => Padding(
               padding: const EdgeInsets.only(right: 12),
               child: Center(
                 child: Text(switch (st) {
@@ -102,7 +102,7 @@ class _SessionsPageState extends State<SessionsPage> {
       ),
       body: ListenableBuilder(
         listenable: Listenable.merge([r.sessions, r.sessionsLoaded]),
-        builder: (_, __) {
+        builder: (_, _) {
           final list = r.sessions.value;
           // 第一份列表到达之前，空只表示还没拿到，不能说“没有会话”
           if (list.isEmpty && !r.sessionsLoaded.value) {
@@ -112,7 +112,7 @@ class _SessionsPageState extends State<SessionsPage> {
             ? const Center(child: Text('宿主机上还没有会话\n点右下角新建', textAlign: TextAlign.center))
             : ListView.separated(
                 itemCount: list.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
+                separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (_, i) {
                   final s = list[i];
                   return ListTile(
