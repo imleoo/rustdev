@@ -966,6 +966,8 @@ mod tests {
     use egui::{Key, Modifiers};
 
     /// 多行粘贴需要确认时，同一批里排在它后面的输入不能越过确认框进程序。真实 PTY：`cat` 把收到的都写进文件。
+    /// 依赖 sh / stty，只在 Unix 上运行。
+    #[cfg(unix)]
     #[test]
     fn input_after_a_multiline_paste_waits_behind_its_confirmation() {
         use rd_host::session::{SessionManager, SpawnSpec};

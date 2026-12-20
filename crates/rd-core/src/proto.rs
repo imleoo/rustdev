@@ -534,7 +534,8 @@ mod tests {
             .find(enum_header)
             .unwrap_or_else(|| panic!("找不到 {enum_header}"));
         let body = &src[start + enum_header.len()..];
-        let body = &body[..body.find("\n}\n").expect("枚举没有结束")];
+        // 用 "\n}" 而非 "\n}\n"：CRLF 文件里 } 后面是 \r\n，整串匹配会失败。
+        let body = &body[..body.find("\n}").expect("枚举没有结束")];
         // 变体是缩进恰好 4 格、以大写字母开头的行（字段在更深的缩进，注释以 / 开头）
         body.lines()
             .filter(|l| {
