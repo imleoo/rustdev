@@ -213,7 +213,7 @@ pub fn system_prefers_dark() -> Option<bool> {
         if let Ok(v) = std::env::var("GTK_THEME") {
             return Some(v.to_ascii_lowercase().contains("dark"));
         }
-        return None;
+        None
     }
     #[cfg(not(target_os = "linux"))]
     {

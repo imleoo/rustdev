@@ -694,7 +694,8 @@ mod path_tests {
         );
         let simple = simplified_path(canon.clone());
         assert!(!simple.to_string_lossy().starts_with(r"\\?\"));
-        assert_eq!(simple, dir);
+        // TEMP may use an 8.3 alias while canonicalize returns the long name.
+        assert_eq!(std::fs::canonicalize(&simple).unwrap(), canon);
         std::fs::remove_dir(&dir).unwrap();
     }
 }
