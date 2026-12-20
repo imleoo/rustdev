@@ -639,7 +639,10 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("没有配置远端"));
-        sh(&d, &["remote", "add", "origin", &local_remote_path(&remote)]);
+        sh(
+            &d,
+            &["remote", "add", "origin", &local_remote_path(&remote)],
+        );
         let plan = push_plan(&d).await.unwrap();
         assert_eq!(
             (
@@ -782,7 +785,10 @@ mod tests {
         std::fs::write(d.join("a.txt"), "1\n").unwrap();
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-q", "-m", "one"]);
-        sh(&d, &["remote", "add", "origin", &local_remote_path(&remote)]);
+        sh(
+            &d,
+            &["remote", "add", "origin", &local_remote_path(&remote)],
+        );
 
         // 路径 A：确认之后同一分支多了一个提交
         let plan = push_plan(&d).await.unwrap();
