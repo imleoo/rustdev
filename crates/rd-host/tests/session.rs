@@ -293,11 +293,7 @@ async fn fullscreen_app_is_restored_exactly_after_reattach() {
     // 第三次连接仍能还原
     let c = s.attach(24, 80).unwrap();
     let t3 = Term::from_attach(&c);
-    assert!(
-        at_top(&t3),
-        "{}",
-        t3.text()
-    );
+    assert!(at_top(&t3), "{}", t3.text());
 
     std::fs::remove_dir_all(dir).unwrap();
 }
