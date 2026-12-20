@@ -152,7 +152,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
     app.remote_ui
         .host_mut()
         .unwrap()
-        .new_session("sh", Some(&pid), 24, 80);
+        .new_session("sh", Some(&pid), 24, 32);
     frames_until(&ctx, &mut app, "终端出现", |a| {
         a.remote_ui.host_mut().unwrap().term.is_some()
     });
@@ -187,7 +187,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
             .lines()
             .any(|l| l.trim() == "gui-42")
     });
-    // 终端控件按右栏大小改了对端 PTY 的尺寸（不再是新建时的 24x80）
+    // 终端控件按右栏大小改了对端 PTY 的尺寸（不再是新建时的 24x32）
     let (rows_n, cols_n) = app
         .remote_ui
         .host_mut()
@@ -196,7 +196,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
         .as_ref()
         .unwrap()
         .size();
-    assert_ne!((rows_n, cols_n), (24, 80));
+    assert_ne!((rows_n, cols_n), (24, 32));
     app.remote_ui
         .host_mut()
         .unwrap()
@@ -217,6 +217,16 @@ fn exercise_remote_tab(multiple_projects: bool) {
         w.host.projects.open(&other).unwrap();
     }
     app.remote_ui.close_tab(0);
+    // 宿主机也在看同一会话，使用比远程默认右栏更宽的输入框。
+    let session = w.host.mgr.get(sid).unwrap();
+    frames_until(&ctx, &mut app, "前一条连接已摘下", |_| {
+        session.info().attached == 0
+    });
+    let mut local =
+        rd_workbench::term::TermCore::attach(session.clone(), std::sync::Arc::new(|| {})).unwrap();
+    let shared_cols = if multiple_projects { 58 } else { 120 };
+    assert!(cols_n < shared_cols, "初始面板应比共享会话窄");
+    local.fit(38, shared_cols);
     app.remote_ui.open_host(entry.clone());
     frames_until(&ctx, &mut app, "新页签自动显示已有会话", |a| {
         let h = a.remote_ui.host_mut().unwrap();
@@ -226,6 +236,63 @@ fn exercise_remote_tab(multiple_projects: bool) {
                 .as_ref()
                 .is_some_and(|t| t.screen().contents().contains("gui-42"))
             && h.dirs.contains_key(&root)
+    });
+    // 本机收到挂接数变化后会按自己的窗口重新设置 PTY，远程端仍要适配最终能显示的列数。
+    frames_until(&ctx, &mut app, "右栏首次适配完成", |a| {
+        let h = a.remote_ui.host_mut().unwrap();
+        let info = session.info();
+        (info.rows, info.cols) == h.term.as_ref().unwrap().size() && info.attached == 2
+    });
+    local.pump();
+    local.fit(38, shared_cols);
+    assert_eq!(session.info().cols, shared_cols);
+    let grid = app
+        .remote_ui
+        .host_mut()
+        .unwrap()
+        .term
+        .as_ref()
+        .unwrap()
+        .last_fit()
+        .unwrap();
+    if multiple_projects {
+        assert!(
+            grid.1 >= shared_cols,
+            "右栏没有展开到 {shared_cols} 列，实际 {grid:?}"
+        );
+    } else {
+        assert!(grid.1 < shared_cols, "不能挤占整个编辑区");
+    }
+    frames_until(
+        &ctx,
+        &mut app,
+        "共享会话按右栏最终尺寸重绘",
+        |a| {
+            let info = session.info();
+            let t = a.remote_ui.host_mut().unwrap().term.as_ref().unwrap();
+            t.last_fit() == Some(grid) && (info.rows, info.cols) == grid
+        },
+    );
+    // 输出一条恰好填满远端当前列数的输入框横线，确认本端没有把它折到下一行。
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .term
+        .as_mut()
+        .unwrap()
+        .send(b"printf '%*s\\n' $(stty size | cut -d' ' -f2) '' | tr ' ' '-'\n");
+    frames_until(&ctx, &mut app, "完整的单行输入框边线", |a| {
+        let screen = a
+            .remote_ui
+            .host_mut()
+            .unwrap()
+            .term
+            .as_ref()
+            .unwrap()
+            .screen();
+        (0..grid.0).any(|r| {
+            (0..grid.1).all(|c| screen.cell(r, c).is_some_and(|cell| cell.contents() == "-"))
+        })
     });
     // 重新打开文件，后面还要验证切回页签时恢复文件内容。
     let rows = tree_rows(&ctx, &mut app);

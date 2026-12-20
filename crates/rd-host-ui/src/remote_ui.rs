@@ -148,6 +148,8 @@ struct TabState {
     last_browse: String,
     /// 最近一次 AI 面板可用的行列数：新建/挂接/接管时直接带上，避免先以 30×100 启动再重排
     last_grid: (u16, u16),
+    /// 共享会话挂接后，宿主机可能因挂接数变化重设 PTY；只补发一次最终尺寸。
+    refit_at: Option<Instant>,
 }
 
 /// "打开远程目录"对话框的状态。
@@ -1051,13 +1053,24 @@ impl RemoteUi {
             .show(ui, |ui| {
                 side_pane(ui, host, st, notices, &name, &mut leave);
             });
-        // 右栏与本地 AI 栏使用相同的默认宽度、最小宽度和最大宽度
+        // 仅在首次显示快照时展开右栏，下一帧恢复可拖动的最小宽度。
+        let font = egui::FontId::monospace(14.0);
+        let (cw, _) = terminal::cell_metrics(ui, &font);
+        let padding = 17.0; // 左右各 8 点内边距，加上 1 点分隔线
+        let max_cols = ((right_max - padding) / cw).floor() as u16;
+        let mut right_min = 300.0;
+        if let Some(t) = host.term.as_ref().filter(|t| t.last_fit().is_none()) {
+            right_min = (f32::from(t.size().1) * cw + padding)
+                .ceil()
+                .clamp(300.0, right_max);
+            st.refit_at = Some(Instant::now() + Duration::from_millis(350));
+        }
         egui::Panel::right("remote_ai")
             .resizable(true)
             .default_size(360.0_f32.min(right_max))
-            .size_range(300.0..=right_max)
+            .size_range(right_min..=right_max)
             .show(ui, |ui| {
-                ai_pane(ui, host, st);
+                ai_pane(ui, host, st, font, max_cols);
             });
         // 中栏
         egui::CentralPanel::default()
@@ -2029,8 +2042,13 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
 
 // ───────────── 右栏：AI 会话 ─────────────
 
-fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
-    let font = egui::FontId::monospace(14.0);
+fn ai_pane(
+    ui: &mut egui::Ui,
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    font: egui::FontId,
+    max_cols: u16,
+) {
     let pid = st.project.clone();
     let proj_name = pid
         .as_ref()
@@ -2135,6 +2153,15 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     // 标题条已经占掉高度：新建/挂接用的初始行列从标题条以下的实际终端区域算
     let (initial_rows, initial_cols) = terminal::available_grid(ui, &font).unwrap_or((30, 100));
     st.last_grid = (initial_rows, initial_cols);
+    // 挂接前就按已有列数请求快照，避免先压窄输入框再展开。
+    let attach = |host: &mut RemoteHost, id| {
+        let cols = host
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(initial_cols, |s| s.cols.min(max_cols).max(initial_cols));
+        host.attach(id, initial_rows, cols);
+    };
     let create = |host: &mut RemoteHost, st: &mut TabState| {
         if !host.is_switching() {
             st.pending_new_project = pid.clone();
@@ -2156,7 +2183,7 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             st.pending_new_project = None;
             st.followed_project = pid.clone();
         }
-        host.attach(id, initial_rows, initial_cols);
+        attach(host, id);
     }
     // 新建/接管的会话拿到 Attached 回执后，记下它属于哪个项目
     if let Some(proj) = st.pending_new_project.clone() {
@@ -2191,7 +2218,7 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                     let mut running = tabs.iter().filter(|s| s.running);
                     if let (Some(tab), None) = (running.next(), running.next()) {
                         if project_of(tab.id).is_none() {
-                            host.attach(tab.id, initial_rows, initial_cols);
+                            attach(host, tab.id);
                         }
                     }
                 } else if active.is_none() && host.projects.len() == 1 {
@@ -2203,11 +2230,11 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                         st.ai
                             .session_projects
                             .insert(tab.id, host.projects[0].id.clone());
-                        host.attach(tab.id, initial_rows, initial_cols);
+                        attach(host, tab.id);
                     }
                 }
             }
-            ai_panel::AiFollow::Attach(id) => host.attach(id, initial_rows, initial_cols),
+            ai_panel::AiFollow::Attach(id) => attach(host, id),
             ai_panel::AiFollow::Detach => host.clear_term(),
         }
         st.followed_project = pid.clone();
@@ -2252,6 +2279,15 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         Some(t) => {
             // 路径点击：远程文件暂不支持从终端跳转，忽略
             let _ = terminal::show(t, ui, &font, true);
+            if let Some(at) = st.refit_at {
+                let wait = at.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    st.refit_at = None;
+                    t.force_fit();
+                } else {
+                    ui.ctx().request_repaint_after(wait);
+                }
+            }
         }
         None => {
             let hint = has_sessions.then_some("或点上方标签切到已有的会话");
