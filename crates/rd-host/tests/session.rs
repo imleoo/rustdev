@@ -298,16 +298,19 @@ async fn resize_reaches_the_process() {
 #[tokio::test]
 async fn slow_consumer_is_dropped_without_blocking_the_session() {
     let m = SessionManager::new();
-    let s = m
-        .create(
-            "flood",
-            sh("yes abc | head -c 4000000; echo FLOOD-DONE; sleep 30"),
-        )
-        .unwrap();
+    // 输入门控 + 分批洪流：等两个订阅者都挂好再放输出，且每批之间让出时间给快订阅者排空。
+    // 否则 attach 期间队列就可能被连续输出灌满，快订阅者自己也会被误判为慢消费者
+    // （release 下尤其明显）。改用无换行的块，避免 PTY 按行拆成海量小事件。
+    let s = m.create(
+        "flood",
+        sh("read line; for i in $(seq 1 30); do head -c 200000 /dev/zero | tr '\\0' 'a'; sleep 0.02; done; echo FLOOD-DONE; sleep 30"),
+    )
+    .unwrap();
 
     let mut slow = s.attach(24, 80).unwrap(); // 故意不读
     let mut fast = s.attach(24, 80).unwrap();
     let mut tf = Term::from_attach(&fast);
+    s.write_input(b"go\n").unwrap();
     assert!(
         pump(&mut fast, &mut tf, 30, |t| t.text().contains("FLOOD-DONE")).await,
         "快速订阅者必须能看到结尾，说明 PTY 读取没有被慢订阅者拖住"
