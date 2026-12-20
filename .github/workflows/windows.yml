@@ -1,14 +1,12 @@
-name: windows-release
+name: windows-candidate
 
-# 只在发布 GitHub Release 时编译并发布 Windows 安装包；平时推送/PR 不跑。
+# 手动打包候选产物，不创建或修改 GitHub Release。
 # 需要仓库 Secrets：RD_SERVER 与 RD_PIN（64 位十六进制公钥）。
 on:
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   package:
@@ -36,17 +34,10 @@ jobs:
           Copy-Item dist/x86_64-windows/rd-host-windows-x86_64.zip release-assets/
           $hash = (Get-FileHash release-assets/rd-host-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  rd-host-windows-x86_64.zip" | Set-Content -Encoding ascii release-assets/rd-host-windows-x86_64.SHA256SUMS
+          Set-Content -Encoding ascii release-assets/BUILD-COMMIT $env:GITHUB_SHA
           Get-ChildItem release-assets
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release-assets
           path: release-assets/*
-      - name: Publish to release
-        if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
-        run: |
-          Get-ChildItem release-assets | ForEach-Object {
-            gh release upload "${{ github.event.release.tag_name }}" $_.FullName --clobber
-          }
+          retention-days: 7

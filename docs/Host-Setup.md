@@ -41,7 +41,7 @@ rd-host 常驻在跑 CLI 工具的机器上（macOS 或 Ubuntu），**只出站*
 |---|---|
 | `rd-host login --server URL [--key FILE] [--pin HEX] [--name NAME]` | 手工加入账号：申请设备码并等待认领。**只在服务没运行时用**，否则会和服务互相顶掉（同一密钥只保留一条 server 连接） |
 
-协议版本：宿主机与 App 必须同为协议版本 4（[设计与协议](Design) §4.7），不一致时 App 会收到 `expected Hello with version 4`，两端一起升级即可。
+协议版本：当前宿主机接受客户端协议 4–6，当前客户端使用协议 6。升级时先升级宿主机，再升级客户端；旧客户端能握手不等于能使用新版功能。版本不支持时会收到协议范围提示，见 [设计与协议](Design) §4.7。
 
 ## 2. 工具注册表
 
@@ -122,7 +122,7 @@ Windows 上界面的配置目录是 `%APPDATA%\RustDev`；"家目录"取 `HOME`�
 | 关窗口 | 会停止宿主机并结束会话；有设备连着或会话在跑时会先确认。要常驻后台请用 §3.2 的命令行服务 |
 | 中文显示 | 用系统里的中文字体；找不到时界面退回英文 |
 | 找不到 `claude`、`codex` | 从 Finder 启动的程序只有最简 PATH，所以启动时会向登录 shell（`$SHELL -l -i`，最多等 5 秒）要一份完整 PATH 补上；窗口里“可用工具”一行显示实际登记到的工具。装在 shell 配置里没写 PATH 的位置时仍会找不到，这时在设置里确认或在 shell 配置里补 PATH |
-| 打包 | `scripts/package-macos-app.sh` 生成 `dist/aarch64-darwin/RustDev Host.app` 和 zip（服务器地址与指纹构建时写入，来自 `server.yaml` 的 `server.domain` 与 `server.pin`）。ad-hoc 签名，本机双击直接开；zip 拷到别的 Mac 后首次要右键“打开” |
+| 打包 | `scripts/package-macos-app.sh` 生成 `dist/aarch64-darwin/RustDev Host.app` 和 zip（服务器地址与指纹构建时写入，来自 `server.yaml` 的 `server.domain` 与 `server.pin`）。当前脚本使用 ad-hoc 签名，未公证；请用干净 Mac 验证下载后的启动与系统提示 |
 | 和命令行同时用 | 同一个密钥在 server 上只保留一条连接，所以同一份配置目录不要同时运行界面和 `rd-host` |
 | 手机上移除了这台宿主机 | 界面每 30 秒向 server 确认一次，发现后自动换成新的设备码 |
 

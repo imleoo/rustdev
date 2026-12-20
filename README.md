@@ -44,3 +44,7 @@ cd ../remote-console.wiki && git add -A && git commit -m "同步文档" && git p
 ## 许可证
 
 本项目采用 **MIT OR Apache-2.0** 双许可证，可任选其一。详见 [`LICENSE-MIT`](LICENSE-MIT) 与 [`LICENSE-APACHE`](LICENSE-APACHE)。安全问题的上报方式见 [`SECURITY.md`](SECURITY.md)。
+
+## 开源预览版
+
+建议先自建中继，再用同一候选版本的宿主机和 Android App 配对。自建见 [部署指南](docs/Deployment.md)，准备分发见 [候选包验收](docs/Release-Candidate.md)。源码按 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 发布，第三方资产见 [第三方声明](THIRD-PARTY-NOTICES.md)。
