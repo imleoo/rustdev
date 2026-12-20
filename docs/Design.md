@@ -325,3 +325,30 @@ xterm.dart 的来源信誉为中等，维护活跃度待查；渲染全屏 TUI �
 | macOS 界面 | `scripts/package-macos-app.sh` 生成 `RustDev Host.app` 与 zip |
 | App | `flutter build apk --release --target-platform android-arm64 --dart-define=RD_SERVER=wss://<域名>/rustdev/ws --dart-define=RD_PIN=<server 公钥>`；构建时写入的地址优先于设备上保存过的设置 |
 | 配置文件 | 仓库根的 `server.yaml`（合法 YAML，按 `server`、`resend`、`tencent` 分组）保存服务器信息与第三方凭据，**不进文档与仓库**；进仓库的是不含任何值的模板 `server.yaml.example`。部署与打包脚本经 `scripts/lib/cfg.sh` 读取，`scripts/check-config.sh` 检查是否填全，键的含义见 [VPS 部署](Deployment) §9 |
+
+### Android release 签名
+
+release 包不再用 debug 证书签名。第一次打包前生成一个长期使用的 keystore（**只存本机，绝不入库**：`*.jks`、`*.keystore`、`key.properties` 均已被 `.gitignore` 排除）：
+
+```bash
+cd apps/rd_app/android/app
+keytool -genkeypair -v -keystore release.jks -alias rustdev \
+  -keyalg RSA -keysize 2048 -validity 10000
+```
+
+然后在 `apps/rd_app/android/key.properties` 写入（路径相对 `android/app/`）：
+
+```properties
+storeFile=release.jks
+storePassword=<keystore 密码>
+keyAlias=rustdev
+keyPassword=<key 密码>
+```
+
+`build.gradle.kts` 从该文件读取签名配置；缺文件时任何 `Release` 任务会直接报错，不会静默用 debug 签名。验证签名：
+
+```bash
+apksigner verify --print-certs build/app/outputs/flutter-apk/app-release.apk
+```
+
+输出里的证书信息应显示上面生成的 keystore，而不是 `Android Debug`。**keystore 丢失后无法给已发布应用升级**，请离线备份。
