@@ -115,8 +115,7 @@ async fn input_to_a_program_that_never_reads_does_not_block_the_caller() {
         .as_nanos();
     let dir = std::env::temp_dir().join(format!("rd-deaf-{}-{unique}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let mut sp = sh(
-        r#"stty raw -echo || exit 1
+    let mut sp = sh(r#"stty raw -echo || exit 1
 printf 'input-ready\r\n'
 n=0
 while [ ! -f release ]; do
@@ -125,8 +124,7 @@ while [ ! -f release ]; do
     sleep 0.05
 done
 printf 'late-output\r\n'
-exec sleep 60"#,
-    );
+exec sleep 60"#);
     sp.cwd = Some(dir.clone());
     let s = m.create("deaf", sp).unwrap();
     let mut a = s.attach(24, 80).unwrap();
