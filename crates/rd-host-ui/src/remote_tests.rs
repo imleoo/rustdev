@@ -88,7 +88,7 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
     let r = app.remote_ui.remote().expect("打开面板就该建好客户端");
     testkit::idle(r);
     let entry = testkit::login(&w, r);
-    app.remote_ui.open_host(entry);
+    app.remote_ui.open_host(entry.clone());
     assert!(app.remote_ui.is_active());
     assert_eq!(app.remote_ui.strip().len(), 1);
     assert_eq!(app.remote_ui.strip()[0].title, "RK3588");
@@ -201,6 +201,17 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
             .any(|s| s.id == sid && (s.rows, s.cols) == (rows_n, cols_n))
     });
 
+    // 关闭后新开页签，没有手动点选记录，也应自动显示项目里最新的运行中会话。
+    app.remote_ui.close_tab(0);
+    app.remote_ui.open_host(entry.clone());
+    frames_until(&ctx, &mut app, "新页签自动显示已有会话", |a| {
+        let h = a.remote_ui.host_mut().unwrap();
+        h.attached_id() == Some(sid) && h.term.is_some() && h.dirs.contains_key(&root)
+    });
+    // 重新打开文件，后面还要验证切回页签时恢复文件内容。
+    let rows = tree_rows(&ctx, &mut app);
+    click(&ctx, &mut app, rows[1].center());
+
     // 右栏顶部是会话标签条：一个会话一个标签。点标签切到那个会话，× 只弹确认、不直接结束、也不切换
     let first = sid;
     app.remote_ui
@@ -296,6 +307,14 @@ fn a_remote_tab_connects_browses_files_runs_a_session_and_switches_back() {
         h.status == Status::Ready
             && h.files.contains_key(&(pid.clone(), "README.md".into()))
             && h.attached_id() == Some(first)
+    });
+
+    // 即使关闭页签再打开，也优先恢复手动选过的第一个会话。
+    app.remote_ui.close_tab(0);
+    app.remote_ui.open_host(entry);
+    frames_until(&ctx, &mut app, "重开后保留手动选择", |a| {
+        let h = a.remote_ui.host_mut().unwrap();
+        h.attached_id() == Some(first) && h.term.is_some()
     });
 
     assert!(w.dir.join("demo").exists());

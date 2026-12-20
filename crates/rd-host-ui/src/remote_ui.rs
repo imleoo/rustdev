@@ -110,6 +110,14 @@ struct ViewCache {
     hl: Vec<Vec<Run>>,
 }
 
+#[derive(Default)]
+struct RemoteAiHistory {
+    /// 远程会话 ID → 所属项目 ID（协议里不带项目归属，客户端在新建 / 接管 / 手动切换时记住）
+    session_projects: HashMap<u64, String>,
+    /// 项目 ID → 该项目在 AI 栏最后挂接的会话 ID
+    last_ai: HashMap<String, u64>,
+}
+
 /// 每个远程标签自己的界面状态：断线重连后原样保留。
 #[derive(Default)]
 struct TabState {
@@ -127,18 +135,13 @@ struct TabState {
     kill_confirm: Option<u64>,
     /// 用户主动关闭（点 ×）的已结束会话，避免 `ListSessions` 回来后又重新出现在页签条上
     dismissed_sessions: HashSet<u64>,
-    /// 远程会话 ID → 所属项目 ID（协议里不带项目归属，客户端在新建 / 接管 / 手动切换时记住）
-    session_projects: HashMap<u64, String>,
-    /// 项目 ID → 该项目在 AI 栏最后挂接的会话 ID
-    last_ai: HashMap<String, u64>,
+    ai: RemoteAiHistory,
     /// 刚刚发起新建会话、等待对端 `Attached` 回执的所属项目
     pending_new_project: Option<String>,
     /// 刚刚发起接管并同时打开其工作目录，等 `Opened` 回执把接管出来的会话归属到该项目
     pending_takeover_open: bool,
     /// 当前已经为哪个项目同步过 AI 栏；切页签 / 重连时清空以便自动恢复
     followed_project: Option<String>,
-    /// 等待 `ai_pane` 按实际终端尺寸去挂接的会话 ID
-    want_attach: Option<u64>,
     takeover: Option<ExternalInfo>,
     picker: Option<Picker>,
     /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
@@ -247,6 +250,8 @@ pub struct RemoteUi {
     remote: Option<Remote>,
     notify: Notify,
     tabs: Vec<RemoteTab>,
+    /// 关闭页签后按宿主机保留会话关联，不保留连接和编辑状态。
+    closed_ai: HashMap<Vec<u8>, RemoteAiHistory>,
     active: Option<usize>,
     /// 当前标签的连接。同一时刻只保持一条（server 上同一密钥只留一条连接）
     host: Option<RemoteHost>,
@@ -384,6 +389,7 @@ impl RemoteUi {
             remote: None,
             notify,
             tabs: vec![],
+            closed_ai: HashMap::new(),
             active: None,
             host: None,
             dialog: None,
@@ -542,7 +548,8 @@ impl RemoteUi {
             ));
             return;
         }
-        self.tabs.remove(i);
+        let tab = self.tabs.remove(i);
+        self.closed_ai.insert(tab.entry.id, tab.st.ai);
         match self.active {
             Some(a) if a == i => self.deactivate(),
             Some(a) if a > i => self.active = Some(a - 1),
@@ -563,7 +570,6 @@ impl RemoteUi {
         tab.st.followed_project = None;
         tab.st.pending_new_project = None;
         tab.st.pending_takeover_open = false;
-        tab.st.want_attach = None;
         self.host = Some(self.remote.as_ref().unwrap().connect(&tab.entry));
     }
 
@@ -573,9 +579,13 @@ impl RemoteUi {
         let i = match self.tabs.iter().position(|t| t.entry.id == entry.id) {
             Some(i) => i,
             None => {
+                let ai = self.closed_ai.remove(&entry.id).unwrap_or_default();
                 self.tabs.push(RemoteTab {
                     entry,
-                    st: TabState::default(),
+                    st: TabState {
+                        ai,
+                        ..Default::default()
+                    },
                 });
                 self.tabs.len() - 1
             }
@@ -2125,27 +2135,34 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
     // 标题条已经占掉高度：新建/挂接用的初始行列从标题条以下的实际终端区域算
     let (initial_rows, initial_cols) = terminal::available_grid(ui, &font).unwrap_or((30, 100));
     st.last_grid = (initial_rows, initial_cols);
-    if ev.create && !st.tool.is_empty() {
-        st.pending_new_project = pid.clone();
-        st.want_attach = None;
+    let create = |host: &mut RemoteHost, st: &mut TabState| {
+        if !host.is_switching() {
+            st.pending_new_project = pid.clone();
+        }
         host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
+    };
+    if ev.create && !st.tool.is_empty() {
+        create(host, st);
     }
     if let Some(id) = ev.pick {
-        if let Some(p) = pid.as_ref() {
-            st.session_projects
-                .entry(id)
-                .or_insert_with(|| p.clone());
-            st.last_ai.insert(p.clone(), id);
+        if !host.is_switching() {
+            if let Some(p) = pid.as_ref() {
+                st.ai
+                    .session_projects
+                    .entry(id)
+                    .or_insert_with(|| p.clone());
+                st.ai.last_ai.insert(p.clone(), id);
+            }
+            st.pending_new_project = None;
+            st.followed_project = pid.clone();
         }
-        st.pending_new_project = None;
-        st.want_attach = None;
         host.attach(id, initial_rows, initial_cols);
     }
     // 新建/接管的会话拿到 Attached 回执后，记下它属于哪个项目
     if let Some(proj) = st.pending_new_project.clone() {
         if let Some(id) = host.attached_id() {
-            st.session_projects.insert(id, proj.clone());
-            st.last_ai.insert(proj.clone(), id);
+            st.ai.session_projects.insert(id, proj.clone());
+            st.ai.last_ai.insert(proj.clone(), id);
             st.pending_new_project = None;
             st.followed_project = Some(proj);
         } else if !host.is_switching() {
@@ -2157,52 +2174,35 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         && host.sessions_loaded
         && st.pending_new_project.is_none()
         && !st.pending_takeover_open
+        && !host.is_switching()
+        // 首次列表可能为空，等有会话后再完成跟随。切离已有终端仍需及时摘下。
+        && (has_sessions || active.is_some())
         && st.followed_project != pid
     {
-        let cur_id = host.attached_id();
-        let current = cur_id.map(|id| {
-            (
-                id,
-                st.session_projects.get(&id).map(String::as_str),
-            )
-        });
-        let session_refs: Vec<(u64, Option<&str>)> = host
-            .sessions
-            .iter()
-            .filter(|s| s.running || !st.dismissed_sessions.contains(&s.id))
-            .map(|s| {
-                (
-                    s.id,
-                    st.session_projects.get(&s.id).map(String::as_str),
-                )
-            })
-            .collect();
-        let remembered = pid.as_deref().and_then(|p| st.last_ai.get(p).copied());
+        let project_of = |id| st.ai.session_projects.get(&id).map(String::as_str);
+        let current = active.map(|id| (id, project_of(id)));
+        let session_refs: Vec<_> = tabs.iter().map(|s| (s.id, project_of(s.id))).collect();
+        let remembered = pid.as_ref().and_then(|p| st.ai.last_ai.get(p).copied());
         match ai_panel::ai_follow(current, &session_refs, pid.as_deref(), remembered) {
-            ai_panel::AiFollow::Keep => {}
-            ai_panel::AiFollow::Attach(id) => {
-                if cur_id != Some(id) {
-                    st.want_attach = Some(id);
+            ai_panel::AiFollow::Keep => {
+                // 协议没有会话所属项目。首次连接只有一个项目时，优先显示最新的运行中会话。
+                if active.is_none() && host.projects.len() == 1 {
+                    if let Some(tab) = tabs
+                        .iter()
+                        .filter(|s| s.running && project_of(s.id).is_none())
+                        .max_by_key(|s| s.id)
+                    {
+                        st.ai
+                            .session_projects
+                            .insert(tab.id, host.projects[0].id.clone());
+                        host.attach(tab.id, initial_rows, initial_cols);
+                    }
                 }
             }
-            ai_panel::AiFollow::Detach => {
-                st.want_attach = None;
-                host.clear_term();
-            }
+            ai_panel::AiFollow::Attach(id) => host.attach(id, initial_rows, initial_cols),
+            ai_panel::AiFollow::Detach => host.clear_term(),
         }
         st.followed_project = pid.clone();
-    }
-    if let Some(id) = st.want_attach {
-        let alive = host
-            .sessions
-            .iter()
-            .any(|s| s.id == id && (s.running || !st.dismissed_sessions.contains(&s.id)));
-        if !alive || host.attached_id() == Some(id) {
-            st.want_attach = None;
-        } else if !host.is_switching() {
-            st.want_attach = None;
-            host.attach(id, initial_rows, initial_cols);
-        }
     }
     // 已结束的会话点 × 直接关闭并从页签条移除；仍在运行的先走下面的确认条
     if let Some((id, _, _)) = ev.kill {
@@ -2211,9 +2211,6 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             st.kill_confirm = Some(id);
         } else {
             st.dismissed_sessions.insert(id);
-            if st.want_attach == Some(id) {
-                st.want_attach = None;
-            }
             if st.kill_confirm == Some(id) {
                 st.kill_confirm = None;
             }
@@ -2258,7 +2255,7 @@ fn ai_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 !st.tool.is_empty(),
                 hint,
             ) {
-                host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
+                create(host, st);
             }
         }
     }
