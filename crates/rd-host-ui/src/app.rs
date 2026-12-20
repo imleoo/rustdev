@@ -328,16 +328,25 @@ enum AiFollow {
 /// `current`：当前挂接的 AI 会话及其所属项目；`sessions`：全部 AI 会话及其所属项目（只有桌面端创建的会话知道项目）；
 /// `target`：切换后的项目。规则：当前会话已属于目标项目就不动；目标项目有会话就挂最新的（ID 最大）；
 /// 否则当前会话属于别的项目时摘下来（回到空状态）；来源不明的会话（手机等创建）保持不动。
+/// 目标项目有多个会话时，优先挂回 `remembered`（用户上次在那个项目 AI 栏里看的），它已经不在了才挂最新的。
 fn ai_follow(
     current: Option<(u64, Option<&str>)>,
     sessions: &[(u64, Option<&str>)],
     target: Option<&str>,
+    remembered: Option<u64>,
 ) -> AiFollow {
     let Some(target) = target else {
         return AiFollow::Keep;
     };
     if current.is_some_and(|(_, p)| p == Some(target)) {
         return AiFollow::Keep;
+    }
+    if let Some(id) = remembered.filter(|r| {
+        sessions
+            .iter()
+            .any(|&(id, p)| id == *r && p == Some(target))
+    }) {
+        return AiFollow::Attach(id);
     }
     if let Some(&(id, _)) = sessions
         .iter()
@@ -2322,7 +2331,8 @@ impl App {
         let cur_ref = current.as_ref().map(|(id, p)| (*id, p.as_deref()));
         let session_refs: Vec<(u64, Option<&str>)> =
             sessions.iter().map(|(id, p)| (*id, p.as_deref())).collect();
-        match ai_follow(cur_ref, &session_refs, target.as_deref()) {
+        let remembered = target.as_deref().and_then(|t| self.terms.last_ai_in(t));
+        match ai_follow(cur_ref, &session_refs, target.as_deref(), remembered) {
             AiFollow::Keep => {}
             AiFollow::Attach(id) => {
                 self.terms.attach_in(TermSlot::Ai, id, &host);
@@ -4726,43 +4736,138 @@ mod tests {
             ai_follow(
                 Some((3, Some("a"))),
                 &[(3, Some("a")), (5, Some("b"))],
-                Some("a")
+                Some("a"),
+                None
             ),
             AiFollow::Keep
         );
-        // 目标项目有会话：挂最新的那个
+        // 目标项目有会话、没有记录：挂最新的那个
         assert_eq!(
             ai_follow(
                 Some((3, Some("a"))),
                 &[(3, Some("a")), (5, Some("b")), (7, Some("b"))],
-                Some("b")
+                Some("b"),
+                None
             ),
             AiFollow::Attach(7)
         );
         // 目标项目没有会话，当前会话属于别的项目：摘下来
         assert_eq!(
-            ai_follow(Some((3, Some("a"))), &[(3, Some("a"))], Some("b")),
+            ai_follow(Some((3, Some("a"))), &[(3, Some("a"))], Some("b"), None),
             AiFollow::Detach
         );
         // 来源不明的会话（手机创建）保持不动；没有当前会话时也不用摘
         assert_eq!(
-            ai_follow(Some((9, None)), &[(9, None)], Some("b")),
+            ai_follow(Some((9, None)), &[(9, None)], Some("b"), None),
             AiFollow::Keep
         );
         assert_eq!(
-            ai_follow(None, &[(3, Some("a"))], Some("b")),
+            ai_follow(None, &[(3, Some("a"))], Some("b"), None),
             AiFollow::Keep
         );
         // 没有选中项目（全部关闭）：不动
         assert_eq!(
-            ai_follow(Some((3, Some("a"))), &[(3, Some("a"))], None),
+            ai_follow(Some((3, Some("a"))), &[(3, Some("a"))], None, None),
             AiFollow::Keep
         );
         // 当前是来源不明的会话，但目标项目有自己的会话：切过去
         assert_eq!(
-            ai_follow(Some((9, None)), &[(9, None), (4, Some("b"))], Some("b")),
+            ai_follow(
+                Some((9, None)),
+                &[(9, None), (4, Some("b"))],
+                Some("b"),
+                None
+            ),
             AiFollow::Attach(4)
         );
+    }
+
+    #[test]
+    fn ai_pane_returns_to_the_session_last_viewed_in_the_project() {
+        let sessions = [(3, Some("a")), (7, Some("a")), (5, Some("b"))];
+        // 项目 a 有两个会话，上次看的是较早的 3：切回时挂 3，不是最新的 7
+        assert_eq!(
+            ai_follow(Some((5, Some("b"))), &sessions, Some("a"), Some(3)),
+            AiFollow::Attach(3)
+        );
+        // 记录的会话已经没了：退回到最新的
+        assert_eq!(
+            ai_follow(Some((5, Some("b"))), &sessions, Some("a"), Some(99)),
+            AiFollow::Attach(7)
+        );
+        // 记录的会话属于别的项目（不该发生）：不信它
+        assert_eq!(
+            ai_follow(Some((3, Some("a"))), &sessions, Some("b"), Some(7)),
+            AiFollow::Attach(5)
+        );
+    }
+
+    /// 同一个项目开了两个会话、正在看较早的那个：打开新项目再切回来，AI 栏不能换成另一个会话。
+    #[test]
+    fn reopening_a_project_keeps_the_session_you_were_viewing() {
+        let root = std::env::temp_dir().join(format!("rd-gui-{}-two-sessions", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(a.join(".git")).unwrap();
+        std::fs::create_dir_all(b.join(".git")).unwrap();
+        let cfg = root.join("cfg");
+        settings::Settings {
+            server: "ws://127.0.0.1:9/x".into(),
+            projects: vec![SavedProject {
+                id: "pa".into(),
+                path: a.display().to_string(),
+            }],
+            auto_start: false,
+            ..settings::Settings::default()
+        }
+        .save(&cfg)
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_dir(&ctx, cfg);
+        app.show_host = false;
+        for _ in 0..200 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+            if app.wb.selected().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.start(&ctx);
+        let host = app.running.as_ref().unwrap().state.clone();
+        let mk = |name: &str| {
+            let spec = rd_host::session::SpawnSpec {
+                program: "sh".into(),
+                args: vec!["-c".into(), "exec cat".into()],
+                cwd: None,
+                env: vec![],
+                rows: 24,
+                cols: 80,
+            };
+            host.mgr.create(name, spec).unwrap().id
+        };
+        let (older, newer) = (mk("claude"), mk("claude"));
+        for id in [older, newer] {
+            app.terms
+                .bind_project(id, "pa".into(), "a".into(), a.clone());
+        }
+        app.terms.attach_in(TermSlot::Ai, older, &host);
+        assert_eq!(app.terms.active_id_in(TermSlot::Ai), Some(older));
+
+        // 打开没有会话的新项目：AI 栏摘下旧项目的会话
+        app.wb.open_dir(&b).unwrap();
+        app.on_project_switched();
+        assert_eq!(app.terms.active_id_in(TermSlot::Ai), None);
+
+        // 切回原项目：挂回离开前看的那个，而不是项目里最新的
+        app.wb.select(Some(app.wb.project_index("pa").unwrap()));
+        app.on_project_switched();
+        assert_eq!(
+            app.terms.active_id_in(TermSlot::Ai),
+            Some(older),
+            "切回项目后 AI 栏被换成了另一个会话"
+        );
+        app.stop();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

@@ -1419,6 +1419,16 @@ impl App {
         {
             return;
         }
+        // 目标项目有多个会话时，先挂回上次在那个项目里看的，它没了才挂最新的
+        let remembered = self.terms.last_ai_in(&target).filter(|r| {
+            sessions
+                .iter()
+                .any(|(id, p)| id == r && p.as_deref() == Some(target.as_str()))
+        });
+        if let Some(id) = remembered {
+            self.terms.attach_in(TermSlot::Ai, id, &host);
+            return;
+        }
         if let Some(&(id, _)) = sessions
             .iter()
             .filter(|(_, p)| p.as_deref() == Some(target.as_str()))

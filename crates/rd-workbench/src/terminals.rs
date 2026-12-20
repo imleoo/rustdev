@@ -121,6 +121,8 @@ pub struct Terminals {
     /// 新建 / 接管会话时先传给 PTY 的初始行列数（按槽位分开，AI 与底部 Shell 面板大小不同）；
     /// 界面每帧按当前面板更新，避免新会话先以 30×100 启动再重排。
     initial_size: [(u16, u16); 2],
+    /// 每个项目里右侧 AI 栏最后挂接的会话：切走再切回项目时挂回它，而不是项目里最新的那个
+    last_ai: HashMap<String, u64>,
 }
 
 impl Terminals {
@@ -143,6 +145,7 @@ impl Terminals {
             taking: None,
             failures: Arc::default(),
             initial_size: [(30, 100); 2],
+            last_ai: HashMap::new(),
         }
     }
 
@@ -311,12 +314,27 @@ impl Terminals {
         };
         match TermCore::attach(s, self.notify.clone()) {
             Ok(t) => match slot {
-                TermSlot::Ai => self.active = Some(t),
+                TermSlot::Ai => {
+                    self.active = Some(t);
+                    self.remember_ai(id);
+                }
                 TermSlot::Shell => self.shell_active = Some(t),
             },
             Err(e) => self.error = Some(format!("{e:#}")),
         }
         slot
+    }
+
+    /// 记下“这个项目的 AI 栏最后看的是它”。来源不明（没有所属项目）的会话不记。
+    fn remember_ai(&mut self, id: u64) {
+        if let Some(pid) = self.meta.get(&id).and_then(|m| m.project_id.clone()) {
+            self.last_ai.insert(pid, id);
+        }
+    }
+
+    /// 项目里 AI 栏最后挂接的会话（可能已经结束或被移除，调用方要和现有会话列表核对）。
+    pub fn last_ai_in(&self, project_id: &str) -> Option<u64> {
+        self.last_ai.get(project_id).copied()
     }
 
     /// 仅从界面分离会话，不结束宿主机进程。
@@ -458,6 +476,10 @@ impl Terminals {
         m.project = Some(project);
         m.cwd = Some(cwd);
         m.is_shell = false;
+        // 接管来的会话是先挂接、后关联项目的：此刻它正在 AI 栏里，就算这个项目最后看的会话
+        if self.active.as_ref().is_some_and(|t| t.session_id() == id) {
+            self.remember_ai(id);
+        }
     }
 
     /// 接管：结束原进程，在宿主机的 PTY 里 resume 同一个会话。`force` 由界面在用户看过风险并确认后才传真。
@@ -523,8 +545,10 @@ impl Terminals {
         }
         if let Some(h) = host {
             self.meta.retain(|id, _| h.mgr.get(*id).is_some());
+            self.last_ai.retain(|_, id| h.mgr.get(*id).is_some());
         } else {
             self.meta.clear();
+            self.last_ai.clear();
         }
     }
 

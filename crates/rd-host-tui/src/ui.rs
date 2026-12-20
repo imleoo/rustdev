@@ -1258,6 +1258,66 @@ mod tests {
         app.stop();
     }
 
+    /// 同一个项目开了两个会话、正在看较早的那个：切到别的项目再切回来，AI 栏不能换成另一个会话。
+    #[cfg(unix)]
+    #[test]
+    fn switching_back_to_a_project_keeps_the_session_you_were_viewing() {
+        use rd_host::session::SpawnSpec;
+        let root_a = tmp("two-a");
+        let root_b = tmp("two-b");
+        let reg = rd_host::projects::ProjectRegistry::new();
+        let pa = reg.open(&root_a).unwrap();
+        let pb = reg.open(&root_b).unwrap();
+        let s = Settings {
+            server: "ws://127.0.0.1:9/x".into(),
+            projects: reg.saved(),
+            ..Settings::default()
+        };
+        let mut app = App::new(tmp("cfg-two"), s, false, notify());
+        app.start(notify()).unwrap();
+        let host = app.running.as_ref().unwrap().state.clone();
+        for _ in 0..200 {
+            if app.wb.selected().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mk = || {
+            let spec = SpawnSpec {
+                program: "sh".into(),
+                args: vec!["-c".into(), "exec cat".into()],
+                cwd: Some(root_a.clone()),
+                env: vec![],
+                rows: 10,
+                cols: 20,
+            };
+            host.mgr.create("claude", spec).unwrap().id
+        };
+        let (older, newer) = (mk(), mk());
+        for id in [older, newer] {
+            app.terms
+                .bind_project(id, pa.id.clone(), pa.name.clone(), root_a.clone());
+        }
+        app.terms.attach(older, &host);
+        render(&mut app, 170, 40);
+        assert_eq!(app.terms.active_id(), Some(older));
+
+        let bi = app.wb.project_index(&pb.id).unwrap();
+        app.wb.select(Some(bi));
+        render(&mut app, 170, 40);
+        assert_eq!(app.terms.active_id(), None);
+
+        let ai = app.wb.project_index(&pa.id).unwrap();
+        app.wb.select(Some(ai));
+        render(&mut app, 170, 40);
+        assert_eq!(
+            app.terms.active_id(),
+            Some(older),
+            "切回项目后 AI 栏被换成了另一个会话"
+        );
+        app.stop();
+    }
+
     #[test]
     fn pane_split_follows_the_terminal_width() {
         let body = Rect::new(0, 0, 160, 30);
