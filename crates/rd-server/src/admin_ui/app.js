@@ -46,8 +46,9 @@ function logout() {
   $('login').classList.remove('hide');
 }
 
-async function login() {
-  token = $('tok').value.trim();
+// 参数是已存的令牌（刷新页面时自动登录）；不带参数就取输入框。不能总是读输入框：刷新后它是空的，会把已存的令牌覆盖掉。
+async function login(saved) {
+  token = saved ?? $('tok').value.trim();
   $('lerr').textContent = '';
   try {
     await api('GET', '/overview');
@@ -178,7 +179,7 @@ async function viewSettings(root) {
     h('div', { style: 'color:var(--mute);font-size:12px' }, '保存后写入账号库，重启后仍然有效，并优先于启动参数。')));
 }
 
-$('go').addEventListener('click', login);
+$('go').addEventListener('click', () => login());
 $('tok').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
 $('out').addEventListener('click', logout);
-if (token) login();
+if (token) login(token);
