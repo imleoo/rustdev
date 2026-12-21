@@ -71,6 +71,58 @@ impl From<WireSessionInfo> for SessionInfo {
     }
 }
 
+/// 本机进程里工具自己报告的状态。只有明确报告 `Idle` 才算空闲，其余一律按「可能正在工作」处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalStatus {
+    Idle,
+    Busy,
+    Unknown,
+}
+
+/// 一个可以接管的本机进程（别的终端里正在跑的 claude / codex / codebuddy / agy）。
+#[derive(Debug, Clone)]
+pub struct ExternalInfo {
+    pub pid: u32,
+    /// 进程启动时间（Unix 秒）。与 `pid` 一起标识进程，防止 pid 被复用后误操作别的进程。
+    pub started: i64,
+    /// 工具注册表里的名字，如 `claude`。
+    pub tool: String,
+    /// 进程的工作目录；接管后在同一目录里恢复。
+    pub cwd: String,
+    /// 工具里的会话 ID；拿不到时为 `None`，此时不能接管。
+    pub session_id: Option<String>,
+    /// 会话 ID 是否由工具自己明确给出。`false` 表示是推测的，接管前应让用户确认。
+    pub confirmed: bool,
+    pub status: ExternalStatus,
+    /// 进程所在的终端，如 `ttys002`。
+    pub tty: String,
+}
+
+impl From<rd_core::proto::ExternalStatus> for ExternalStatus {
+    fn from(s: rd_core::proto::ExternalStatus) -> Self {
+        match s {
+            rd_core::proto::ExternalStatus::Idle => ExternalStatus::Idle,
+            rd_core::proto::ExternalStatus::Busy => ExternalStatus::Busy,
+            rd_core::proto::ExternalStatus::Unknown => ExternalStatus::Unknown,
+        }
+    }
+}
+
+impl From<rd_core::proto::ExternalInfo> for ExternalInfo {
+    fn from(i: rd_core::proto::ExternalInfo) -> Self {
+        Self {
+            pid: i.pid,
+            started: i.started,
+            tool: i.tool,
+            cwd: i.cwd,
+            session_id: i.session_id,
+            confirmed: i.confirmed,
+            status: i.status.into(),
+            tty: i.tty,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProjectInfo {
     /// 不透明 ID，原样回传给宿主机
@@ -110,6 +162,10 @@ pub struct DirEntry {
 pub enum HostEvent {
     Sessions {
         list: Vec<SessionInfo>,
+    },
+    /// 本机其他终端里正在运行的 AI CLI（可接管）。
+    Externals {
+        list: Vec<ExternalInfo>,
     },
     Tools {
         names: Vec<String>,
@@ -279,11 +335,11 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
             tool,
             cwd,
         },
-        // 接管本机进程的界面在 App 侧尚未实现（docs/Session-Takeover.md M4），先不转给 Dart
-        HostMsg::External(_)
-        | HostMsg::Browse(_)
-        | HostMsg::Opened { .. }
-        | HostMsg::GitReply { .. } => return None,
+        HostMsg::External(list) => HostEvent::Externals {
+            list: list.into_iter().map(Into::into).collect(),
+        },
+        // Browse/Opened/GitReply 在 App 侧暂不用，先不转给 Dart
+        HostMsg::Browse(_) | HostMsg::Opened { .. } | HostMsg::GitReply { .. } => return None,
     })
 }
 
@@ -362,6 +418,40 @@ impl RdClient {
     #[frb(sync)]
     pub fn list_sessions(&self) -> Result<()> {
         self.send(ClientMsg::ListSessions)
+    }
+
+    /// 列出本机其他终端里正在运行、可以接管的 AI CLI（claude / codex / codebuddy / agy）。
+    #[frb(sync)]
+    pub fn list_external(&self) -> Result<()> {
+        self.send(ClientMsg::ListExternal)
+    }
+
+    /// 接管一个本机进程：结束它，再在宿主机的 PTY 里用该工具的 resume 命令继续同一个对话，并自动挂接。
+    /// `pid` 与 `started` 取自 [`ExternalInfo`]；进程不处于空闲状态时需要 `force`。
+    /// `tool`、`cwd`、`session_id` 是用户确认时看到的恢复对象，宿主机重新发现后核对，不一致就拒绝。
+    #[frb(sync)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn takeover(
+        &self,
+        pid: u32,
+        started: i64,
+        force: bool,
+        rows: u16,
+        cols: u16,
+        tool: String,
+        cwd: String,
+        session_id: String,
+    ) -> Result<()> {
+        self.send(ClientMsg::TakeoverChecked {
+            pid,
+            started,
+            force,
+            rows,
+            cols,
+            tool,
+            cwd,
+            session_id,
+        })
     }
 
     #[frb(sync)]

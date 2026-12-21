@@ -89,6 +89,11 @@ class RemoteTerminal {
   final ValueNotifier<String?> projectsError = ValueNotifier(null);
   Timer? _projectsTimer;
 
+  /// 本机其他终端里正在运行、可以接管的 AI CLI（claude / codex / codebuddy / agy）。
+  final ValueNotifier<List<ExternalInfo>> externals = ValueNotifier(const []);
+  /// 第一份 external 列表是否已收到。没收到之前，空只表示“还没拿到”。
+  final ValueNotifier<bool> externalsLoaded = ValueNotifier(false);
+
   // 目录、文件、git 的应答走这里，由 [_ask] 按条件取走；错误单独成流，让等待中的请求立刻失败而不是超时
   final StreamController<HostEvent> _browse = StreamController<HostEvent>.broadcast();
   final StreamController<String> _errors = StreamController<String>.broadcast();
@@ -284,6 +289,9 @@ class RemoteTerminal {
         // 用户正开着 App、看着的就是这个会话时不打扰他。
         final watching = session != null && session == _flow.shown && isForeground();
         if (!watching) notifyWaiting(tool: tool);
+      case HostEvent_Externals(:final list):
+        externals.value = list;
+        externalsLoaded.value = true;
     }
   }
 
@@ -345,6 +353,34 @@ class RemoteTerminal {
       final c = _client;
       if (c == null) return false;
       c.newSession(tool: tool, cwd: cwd, rows: _rows, cols: _cols);
+      return true;
+    }));
+    _publishFlow();
+    return true;
+  }
+
+  /// 读取本机其他终端里正在运行、可以接管的 AI CLI。
+  void listExternal() => _client?.listExternal();
+
+  /// 接管一个本机进程：结束它，再在宿主机的 PTY 里用该工具的 resume 命令继续同一个对话，并自动挂接。
+  /// 返回 `false` 表示连接已断开，请求没有发出。`force` 为真时连忙碌的进程也接管。
+  bool takeover(ExternalInfo info, {bool force = false}) {
+    final sessionId = info.sessionId;
+    if (sessionId == null) return false; // 拿不到会话 ID 不能接管
+    if (_client == null) return false;
+    _flow.request(FlowOp.create(send: () {
+      final c = _client;
+      if (c == null) return false;
+      c.takeover(
+        pid: info.pid,
+        started: info.started.toInt(),
+        force: force,
+        rows: _rows,
+        cols: _cols,
+        tool: info.tool,
+        cwd: info.cwd,
+        sessionId: sessionId,
+      );
       return true;
     }));
     _publishFlow();

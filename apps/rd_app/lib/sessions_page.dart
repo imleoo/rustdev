@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'remote_terminal.dart';
 import 'projects_page.dart';
+import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
 
 class SessionsPage extends StatefulWidget {
@@ -38,6 +39,92 @@ class _SessionsPageState extends State<SessionsPage> {
 
   void _open(String title) {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: r, title: title))).then((_) => r.refreshSessions());
+  }
+
+  /// 接管一个本机进程：先弹确认对话框（工具、目录、会话 ID、状态、将结束原进程、busy 提示），
+  /// 确认后发 TakeoverChecked，宿主机结束原进程、在 PTY 里 resume 并自动挂接，App 收到 Attached 后进入终端页。
+  Future<void> _takeover(ExternalInfo info) async {
+    final status = switch (info.status) {
+      ExternalStatus.idle => '空闲',
+      ExternalStatus.busy => '忙碌',
+      ExternalStatus.unknown => '未知',
+    };
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('接管 ${info.tool}？'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('工具：${info.tool}'),
+              Text('目录：${info.cwd}'),
+              if (info.sessionId != null) Text('会话：${info.sessionId}'),
+              Text('状态：$status${info.confirmed ? '' : '（会话 ID 是推测的）'}'),
+              const SizedBox(height: 8),
+              const Text('接管会结束原进程，再在宿主机里用 resume 续上同一个对话。只延续对话，不延续屏幕。'),
+              if (info.status == ExternalStatus.busy)
+                const Text('它正在忙碌，接管会打断它。', style: TextStyle(color: Colors.orange)),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            onPressed: info.sessionId == null ? null : () => Navigator.pop(ctx, true),
+            child: const Text('接管'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (!r.takeover(info, force: info.status == ExternalStatus.busy)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('连接已断开，请等重新连上后再接管')));
+      }
+      return;
+    }
+    _open('${info.tool} 接管');
+  }
+
+  /// 显示本机其他终端里正在运行、可以接管的 AI CLI。
+  void _showExternal() {
+    r.listExternal();
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ValueListenableBuilder<List<ExternalInfo>>(
+          valueListenable: r.externals,
+          builder: (_, list, _) => ValueListenableBuilder<bool>(
+            valueListenable: r.externalsLoaded,
+            builder: (_, loaded, _) => ListView(
+              shrinkWrap: true,
+              children: [
+                const ListTile(title: Text('本机其他终端里的 AI 工具', style: TextStyle(fontWeight: FontWeight.bold))),
+                if (list.isEmpty && !loaded)
+                  const ListTile(leading: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('正在读取…')),
+                if (list.isEmpty && loaded)
+                  const ListTile(title: Text('本机其他终端里没有在运行的、可接管的 AI CLI')),
+                for (final e in list)
+                  ListTile(
+                    leading: Icon(e.status == ExternalStatus.idle ? Icons.play_circle_outline : Icons.hourglass_top, color: e.status == ExternalStatus.idle ? Colors.green : Colors.orange),
+                    title: Text('${e.tool}  #${e.pid}'),
+                    subtitle: Text('${e.cwd}\n${e.tty}　${e.status == ExternalStatus.idle ? '空闲' : e.status == ExternalStatus.busy ? '忙碌' : '未知'}${e.confirmed ? '' : '　会话 ID 是推测的'}'),
+                    isThreeLine: true,
+                    enabled: e.sessionId != null,
+                    trailing: e.sessionId == null ? const Text('不能接管') : const Icon(Icons.chevron_right),
+                    onTap: e.sessionId == null ? null : () {
+                      Navigator.of(ctx).pop();
+                      _takeover(e);
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _newSession() {
@@ -78,6 +165,11 @@ class _SessionsPageState extends State<SessionsPage> {
       appBar: AppBar(
         title: const Text('会话'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.devices_other),
+            tooltip: '本机其他终端里的 AI 工具',
+            onPressed: _showExternal,
+          ),
           IconButton(
             icon: const Icon(Icons.folder_copy_outlined),
             tooltip: '项目',

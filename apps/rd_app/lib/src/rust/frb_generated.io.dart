@@ -87,6 +87,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DirEntry dco_decode_dir_entry(dynamic raw);
 
   @protected
+  ExternalInfo dco_decode_external_info(dynamic raw);
+
+  @protected
+  ExternalStatus dco_decode_external_status(dynamic raw);
+
+  @protected
   HostEvent dco_decode_host_event(dynamic raw);
 
   @protected
@@ -103,6 +109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DirEntry> dco_decode_list_dir_entry(dynamic raw);
+
+  @protected
+  List<ExternalInfo> dco_decode_list_external_info(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -222,6 +231,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DirEntry sse_decode_dir_entry(SseDeserializer deserializer);
 
   @protected
+  ExternalInfo sse_decode_external_info(SseDeserializer deserializer);
+
+  @protected
+  ExternalStatus sse_decode_external_status(SseDeserializer deserializer);
+
+  @protected
   HostEvent sse_decode_host_event(SseDeserializer deserializer);
 
   @protected
@@ -240,6 +255,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DirEntry> sse_decode_list_dir_entry(SseDeserializer deserializer);
+
+  @protected
+  List<ExternalInfo> sse_decode_list_external_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -376,6 +396,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_dir_entry(DirEntry self, SseSerializer serializer);
 
   @protected
+  void sse_encode_external_info(ExternalInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_external_status(
+    ExternalStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_host_event(HostEvent self, SseSerializer serializer);
 
   @protected
@@ -395,6 +424,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_dir_entry(List<DirEntry> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_external_info(
+    List<ExternalInfo> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);

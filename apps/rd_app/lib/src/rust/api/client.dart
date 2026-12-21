@@ -10,7 +10,7 @@ part 'client.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `decode_key`, `rt`, `run`, `send`, `to_event`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Cmd`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// 读取本机身份，不存在则生成并保存；返回公钥（hex）。
 String loadOrCreateIdentity({required String keyPath}) =>
@@ -50,6 +50,9 @@ abstract class RdClient implements RustOpaqueInterface {
 
   void listDir({required String project, required String path});
 
+  /// 列出本机其他终端里正在运行、可以接管的 AI CLI（claude / codex / codebuddy / agy）。
+  void listExternal();
+
   void listProjects();
 
   void listSessions();
@@ -77,6 +80,20 @@ abstract class RdClient implements RustOpaqueInterface {
     required PlatformInt64 session,
     required int rows,
     required int cols,
+  });
+
+  /// 接管一个本机进程：结束它，再在宿主机的 PTY 里用该工具的 resume 命令继续同一个对话，并自动挂接。
+  /// `pid` 与 `started` 取自 [`ExternalInfo`]；进程不处于空闲状态时需要 `force`。
+  /// `tool`、`cwd`、`session_id` 是用户确认时看到的恢复对象，宿主机重新发现后核对，不一致就拒绝。
+  void takeover({
+    required int pid,
+    required PlatformInt64 started,
+    required bool force,
+    required int rows,
+    required int cols,
+    required String tool,
+    required String cwd,
+    required String sessionId,
   });
 
   /// 覆盖保存一个已存在的 Markdown 文件。`base_rev` 取自读取时的 `HostEvent::File.rev`；
@@ -155,12 +172,79 @@ class DirEntry {
           modified == other.modified;
 }
 
+/// 一个可以接管的本机进程（别的终端里正在跑的 claude / codex / codebuddy / agy）。
+class ExternalInfo {
+  final int pid;
+
+  /// 进程启动时间（Unix 秒）。与 `pid` 一起标识进程，防止 pid 被复用后误操作别的进程。
+  final PlatformInt64 started;
+
+  /// 工具注册表里的名字，如 `claude`。
+  final String tool;
+
+  /// 进程的工作目录；接管后在同一目录里恢复。
+  final String cwd;
+
+  /// 工具里的会话 ID；拿不到时为 `None`，此时不能接管。
+  final String? sessionId;
+
+  /// 会话 ID 是否由工具自己明确给出。`false` 表示是推测的，接管前应让用户确认。
+  final bool confirmed;
+  final ExternalStatus status;
+
+  /// 进程所在的终端，如 `ttys002`。
+  final String tty;
+
+  const ExternalInfo({
+    required this.pid,
+    required this.started,
+    required this.tool,
+    required this.cwd,
+    this.sessionId,
+    required this.confirmed,
+    required this.status,
+    required this.tty,
+  });
+
+  @override
+  int get hashCode =>
+      pid.hashCode ^
+      started.hashCode ^
+      tool.hashCode ^
+      cwd.hashCode ^
+      sessionId.hashCode ^
+      confirmed.hashCode ^
+      status.hashCode ^
+      tty.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExternalInfo &&
+          runtimeType == other.runtimeType &&
+          pid == other.pid &&
+          started == other.started &&
+          tool == other.tool &&
+          cwd == other.cwd &&
+          sessionId == other.sessionId &&
+          confirmed == other.confirmed &&
+          status == other.status &&
+          tty == other.tty;
+}
+
+/// 本机进程里工具自己报告的状态。只有明确报告 `Idle` 才算空闲，其余一律按「可能正在工作」处理。
+enum ExternalStatus { idle, busy, unknown }
+
 @freezed
 sealed class HostEvent with _$HostEvent {
   const HostEvent._();
 
   const factory HostEvent.sessions({required List<SessionInfo> list}) =
       HostEvent_Sessions;
+
+  /// 本机其他终端里正在运行的 AI CLI（可接管）。
+  const factory HostEvent.externals({required List<ExternalInfo> list}) =
+      HostEvent_Externals;
   const factory HostEvent.tools({required List<String> names}) =
       HostEvent_Tools;
   const factory HostEvent.attached({

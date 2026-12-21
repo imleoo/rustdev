@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/remote_terminal.dart';
 import 'package:rd_app/src/rust/api/client.dart';
@@ -27,6 +28,20 @@ class FakeClient implements RdClient {
 
   @override
   void listSessions() => calls.add('listSessions');
+  @override
+  void listExternal() => calls.add('listExternal');
+  @override
+  void takeover({
+    required int pid,
+    required PlatformInt64 started,
+    required bool force,
+    required int rows,
+    required int cols,
+    required String tool,
+    required String cwd,
+    required String sessionId,
+  }) =>
+      calls.add('takeover:$tool:$pid');
   @override
   void attach({required int session, required int rows, required int cols}) => calls.add('attach:$session');
   @override
@@ -467,5 +482,51 @@ void main() {
     await t.pump();
     expect(r.projects.value.length, 1);
     expect(r.projects.value.single.id, 'p2');
+  });
+
+  // ---- 接管本机其他终端里的 AI CLI（0.3.0 #14） ----
+
+  rtest('listExternal 发出请求；拿到列表后 externals 更新', (t) async {
+    await r.connect();
+    final c = net.current;
+    r.listExternal();
+    expect(c.calls, contains('listExternal'));
+    c.emit(HostEvent.externals(list: [
+      ExternalInfo(
+        pid: 123,
+        started: 1700000000,
+        tool: 'claude',
+        cwd: '/tmp/proj',
+        sessionId: 'sess-1',
+        confirmed: true,
+        status: ExternalStatus.idle,
+        tty: 'ttys001',
+      ),
+    ]));
+    await t.pump();
+    expect(r.externals.value.length, 1);
+    expect(r.externals.value.single.tool, 'claude');
+    expect(r.externalsLoaded.value, isTrue);
+  });
+
+  rtest('takeover：没有会话 ID 不能接管；有则发出请求', (t) async {
+    await r.connect();
+    final c = net.current;
+    ExternalInfo info({String? sessionId}) => ExternalInfo(
+          pid: 123,
+          started: 1700000000,
+          tool: 'claude',
+          cwd: '/tmp/proj',
+          sessionId: sessionId,
+          confirmed: sessionId != null,
+          status: ExternalStatus.idle,
+          tty: 'ttys001',
+        );
+    // 没有会话 ID：不能接管
+    expect(r.takeover(info()), isFalse);
+    expect(c.calls.where((x) => x.startsWith('takeover')), isEmpty);
+    // 有会话 ID：发出接管请求
+    expect(r.takeover(info(sessionId: 'sess-1')), isTrue);
+    expect(c.calls, contains('takeover:claude:123'));
   });
 }
