@@ -36,7 +36,7 @@ async fn host_join(url: &str, phone: &mut Link, host: &Identity) -> Link {
         CtlReply::Claimed(_)
     ));
     let (hl, acct) = tokio::time::timeout(T, task).await.unwrap().unwrap();
-    assert!(acct.contact.contains("****"));
+    assert!(acct.contact.contains("***@"));
     hl
 }
 
@@ -61,7 +61,7 @@ async fn same_account_phone_reaches_the_host_without_any_pairing_step() {
         Arc::new(Identity::generate().unwrap()),
         Identity::generate().unwrap(),
     );
-    let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
+    let mut plink = email_login(&url, &sms, &phone, EMAIL).await;
     let hl = host_join(&url, &mut plink, &host).await;
     let state = HostState::new(
         host.clone(),
@@ -77,7 +77,7 @@ async fn same_account_phone_reaches_the_host_without_any_pairing_step() {
     assert!(tools.iter().any(|t| t == "shell"), "{tools:?}");
 
     // 另一个账号的手机：server 就拒绝路由
-    let _other = phone_login(&url, &sms, &stranger, "+86 139 0000 0001", "+8613900000001").await;
+    let _other = email_login(&url, &sms, &stranger, "stranger@example.com").await;
     let err = list_tools(&url, &stranger, &host.public)
         .await
         .unwrap_err()
@@ -143,7 +143,7 @@ async fn removing_the_host_from_the_account_cuts_access_at_once() {
         Identity::generate().unwrap(),
         Arc::new(Identity::generate().unwrap()),
     );
-    let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
+    let mut plink = email_login(&url, &sms, &phone, EMAIL).await;
     let hl = host_join(&url, &mut plink, &host).await;
     let state = HostState::new(
         host.clone(),
@@ -184,7 +184,7 @@ async fn a_service_host_requests_its_own_device_code_and_joins_when_claimed() {
         Identity::generate().unwrap(),
         Arc::new(Identity::generate().unwrap()),
     );
-    let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
+    let mut plink = email_login(&url, &sms, &phone, EMAIL).await;
 
     // 宿主机作为服务启动：没有登录过，自己申请设备码，不需要另开 `rd-host login`（同一密钥的第二条连接会顶掉服务）
     let state = HostState::new(
@@ -256,7 +256,7 @@ async fn the_status_follows_code_join_clients_leaving_and_removal_by_the_owner()
         Identity::generate().unwrap(),
         Arc::new(Identity::generate().unwrap()),
     );
-    let mut plink = phone_login(&url, &sms, &phone, "+86 138 0013 8000", "+8613800138000").await;
+    let mut plink = email_login(&url, &sms, &phone, EMAIL).await;
 
     let state = HostState::new(
         host.clone(),
@@ -304,7 +304,7 @@ async fn the_status_follows_code_join_clients_leaving_and_removal_by_the_owner()
         matches!(s.account, AccountState::Joined { .. })
     })
     .await;
-    assert!(matches!(&s.account, AccountState::Joined { contact } if contact.contains("****")));
+    assert!(matches!(&s.account, AccountState::Joined { contact } if contact.contains("***@")));
     assert!(s.code.is_none());
     assert!(s
         .events
@@ -335,7 +335,7 @@ async fn the_status_follows_code_join_clients_leaving_and_removal_by_the_owner()
     // 重新加入后，由账号所有者在手机上移除这台宿主机：宿主机靠定时确认发现，并换上新设备码
     // （同一号码有发码冷却，所以用另一个账号和另一部手机）
     let phone2 = Identity::generate().unwrap();
-    let mut plink = phone_login(&url, &sms, &phone2, "+86 138 0013 8001", "+8613800138001").await;
+    let mut plink = email_login(&url, &sms, &phone2, "second@example.com").await;
     let c2 = state.status().code.unwrap().code;
     assert!(matches!(
         ctl_call(&mut plink, &CtlRequest::ClaimHost { code: c2.clone() }, T)

@@ -27,8 +27,8 @@ use std::{
 use tokio::{net::TcpListener, time::timeout};
 
 pub const T: Duration = Duration::from_secs(15);
-pub const NUMBER: &str = "+86 138 0013 8000";
-pub const CANON: &str = "+8613800138000";
+/// 测试账号的邮箱（全小写，即规范形式）。
+pub const EMAIL: &str = "owner@example.com";
 
 /// 记下发出的验证码，测试用它完成登录。
 #[derive(Default)]
@@ -59,7 +59,7 @@ impl Capture {
     }
 }
 
-/// 可拨动的时钟：同一个号码有发码冷却，测试里让多台设备登录同一账号要靠它快进。
+/// 可拨动的时钟：同一个邮箱有发码冷却，测试里让多台设备登录同一账号要靠它快进。
 pub struct Manual(pub AtomicU64);
 
 impl Clock for Manual {
@@ -89,11 +89,16 @@ pub async fn start_server_with_clock(
     let clock = Arc::new(Manual(AtomicU64::new(1_000_000)));
     let cfg = AccountConfig {
         registration: Registration::Open,
-        allowed_country_codes: vec!["86".into()],
         ..Default::default()
     };
-    let accounts =
-        Accounts::open(&data_dir(tag), cfg, Some(sms.clone()), None, clock.clone()).unwrap();
+    let accounts = Accounts::open(
+        &data_dir(tag),
+        cfg,
+        Some(sms.clone()),
+        Some(sms.clone()),
+        clock.clone(),
+    )
+    .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws", listener.local_addr().unwrap());
     tokio::spawn(serve(
@@ -114,20 +119,14 @@ pub async fn start_server(tag: &str) -> (String, Arc<Capture>) {
     (url, sms)
 }
 
-/// 用手机号登录，返回保持在线的链路（用来发 ClaimHost 等）。
-pub async fn phone_login(
-    url: &str,
-    sms: &Capture,
-    id: &Identity,
-    number: &str,
-    canonical: &str,
-) -> Link {
+/// 用邮箱登录，返回保持在线的链路（用来发 ClaimHost 等）。`email` 须为小写（即账号的规范形式）。
+pub async fn email_login(url: &str, sms: &Capture, id: &Identity, email: &str) -> Link {
     let mut l = Link::connect(url, id, None).await.unwrap();
     assert!(matches!(
         ctl_call(
             &mut l,
             &CtlRequest::SendCode {
-                target: number.into()
+                target: email.into()
             },
             T
         )
@@ -138,8 +137,8 @@ pub async fn phone_login(
     let r = ctl_call(
         &mut l,
         &CtlRequest::Verify {
-            target: number.into(),
-            code: sms.code(canonical),
+            target: email.into(),
+            code: sms.code(email),
             device_name: "测试手机".into(),
             kind: DeviceKind::Phone,
         },
@@ -204,7 +203,7 @@ pub async fn start_stack(
     attach_host(&url, &state).await;
     for (i, c) in clients.iter().enumerate() {
         clock.0.fetch_add(61, Ordering::SeqCst); // 同一号码的发码冷却
-        let mut phone = phone_login(&url, &sms, c, NUMBER, CANON).await;
+        let mut phone = email_login(&url, &sms, c, EMAIL).await;
         if i == 0 {
             claim_host(&mut phone, &state).await;
         }
