@@ -105,3 +105,24 @@ footer .links { display: flex; gap: 18px; flex-wrap: wrap; }
   .shotrow { grid-template-columns: 1fr 1fr; gap: 12px; }
   .kv { grid-template-columns: 1fr; }
 }
+
+/* 下载表 */
+.dlwrap { overflow-x: auto; margin: 18px 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.dl { width: 100%; border-collapse: collapse; background: var(--card); font-size: 14.5px; }
+.dl th, .dl td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.dl tbody tr:last-child td { border-bottom: 0; }
+.dl th { color: var(--mute); font-weight: 600; font-size: 13px; }
+.dl td:first-child { white-space: nowrap; }
+.dl .sum { font-family: var(--mono); font-size: 12px; word-break: break-all; color: var(--mute); min-width: 260px; }
+.dl button { font: inherit; font-size: 12px; margin-top: 6px; background: #232838; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 2px 10px; cursor: pointer; }
+.dl button:hover { border-color: var(--acc); }
+.dl code, .note code { font-family: var(--mono); font-size: 12.5px; }
+@media (max-width: 720px) {
+  .dlwrap { overflow-x: visible; border: 0; }
+  .dl, .dl tbody, .dl tr, .dl td { display: block; width: 100%; }
+  .dl thead { display: none; }
+  .dl tr { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 12px; padding: 4px 0; }
+  .dl td { border-bottom: 0; padding: 6px 14px; }
+  .dl td:first-child { white-space: normal; font-weight: 600; padding-top: 12px; }
+  .dl .sum { min-width: 0; }
+}
