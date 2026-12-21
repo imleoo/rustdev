@@ -14,7 +14,9 @@
 **设计与规划**
 - [设计与协议](Design)
 - [路线图](Roadmap)
+- [竞争路线](Competitive-Roadmap)
 - [会话接管](Session-Takeover)
+- [不杀进程的接管调研](Takeover-Research)
 - [桌面端体验优化方案](Host-Desktop-UX-Plan)
 - [宿主机 UI 设计评审](Host-UI-Design-Review)
 - [桌面连接远程宿主机](Host-UI-Remote-Hosts)
