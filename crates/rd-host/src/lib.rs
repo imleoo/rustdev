@@ -662,7 +662,7 @@ mod path_tests {
         let cases: &[(&str, &str)] = if cfg!(windows) {
             &[
                 (r"\\?\C:\Users\me\proj", r"C:\Users\me\proj"),
-                (r"\\?\D:\Leoobai\rustdev", r"D:\Leoobai\rustdev"),
+                (r"\\?\D:\work\rustdev", r"D:\work\rustdev"),
                 (r"\\?\UNC\server\share\p", r"\\server\share\p"),
                 (r"C:\plain\path", r"C:\plain\path"),
             ]
