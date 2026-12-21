@@ -1,3 +1,5 @@
+// ignore_for_file: invalid_use_of_visible_for_testing_member, unnecessary_import
+// 本文件在 tool/ 下，分析器不把它当测试文件；它确实只在 flutter test 里运行，所以放行这两类提示。
 // 把 App 的真实页面用演示数据渲染成 PNG，给推广站用。不是真机截图。
 // 用法（在 apps/rd_app 下）：
 //   flutter test tool/render_screenshots_test.dart --dart-define=SHOTS_OUT=/绝对路径/输出目录
