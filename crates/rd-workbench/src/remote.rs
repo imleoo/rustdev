@@ -29,6 +29,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
@@ -503,8 +504,15 @@ pub struct RemoteHost {
     /// 上一次看到的本端终端尺寸；变化说明本端刚 fit 过并发出 ResizeTo。
     seen_grid: Option<(u16, u16)>,
     /// 本端刚调整尺寸时，宿主机在 ResizeTo 生效前发出的列表仍会报这个旧尺寸。
-    /// 在宿主机回报本端尺寸之前，报告旧尺寸的列表不能覆盖刚调好的窗口。
+    /// 报告旧尺寸的列表不能覆盖刚调好的窗口；但只有 `stale_until` 之前发出请求的列表才可能是旧的。
     stale_size: Option<(u16, u16)>,
+    /// 已发出的 `ListSessions` 数。宿主机逐条应答且同一连接上有序，第 n 份列表回答第 n 次请求。
+    lists_sent: AtomicU64,
+    /// 已收到的会话列表数。
+    lists_seen: u64,
+    /// 看到本端尺寸变化时已发出的列表请求数：序号不超过它的列表可能早于 ResizeTo 生成；
+    /// 之后发出的请求排在 ResizeTo 后面，应答一定带着它的结果，旧尺寸再出现就是别的端真的改成了这个值。
+    stale_until: u64,
     /// 列表可能在本端拖动窗口之前就已发出。尺寸不符时再查一次，以免用旧尺寸覆盖刚发出的 ResizeTo。
     checking_grid: Option<(u16, u16)>,
     /// 同会话重新取快照，不中断输入；先收到 Attached，再收到 Snapshot。
@@ -551,6 +559,9 @@ impl RemoteHost {
             viewers: None,
             seen_grid: None,
             stale_size: None,
+            lists_sent: AtomicU64::new(0),
+            lists_seen: 0,
+            stale_until: 0,
             checking_grid: None,
             refresh_session: None,
             switching: None,
@@ -566,6 +577,9 @@ impl RemoteHost {
     }
 
     pub fn send(&self, m: ClientMsg) {
+        if matches!(m, ClientMsg::ListSessions) {
+            self.lists_sent.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = self.conn.tx.send(m);
     }
 
@@ -878,11 +892,17 @@ impl RemoteHost {
             self.stale_size = self.seen_grid;
             self.seen_grid = Some(grid);
             self.checking_grid = None;
+            self.stale_until = self.lists_sent.load(Ordering::SeqCst);
         }
         if self.stale_size == Some(reported) {
-            // 旧尺寸：再查一次，等宿主机回报本端刚发出的尺寸，不能用它覆盖刚调好的窗口。
-            self.send(ClientMsg::ListSessions);
-            return;
+            if self.lists_seen <= self.stale_until {
+                // 可能是 ResizeTo 生效前生成的旧列表：再查一次，不能用它覆盖刚调好的窗口。
+                self.send(ClientMsg::ListSessions);
+                return;
+            }
+            // 这份列表的请求排在 ResizeTo 之后，报的就是现在的尺寸：别的端把它改回了旧值，
+            // 不是延迟。继续当旧列表只会一直重查，本端终端永远停在与宿主机不一致的尺寸上。
+            self.stale_size = None;
         }
         if reported == grid {
             self.stale_size = None;
@@ -911,6 +931,8 @@ impl RemoteHost {
             HostMsg::Hello { .. } => {}
             HostMsg::Tools(t) => self.tools = crate::order_tools(t),
             HostMsg::Sessions(s) => {
+                // 宿主机偶尔会不请自来地推一份列表（结束会话失败时），不能让序号跑到请求数前面。
+                self.lists_seen = (self.lists_seen + 1).min(self.lists_sent.load(Ordering::SeqCst));
                 self.sync_shared_screen(&s);
                 self.sessions = s;
                 self.sessions_loaded = true;
@@ -1435,6 +1457,61 @@ mod tests {
             );
             assert_eq!(f.h.term.as_ref().unwrap().size(), (16, 42));
         }
+    }
+
+    /// 本端 fit 之前会话是 38×58；fit 成 46×58 发出 ResizeTo 后，别的端（宿主机窗口）又把共享尺寸改回 38×58。
+    /// 宿主机报的 38×58 与“旧尺寸”相同，但它是排在 ResizeTo 之后的请求的应答，是真实变化，
+    /// 不能一直当作迟到的旧列表重查：否则本端终端永远停在 46 行，与宿主机不一致。
+    #[test]
+    fn a_size_equal_to_the_old_one_is_real_once_the_probe_sent_after_resize_comes_back() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 38,
+            cols: 58,
+        });
+        f.h.apply(HostMsg::Snapshot(b"screen".to_vec())); // 自动发出第 1 次 ListSessions
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 38, 58, 2)])); // 第 1 份：基线
+        f.drain_sent();
+
+        // 本端面板更高：fit 成 46×58 并发出 ResizeTo。此时已有第 2 次请求在途（可能早于 ResizeTo 生成）。
+        f.h.term.as_mut().unwrap().fit(46, 58);
+        assert_eq!(f.h.term.as_ref().unwrap().size(), (46, 58));
+        f.h.send(ClientMsg::ListSessions);
+        f.drain_sent();
+
+        // 第 2 份：38×58、三个订阅者。请求早于本端发现尺寸变化，可能是旧列表：只复查，不挂接。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 38, 58, 3)]));
+        let sent = f.drain_sent();
+        assert!(sent.contains(&ClientMsg::ListSessions), "要复查：{sent:?}");
+        assert!(
+            !sent.iter().any(|m| matches!(m, ClientMsg::Attach { .. })),
+            "在途的可能是旧列表，不能直接挂接：{sent:?}"
+        );
+
+        // 第 3 份：复查的应答，排在 ResizeTo 之后，仍是 38×58 = 真的被改回去了。
+        // 订阅者数变了（2→3），先再确认一次尺寸，不能因为“与旧尺寸相同”而永远只复查。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 38, 58, 3)]));
+        let sent = f.drain_sent();
+        assert!(
+            sent.contains(&ClientMsg::ListSessions),
+            "要再确认：{sent:?}"
+        );
+
+        // 第 4 份：确认一致，按宿主机的尺寸整屏重取。
+        f.h.apply(HostMsg::Sessions(vec![wire_session(7, 38, 58, 3)]));
+        let sent = f.drain_sent();
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                ClientMsg::Attach {
+                    session: 7,
+                    rows: 38,
+                    cols: 58
+                }
+            )),
+            "宿主机尺寸确认变了，必须按它重新挂接：{sent:?}"
+        );
     }
 
     /// 复查后仍不一致说明是另一端真的改了尺寸：按新尺寸整屏重取，
