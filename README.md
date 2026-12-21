@@ -1,6 +1,15 @@
-# RustDev
+<p align="center">
+  <img src="crates/rd-host-ui/assets/app-icon.png" alt="RustDev logo" width="128" height="128">
+</p>
 
-[English summary](#english-summary)
+<h1 align="center">RustDev</h1>
+
+<p align="center">
+  用手机接着操控电脑上的 CLI AI 编程会话 · Continue your CLI AI coding sessions from your phone<br>
+  <a href="https://github.com/imleoo/rustdev/releases/tag/v0.1.0">下载 / Download</a> ·
+  <a href="https://b517.com/">网站 / Website</a> ·
+  <a href="#english-summary">English summary</a>
+</p>
 
 离开电脑后，用手机接着操控电脑上正在跑的 CLI AI 编程会话（claude / codex / codebuddy / agy），查看项目与 Git 改动，编辑 Markdown。手机与电脑之间经中继服务器端到端加密，**服务器只转发密文，看不到终端内容**。
 
