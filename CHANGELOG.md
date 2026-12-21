@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。预览阶段不承诺协议兼容，升级时中继、宿主机、App 需用同一版本（协议版本见 `docs/Design.md`）。
 
+## 0.2.0（开发中，2026-12-21）
+
+对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.2.0 范围。
+
+### 新增
+
+- **撰写栏**：终端页加原生文本框（多行、输入法、语音听写），发送时整段一次写入（bracketed paste 包裹）再回车；现有快捷按键栏原样保留。
+- **检查新版本**：App 与宿主机界面加“检查新版本”，读 GitHub Release 的最新 tag，只提示不自动安装。请求会暴露 IP 给 GitHub，提示里写明。
+
 ## 0.1.1（预览版，2026-12-21）
 
 对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.1.1 范围与 [Code-Review-0.1.1](docs/Code-Review-0.1.1) 评审意见的修订。

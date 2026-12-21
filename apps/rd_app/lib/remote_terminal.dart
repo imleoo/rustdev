@@ -422,6 +422,20 @@ class RemoteTerminal {
     client.input(session: shown, data: bytes);
   }
 
+  /// 撰写栏的发送：整段文本用 bracketed paste 包起来一次写入，再回车。
+  /// bracketed paste（`ESC[200~` … `ESC[201~`）让支持它的 CLI 把整段当成一次粘贴，
+  /// 不会逐字符触发补全或把多行当成多次回车；不支持的 CLI 会看到转义序列，但文本仍在。
+  void sendComposer(String text) {
+    if (text.isEmpty) return;
+    final bytes = <int>[
+      ...utf8.encode('\x1B[200~'),
+      ...utf8.encode(text),
+      ...utf8.encode('\x1B[201~'),
+      ...utf8.encode('\r'),
+    ];
+    _sendInput(bytes);
+  }
+
   /// 队尾：下一个请求等它结束再发。第一个请求没有前驱，在调用时才创建已完成的 Future（而不是在字段初始化时——
   /// 那时可能处在别的 Zone 里，之后在 fake async 之类的 Zone 里等它就要等到真实事件循环）。
   Future<void>? _askTail;

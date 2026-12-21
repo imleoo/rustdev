@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_env.dart';
 import 'remote_terminal.dart' show shortError;
 import 'src/rust/api/account.dart';
+import 'update_check.dart';
 
 /// 账号与设备：查看登录标识、设备指纹，重命名或移除设备，退出登录，注销账号。
 /// 退出或注销成功时以 `true` 返回上一页。
@@ -103,6 +104,35 @@ class _AccountPageState extends State<AccountPage> {
     if (ok) await _run(() => accountRemoveDevice(params: env.account, idHex: d.idHex));
   }
 
+  /// 检查新版本：读 GitHub Release 的最新 tag，只提示不自动安装。
+  /// 请求会暴露 IP 给 GitHub，提示里写明。
+  Future<void> _checkUpdate() async {
+    setState(() => _busy = true);
+    try {
+      final result = await checkLatestRelease();
+      if (!mounted) return;
+      switch (result) {
+        case UpdateCheckUpToDate():
+          _snack('已是最新版本（$appVersion）');
+        case UpdateCheckAvailable(:final tag, :final url):
+          showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('有新版本'),
+              content: Text('最新版本是 $tag（当前 $appVersion）。\n下载地址：$url\n\n请手动下载更新；本应用不会自动安装。'),
+              actions: [
+                FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('知道了')),
+              ],
+            ),
+          );
+        case UpdateCheckFailed(:final message):
+          _snack('检查新版本失败：$message');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -147,6 +177,12 @@ class _AccountPageState extends State<AccountPage> {
             ),
           ),
           const Divider(height: 32),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _checkUpdate,
+            icon: const Icon(Icons.system_update_alt),
+            label: Text('检查新版本（当前 $appVersion）'),
+          ),
+          const SizedBox(height: 12),
           OutlinedButton.icon(
             onPressed: () => showLicensePage(
               context: context,

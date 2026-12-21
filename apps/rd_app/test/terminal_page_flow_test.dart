@@ -1,4 +1,5 @@
 // 终端页与会话切换状态机的衔接：失败只认领自己的、被别的页面压住时不误弹、输入丢弃要提示。
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/remote_terminal.dart';
@@ -127,6 +128,39 @@ void main() {
     net.current.emit(snapshot());
     await t.pump();
     expect(net.current.inputs, isEmpty);
+    await finish(t);
+  });
+
+  testWidgets('撰写栏：展开后整段一次写入（bracketed paste 包裹 + 回车），快捷键栏仍在', (t) async {
+    await openFrom(t, attach: 5);
+    net.current.emit(attached(5));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+
+    // 快捷按键栏原样保留：撰写栏加进来不拿掉它
+    expect(find.text('Esc'), findsOneWidget);
+    expect(find.text('Ctrl'), findsOneWidget);
+    expect(find.text('Enter'), findsOneWidget);
+
+    // 展开撰写栏
+    await t.tap(find.byTooltip('展开撰写栏'));
+    await t.pump();
+    expect(find.text('发送'), findsOneWidget);
+
+    // 写多行文本并发送
+    await t.enterText(find.byType(TextField), '第一行\n第二行');
+    await t.tap(find.text('发送'));
+    await t.pump();
+
+    // 整段一次写入：一次 input 调用，内容含 bracketed paste 序列与结尾回车
+    expect(net.current.inputs.length, 1, reason: '整段一次写入，不能拆成多次');
+    final bytes = net.current.inputs.single.$2;
+    final text = const Utf8Decoder(allowMalformed: true).convert(bytes);
+    expect(text, contains('\x1B[200~'), reason: 'bracketed paste 开始序列');
+    expect(text, contains('第一行\n第二行'), reason: '多行原样保留');
+    expect(text, endsWith('\x1B[201~\r'), reason: '结束序列后跟回车');
+    expect(net.current.inputs.single.$1, 5);
     await finish(t);
   });
 }

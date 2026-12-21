@@ -26,11 +26,14 @@ class _TerminalPageState extends State<TerminalPage> {
 
   final _controller = TerminalController();
   final _focus = FocusNode();
+  final _composerFocus = FocusNode();
+  final _composerController = TextEditingController();
   double _fontSize = _defaultFontSize;
   late ProjectInfo? _project = widget.project;
   final _view = GlobalKey<TerminalViewState>();
   PointerDownEvent? _down;
   TerminalLink? _hit;
+  bool _composerOpen = false;
 
   // xterm 4.0.0 的手势层只派发 onSingleTapUp，未调用 TerminalView.onTapUp。
   // 旁听短按，不与终端的滚动、长按选字和输入手势竞争。
@@ -163,6 +166,8 @@ class _TerminalPageState extends State<TerminalPage> {
     widget.remote.flowFailures.removeListener(_onFlowFailure);
     _controller.dispose();
     _focus.dispose();
+    _composerFocus.dispose();
+    _composerController.dispose();
     super.dispose();
   }
 
@@ -200,6 +205,12 @@ class _TerminalPageState extends State<TerminalPage> {
                   _focus.requestFocus();
                 }
               },
+            ),
+            // 撰写栏：原生文本框写长提示词（多行、输入法、语音听写），整段一次发送
+            IconButton(
+              icon: Icon(_composerOpen ? Icons.close : Icons.edit_note),
+              tooltip: _composerOpen ? '收起撰写栏' : '展开撰写栏',
+              onPressed: () => setState(() => _composerOpen = !_composerOpen),
             ),
             PopupMenuButton<int>(
               tooltip: '终端选项',
@@ -259,6 +270,16 @@ class _TerminalPageState extends State<TerminalPage> {
                         child: Text('会话已结束，退出码 $code', style: const TextStyle(color: Colors.white)),
                       ),
               ),
+              if (_composerOpen)
+                _Composer(
+                  controller: _composerController,
+                  focusNode: _composerFocus,
+                  onSend: (text) {
+                    widget.remote.sendComposer(text);
+                    _composerController.clear();
+                    _focus.requestFocus();
+                  },
+                ),
               _ShortcutBar(remote: r),
             ],
           ),
@@ -285,6 +306,58 @@ class _StateDot extends StatelessWidget {
       const SizedBox(width: 6),
       Text(label, style: const TextStyle(fontSize: 12)),
     ]);
+  }
+}
+
+/// 撰写栏：原生文本框写长提示词。多行、系统输入法、语音听写都用原生能力；
+/// 发送时整段一次写入终端（bracketed paste 包裹），再回车。与 xterm 的逐键输入共存：
+/// 点终端任意处回到逐键输入，点撰写栏的发送按钮整段提交。
+class _Composer extends StatelessWidget {
+  const _Composer({required this.controller, required this.focusNode, required this.onSend});
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final void Function(String text) onSend;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.grey.shade900,
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              focusNode: focusNode,
+              minLines: 1,
+              maxLines: 6,
+              style: const TextStyle(fontSize: 14),
+              decoration: const InputDecoration(
+                hintText: '写提示词…（多行、输入法、语音听写）',
+                border: OutlineInputBorder(),
+                contentPadding: EdgeInsets.all(8),
+              ),
+              textInputAction: TextInputAction.send,
+              onSubmitted: (text) {
+                if (text.trim().isNotEmpty) onSend(text);
+              },
+            ),
+          ),
+          const SizedBox(width: 8),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: FilledButton(
+              onPressed: () {
+                final text = controller.text;
+                if (text.trim().isNotEmpty) onSend(text);
+              },
+              child: const Text('发送'),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

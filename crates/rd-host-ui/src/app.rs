@@ -315,6 +315,8 @@ pub struct App {
     panel_widths: (f32, f32),
     /// 账号下另一台宿主机的远程视图（顶部标签栏里的远程标签）
     remote_ui: remote_ui::RemoteUi,
+    /// 检查新版本的结果（后台线程回传）；`None` 表示没有在查或还没结果
+    update_check: Option<Receiver<crate::update::CheckResult>>,
 }
 
 use crate::ai_panel::{ai_follow, AiFollow};
@@ -382,6 +384,7 @@ impl App {
             wb,
             terms: Terminals::new(notify.clone()),
             remote_ui: remote_ui::RemoteUi::new(notify),
+            update_check: None,
             side: Side::Files,
             focus: DesktopFocus::Editor,
             prev_focus: DesktopFocus::Editor,
@@ -881,7 +884,7 @@ impl App {
             });
     }
 
-    fn devices_panel(&self, ui: &mut egui::Ui, status: &HostStatus) {
+    fn devices_panel(&mut self, ui: &mut egui::Ui, status: &HostStatus) {
         let sessions = self.running.as_ref().map_or(0, |r| r.running_sessions());
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(self.t("已连接设备", "Connected devices")).strong());
@@ -924,6 +927,23 @@ impl App {
                 }
             });
         }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .small_button(self.t("检查新版本", "Check for updates"))
+                .on_hover_text(self.t(
+                    "读 GitHub Release 的最新版本号，只提示不自动安装。请求会暴露你的 IP 给 GitHub。",
+                    "Reads the latest GitHub Release tag; only notifies, never installs. The request exposes your IP to GitHub.",
+                ))
+                .clicked()
+            {
+                self.check_update(ui.ctx());
+            }
+            ui.label(
+                RichText::new(format!("当前 {}", crate::update::CURRENT_VERSION))
+                    .small()
+                    .color(panes::weak_color()),
+            );
+        });
     }
 
     fn events_panel(&self, ui: &mut egui::Ui, status: &HostStatus) {
@@ -2177,6 +2197,59 @@ impl App {
         }
     }
 
+    /// 检查新版本：后台线程读 GitHub Release 的最新 tag，结果经 channel 回传，
+    /// 主循环 poll 到后提示。请求会暴露 IP 给 GitHub，隐私文案里要写明。
+    fn check_update(&mut self, ctx: &egui::Context) {
+        if self.update_check.is_some() {
+            return; // 已经在查了
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::update::check_latest();
+            let _ = tx.send(result);
+            ctx2.request_repaint();
+        });
+        self.update_check = Some(rx);
+        self.message = Some((
+            format!("正在检查新版本…（当前 {}）", crate::update::CURRENT_VERSION),
+            false,
+        ));
+    }
+
+    fn poll_update_check(&mut self) {
+        let done = match &self.update_check {
+            Some(rx) => match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(mpsc::TryRecvError::Disconnected) => Some(crate::update::CheckResult::Failed(
+                    "检查线程意外结束".into(),
+                )),
+                Err(mpsc::TryRecvError::Empty) => None,
+            },
+            None => None,
+        };
+        if let Some(result) = done {
+            self.update_check = None;
+            match result {
+                crate::update::CheckResult::UpToDate => {
+                    self.message = Some((
+                        format!("已是最新版本（{}）", crate::update::CURRENT_VERSION),
+                        false,
+                    ));
+                }
+                crate::update::CheckResult::Available { tag, url } => {
+                    self.message = Some((
+                        format!("有新版本 {tag}（当前 {}），下载地址：{url}", crate::update::CURRENT_VERSION),
+                        false,
+                    ));
+                }
+                crate::update::CheckResult::Failed(e) => {
+                    self.message = Some((format!("检查新版本失败：{e}"), true));
+                }
+            }
+        }
+    }
+
     fn toggle_agy_bridge(&mut self, on: bool) {
         let (settings_path, script, backup) = (
             quota::agy_settings_path(),
@@ -3177,6 +3250,7 @@ impl App {
         // 手机或别的桌面端在这台宿主机上打开 / 关闭了项目：写回配置，重启后还在
         self.persist_projects();
         self.poll_legacy_import();
+        self.poll_update_check();
         self.terms.sync(self.running.as_ref().map(|r| &*r.state));
         // 远程关了活动项目、tick 里换了项目：下面整帧都不能再带着旧项目的瞬态状态
         self.note_project_switch(&mut active_seen);

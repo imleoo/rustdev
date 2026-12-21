@@ -14,6 +14,7 @@ mod remote_ui;
 mod terminal;
 mod theme;
 mod tray;
+mod update;
 mod wake;
 mod widgets;
 

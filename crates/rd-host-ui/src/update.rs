@@ -1,0 +1,107 @@
+//! 检查新版本：读 GitHub Release 的最新 tag，与本机版本比较，只提示不自动安装。
+//! 请求会暴露 IP 给 GitHub（api.github.com），隐私文案里要写明。
+
+use std::time::Duration;
+
+/// 本机版本，编译时从 Cargo 注入（`env!("CARGO_PKG_VERSION")`）。
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/imleoo/rustdev/releases/latest";
+
+/// 检查结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckResult {
+    /// 已是最新（或 GitHub 上的版本号解析不了，不敢说旧）
+    UpToDate,
+    /// 有更新：最新 tag（如 `v0.1.1`）与它的 Release 页面
+    Available { tag: String, url: String },
+    /// 检查失败的原因
+    Failed(String),
+}
+
+/// 从 `v0.1.1` 这样的 tag 取出 `0.1.1`；没有 `v` 前缀也接受。
+fn strip_tag(tag: &str) -> &str {
+    tag.strip_prefix('v').unwrap_or(tag)
+}
+
+/// 比较两个版本号：按点分段，逐段比数字；段数不同按 0 补齐。
+/// 返回 `Ordering`：`Greater` 表示 `a` 新。
+fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa: Vec<u32> = a.split('.').filter_map(|s| s.parse().ok()).collect();
+    let pb: Vec<u32> = b.split('.').filter_map(|s| s.parse().ok()).collect();
+    let n = pa.len().max(pb.len());
+    for i in 0..n {
+        let x = pa.get(i).copied().unwrap_or(0);
+        let y = pb.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// 检查最新版本。同步阻塞（ureq），调用方放到后台线程。
+pub fn check_latest() -> CheckResult {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into();
+    let mut resp = match agent
+        .get(LATEST_RELEASE_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", &format!("rustdev-host/{CURRENT_VERSION}"))
+        .call()
+    {
+        Ok(r) => r,
+        Err(ureq::Error::StatusCode(403)) => {
+            return CheckResult::Failed("GitHub API 限流（未认证每小时 60 次），稍后再试".into())
+        }
+        Err(e) => return CheckResult::Failed(format!("GitHub 不可达：{e}")),
+    };
+    let body = match resp.body_mut().read_to_string() {
+        Ok(b) => b,
+        Err(_) => return CheckResult::Failed("读取 GitHub 返回失败".into()),
+    };
+    let v: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => return CheckResult::Failed(format!("GitHub 返回无法解析：{e}")),
+    };
+    let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
+    let url = v
+        .get("html_url")
+        .and_then(|u| u.as_str())
+        .unwrap_or("https://github.com/imleoo/rustdev/releases")
+        .to_string();
+    if tag.is_empty() {
+        return CheckResult::Failed("GitHub 返回里没有 tag_name".into());
+    }
+    let latest = strip_tag(tag);
+    if compare_versions(latest, CURRENT_VERSION) == std::cmp::Ordering::Greater {
+        CheckResult::Available {
+            tag: tag.to_string(),
+            url,
+        }
+    } else {
+        CheckResult::UpToDate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_tag_removes_v_prefix() {
+        assert_eq!(strip_tag("v0.1.1"), "0.1.1");
+        assert_eq!(strip_tag("0.1.1"), "0.1.1");
+    }
+
+    #[test]
+    fn compare_versions_orders_numerically() {
+        assert_eq!(compare_versions("0.1.1", "0.1.0"), std::cmp::Ordering::Greater);
+        assert_eq!(compare_versions("0.1.0", "0.1.1"), std::cmp::Ordering::Less);
+        assert_eq!(compare_versions("0.2.0", "0.10.0"), std::cmp::Ordering::Less, "按数字比，不是字典序");
+        assert_eq!(compare_versions("1.0", "1.0.0"), std::cmp::Ordering::Equal, "段数不同按 0 补齐");
+    }
+}
