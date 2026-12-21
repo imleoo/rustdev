@@ -20,10 +20,16 @@
   .meter { height:6px; background:var(--line); border-radius:3px; margin-top:6px; overflow:hidden; }
   .meter i { display:block; height:100%; background:var(--acc); }
   .meter i.hot { background:var(--bad); }
-  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
-  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--mute); font-weight:500; font-size:12px; background:#fafbfc; }
-  tr:last-child td { border-bottom:0; }
+  .tblwrap { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; margin:12px 0; }
+  .tblscroll { overflow-x:auto; }
+  table { width:100%; border-collapse:separate; border-spacing:0; }
+  th, td { text-align:left; padding:10px 14px; border-bottom:1px solid var(--line); vertical-align:middle; white-space:nowrap; }
+  td.wrap { white-space:normal; word-break:break-all; }
+  thead th { color:var(--mute); font-weight:600; font-size:12px; background:#fafbfc; border-bottom:1px solid var(--line); }
+  tbody tr:hover td { background:#f5f8fd; }
+  tbody tr:last-child td { border-bottom:0; }
+  td.num { font-variant-numeric:tabular-nums; }
+  td.act { text-align:right; }
   button.b, input, select, textarea { font:inherit; }
   button.b { border:1px solid var(--line); background:var(--card); padding:4px 10px; border-radius:6px; cursor:pointer; }
   button.b:hover { border-color:var(--acc); }

@@ -102,6 +102,11 @@ async function viewOverview(root) {
 
 let userQuery = '';
 
+function table(cols, rows) {
+  return h('div', { class: 'tblwrap' }, h('div', { class: 'tblscroll' },
+    h('table', {}, h('thead', {}, h('tr', {}, cols.map((t) => h('th', {}, t)))), h('tbody', {}, rows))));
+}
+
 async function viewUsers(root) {
   const d = await api('GET', '/users?limit=100&q=' + encodeURIComponent(userQuery));
   const q = h('input', { placeholder: '手机号、邮箱、账号编号或掩码片段', value: userQuery, style: 'width:320px' });
@@ -109,16 +114,16 @@ async function viewUsers(root) {
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
   const detail = h('div', { id: 'detail' });
   const rows = d.users.map((u) => h('tr', {},
-    h('td', { class: 'mono' }, u.id),
+    h('td', { class: 'mono num' }, u.id),
     h('td', {}, u.contact),
     h('td', {}, fmt(u.created)),
     h('td', {}, fmt(u.last_login)),
-    h('td', {}, u.online + ' / ' + u.devices),
+    h('td', { class: 'num' }, u.online + ' / ' + u.devices),
     h('td', {}, u.suspended ? h('span', { class: 'tag bad', title: u.suspended }, '已停用') : h('span', { class: 'tag ok' }, '正常')),
-    h('td', {}, h('button', { class: 'b', onclick: () => showUser(u.id, detail) }, '详情'))));
+    h('td', { class: 'act' }, h('button', { class: 'b', onclick: () => showUser(u.id, detail) }, '详情'))));
   root.replaceChildren(
     h('div', { class: 'row' }, q, h('button', { class: 'b', onclick: run }, '搜索'), h('span', { style: 'color:var(--mute)' }, '共 ' + d.total + ' 个，显示最近 ' + d.users.length + ' 个')),
-    h('table', {}, h('thead', {}, h('tr', {}, ['编号', '登录标识', '注册时间', '最近登录', '在线 / 设备', '状态', ''].map((t) => h('th', {}, t)))), h('tbody', {}, rows)),
+    table(['编号', '登录标识', '注册时间', '最近登录', '在线 / 设备', '状态', ''], rows),
     detail);
 }
 
@@ -126,9 +131,9 @@ async function showUser(id, box) {
   const u = await api('GET', '/users/' + id);
   const act = (label, cls, fn) => h('button', { class: 'b ' + cls, onclick: async () => { try { await fn(); await showUser(id, box); } catch (e) { toast(e.message); } } }, label);
   const devs = u.device_list.map((v) => h('tr', {},
-    h('td', {}, v.name), h('td', {}, v.kind === 'host' ? '宿主机' : '手机'), h('td', { class: 'mono' }, v.fingerprint),
+    h('td', {}, v.name), h('td', {}, v.kind === 'host' ? '宿主机' : '手机'), h('td', { class: 'mono wrap' }, v.fingerprint),
     h('td', {}, v.online ? h('span', { class: 'tag ok' }, '在线') : h('span', { class: 'tag' }, '离线')), h('td', {}, fmt(v.added)),
-    h('td', {}, act('移除', 'danger', async () => { if (confirm('移除设备“' + v.name + '”？它会被立即断开。')) { await api('DELETE', '/devices/' + v.id); toast('已移除'); } }))));
+    h('td', { class: 'act' }, act('移除', 'danger', async () => { if (confirm('移除设备“' + v.name + '”？它会被立即断开。')) { await api('DELETE', '/devices/' + v.id); toast('已移除'); } }))));
   box.replaceChildren(h('div', { class: 'panel' },
     h('h3', {}, '账号 ' + u.id + '　' + u.contact),
     h('div', { class: 'row' },
@@ -136,15 +141,22 @@ async function showUser(id, box) {
         ? [h('span', { class: 'tag bad' }, '已停用：' + u.suspended), act('恢复', '', async () => { await api('POST', '/users/' + id + '/unsuspend'); toast('已恢复'); })]
         : act('停用', 'danger', async () => { const r = prompt('停用原因（会记入审计）：', ''); if (r !== null) { await api('POST', '/users/' + id + '/suspend', { reason: r }); toast('已停用，设备已断开'); } }),
       act('删除账号', 'danger', async () => { if (confirm('永久删除账号 ' + u.contact + ' 及其全部设备？此操作不可恢复。') && prompt('请输入账号编号 ' + id + ' 确认：') === String(id)) { await api('DELETE', '/users/' + id + '?confirm=' + id); toast('账号已删除'); userQuery = ''; render(); } })),
-    h('table', {}, h('thead', {}, h('tr', {}, ['设备名', '类型', '公钥指纹', '状态', '登记时间', ''].map((t) => h('th', {}, t)))), h('tbody', {}, devs))));
+    table(['设备名', '类型', '公钥指纹', '状态', '登记时间', ''], devs)));
 }
 
 async function viewAudit(root) {
   const d = await api('GET', '/audit?limit=300');
-  const rows = d.events.map((e) => h('tr', {}, h('td', {}, fmt(e.ts)), h('td', {}, e.kind), h('td', {}, e.actor), h('td', { class: 'mono' }, e.user || ''), h('td', {}, e.contact), h('td', { class: 'mono' }, e.ip), h('td', {}, e.detail)));
+  const rows = d.events.map((e) => h('tr', {},
+    h('td', { class: 'num' }, fmt(e.ts)),
+    h('td', {}, h('span', { class: 'tag' }, e.kind)),
+    h('td', {}, e.actor),
+    h('td', { class: 'mono' }, e.user || ''),
+    h('td', {}, e.contact),
+    h('td', { class: 'mono' }, e.ip),
+    h('td', { class: 'wrap' }, e.detail)));
   root.replaceChildren(
     h('div', { class: 'row' }, h('button', { class: 'b', onclick: render }, '刷新'), h('span', { style: 'color:var(--mute)' }, '最近 300 条；事件只记录掩码后的手机号与邮箱，保留期限由服务配置决定。')),
-    h('table', {}, h('thead', {}, h('tr', {}, ['时间', '事件', '来源', '账号', '标识', 'IP', '说明'].map((t) => h('th', {}, t)))), h('tbody', {}, rows)));
+    table(['时间', '事件', '来源', '账号', '标识', 'IP', '说明'], rows));
 }
 
 async function viewSettings(root) {
