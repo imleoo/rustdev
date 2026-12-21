@@ -126,10 +126,15 @@ fn login_lists_hosts_and_a_session_runs_on_the_other_machine() {
     h.term
         .as_mut()
         .unwrap()
-        .send(b"echo rd-remote-$((6*7)); pwd\n");
+        // sleep 让 pwd 的输出一定晚于 echo 的输出：只等到第一行就断言会读到半屏画面
+        .send(b"echo rd-remote-$((6*7)); sleep 0.4; pwd\n");
+    // 两条命令的输出分两次到屏幕：要等到 echo 的结果行之后出现 pwd 的绝对路径行，再断言目录
     let text = pump_until(&mut h, "命令输出", |h| {
         let t = screen_text(h);
-        t.lines().any(|l| l.trim() == "rd-remote-42").then_some(t)
+        let mut lines = t.lines().map(str::trim);
+        let after_echo = lines.by_ref().skip_while(|l| *l != "rd-remote-42").skip(1);
+        let has_pwd = after_echo.into_iter().any(|l| l.starts_with('/'));
+        has_pwd.then_some(t)
     });
     assert!(text.contains("demo"), "会话应在项目目录里启动：{text}");
 
