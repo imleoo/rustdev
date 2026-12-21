@@ -5320,6 +5320,7 @@ dependencies = [
  "rd-core",
  "rd-host",
  "rd-workbench",
+ "tokio",
  "tracing-subscriber",
  "unicode-width",
  "windows-sys 0.59.0",

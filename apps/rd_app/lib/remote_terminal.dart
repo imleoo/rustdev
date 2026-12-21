@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:xterm/xterm.dart';
 
 import 'notify.dart';
@@ -56,6 +57,14 @@ class RemoteTerminal {
       } catch (_) {}
     };
   }
+
+  /// 弹“会话在等你”通知；测试里换成记录调用的假实现。
+  @visibleForTesting
+  Future<void> Function({required String tool}) notifyWaiting = Notifier.instance.sessionWaiting;
+
+  /// App 是否在前台；测试里可换。
+  @visibleForTesting
+  bool Function() isForeground = () => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   final ConnectParams params;
   final Terminal terminal;
@@ -213,13 +222,12 @@ class RemoteTerminal {
         toolsLoaded.value = true;
         tools.value = names;
       case HostEvent_Attached(:final session):
-        final before = _flow.shown;
         if (_flow.onAttached(session)) {
-          if (before != session) {
-            // 切到另一个会话：清掉上一个会话遗留的屏幕与滚动历史（重连回同一会话则保留）
-            terminal.mainBuffer.clear();
-            terminal.altBuffer.clear();
-          }
+          // 宿主机紧接着会把这个会话的滚动历史整段补发（Snapshot 之前的 Output），所以不管是切到另一个会话
+          // 还是重连回同一个会话，都先清掉本地遗留的屏幕与滚动历史：重连回同一会话时若保留，
+          // 补发的历史会和本地已有的那份叠在一起，向上翻到的是重复内容。
+          terminal.mainBuffer.clear();
+          terminal.altBuffer.clear();
           exitCode.value = null;
         }
         _publishFlow();
@@ -272,9 +280,10 @@ class RemoteTerminal {
       case HostEvent_Closed(:final reason):
         _onClosed(reason);
       case HostEvent_SessionWaiting(:final session, :final tool):
-        // “会话在等你”（推送第 0 步）：弹本地通知，点击回到该会话。
-        // session 为 null 表示外部终端里的进程（还没被接管），通知文案不指向具体会话。
-        Notifier.instance.sessionWaiting(session: session, tool: tool);
+        // “会话在等你”（推送第 0 步）：弹本地通知。session 是宿主机自己的会话号（外部终端里的进程为 null）。
+        // 用户正开着 App、看着的就是这个会话时不打扰他。
+        final watching = session != null && session == _flow.shown && isForeground();
+        if (!watching) notifyWaiting(tool: tool);
     }
   }
 
@@ -427,18 +436,16 @@ class RemoteTerminal {
     client.input(session: shown, data: bytes);
   }
 
-  /// 撰写栏的发送：整段文本用 bracketed paste 包起来一次写入，再回车。
-  /// bracketed paste（`ESC[200~` … `ESC[201~`）让支持它的 CLI 把整段当成一次粘贴，
-  /// 不会逐字符触发补全或把多行当成多次回车；不支持的 CLI 会看到转义序列，但文本仍在。
+  /// 撰写栏的发送：整段文本一次写入，再回车。
+  /// 程序开启了 bracketed paste（`ESC[?2004h`，终端模型会记下）时，用 `ESC[200~` … `ESC[201~` 包起来，
+  /// 让它把整段当成一次粘贴，多行不会变成多次回车；没开启时不能发这对序列——程序不认识，
+  /// 会把 `^[[200~` 当成输入原样显示出来——此时多行文本按终端习惯用回车（`\r`）分行。
   void sendComposer(String text) {
     if (text.isEmpty) return;
-    final bytes = <int>[
-      ...utf8.encode('\x1B[200~'),
-      ...utf8.encode(text),
-      ...utf8.encode('\x1B[201~'),
-      ...utf8.encode('\r'),
-    ];
-    _sendInput(bytes);
+    final body = terminal.bracketedPasteMode
+        ? '\x1B[200~$text\x1B[201~'
+        : text.replaceAll('\r\n', '\n').replaceAll('\n', '\r');
+    _sendInput(utf8.encode('$body\r'));
   }
 
   /// 队尾：下一个请求等它结束再发。第一个请求没有前驱，在调用时才创建已完成的 Future（而不是在字段初始化时——

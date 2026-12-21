@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'app_env.dart';
@@ -14,9 +16,10 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
   registerRustLicenses();
-  // 本地通知（推送第 0 步）：初始化通知渠道并请求权限（Android 13+）
+  // 本地通知（推送第 0 步）：先初始化渠道；权限弹窗要等用户点选，放到界面出来之后再请求
   await Notifier.instance.init();
   runApp(const RustDevApp());
+  unawaited(Notifier.instance.requestPermission());
 }
 
 class RustDevApp extends StatelessWidget {

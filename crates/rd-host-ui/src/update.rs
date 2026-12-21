@@ -57,6 +57,10 @@ pub fn check_latest() -> CheckResult {
         Err(ureq::Error::StatusCode(403)) => {
             return CheckResult::Failed("GitHub API 限流（未认证每小时 60 次），稍后再试".into())
         }
+        // 404 是仓库还没有任何正式 Release，不是网络问题
+        Err(ureq::Error::StatusCode(code)) => {
+            return CheckResult::Failed(format!("GitHub 返回 {code}"))
+        }
         Err(e) => return CheckResult::Failed(format!("GitHub 不可达：{e}")),
     };
     let body = match resp.body_mut().read_to_string() {

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/app_env.dart';
 import 'package:rd_app/update_check.dart';
@@ -28,6 +30,22 @@ void main() {
       expect(compareVersions(stripTag('v0.1.1'), appVersion), 0);
       // 假如最新是 v0.2.0：应提示更新
       expect(compareVersions(stripTag('v0.2.0'), appVersion), greaterThan(0));
+    });
+  });
+
+  group('版本号', () {
+    // “检查新版本”拿 appVersion 与 GitHub 的最新 tag 比较：发版时漏改任何一处都会误报或漏报更新
+    String field(String file, RegExp re) {
+      final m = re.firstMatch(File(file).readAsStringSync());
+      expect(m, isNotNull, reason: '$file 里找不到版本号');
+      return m!.group(1)!;
+    }
+
+    test('appVersion 与 pubspec.yaml、工作区 Cargo.toml 一致', () {
+      final pubspec = field('pubspec.yaml', RegExp(r'^version:\s*([0-9.]+)', multiLine: true));
+      final cargo = field('../../Cargo.toml', RegExp(r'^version\s*=\s*"([0-9.]+)"', multiLine: true));
+      expect(appVersion, pubspec, reason: 'app_env.dart 的 appVersion 与 pubspec.yaml 不一致');
+      expect(appVersion, cargo, reason: 'app_env.dart 的 appVersion 与工作区 Cargo.toml 不一致');
     });
   });
 }

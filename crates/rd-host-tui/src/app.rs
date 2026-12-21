@@ -85,6 +85,7 @@ impl Popup {
                 | Popup::ConfirmTakeover(_)
                 | Popup::Push
                 | Popup::Conflict
+                | Popup::ConfirmDevice(_)
         )
     }
 }
@@ -117,6 +118,8 @@ pub enum Popup {
     External(usize),
     /// 确认接管
     ConfirmTakeover(ExternalInfo),
+    /// 新设备请求加入（设备指纹）：y 允许，n / Esc 拒绝。宿主机有待确认设备时自动弹出
+    ConfirmDevice(String),
 }
 
 pub enum GitItem {
@@ -139,6 +142,8 @@ pub struct App {
     /// 用户按它时看的是那个弹窗，不能落到弹窗背后的普通命令上。
     stale_before: u64,
     deferred_output: Option<Popup>,
+    /// 刚在确认框里决定过的设备指纹：宿主机状态清掉待确认项要晚几毫秒，期间不能把同一个请求再弹出来
+    device_decided: Option<String>,
     pub dir: PathBuf,
     pub settings: Settings,
     pub running: Option<Running>,
@@ -208,6 +213,7 @@ impl App {
             popup_scope: None,
             stale_before: 0,
             deferred_output: None,
+            device_decided: None,
             prefix: false,
             message: None,
             quit: false,
@@ -942,6 +948,23 @@ impl App {
             _ => {}
         }
         let n_projects = self.wb.projects().len();
+        if let Some(Popup::ConfirmDevice(fp)) = &self.popup {
+            // 只有 y 放行；n、Esc 拒绝；其他键不动它（不能让误触替用户放行或拒绝）
+            let allow = match k.code {
+                KeyCode::Char('y' | 'Y') => Some(true),
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => Some(false),
+                _ => None,
+            };
+            if let Some(allow) = allow {
+                let fp = fp.clone();
+                if let Some(r) = &self.running {
+                    r.state.confirm_device(&fp, allow);
+                }
+                self.device_decided = Some(fp);
+                self.popup = None;
+            }
+            return;
+        }
         match (&mut self.popup, k.code) {
             (Some(Popup::ConfirmQuit), KeyCode::Char('y' | 'Y')) => self.quit = true,
             (Some(Popup::ConfirmQuit), _) => self.popup = None, // 提示写的是“其他键取消”，就真的取消
@@ -1443,6 +1466,34 @@ impl App {
     }
 
     /// 每轮事件循环调用：git 操作出了结果就提示；失败时弹出 git 与钩子的原始输出。
+    /// 宿主机有新设备等着确认就弹出确认框；请求没了（已决定、超时）就收起它。
+    /// 别的弹窗开着时不去顶掉它，等它关了再弹（请求 60 秒超时）。
+    fn sync_device_confirm(&mut self) {
+        let pending = self
+            .running
+            .as_ref()
+            .and_then(|r| r.status().pending_confirm)
+            .map(|p| p.fingerprint);
+        match (&self.popup, pending) {
+            (_, None) => {
+                self.device_decided = None;
+                if matches!(self.popup, Some(Popup::ConfirmDevice(_))) {
+                    self.popup = None;
+                }
+            }
+            (None, Some(fp)) if self.device_decided.as_ref() != Some(&fp) => {
+                self.message = None;
+                self.popup = Some(Popup::ConfirmDevice(fp));
+            }
+            (Some(Popup::ConfirmDevice(cur)), Some(fp)) if *cur != fp => {
+                // 换了一个待确认的设备（上一个已决定或超时）：重新计“完整看到”
+                self.popup = Some(Popup::ConfirmDevice(fp));
+                self.confirm_frame = None;
+            }
+            _ => {}
+        }
+    }
+
     pub fn poll_results(&mut self) {
         // 提交说明弹窗不在了（提交、Esc、项目变化关掉）：它记下的暂存状态作废，不能约束以后的提交
         if !matches!(self.popup, Some(Popup::Commit(_))) {
@@ -1454,6 +1505,7 @@ impl App {
                 self.popup = Some(p);
             }
         }
+        self.sync_device_confirm();
         let Some(r) = self.wb.last_op.take() else {
             return;
         };

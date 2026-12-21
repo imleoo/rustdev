@@ -909,8 +909,8 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) -> bool {
                             Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
                         )));
                         v.push(Line::from(app.t(
-                            "不是你的设备就拒绝；是你的一台就允许（在桌面界面 rd-host-ui 上确认，或按下面的键）",
-                            "Reject if it isn't yours; allow if it is (confirm in the desktop app rd-host-ui, or use the keys below)",
+                            "确认框会自动弹出：y 允许，n 或 Esc 拒绝；60 秒内不决定按拒绝处理",
+                            "A confirm prompt pops up: y allows, n or Esc rejects; no answer within 60 s counts as a rejection",
                         )));
                     }
                 }
@@ -1042,6 +1042,14 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) -> bool {
             v.push(Line::from(Span::styled(app.t("y 接管并结束原进程　其他键返回", "y take over and end the original   any other key goes back"), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))));
             (format!("{} {}", app.t("接管", "Take over"), e.tool), v)
         }
+        Popup::ConfirmDevice(fp) => (
+            app.t("设备请求加入", "Device requests to join").into(),
+            vec![
+                Line::from(Span::styled(fp.clone(), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))),
+                Line::from(app.t("一个新设备正在连接本宿主机。不是你的设备就拒绝；是你的一台就允许。", "A new device is connecting to this host. Reject if it isn't yours; allow if it is.")),
+                Line::from(Span::styled(app.t("y 允许　n / Esc 拒绝　（60 秒内不决定按拒绝处理）", "y allow   n / Esc reject   (no answer within 60 s counts as a rejection)"), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))),
+            ],
+        ),
         Popup::ConfirmQuit => (app.t("退出？", "Quit?").into(), vec![Line::from(app.t("有设备连着、会话在运行或有未保存的修改，退出会丢掉它们。按 y 退出，其他键取消。", "Devices are connected, sessions are running or edits are unsaved; quitting loses them. y to quit, any other key cancels."))]),
         Popup::Commit(msg) => {
             let mut v: Vec<Line> = vec![Line::from(Span::styled(app.t("Enter 提交　Alt-Enter 换行　Esc 取消　（仓库里的 pre-commit 等钩子会照常执行）", "Enter commit  Alt-Enter newline  Esc cancel  (repo hooks like pre-commit run as usual)"), Style::default().fg(GRAY))), Line::from("")];
@@ -2229,6 +2237,78 @@ mod tests {
         app.on_key(key('y'));
         assert!(app.quit);
         drop(permit);
+        let _ = app.stop();
+    }
+
+    /// 新设备等宿主机确认时，TUI 要自己弹出确认框（以前只在状态页里显示一行字，没有任何按键能放行，
+    /// 设备只能等 60 秒被拒）。确认框和别的确认框一样：画出来之前的按键不算；只有 y 放行，n / Esc 拒绝，其他键不动；
+    /// 决定之后同一个请求不再弹出来。
+    #[test]
+    fn a_device_waiting_for_confirmation_pops_a_prompt_and_only_y_allows() {
+        let mut app = app_in(tmp("confirm-device"), vec![]);
+        app.start(notify()).unwrap();
+        let host = app.running.as_ref().unwrap().state.clone();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let wait = |fp: &'static str| {
+            let h = host.clone();
+            rt.spawn(async move { h.wait_device_confirm(fp).await })
+        };
+        let until_pending = |some: bool| {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while host.status().pending_confirm.is_some() != some {
+                assert!(std::time::Instant::now() < end, "等待确认请求状态超时");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // 放行
+        let first = wait("aaaa-bbbb");
+        until_pending(true);
+        app.poll_results();
+        assert!(matches!(&app.popup, Some(Popup::ConfirmDevice(fp)) if fp == "aaaa-bbbb"));
+        app.on_key(key('y')); // 还没画出来：不算
+        assert!(
+            matches!(app.popup, Some(Popup::ConfirmDevice(_))),
+            "没画出来的确认框不接受 y"
+        );
+        let shown = render(&mut app, 100, 30);
+        assert!(shown.contains("aaaa-bbbb"), "确认框要显示设备指纹：{shown}");
+        app.on_key(key('x'));
+        assert!(
+            matches!(app.popup, Some(Popup::ConfirmDevice(_))),
+            "其他键不动确认框"
+        );
+        app.on_key(key('y'));
+        assert!(app.popup.is_none());
+        assert!(rt.block_on(first).unwrap(), "y 应放行");
+        until_pending(false);
+        app.poll_results();
+        assert!(app.popup.is_none(), "已决定的请求不再弹出");
+
+        // 拒绝（Esc）
+        let second = wait("cccc-dddd");
+        until_pending(true);
+        app.poll_results();
+        render(&mut app, 100, 30);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.popup.is_none());
+        assert!(!rt.block_on(second).unwrap(), "Esc 应拒绝");
+        until_pending(false);
+
+        // 请求在界面决定之前就没了（别处放行或超时）：确认框跟着收起
+        let third = wait("eeee-ffff");
+        until_pending(true);
+        app.poll_results();
+        assert!(matches!(app.popup, Some(Popup::ConfirmDevice(_))));
+        host.confirm_device("eeee-ffff", true);
+        assert!(rt.block_on(third).unwrap());
+        until_pending(false);
+        app.poll_results();
+        assert!(app.popup.is_none(), "请求没了确认框也要收起");
         let _ = app.stop();
     }
 

@@ -189,11 +189,12 @@ async fn loop_messages(
                 }
                 res = notify_rx.recv() => {
                     // “会话在等你”：推给 App，它弹本地通知。协议 7 起才有这个消息，老客户端不发。
-                    // 外部进程的 busy→idle：session 为 None（还没被接管）。
+                    // 不在宿主机会话里的进程（外部终端里的）：session 为 None（还没被接管）。
                     match res {
                         Ok(event) if version >= 7 => {
+                            // 进程在宿主机自己的某个会话里就带上会话号，App 据此判断是不是正在看的那个
                             conn.send(&HostMsg::SessionWaiting {
-                                session: None,
+                                session: mgr.session_of_pid(event.pid),
                                 tool: event.tool,
                                 cwd: event.cwd,
                             })

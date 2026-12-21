@@ -761,6 +761,24 @@ impl Session {
         self.state.lock().unwrap().pid
     }
 
+    /// 进程 `pid` 是否在这个会话里：首进程本身，或它的后代（同一个 PTY 会话）。
+    /// Unix 看会话号：会话的首进程自己 `setsid`，它名下的进程会话号都等于首进程的 PID；
+    /// 后代自己再 `setsid` 出去的（守护进程）不算。已退出的会话没有首进程，返回假。
+    pub fn owns_pid(&self, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            let Some(leader) = self.pid() else {
+                return false;
+            };
+            // SAFETY: getsid 只读，查询任意 pid 的会话号；失败返回 -1。
+            leader == pid || unsafe { libc::getsid(pid as libc::pid_t) } == leader as libc::pid_t
+        }
+        #[cfg(windows)]
+        {
+            self.job_pids().contains(&pid)
+        }
+    }
+
     /// Windows：这个会话 Job 里当前所有 PID（含首进程与后代），用于外部工具发现时排除宿主机自己的会话。
     #[cfg(windows)]
     pub fn job_pids(&self) -> Vec<u32> {
@@ -1409,6 +1427,17 @@ impl SessionManager {
             .collect()
     }
 
+    /// 进程 `pid` 属于哪个还在运行的宿主机会话。
+    pub fn session_of_pid(&self, pid: u32) -> Option<u64> {
+        self.reg
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|(_, s)| s.is_running() && s.owns_pid(pid))
+            .map(|(id, _)| *id)
+    }
+
     /// 宿主机自己会话占用的进程 PID（Windows 用 Job 的活动进程列表；Unix 外部发现靠 tty 排除）。
     pub fn own_pids(&self) -> Vec<u32> {
         #[cfg(windows)]
@@ -1953,6 +1982,53 @@ mod tests {
             assert!(wait_for(8, || s.is_settled()));
             assert!(m.close_if_idle());
         }
+    }
+
+    /// “会话在等你”要带会话号：进程在宿主机会话里（首进程或它的后代）才算，外部终端里的进程不算。
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_is_matched_to_the_host_session_it_runs_in() {
+        let m = SessionManager::new();
+        let s = m
+            .create(
+                "sh",
+                SpawnSpec {
+                    program: "sh".into(),
+                    args: vec!["-c".into(), "sleep 30 & wait".into()],
+                    cwd: None,
+                    env: vec![],
+                    rows: 24,
+                    cols: 80,
+                },
+            )
+            .unwrap();
+        let leader = s.pid().expect("首进程");
+        assert_eq!(m.session_of_pid(leader), Some(s.id), "首进程本身");
+        // 首进程的后代（sleep）
+        let child = std::cell::Cell::new(None);
+        assert!(wait_for(8, || {
+            let out = std::process::Command::new("pgrep")
+                .args(["-P", &leader.to_string()])
+                .output()
+                .unwrap();
+            child.set(
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .next()
+                    .and_then(|l| l.trim().parse::<u32>().ok()),
+            );
+            child.get().is_some()
+        }));
+        assert_eq!(
+            m.session_of_pid(child.get().unwrap()),
+            Some(s.id),
+            "后代进程"
+        );
+        // 外面的进程（测试进程自己）不属于任何会话
+        assert_eq!(m.session_of_pid(std::process::id()), None);
+        s.kill_with_grace(Duration::from_millis(100)).unwrap();
+        assert!(wait_for(8, || s.is_settled()));
+        assert_eq!(m.session_of_pid(leader), None, "会话结束后不再匹配");
     }
 
     /// 组已清空时重试直接放弃组号，不发信号、不进入升级。

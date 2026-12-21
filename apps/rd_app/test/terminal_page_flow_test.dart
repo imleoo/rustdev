@@ -131,12 +131,15 @@ void main() {
     await finish(t);
   });
 
-  testWidgets('撰写栏：展开后整段一次写入（bracketed paste 包裹 + 回车），快捷键栏仍在', (t) async {
+  testWidgets('撰写栏：程序开启了 bracketed paste 时整段一次写入（包裹 + 回车），快捷键栏仍在', (t) async {
     await openFrom(t, attach: 5);
     net.current.emit(attached(5));
     await t.pump();
     net.current.emit(snapshot());
     await t.pump();
+    // 程序声明支持 bracketed paste（DECSET 2004）
+    r.terminal.write('\x1B[?2004h');
+    expect(r.terminal.bracketedPasteMode, isTrue);
 
     // 快捷按键栏原样保留：撰写栏加进来不拿掉它
     expect(find.text('Esc'), findsOneWidget);
@@ -161,6 +164,26 @@ void main() {
     expect(text, contains('第一行\n第二行'), reason: '多行原样保留');
     expect(text, endsWith('\x1B[201~\r'), reason: '结束序列后跟回车');
     expect(net.current.inputs.single.$1, 5);
+    await finish(t);
+  });
+
+  testWidgets('撰写栏：程序没开 bracketed paste 时不发转义序列，多行用回车分行', (t) async {
+    await openFrom(t, attach: 5);
+    net.current.emit(attached(5));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    expect(r.terminal.bracketedPasteMode, isFalse);
+
+    await t.tap(find.byTooltip('展开撰写栏'));
+    await t.pump();
+    await t.enterText(find.byType(TextField), '第一行\n第二行');
+    await t.tap(find.text('发送'));
+    await t.pump();
+
+    expect(net.current.inputs.length, 1);
+    final text = const Utf8Decoder(allowMalformed: true).convert(net.current.inputs.single.$2);
+    expect(text, '第一行\r第二行\r', reason: '不认识 bracketed paste 的程序会把 ^[[200~ 当输入显示出来');
     await finish(t);
   });
 }

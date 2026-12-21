@@ -3194,7 +3194,9 @@ impl App {
                         }
                     },
                 );
-                if self.host_collapsed {
+                // 有设备等着确认时不能把确认框收起来：60 秒不决定就自动拒绝
+                let confirm_pending = status.is_some_and(|s| s.pending_confirm.is_some());
+                if self.host_collapsed && !confirm_pending {
                     return;
                 }
                 let height =

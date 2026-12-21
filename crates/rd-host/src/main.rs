@@ -3,7 +3,7 @@ use rd_core::link::Link;
 use rd_host::{config::ToolRegistry, run_until, HostState};
 use std::{path::PathBuf, sync::Arc};
 
-const USAGE: &str = "usage: rd-host --server URL [--key FILE] [--pin HEX] [--tools FILE] [--root DIR]... [--no-root] [--project DIR]... [--device-name NAME]
+const USAGE: &str = "usage: rd-host --server URL [--key FILE] [--pin HEX] [--tools FILE] [--root DIR]... [--no-root] [--project DIR]... [--device-name NAME] [--auto-confirm]
        rd-host login --server URL [--key FILE] [--pin HEX] [--name NAME]
        rd-host run <tool> [--cwd DIR]    本机经 host 启动会话并挂接（手机可同时挂接；分离键 Ctrl-] 然后 d）
        rd-host attach <id>               挂接已有会话
@@ -24,6 +24,8 @@ struct Config {
     /// 关闭默认家目录/--root 的自动发现，只暴露 --project 显式打开的项目。
     no_root: bool,
     device_name: String,
+    /// 新设备首次连接时不在宿主机上确认，直接放行（无人值守的宿主机用）。
+    auto_confirm: bool,
 }
 
 impl Config {
@@ -37,6 +39,7 @@ impl Config {
             roots: vec![],
             no_root: false,
             device_name: default_host_name(),
+            auto_confirm: false,
         };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
@@ -50,6 +53,7 @@ impl Config {
                 "--root" => c.roots.push(val()?.into()),
                 "--no-root" => c.no_root = true,
                 "--device-name" => c.device_name = val()?,
+                "--auto-confirm" => c.auto_confirm = true,
                 // 账号放行现在是唯一的方式，这个参数不再有用；老的启动脚本里可能还带着，所以只提示不报错
                 "--trust-accounts" => {
                     eprintln!("note: --trust-accounts is now the default and can be removed")
@@ -252,6 +256,8 @@ async fn main() -> Result<()> {
     let projects = registry.list();
     let state = HostState::new(id.clone(), tools, registry)
         .with_device_name(&cfg.device_name)
+        .with_auto_confirm(cfg.auto_confirm)
+        .with_confirmed_store(rd_host::confirmed_store_path(&cfg.key))
         .with_console_output();
 
     println!(

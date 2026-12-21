@@ -31,7 +31,9 @@ impl Running {
         std::fs::create_dir_all(dir).with_context(|| format!("创建 {} 失败", dir.display()))?;
         let (id, key_lock) = rd_host::load_host_identity(&settings::key_path(dir))?;
         let tools = Arc::new(ToolRegistry::builtin());
-        let state = HostState::new(Arc::new(id), tools, projects).with_device_name(&s.device_name);
+        let state = HostState::new(Arc::new(id), tools, projects)
+            .with_device_name(&s.device_name)
+            .with_confirmed_store(rd_host::confirmed_store_path(&settings::key_path(dir)));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

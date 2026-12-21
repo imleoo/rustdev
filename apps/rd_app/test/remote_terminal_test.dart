@@ -165,6 +165,53 @@ void main() {
     expect(r.ctrlArmed.value, isTrue);
   });
 
+  rtest('重连回同一会话：宿主机补发的滚动历史不能和本地已有的那份叠在一起', (t) async {
+    Uint8List bytes(String s) => Uint8List.fromList(s.codeUnits);
+    int count(String text, String needle) => needle.allMatches(text).length;
+    await connectAndAttach(t, 1);
+    net.current.emit(HostEvent.output(data: bytes('history-line-A\r\nhistory-line-B\r\n')));
+    await t.pump();
+    expect(count(r.terminal.buffer.getText(), 'history-line-A'), 1);
+
+    // 断线重连回同一个会话：宿主机在 Attached 之后、Snapshot 之前把整段历史再发一遍
+    net.current.emit(const HostEvent.closed(reason: 'lock screen'));
+    await t.pump(const Duration(seconds: 2));
+    net.current.emit(attached(1));
+    await t.pump();
+    net.current.emit(HostEvent.output(data: bytes('history-line-A\r\nhistory-line-B\r\n')));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+
+    final text = r.terminal.buffer.getText();
+    expect(count(text, 'history-line-A'), 1, reason: '补发的历史替换本地旧内容，而不是追加在后面：\n$text');
+    expect(count(text, 'history-line-B'), 1);
+  });
+
+  rtest('会话在等你：正在前台看着的那个会话不弹通知，其他情况都弹', (t) async {
+    final shown = <String>[];
+    r.notifyWaiting = ({required String tool}) async => shown.add(tool);
+    var foreground = true;
+    r.isForeground = () => foreground;
+    await connectAndAttach(t, 1);
+
+    // 前台、正看着会话 1：不打扰
+    net.current.emit(const HostEvent.sessionWaiting(session: 1, tool: 'claude', cwd: '/p'));
+    await t.pump();
+    expect(shown, isEmpty);
+    // 同一会话但 App 在后台：弹
+    foreground = false;
+    net.current.emit(const HostEvent.sessionWaiting(session: 1, tool: 'claude', cwd: '/p'));
+    await t.pump();
+    expect(shown, ['claude']);
+    // 前台但是别的会话、或外部终端里的进程（没有会话号）：弹
+    foreground = true;
+    net.current.emit(const HostEvent.sessionWaiting(session: 2, tool: 'codex', cwd: '/p'));
+    net.current.emit(const HostEvent.sessionWaiting(tool: 'claude', cwd: '/q'));
+    await t.pump();
+    expect(shown, ['claude', 'codex', 'claude']);
+  });
+
   rtest('粘滞 Ctrl：断线、会话退出都会清掉', (t) async {
     await connectAndAttach(t, 1);
     r.toggleCtrl();

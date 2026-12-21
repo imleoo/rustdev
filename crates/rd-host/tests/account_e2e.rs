@@ -420,3 +420,164 @@ async fn new_device_is_held_until_confirmed_on_the_host() {
         "确认后应记录设备连接"
     );
 }
+
+/// 准备一个不开自动放行的宿主机和一部已登录的手机，返回 (server 地址, 手机, 宿主机公钥, 宿主机状态)。
+async fn confirm_fixture(
+    tag: &str,
+) -> (
+    String,
+    Arc<Identity>,
+    Vec<u8>,
+    Arc<HostState>,
+    tokio::sync::watch::Receiver<rd_host::status::HostStatus>,
+) {
+    let (url, sms) = start_server(tag).await;
+    let (phone, host) = (
+        Identity::generate().unwrap(),
+        Arc::new(Identity::generate().unwrap()),
+    );
+    let mut plink = email_login(&url, &sms, &phone, EMAIL).await;
+    let hl = host_join(&url, &mut plink, &host).await;
+    let state = HostState::new(
+        host.clone(),
+        registry(),
+        rd_host::projects::ProjectRegistry::new(),
+    )
+    .with_device_name("测试宿主机");
+    let st = state.subscribe();
+    tokio::spawn(serve_link(hl, state.clone()));
+    (url, Arc::new(phone), host.public.clone(), state, st)
+}
+
+/// 手机在等待确认期间断线重连：两条连接共用同一个请求和同一个决定，一次“允许”都放行。
+/// 旧实现里第二条连接把第一条的发送端顶掉，先结束的那条还会把第二条的登记删掉，
+/// 结果至少有一条永远收不到决定。
+#[tokio::test]
+async fn reconnecting_while_pending_shares_one_confirmation() {
+    let (url, phone, host_pub, state, mut st) = confirm_fixture("confirm-twice").await;
+    let phone_fp = rd_core::account::fingerprint(&phone.public);
+    let spawn_conn = || {
+        let (url, phone, host_pub) = (url.clone(), phone.clone(), host_pub.clone());
+        tokio::spawn(async move { list_tools(&url, &phone, &host_pub).await })
+    };
+    let first = spawn_conn();
+    wait_status(&mut st, "第一条连接待确认", |s| {
+        s.pending_confirm.is_some()
+    })
+    .await;
+    // 第二条连接进来时，第一条还在等
+    let second = spawn_conn();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        st.borrow().pending_confirm.as_ref().map(|p| &p.fingerprint),
+        Some(&phone_fp),
+        "同一设备只显示一个确认请求"
+    );
+    state.confirm_device(&phone_fp, true);
+    // 同一密钥的新连接会顶掉旧连接（中继只留一条），所以第一条可能已断；要紧的是第二条拿到同一个决定
+    let tools = tokio::time::timeout(T, second)
+        .await
+        .expect("第二条连接没等到决定")
+        .unwrap()
+        .expect("第二条连接应放行");
+    assert!(tools.iter().any(|t| t == "shell"), "{tools:?}");
+    let _ = tokio::time::timeout(T, first).await;
+    wait_status(&mut st, "确认请求清空", |s| {
+        s.pending_confirm.is_none()
+    })
+    .await;
+}
+
+/// 拒绝：连接被关闭，不进入已连接设备；之后同一设备再连还会重新询问，不会被记成“已拒绝”或“已放行”。
+#[tokio::test]
+async fn rejecting_a_device_closes_it_and_the_next_attempt_asks_again() {
+    use rd_host::status::EventKind;
+    let (url, phone, host_pub, state, mut st) = confirm_fixture("confirm-reject").await;
+    let phone_fp = rd_core::account::fingerprint(&phone.public);
+    let (u, p, h) = (url.clone(), phone.clone(), host_pub.clone());
+    let first = tokio::spawn(async move { list_tools(&u, &p, &h).await });
+    wait_status(&mut st, "待确认", |s| s.pending_confirm.is_some()).await;
+    state.confirm_device(&phone_fp, false);
+    let r = tokio::time::timeout(T, first).await.unwrap().unwrap();
+    assert!(r.is_err(), "被拒绝的设备不应拿到工具列表：{r:?}");
+    let s = wait_status(&mut st, "拒绝后清空", |s| s.pending_confirm.is_none()).await;
+    assert!(s.devices.is_empty());
+    assert!(
+        s.events
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::DeviceRejected { fingerprint } if *fingerprint == phone_fp)),
+        "应记录拒绝事件"
+    );
+    // 再连一次：重新询问
+    let (u, p, h) = (url.clone(), phone.clone(), host_pub.clone());
+    let second = tokio::spawn(async move { list_tools(&u, &p, &h).await });
+    wait_status(&mut st, "再次待确认", |s| s.pending_confirm.is_some()).await;
+    state.confirm_device(&phone_fp, true);
+    assert!(tokio::time::timeout(T, second)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_ok());
+}
+
+/// 确认过的设备写盘：宿主机重启（新的 `HostState`、同一份存档）后同一设备直接放行，不再等人确认。
+/// 没有存档的宿主机重启后仍要重新确认，所以同时断言存档文件里确实有这台设备。
+#[tokio::test]
+async fn a_confirmed_device_is_not_asked_again_after_the_host_restarts() {
+    let (url, sms) = start_server("confirm-persist").await;
+    let (phone, host) = (
+        Identity::generate().unwrap(),
+        Arc::new(Identity::generate().unwrap()),
+    );
+    let mut plink = email_login(&url, &sms, &phone, EMAIL).await;
+    let hl = host_join(&url, &mut plink, &host).await;
+    let store = std::env::temp_dir().join(format!("rd-confirmed-{}-persist", std::process::id()));
+    let _ = std::fs::remove_file(&store);
+    let new_state = || {
+        HostState::new(
+            host.clone(),
+            registry(),
+            rd_host::projects::ProjectRegistry::new(),
+        )
+        .with_device_name("测试宿主机")
+        .with_confirmed_store(store.clone())
+    };
+
+    // 第一次运行：要确认
+    let state = new_state();
+    let mut st = state.subscribe();
+    let first_run = tokio::spawn(serve_link(hl, state.clone()));
+    let phone_fp = rd_core::account::fingerprint(&phone.public);
+    let (u, h) = (url.clone(), host.public.clone());
+    let p = Arc::new(phone);
+    let pc = p.clone();
+    let conn = tokio::spawn(async move { list_tools(&u, &pc, &h).await });
+    wait_status(&mut st, "待确认", |s| s.pending_confirm.is_some()).await;
+    state.confirm_device(&phone_fp, true);
+    assert!(tokio::time::timeout(T, conn)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_ok());
+    assert!(
+        std::fs::read_to_string(&store)
+            .unwrap()
+            .lines()
+            .any(|l| l == phone_fp),
+        "确认过的指纹要写进存档"
+    );
+
+    // “重启”：停掉旧链路，用同一份存档起新状态
+    first_run.abort();
+    let hl2 = Link::connect(&url, &host, None).await.unwrap();
+    let state2 = new_state();
+    let st2 = state2.subscribe();
+    tokio::spawn(serve_link(hl2, state2.clone()));
+    let tools = tokio::time::timeout(T, list_tools(&url, &p, &host.public))
+        .await
+        .expect("重启后不应再等确认")
+        .expect("已确认的设备应直接放行");
+    assert!(tools.iter().any(|t| t == "shell"), "{tools:?}");
+    assert!(st2.borrow().pending_confirm.is_none());
+    let _ = std::fs::remove_file(&store);
+}

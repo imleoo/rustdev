@@ -1164,6 +1164,12 @@ impl RemoteHost {
                 }
             }
             HostMsg::Output(b) => {
+                // 挂接应答（Attached）与快照（Snapshot）之间的 Output 是宿主机补发的滚动历史（协议 7 起，给手机翻看用）。
+                // 桌面终端靠快照还原整屏、自己保留滚动，不用这份历史；刷新同一会话时终端还在，
+                // 放行的话每次刷新都会把整段历史追加进现有的滚动缓冲里。
+                if self.pending_attach.is_some() || self.skip_snapshot {
+                    return;
+                }
                 if let Some(tx) = &self.term_tx {
                     let _ = tx.send(SessionEvent::Output(b));
                 }
@@ -1375,6 +1381,43 @@ mod tests {
             exit_code: None,
             attached,
         }
+    }
+
+    /// 重新挂接同一个会话（刷新）时，宿主机在快照之前补发滚动历史。桌面终端还在，
+    /// 历史不能被当成新输出追加进它的滚动缓冲。
+    #[test]
+    fn history_replayed_before_the_snapshot_is_not_appended_to_the_live_terminal() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 5,
+            cols: 20,
+        });
+        f.h.apply(HostMsg::Snapshot(b"first".to_vec()));
+        // 刷新：同一会话重新挂接，终端保留
+        f.h.refresh_session = Some(7);
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 5,
+            cols: 20,
+        });
+        f.h.apply(HostMsg::Output(b"\r\nOLD-HISTORY".to_vec()));
+        f.h.term.as_mut().unwrap().pump();
+        let before_snapshot = f.h.term.as_ref().unwrap().screen().contents();
+        assert!(
+            !before_snapshot.contains("OLD-HISTORY"),
+            "补发的历史不能写进现有终端：{before_snapshot:?}"
+        );
+        f.h.apply(HostMsg::Snapshot(b"\x1b[2J\x1b[Hnow".to_vec()));
+        // 快照之后的才是实时输出
+        f.h.apply(HostMsg::Output(b"!".to_vec()));
+        let t = f.h.term.as_mut().unwrap();
+        t.pump();
+        assert!(
+            t.screen().contents().contains("now!"),
+            "{:?}",
+            t.screen().contents()
+        );
     }
 
     /// 宿主机因为本连接消费太慢丢弃订阅、重新挂接后，会单独下发一份整屏快照（不带 Attached）。

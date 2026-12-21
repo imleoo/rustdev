@@ -114,15 +114,12 @@ impl HostStatus {
 }
 
 /// 界面下发给宿主机的命令。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostCmd {
     /// 让本机退出当前账号（之后会自动申请新的设备码）
     LeaveAccount,
     /// 作废当前设备码并申请新的
     NewCode,
-    /// 确认或拒绝一个待加入的设备（宿主机侧确认再放行，docs/Competitive-Roadmap.md 0.2.0 #10）。
-    /// `allow` 为真放行该设备，为假拒绝并关闭它的连接。
-    ConfirmDevice { fingerprint: String, allow: bool },
 }
 
 pub fn now_unix() -> u64 {

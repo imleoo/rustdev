@@ -194,11 +194,19 @@ pub struct HostState {
     cmd_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<HostCmd>>,
     /// 已在宿主机侧确认放行的设备指纹（新设备首次连时确认一次，之后不再问）。
     confirmed: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// 已确认指纹的落盘位置；`None` 时只记在内存里，宿主机重启后重新确认。
+    confirmed_path: Option<std::path::PathBuf>,
     /// 无人值守宿主机（如 RK3588）可配置为自动放行新设备；默认关，必须在宿主机上确认。
     auto_confirm: bool,
-    /// 等待用户决定的确认请求：设备指纹 → 决定发送端。`serve_conn` 放进去等，界面确认后由 `serve_link` 取出填。
-    confirm_senders:
-        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    /// 等待用户决定的确认请求，按设备指纹合并：同一设备的多条连接（手机在等待期间断线重连）共用一个请求、一个决定。
+    confirm_waits: std::sync::Mutex<std::collections::BTreeMap<String, ConfirmWait>>,
+}
+
+/// 一个等待用户决定的设备。
+struct ConfirmWait {
+    /// 决定：`None` 未决，`Some(true)` 放行，`Some(false)` 拒绝。
+    decision: watch::Sender<Option<bool>>,
+    since_unix: u64,
 }
 
 impl HostState {
@@ -225,8 +233,9 @@ impl HostState {
             cmd_tx,
             cmd_rx: tokio::sync::Mutex::new(cmd_rx),
             confirmed: std::sync::Mutex::new(std::collections::HashSet::new()),
+            confirmed_path: None,
             auto_confirm: false,
-            confirm_senders: std::sync::Mutex::new(std::collections::HashMap::new()),
+            confirm_waits: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         })
     }
 
@@ -287,44 +296,121 @@ impl HostState {
         Arc::new(s)
     }
 
-    /// 确认或拒绝一个待加入的设备。`allow` 为真放行，为假拒绝并关闭连接。
-    pub fn confirm_device(&self, fingerprint: &str, allow: bool) {
-        let _ = self.cmd_tx.send(HostCmd::ConfirmDevice {
-            fingerprint: fingerprint.to_string(),
-            allow,
+    /// 把已确认的设备指纹存到 `path`（每行一个）：宿主机重启后不必让每台设备再确认一遍。
+    /// 文件不存在视为空；读不了或存不了只告警，退回“只记在内存里”。只能在构造阶段调用。
+    pub fn with_confirmed_store(self: Arc<Self>, path: std::path::PathBuf) -> Arc<Self> {
+        let mut s = Arc::try_unwrap(self).unwrap_or_else(|_| {
+            panic!("with_confirmed_store must be called before the state is shared")
         });
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let set = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                s.confirmed = std::sync::Mutex::new(set);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("cannot read {}: {e}", path.display()),
+        }
+        s.confirmed_path = Some(path);
+        Arc::new(s)
+    }
+
+    /// 这个设备是否已经在宿主机上确认过。
+    fn is_confirmed(&self, fingerprint: &str) -> bool {
+        self.confirmed.lock().unwrap().contains(fingerprint)
+    }
+
+    /// 记下一个已确认的设备，并写盘（先写临时文件再改名，不留半截文件）。
+    fn remember_confirmed(&self, fingerprint: &str) {
+        let text = {
+            let mut set = self.confirmed.lock().unwrap();
+            if !set.insert(fingerprint.to_string()) {
+                return;
+            }
+            let mut v: Vec<&String> = set.iter().collect();
+            v.sort();
+            v.iter().map(|f| format!("{f}\n")).collect::<String>()
+        };
+        let Some(path) = &self.confirmed_path else {
+            return;
+        };
+        let tmp = path.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)) {
+            tracing::warn!("cannot save {}: {e}", path.display());
+        }
+    }
+
+    /// 确认或拒绝一个待加入的设备。`allow` 为真放行，为假拒绝并关闭连接。没有这个设备的待确认请求时什么也不做。
+    pub fn confirm_device(&self, fingerprint: &str, allow: bool) {
+        if let Some(w) = self.confirm_waits.lock().unwrap().get(fingerprint) {
+            let _ = w.decision.send(Some(allow));
+        }
+    }
+
+    /// 把最早的待确认请求同步到状态里，界面据此显示确认框；没有待确认的就清空。
+    fn publish_pending_confirm(&self) {
+        let first = self
+            .confirm_waits
+            .lock()
+            .unwrap()
+            .iter()
+            .min_by_key(|(_, w)| w.since_unix)
+            .map(|(fp, w)| status::PendingConfirm {
+                fingerprint: fp.clone(),
+                since_unix: w.since_unix,
+            });
+        self.set(|s| s.pending_confirm = first);
     }
 
     /// 等待用户决定一个待确认的设备（宿主机侧确认再放行，0.2.0 #10）。
     /// 设置 `pending_confirm` 让界面显示确认框，然后等待用户通过 [`confirm_device`](Self::confirm_device)
     /// 决定；60 秒没决定视为拒绝。返回 `true` 表示放行。
-    async fn wait_device_confirm(&self, fingerprint: &str) -> bool {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.confirm_senders
-            .lock()
-            .unwrap()
-            .insert(fingerprint.to_string(), tx);
-        self.set(|s| {
-            s.pending_confirm = Some(status::PendingConfirm {
-                fingerprint: fingerprint.to_string(),
-                since_unix: status::now_unix(),
-            });
-        });
-        let decided = tokio::time::timeout(Duration::from_secs(60), rx).await;
-        self.confirm_senders.lock().unwrap().remove(fingerprint);
-        self.set(|s| {
-            if s.pending_confirm
-                .as_ref()
-                .is_some_and(|p| p.fingerprint == fingerprint)
-            {
-                s.pending_confirm = None;
+    ///
+    /// 同一设备已有待确认请求时（手机等待期间断线重连）不再新建，直接等同一个决定；
+    /// 请求由第一个连接负责登记与清理。
+    pub async fn wait_device_confirm(&self, fingerprint: &str) -> bool {
+        let (mut rx, owner) = {
+            let mut waits = self.confirm_waits.lock().unwrap();
+            match waits.get(fingerprint) {
+                Some(w) => (w.decision.subscribe(), false),
+                None => {
+                    let (tx, rx) = watch::channel(None);
+                    waits.insert(
+                        fingerprint.to_string(),
+                        ConfirmWait {
+                            decision: tx,
+                            since_unix: status::now_unix(),
+                        },
+                    );
+                    (rx, true)
+                }
             }
-        });
-        match decided {
-            Ok(Ok(allow)) => allow,
-            // 发送端被丢弃（超时或宿主机退出）或收到拒绝：都不放行
-            _ => false,
+        };
+        if owner {
+            self.publish_pending_confirm();
+            if self.console_output {
+                eprintln!(
+                    "device {fingerprint} requests to join: not admitted unless confirmed within {}s \
+                     (confirm in rd-host-ui / rd-host-tui, or start rd-host with --auto-confirm)",
+                    CONFIRM_TIMEOUT.as_secs()
+                );
+            }
         }
+        let decided = tokio::time::timeout(CONFIRM_TIMEOUT, rx.wait_for(|d| d.is_some())).await;
+        let allow = match decided {
+            Ok(Ok(d)) => *d == Some(true),
+            // 超时，或请求被登记者清掉了（登记者先超时）：都不放行
+            _ => false,
+        };
+        if owner {
+            self.confirm_waits.lock().unwrap().remove(fingerprint);
+            self.publish_pending_confirm();
+        }
+        allow
     }
 
     /// 订阅运行状态。
@@ -357,6 +443,8 @@ const ENROLL_ID: u64 = 2;
 const LOGOUT_ID: u64 = 3;
 /// 连着期间每隔多久向 server 确认一次本机还在不在账号里（手机上移除宿主机后，界面要能跟上）。
 const ACCOUNT_POLL: Duration = Duration::from_secs(30);
+/// 新设备等宿主机确认的时限，超时视为拒绝。
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 
 async fn request_enroll(tx: &LinkTx, state: &HostState) {
     let req = CtlRequest::HostEnroll {
@@ -515,12 +603,6 @@ pub async fn serve_link(mut link: Link, state: Arc<HostState>) {
             cmd = cmds.recv() => match cmd {
                 Some(HostCmd::LeaveAccount) => send_ctl(&link.tx, LOGOUT_ID, &CtlRequest::Logout).await,
                 Some(HostCmd::NewCode) if reenroll_at.is_some() => request_enroll(&link.tx, &state).await,
-                Some(HostCmd::ConfirmDevice { fingerprint, allow }) => {
-                    // 用户在界面上决定了待确认的设备：把决定填给等待中的 serve_conn
-                    if let Some(tx) = state.confirm_senders.lock().unwrap().remove(&fingerprint) {
-                        let _ = tx.send(allow);
-                    }
-                }
                 Some(_) => {}
                 None => std::future::pending::<()>().await,
             },
@@ -544,7 +626,7 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
         let fp = fingerprint(&peer);
         // 宿主机侧确认再放行（0.2.0 #10）：新设备首次连时，除非已确认或配置了自动放行，
         // 否则先等用户在宿主机界面上确认；超时（60 秒）或拒绝则关闭连接。
-        let need_confirm = !state.auto_confirm && !state.confirmed.lock().unwrap().contains(&fp);
+        let need_confirm = !state.auto_confirm && !state.is_confirmed(&fp);
         if need_confirm {
             let admitted = state.wait_device_confirm(&fp).await;
             if !admitted {
@@ -552,7 +634,6 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
                     "conn {cid}: device {who} (fingerprint {fp}) not confirmed, closing"
                 );
                 state.set(|s| {
-                    s.pending_confirm = None;
                     s.push_event(EventKind::DeviceRejected {
                         fingerprint: fp.clone(),
                     });
@@ -561,7 +642,7 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
                 let _ = tx.send(Frame::new(FrameType::Close, cid, vec![])).await;
                 return;
             }
-            state.confirmed.lock().unwrap().insert(fp.clone());
+            state.remember_confirmed(&fp);
         }
         tracing::info!("conn {cid}: device {who} (fingerprint {fp}) admitted as a member of this host's account");
         state.set(|s| {
@@ -600,6 +681,13 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
         return;
     }
     let _ = tx.send(Frame::new(FrameType::Close, cid, vec![])).await;
+}
+
+/// 已确认设备指纹的存放位置：与宿主机密钥同目录、同名加 `.confirmed`。
+pub fn confirmed_store_path(key: &std::path::Path) -> std::path::PathBuf {
+    let mut name = key.file_name().unwrap_or_default().to_os_string();
+    name.push(".confirmed");
+    key.with_file_name(name)
 }
 
 /// 一直连着 server：断开后指数退避重连，直到任务被取消。状态变化通过 [`HostState::subscribe`] 观察。

@@ -23,6 +23,8 @@ const MAX_PID_FILE: u64 = 64 * 1024;
 pub struct NotifyEvent {
     /// 工具名，如 `claude`。
     pub tool: String,
+    /// 进程号；用来判断它是不是宿主机自己某个会话里的进程。
+    pub pid: u32,
     /// 会话 ID（claude 的 sessionId）；拿不到为 None。
     pub session_id: Option<String>,
     /// 进程工作目录。
@@ -41,8 +43,8 @@ struct PidFile {
     status: Option<String>,
 }
 
-/// 上次看到的 status 的键：(工具名, pid)。
-type SeenKey = (String, u32);
+/// 上次看到的 status 的键：(工具名, pid 文件路径)。
+type SeenKey = (String, PathBuf);
 /// 上次看到的 status 的值：(启动时间, 是否 busy)。
 type SeenVal = (i64, bool);
 
@@ -55,7 +57,7 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// 用本机各工具的默认 sessions 目录（`CLAUDE_CONFIG_DIR` / `CODEBUDDY_CONFIG_DIR` 或 `~` 下默认位置）。
+    /// 用本机各工具的默认 sessions 目录（目前只有 claude：`CLAUDE_CONFIG_DIR` 或 `~/.claude`）。
     pub fn real() -> Self {
         let dir = |var: &str, default: &str| {
             std::env::var_os(var)
@@ -74,21 +76,29 @@ impl Watcher {
         }
     }
 
-    /// 测试用：指定 claude 的 sessions 目录。
-    pub fn with_claude(mut self, sessions: PathBuf) -> Self {
-        self.dirs.push(("claude".to_string(), sessions));
-        self
+    /// 只监视指定的 claude sessions 目录，不碰本机真实的 `~/.claude`。
+    /// 测试必须用它：用 `real()` 会把本机正在运行的 claude 也扫进来，结果随机器状态变化。
+    pub fn only_claude(sessions: PathBuf) -> Self {
+        Self {
+            dirs: vec![("claude".to_string(), sessions)],
+            seen: Arc::default(),
+        }
     }
 
     /// 扫描一轮，返回这一轮新出现的“busy→idle”事件。
     ///
-    /// 只认 `kind == "interactive"` 的会话（后台任务、SDK 调用不是用户在终端里用的那种）；
-    /// pid 文件里的启动时间与文件名校验一致才认（排除陈旧文件）。
+    /// 只认 `kind == "interactive"` 的会话（后台任务、SDK 调用不是用户在终端里用的那种）。
+    /// 文件已经不在目录里（进程退出后被删）的记录清掉，常驻不增长；
+    /// 文件还在但这一轮读不了（正在被改写）的记录保留，否则正好在 busy→idle 写入的瞬间丢掉“上次是 busy”，漏一次通知。
     pub fn poll(&self) -> Vec<NotifyEvent> {
         let mut out = Vec::new();
         let mut seen = self.seen.lock().unwrap();
+        let mut listed: std::collections::HashSet<PathBuf> = Default::default();
+        let mut unlisted_dirs: Vec<&PathBuf> = Vec::new();
         for (tool, dir) in &self.dirs {
             let Ok(rd) = std::fs::read_dir(dir) else {
+                // 目录这一轮读不了：不能据此认定里面的进程都退出了
+                unlisted_dirs.push(dir);
                 continue;
             };
             for e in rd.flatten() {
@@ -96,12 +106,13 @@ impl Watcher {
                 if path.extension().and_then(|x| x.to_str()) != Some("json") {
                     continue;
                 }
-                let Some(event) = self.check_one(tool, &path, &mut seen) else {
-                    continue;
-                };
-                out.push(event);
+                listed.insert(path.clone());
+                out.extend(self.check_one(tool, &path, &mut seen));
             }
         }
+        seen.retain(|(_, path), _| {
+            listed.contains(path) || unlisted_dirs.iter().any(|d| path.starts_with(d))
+        });
         out
     }
 
@@ -112,30 +123,29 @@ impl Watcher {
         path: &Path,
         seen: &mut HashMap<SeenKey, SeenVal>,
     ) -> Option<NotifyEvent> {
+        let f = Self::read_interactive(path)?;
+        let started = f.started_at_ms.unwrap_or(0) / 1000;
+        let busy = f.status.as_deref() == Some("busy");
+        let prev = seen.insert((tool.to_string(), path.to_path_buf()), (started, busy));
+        // 只在“上次 busy、这次 idle”时产生事件。首次看到 busy 不产生（它还没完成过）。
+        // 启动时间变了说明是新的同 pid 进程（pid 复用），重置。
+        let was_busy = prev.is_some_and(|(s, b)| s == started && b);
+        (was_busy && !busy).then(|| NotifyEvent {
+            tool: tool.to_string(),
+            pid: f.pid,
+            session_id: f.session_id.clone(),
+            cwd: f.cwd.clone().unwrap_or_default(),
+        })
+    }
+
+    /// 读一个 pid 文件；超过大小上限、解析不了、不是交互式会话都返回 `None`。
+    fn read_interactive(path: &Path) -> Option<PidFile> {
         let meta = std::fs::metadata(path).ok()?;
         if !meta.is_file() || meta.len() > MAX_PID_FILE {
             return None;
         }
         let f: PidFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        // 只认交互式会话
-        if f.kind.as_deref() != Some("interactive") {
-            return None;
-        }
-        let started = f.started_at_ms.unwrap_or(0) / 1000;
-        let busy = f.status.as_deref() == Some("busy");
-        let key = (tool.to_string(), f.pid);
-        let prev = seen.insert(key, (started, busy));
-        // 只在“上次 busy、这次 idle”时产生事件。首次看到 busy 不产生（它还没完成过）。
-        // 启动时间变了说明是新的同 pid 进程（pid 复用），重置。
-        let was_busy = prev.is_some_and(|(s, b)| s == started && b);
-        if was_busy && !busy {
-            return Some(NotifyEvent {
-                tool: tool.to_string(),
-                session_id: f.session_id.clone(),
-                cwd: f.cwd.clone().unwrap_or_default(),
-            });
-        }
-        None
+        (f.kind.as_deref() == Some("interactive")).then_some(f)
     }
 }
 
@@ -205,7 +215,7 @@ mod tests {
     #[test]
     fn busy_to_idle_produces_one_event() {
         let dir = tmp("busy-idle");
-        let w = Watcher::real().with_claude(dir.clone());
+        let w = Watcher::only_claude(dir.clone());
         write_pid_file(&dir, 100, "busy", "sess-1");
         // 首次看到 busy：不产生事件（它还没完成过）
         assert!(w.poll().is_empty());
@@ -221,10 +231,41 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 进程退出后 pid 文件被删：记录要跟着清掉（常驻进程不能无限增长），同 pid 的新进程从头算。
+    #[test]
+    fn records_of_vanished_pid_files_are_dropped() {
+        let dir = tmp("vanish");
+        let w = Watcher::only_claude(dir.clone());
+        write_pid_file(&dir, 500, "busy", "sess-5");
+        assert!(w.poll().is_empty());
+        assert_eq!(w.seen.lock().unwrap().len(), 1);
+        std::fs::remove_file(dir.join("500.json")).unwrap();
+        assert!(w.poll().is_empty());
+        assert!(w.seen.lock().unwrap().is_empty(), "文件没了记录也要清掉");
+        // 同 pid、同启动时间的文件又出现且已是 idle：没有 busy 记录，不能凭空产生事件
+        write_pid_file(&dir, 500, "idle", "sess-5");
+        assert!(w.poll().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// pid 文件正好在 busy→idle 时被改写，这一轮读到半截内容：记录要留着，下一轮读到 idle 照常通知。
+    #[test]
+    fn a_file_caught_mid_rewrite_does_not_lose_the_busy_record() {
+        let dir = tmp("mid-rewrite");
+        let w = Watcher::only_claude(dir.clone());
+        write_pid_file(&dir, 600, "busy", "sess-6");
+        assert!(w.poll().is_empty());
+        std::fs::write(dir.join("600.json"), "{\"pid\": 600, \"sta").unwrap();
+        assert!(w.poll().is_empty());
+        write_pid_file(&dir, 600, "idle", "sess-6");
+        assert_eq!(w.poll().len(), 1, "半截内容那一轮不能让“上次是 busy”丢掉");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn idle_to_busy_does_not_produce_event() {
         let dir = tmp("idle-busy");
-        let w = Watcher::real().with_claude(dir.clone());
+        let w = Watcher::only_claude(dir.clone());
         write_pid_file(&dir, 200, "idle", "sess-2");
         assert!(w.poll().is_empty());
         write_pid_file(&dir, 200, "busy", "sess-2");
@@ -235,7 +276,7 @@ mod tests {
     #[test]
     fn non_interactive_is_ignored() {
         let dir = tmp("non-interactive");
-        let w = Watcher::real().with_claude(dir.clone());
+        let w = Watcher::only_claude(dir.clone());
         let write = |status: &str| {
             let f = serde_json::json!({
                 "pid": 300,
@@ -257,7 +298,7 @@ mod tests {
     #[test]
     fn pid_reuse_resets() {
         let dir = tmp("pid-reuse");
-        let w = Watcher::real().with_claude(dir.clone());
+        let w = Watcher::only_claude(dir.clone());
         // 旧进程（startedAt 较早）busy
         let old = serde_json::json!({
             "pid": 400, "sessionId": "old", "cwd": "/tmp",
