@@ -153,7 +153,7 @@ flowchart LR
 
 ### 4.7 L3 终端协议
 
-编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须在 `MIN_PROTO_VERSION..=PROTO_VERSION`（现为 **4..=6**）内，宿主机回应客户端发来的版本；超出范围回 `Error`（`expected Hello with version 4..=6`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。版本 3 相对 2：移除旧配对方式的 `Pair`、`Paired`，其后的变体序号整体前移，所以版本号随之升高。版本 4 相对 3：在枚举末尾追加 `ListExternal`、`Takeover` 与 `External`，用于发现并接管宿主机上正在运行的 CLI，见 [会话接管](Session-Takeover) §4。版本 5 相对 4：只在末尾追加 `BrowseDir`、`OpenProject`、`CloseProject`、`CreateDir` 与 `Browse`、`Opened`，用于远程选择目录与新建项目（§4.8）；因为只追加，版本 4 的手机端仍可连接新版宿主机。版本 6 增加带目标会话号的输入和尺寸调整，以及桌面端的请求关联等能力。升级顺序：先宿主机，后客户端；各功能以双方支持的协议版本为准。
+编码：`u32 大端长度 | postcard 正文`，在 Noise 分片之上重组，单条消息上限 4 MiB，超出视为对端异常。握手：客户端先发 `Hello{version}`，版本必须在 `MIN_PROTO_VERSION..=PROTO_VERSION`（现为 **4..=7**）内，宿主机回应客户端发来的版本；超出范围回 `Error`（`expected Hello with version 4..=7`）并断开。变体只在枚举末尾追加，已有变体的序号不变。版本 2 相对 1：`File` 增加 `rev`，新增 `WriteFile`、`Written`。版本 3 相对 2：移除旧配对方式的 `Pair`、`Paired`，其后的变体序号整体前移，所以版本号随之升高。版本 4 相对 3：在枚举末尾追加 `ListExternal`、`Takeover` 与 `External`，用于发现并接管宿主机上正在运行的 CLI，见 [会话接管](Session-Takeover) §4。版本 5 相对 4：只在末尾追加 `BrowseDir`、`OpenProject`、`CloseProject`、`CreateDir` 与 `Browse`、`Opened`，用于远程选择目录与新建项目（§4.8）；因为只追加，版本 4 的手机端仍可连接新版宿主机。版本 6 增加带目标会话号的输入和尺寸调整，以及桌面端的请求关联等能力。版本 7 只在末尾追加 `HostMsg::SessionWaiting`（“会话在等你”，宿主机检测到 claude 从忙变闲时推送，老客户端不发）；同一版本里挂接时在 Snapshot 之前多发一段滚动历史 `Output`，老客户端按普通输出渲染后会被快照整屏覆盖。升级顺序：先宿主机，后客户端；各功能以双方支持的协议版本为准。
 
 | 客户端 → 宿主机 | 含义 |
 |---|---|
