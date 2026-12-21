@@ -33,7 +33,7 @@
 | 项 | 做法 |
 |---|---|
 | `heapless 0.7.17`（9 条 unsound）与 `atomic-polyfill` | 来自 `postcard` 的默认特性。仓库只用 `from_bytes`、`to_stdvec`，已对三个 crate 设 `default-features = false`；编码格式不变，依赖树里已消失 |
-| 5 个被撤回（yanked）的版本 | `serde`、`serde_core`、`serde_derive` 1.0.229 → 1.0.230，`ecdsa` 0.17.0 → 0.17.1，`owned_ttf_parser` 0.25.1 → 0.25.3 |
+| 5 个被撤回（yanked）的版本 | `serde`、`serde_core`、`serde_derive` 1.0.229 → 1.0.230，`ecdsa` 0.17.0 → 0.17.1，`owned_ttf_parser` 0.25.1 → 0.25.3。**`ab_glyph` 必须同时升到 0.2.33**：0.2.32 访问了 0.25.3 里已私有的字段，Linux 上编译失败（macOS 与 Windows 的依赖树里没有这条路径，本机测不出，要在 Linux 或 CI 上验证） |
 
 ## 复核方法
 
