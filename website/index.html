@@ -17,6 +17,7 @@
       <a href="#features">功能</a>
       <a href="#shots">截图</a>
       <a href="#how">原理</a>
+      <a href="#compare">对比</a>
       <a href="#download">下载</a>
       <a href="#start">开始使用</a>
       <a href="en/">English</a>
@@ -108,6 +109,41 @@
     </div>
   </div>
 </section>
+
+<!-- compare:start -->
+<section id="compare" class="alt">
+  <div class="wrap">
+    <h2>与其他手机端对比</h2>
+    <p class="sub">Orca，以及 Claude、Codex 的官方手机端。哪个适合你取决于你要什么。</p>
+    <div class="dlwrap"><table class="cmp">
+      <thead><tr><th></th><th>RustDev</th><th>Orca</th><th>Claude（官方 Remote Control）</th><th>Codex（官方，ChatGPT 手机端）</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">定位</th><td data-label="RustDev">手机接管电脑上正在跑的 CLI AI 会话，中继可自建</td><td data-label="Orca">开源 Agent IDE：并行 worktree 里跑多个 agent，手机是配套应用</td><td data-label="Claude（官方 Remote Control）">Claude app / claude.ai/code 接管本机的 Claude Code 会话</td><td data-label="Codex（官方，ChatGPT 手机端）">ChatGPT 手机端连接 Mac / Windows 主机上的 Codex</td></tr>
+        <tr><th scope="row">支持的 AI 工具</th><td data-label="RustDev">claude、codex、codebuddy、agy，以及 shell</td><td data-label="Orca">Claude Code、Codex 及其他 CLI agent</td><td data-label="Claude（官方 Remote Control）">仅 Claude Code</td><td data-label="Codex（官方，ChatGPT 手机端）">Codex</td></tr>
+        <tr><th scope="row">并行多 agent、worktree</th><td data-label="RustDev">无。可以手动开多个会话，但没有编排和 worktree 管理</td><td data-label="Orca">有：并行跑多个 agent，每个在独立的 git worktree 里</td><td data-label="Claude（官方 Remote Control）">—</td><td data-label="Codex（官方，ChatGPT 手机端）">—</td></tr>
+        <tr><th scope="row">机器人（在 Slack、Linear、GitHub 里派活）</th><td data-label="RustDev">无</td><td data-label="Orca">有</td><td data-label="Claude（官方 Remote Control）">—</td><td data-label="Codex（官方，ChatGPT 手机端）">—</td></tr>
+        <tr><th scope="row">接管已在运行的会话</th><td data-label="RustDev">以后经宿主机启动的会话，本机与手机可随时来回切；已在别的终端里跑的 claude 等可发现并接管（结束原进程、用 resume 续上对话）。手机 App 上的接管界面还没做，目前在宿主机桌面端操作</td><td data-label="Orca">—</td><td data-label="Claude（官方 Remote Control）">接续本机已开启 Remote Control 的 Claude Code 会话</td><td data-label="Codex（官方，ChatGPT 手机端）">启动或继续主机上的工作</td></tr>
+        <tr><th scope="row">手机端呈现形式</th><td data-label="RustDev">原始终端</td><td data-label="Orca">聊天界面</td><td data-label="Claude（官方 Remote Control）">对话界面</td><td data-label="Codex（官方，ChatGPT 手机端）">对话界面</td></tr>
+        <tr><th scope="row">手机端能做什么</th><td data-label="RustDev">终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理，真机未验证）</td><td data-label="Orca">收到提醒、聊天回复、查看进度</td><td data-label="Claude（官方 Remote Control）">发消息、查看会话与子任务进展</td><td data-label="Codex（官方，ChatGPT 手机端）">启动或继续任务、查看进度</td></tr>
+        <tr><th scope="row">手机平台</th><td data-label="RustDev">Android（直接分发的 APK，不在应用商店）</td><td data-label="Orca">iOS、Android（App Store、Google Play、APK）</td><td data-label="Claude（官方 Remote Control）">iOS、Android（Claude app）</td><td data-label="Codex（官方，ChatGPT 手机端）">iOS、Android（ChatGPT app）</td></tr>
+        <tr><th scope="row">电脑端</th><td data-label="RustDev">macOS、Windows、Linux</td><td data-label="Orca">macOS、Windows、Linux</td><td data-label="Claude（官方 Remote Control）">运行 Claude Code 的机器，需保持运行</td><td data-label="Codex（官方，ChatGPT 手机端）">运行 ChatGPT 桌面应用的 macOS 或 Windows</td></tr>
+        <tr><th scope="row">手机端要登录什么</th><td data-label="RustDev">你自己中继的邮箱账号，不登录任何 AI 厂商</td><td data-label="Orca">与桌面端配对</td><td data-label="Claude（官方 Remote Control）">claude.ai 付费订阅账号</td><td data-label="Codex（官方，ChatGPT 手机端）">与主机相同的 ChatGPT 账号和工作区</td></tr>
+        <tr><th scope="row">对 AI 工具登录方式的限制</th><td data-label="RustDev">无。电脑上的 CLI 用 API key、网关还是订阅，由 CLI 自己决定，RustDev 不介入</td><td data-label="Orca">—</td><td data-label="Claude（官方 Remote Control）">不支持 API key；用 Bedrock、Vertex、Foundry，或把 ANTHROPIC_BASE_URL 指向网关或代理时不可用</td><td data-label="Codex（官方，ChatGPT 手机端）">账号和工作区须有 Codex 权限</td></tr>
+        <tr><th scope="row">传输与数据</th><td data-label="RustDev">端到端加密（Noise），中继只转发密文</td><td data-label="Orca">README 未说明加密方式</td><td data-label="Claude（官方 Remote Control）">经 Anthropic API 走 TLS；会话记录存放在 Anthropic 服务器</td><td data-label="Codex（官方，ChatGPT 手机端）">官方页面未说明传输路径与加密方式</td></tr>
+        <tr><th scope="row">能否自建服务器</th><td data-label="RustDev">可以，自建中继</td><td data-label="Orca">可连接自己运行的 Remote Orca Server</td><td data-label="Claude（官方 Remote Control）">否</td><td data-label="Codex（官方，ChatGPT 手机端）">否</td></tr>
+        <tr><th scope="row">费用</th><td data-label="RustDev">免费；自建需要一台服务器</td><td data-label="Orca">免费开源（MIT）；AI 订阅自备</td><td data-label="Claude（官方 Remote Control）">需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise）</td><td data-label="Codex（官方，ChatGPT 手机端）">需要有 Codex 权限的 ChatGPT 账号</td></tr>
+        <tr><th scope="row">手机端开源</th><td data-label="RustDev">是（MIT OR Apache-2.0）</td><td data-label="Orca">是（MIT）</td><td data-label="Claude（官方 Remote Control）">否</td><td data-label="Codex（官方，ChatGPT 手机端）">否</td></tr>
+        <tr><th scope="row">推送通知</th><td data-label="RustDev">暂无</td><td data-label="Orca">有（agent 需要你时提醒）</td><td data-label="Claude（官方 Remote Control）">—</td><td data-label="Codex（官方，ChatGPT 手机端）">—</td></tr>
+        <tr><th scope="row">成熟度</th><td data-label="RustDev">0.1.0 预览版；真机验证不完整；没有 iOS</td><td data-label="Orca">GitHub 约 20 万星标；手机端已上架商店</td><td data-label="Claude（官方 Remote Control）">官方功能</td><td data-label="Codex（官方，ChatGPT 手机端）">官方功能；Remote 于 2026-06-25 正式可用</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="group">怎么选</h3>
+    <ul class="pick"><li>想要<b>并行跑多个 agent、worktree 管理、推送通知、iOS</b>：选 Orca，它功能更全、更成熟。</li><li>只用官方的 Claude 或 Codex，账号与网络都没问题：官方手机端最省事。</li><li>想把<b>电脑上已经在跑的会话接到手机上</b>，并在手机上看 Git 改动和 diff：RustDev（接管的手机端界面还没做，目前要在宿主机桌面端操作）。</li><li>想要<b>自建中继、端到端加密</b>，或电脑上的 CLI 用 <b>API key、网关、第三方模型</b>，又不想让手机端依赖厂商账号：RustDev。</li></ul>
+    <p class="note">信息来自各产品的公开文档，核对于 2026-12-21，之后可能变化；“—”表示没有在一手文档里查到。本表由 RustDev 作者编写，可能带有倾向，请以各产品官方文档为准，发现错误欢迎提 Issue。</p>
+    <p class="note">来源：<a href="https://github.com/stablyai/orca">Orca</a> · <a href="https://code.claude.com/docs/en/remote-control">Claude Remote Control</a> · <a href="https://developers.openai.com/codex/remote-connections">Codex remote connections</a></p>
+  </div>
+</section>
+<!-- compare:end -->
 
 <!-- downloads:start -->
 <section id="download">

@@ -17,6 +17,7 @@
       <a href="#features">Features</a>
       <a href="#shots">Screenshots</a>
       <a href="#how">How it works</a>
+      <a href="#compare">Compare</a>
       <a href="#download">Download</a>
       <a href="#start">Get started</a>
       <a href="../">中文</a>
@@ -108,6 +109,41 @@
     </div>
   </div>
 </section>
+
+<!-- compare:start -->
+<section id="compare" class="alt">
+  <div class="wrap">
+    <h2>How it compares</h2>
+    <p class="sub">Orca, and the official Claude and Codex phone apps. Which fits depends on what you need.</p>
+    <div class="dlwrap"><table class="cmp">
+      <thead><tr><th></th><th>RustDev</th><th>Orca</th><th>Claude (official Remote Control)</th><th>Codex (official, ChatGPT app)</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">What it is</th><td data-label="RustDev">Take over CLI AI sessions running on your computer from a phone; self-hostable relay</td><td data-label="Orca">Open-source agent IDE running many agents in parallel worktrees; the phone is a companion app</td><td data-label="Claude (official Remote Control)">Claude app / claude.ai/code attaches to a Claude Code session on your machine</td><td data-label="Codex (official, ChatGPT app)">ChatGPT mobile app connects to Codex on a Mac / Windows host</td></tr>
+        <tr><th scope="row">AI tools</th><td data-label="RustDev">claude, codex, codebuddy, agy, plus a shell</td><td data-label="Orca">Claude Code, Codex and other CLI agents</td><td data-label="Claude (official Remote Control)">Claude Code only</td><td data-label="Codex (official, ChatGPT app)">Codex</td></tr>
+        <tr><th scope="row">Parallel agents, worktrees</th><td data-label="RustDev">No. You can open several sessions by hand, but there is no orchestration or worktree management</td><td data-label="Orca">Yes: many agents in parallel, each in its own git worktree</td><td data-label="Claude (official Remote Control)">—</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
+        <tr><th scope="row">Bots (assign work from Slack, Linear, GitHub)</th><td data-label="RustDev">No</td><td data-label="Orca">Yes</td><td data-label="Claude (official Remote Control)">—</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
+        <tr><th scope="row">Taking over a running session</th><td data-label="RustDev">Sessions started through the host can move between the computer and the phone at any time; a claude already running in another terminal can be discovered and taken over (original process ended, conversation resumed). The takeover screen is not in the phone app yet; use the host desktop for now</td><td data-label="Orca">—</td><td data-label="Claude (official Remote Control)">Continue a local Claude Code session that has Remote Control on</td><td data-label="Codex (official, ChatGPT app)">Start or continue work on the host</td></tr>
+        <tr><th scope="row">What the phone shows</th><td data-label="RustDev">Raw terminal</td><td data-label="Orca">Chat view</td><td data-label="Claude (official Remote Control)">Conversation view</td><td data-label="Codex (official, ChatGPT app)">Conversation view</td></tr>
+        <tr><th scope="row">What you can do on the phone</th><td data-label="RustDev">Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling (not verified on a real device)</td><td data-label="Orca">Get pinged, reply in chat, follow progress</td><td data-label="Claude (official Remote Control)">Send messages, follow the session and subagent progress</td><td data-label="Codex (official, ChatGPT app)">Start or continue tasks, follow progress</td></tr>
+        <tr><th scope="row">Phone platforms</th><td data-label="RustDev">Android (APK, not in a store)</td><td data-label="Orca">iOS, Android (App Store, Google Play, APK)</td><td data-label="Claude (official Remote Control)">iOS, Android (Claude app)</td><td data-label="Codex (official, ChatGPT app)">iOS, Android (ChatGPT app)</td></tr>
+        <tr><th scope="row">Computer side</th><td data-label="RustDev">macOS, Windows, Linux</td><td data-label="Orca">macOS, Windows, Linux</td><td data-label="Claude (official Remote Control)">The machine running Claude Code, kept running</td><td data-label="Codex (official, ChatGPT app)">macOS or Windows running the ChatGPT desktop app</td></tr>
+        <tr><th scope="row">Phone-side sign-in</th><td data-label="RustDev">An email account on your own relay; no AI vendor sign-in</td><td data-label="Orca">Pair with the desktop app</td><td data-label="Claude (official Remote Control)">A paid claude.ai subscription account</td><td data-label="Codex (official, ChatGPT app)">The same ChatGPT account and workspace as the host</td></tr>
+        <tr><th scope="row">Limits on how the AI tool signs in</th><td data-label="RustDev">None. Whether the CLI uses an API key, a gateway or a subscription is up to the CLI; RustDev stays out of it</td><td data-label="Orca">—</td><td data-label="Claude (official Remote Control)">API keys unsupported; unavailable with Bedrock, Vertex, Foundry, or when ANTHROPIC_BASE_URL points at a gateway or proxy</td><td data-label="Codex (official, ChatGPT app)">Account and workspace must have Codex access</td></tr>
+        <tr><th scope="row">Transport and data</th><td data-label="RustDev">End-to-end encrypted (Noise); the relay forwards ciphertext only</td><td data-label="Orca">README does not describe encryption</td><td data-label="Claude (official Remote Control)">TLS via the Anthropic API; the session transcript is stored on Anthropic servers</td><td data-label="Codex (official, ChatGPT app)">The official page does not describe the transport path or encryption</td></tr>
+        <tr><th scope="row">Self-hosting</th><td data-label="RustDev">Yes, run your own relay</td><td data-label="Orca">Can connect to a Remote Orca Server you run</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
+        <tr><th scope="row">Cost</th><td data-label="RustDev">Free; self-hosting needs a server</td><td data-label="Orca">Free and open source (MIT); bring your own AI subscription</td><td data-label="Claude (official Remote Control)">Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise)</td><td data-label="Codex (official, ChatGPT app)">Requires a ChatGPT account with Codex access</td></tr>
+        <tr><th scope="row">Phone app open source</th><td data-label="RustDev">Yes (MIT OR Apache-2.0)</td><td data-label="Orca">Yes (MIT)</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
+        <tr><th scope="row">Push notifications</th><td data-label="RustDev">Not yet</td><td data-label="Orca">Yes (pings you when an agent needs you)</td><td data-label="Claude (official Remote Control)">—</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
+        <tr><th scope="row">Maturity</th><td data-label="RustDev">0.1.0 preview; real-device verification incomplete; no iOS</td><td data-label="Orca">About 200k GitHub stars; phone app is in the stores</td><td data-label="Claude (official Remote Control)">Official feature</td><td data-label="Codex (official, ChatGPT app)">Official feature; Remote reached general availability on 2026-06-25</td></tr>
+      </tbody>
+    </table></div>
+    <h3 class="group">Which to pick</h3>
+    <ul class="pick"><li>You want <b>parallel agents, worktree management, push notifications, iOS</b>: pick Orca; it is more complete and more mature.</li><li>You only use official Claude or Codex and your account and network are fine: the official phone apps are the least effort.</li><li>You want to <b>move a session that is already running on your computer to your phone</b> and see Git changes and diffs there: RustDev (the phone-side takeover screen is not built yet; use the host desktop for now).</li><li>You want a <b>self-hosted relay and end-to-end encryption</b>, or your CLI uses an <b>API key, a gateway or a non-vendor model</b>, and you do not want the phone to depend on a vendor account: RustDev.</li></ul>
+    <p class="note">Based on each product’s public documentation, checked on 2026-12-21; it may change. “—” means not found in first-party documentation. Written by the RustDev author and possibly biased; rely on each product’s own docs, and please open an issue if something is wrong.</p>
+    <p class="note">Sources：<a href="https://github.com/stablyai/orca">Orca</a> · <a href="https://code.claude.com/docs/en/remote-control">Claude Remote Control</a> · <a href="https://developers.openai.com/codex/remote-connections">Codex remote connections</a></p>
+  </div>
+</section>
+<!-- compare:end -->
 
 <!-- downloads:start -->
 <section id="download">

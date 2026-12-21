@@ -38,6 +38,41 @@
 
 使用步骤：电脑上装好宿主机并打开 → 手机装 App，用邮箱收验证码登录 → 宿主机窗口里显示 8 位设备码 → 在手机“添加宿主机”里输入。详见 [`docs/User-Guide.md`](docs/User-Guide.md)。
 
+<!-- compare:start -->
+## 与其他手机端对比
+
+Orca，以及 Claude、Codex 的官方手机端。
+
+| | RustDev | Orca | Claude（官方 Remote Control） | Codex（官方，ChatGPT 手机端） |
+|---|---|---|---|---|
+| **定位** | 手机接管电脑上正在跑的 CLI AI 会话，中继可自建 | 开源 Agent IDE：并行 worktree 里跑多个 agent，手机是配套应用 | Claude app / claude.ai/code 接管本机的 Claude Code 会话 | ChatGPT 手机端连接 Mac / Windows 主机上的 Codex |
+| **支持的 AI 工具** | claude、codex、codebuddy、agy，以及 shell | Claude Code、Codex 及其他 CLI agent | 仅 Claude Code | Codex |
+| **并行多 agent、worktree** | 无。可以手动开多个会话，但没有编排和 worktree 管理 | 有：并行跑多个 agent，每个在独立的 git worktree 里 | — | — |
+| **机器人（在 Slack、Linear、GitHub 里派活）** | 无 | 有 | — | — |
+| **接管已在运行的会话** | 以后经宿主机启动的会话，本机与手机可随时来回切；已在别的终端里跑的 claude 等可发现并接管（结束原进程、用 resume 续上对话）。手机 App 上的接管界面还没做，目前在宿主机桌面端操作 | — | 接续本机已开启 Remote Control 的 Claude Code 会话 | 启动或继续主机上的工作 |
+| **手机端呈现形式** | 原始终端 | 聊天界面 | 对话界面 | 对话界面 |
+| **手机端能做什么** | 终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理，真机未验证） | 收到提醒、聊天回复、查看进度 | 发消息、查看会话与子任务进展 | 启动或继续任务、查看进度 |
+| **手机平台** | Android（直接分发的 APK，不在应用商店） | iOS、Android（App Store、Google Play、APK） | iOS、Android（Claude app） | iOS、Android（ChatGPT app） |
+| **电脑端** | macOS、Windows、Linux | macOS、Windows、Linux | 运行 Claude Code 的机器，需保持运行 | 运行 ChatGPT 桌面应用的 macOS 或 Windows |
+| **手机端要登录什么** | 你自己中继的邮箱账号，不登录任何 AI 厂商 | 与桌面端配对 | claude.ai 付费订阅账号 | 与主机相同的 ChatGPT 账号和工作区 |
+| **对 AI 工具登录方式的限制** | 无。电脑上的 CLI 用 API key、网关还是订阅，由 CLI 自己决定，RustDev 不介入 | — | 不支持 API key；用 Bedrock、Vertex、Foundry，或把 ANTHROPIC_BASE_URL 指向网关或代理时不可用 | 账号和工作区须有 Codex 权限 |
+| **传输与数据** | 端到端加密（Noise），中继只转发密文 | README 未说明加密方式 | 经 Anthropic API 走 TLS；会话记录存放在 Anthropic 服务器 | 官方页面未说明传输路径与加密方式 |
+| **能否自建服务器** | 可以，自建中继 | 可连接自己运行的 Remote Orca Server | 否 | 否 |
+| **费用** | 免费；自建需要一台服务器 | 免费开源（MIT）；AI 订阅自备 | 需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise） | 需要有 Codex 权限的 ChatGPT 账号 |
+| **手机端开源** | 是（MIT OR Apache-2.0） | 是（MIT） | 否 | 否 |
+| **推送通知** | 暂无 | 有（agent 需要你时提醒） | — | — |
+| **成熟度** | 0.1.0 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
+
+**怎么选**
+
+- 想要**并行跑多个 agent、worktree 管理、推送通知、iOS**：选 Orca，它功能更全、更成熟。
+- 只用官方的 Claude 或 Codex，账号与网络都没问题：官方手机端最省事。
+- 想把**电脑上已经在跑的会话接到手机上**，并在手机上看 Git 改动和 diff：RustDev（接管的手机端界面还没做，目前要在宿主机桌面端操作）。
+- 想要**自建中继、端到端加密**，或电脑上的 CLI 用 **API key、网关、第三方模型**，又不想让手机端依赖厂商账号：RustDev。
+
+> 信息来自各产品的公开文档，核对于 2026-12-21，之后可能变化；“—”表示没有在一手文档里查到。本表由 RustDev 作者编写，可能带有倾向，请以各产品官方文档为准，发现错误欢迎提 Issue。 来源：[Orca](https://github.com/stablyai/orca)、[Claude Remote Control](https://code.claude.com/docs/en/remote-control)、[Codex remote connections](https://developers.openai.com/codex/remote-connections)。
+<!-- compare:end -->
+
 ## 组成
 
 | 组件 | 说明 |
