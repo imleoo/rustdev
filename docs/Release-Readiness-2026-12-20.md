@@ -15,7 +15,7 @@
 | P1-2 README | ✅ | 面向外部用户重写，含截图、三步自建、英文摘要 |
 | P1-3 内部文档 | ✅ | `Commercial-Product-Review.md` 移出 HEAD；其余评审文档判断为工程记录，保留 |
 | P1-4 社区文件与设置 | ✅ | CONTRIBUTING、CODE_OF_CONDUCT、Issue/PR 模板；10 个 topics；Dependabot 安全更新开启；`main` 保护：必须通过 `rust`、`flutter` 才能合并 PR，禁止强推与删除。`enforce_admins` 为 `false`，所有者仍可直接推送 |
-| P1-5 第三方声明 | ⚠️ 部分 | Rust 依赖完整清单已生成（`scripts/gen-third-party.sh`），App 内有“开源许可”页。**缺口：`mermaid.min.js` 内除 DOMPurify、lodash 等已确认的库外，其余打包模块未能核实**，公开发布前须补全 |
+| P1-5 第三方声明 | ✅ | Rust 依赖完整清单已生成（`scripts/gen-third-party.sh`），App 内有“开源许可”页；Mermaid 补全为 `mermaid@11.17.2` 在 npm 上的全部 112 个生产依赖及其许可证文本（比实际打进 `mermaid.min.js` 的多，宁多勿漏）。仍有的局限：Dart 依赖的许可证由 Flutter 在 App 内汇总，不在本文件里 |
 | P1-6 依赖告警 | ✅ | 24 → 9；逐条处置见 [依赖告警处置记录](Dependency-Advisories) |
 | P1-7 yanked 依赖 | ✅ | 5 个已升级；`ab_glyph` 须同时升级（否则 Linux 编译失败，CI 才发现） |
 | P2 个人路径 | ✅ | 已换成中性路径 |
