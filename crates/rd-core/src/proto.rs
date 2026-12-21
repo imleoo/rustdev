@@ -11,8 +11,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// 3→4：新增 `ListExternal`、`Takeover`、`External`（追加在枚举末尾，已有变体序号不变），见 docs/Session-Takeover.md。
 /// 5→6：新增 `InputTo`、`ResizeTo`（输入与改尺寸带目标会话号，切换会话时迟到的输入不会写进新会话）、
 /// `SwitchFailed`、`GitFailed`、`GitReq` / `GitReply`（带编号的 git 请求与应答）、`TakeoverChecked`（接管带上用户确认时看到的恢复对象）。
+/// 6→7：新增 `HostMsg::SessionWaiting`（“会话在等你”，推送第 0 步，见 docs/Competitive-Roadmap.md 0.2.0 #9）。
 /// 4→5：新增 `BrowseDir`、`OpenProject`、`CloseProject`、`CreateDir` 与 `Browse`、`Opened`：桌面端远程选择目录、新建项目。
-pub const PROTO_VERSION: u16 = 6;
+pub const PROTO_VERSION: u16 = 7;
 /// 宿主机仍接受的最低客户端版本。4→5 只在枚举末尾追加变体，版本 4 的客户端（手机端）照常可用；握手时宿主机回应客户端发来的版本。
 pub const MIN_PROTO_VERSION: u16 = 4;
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
@@ -320,6 +321,15 @@ pub enum HostMsg {
         id: u64,
         result: GitResult,
     },
+    /// “会话在等你”（协议版本 7 起，推送第 0 步）：宿主机检测到某个 AI CLI 会话从 busy 变 idle
+    /// （claude 的 pid 文件 `status`，或宿主机 PTY 会话的输出静默启发式）。只表示“在等你”，不带内容。
+    /// `session` 为 `Some` 表示宿主机的 PTY 会话；`None` 表示外部终端里的进程（还没被接管）。
+    /// App 收到后弹本地通知，点击回到该会话。
+    SessionWaiting {
+        session: Option<u64>,
+        tool: String,
+        cwd: String,
+    },
 }
 
 /// 一个目录的内容。`path` 是规范化后的绝对路径，客户端只把它原样回传。
@@ -522,6 +532,7 @@ mod tests {
             HostMsg::SwitchFailed(_) => 18,
             HostMsg::GitFailed { .. } => 19,
             HostMsg::GitReply { .. } => 20,
+            HostMsg::SessionWaiting { .. } => 21,
         }
     }
 
@@ -808,6 +819,14 @@ mod tests {
                 HostMsg::GitReply {
                     id: 1,
                     result: GitResult::Status(e()),
+                },
+            ),
+            (
+                "SessionWaiting",
+                HostMsg::SessionWaiting {
+                    session: Some(1),
+                    tool: e(),
+                    cwd: e(),
                 },
             ),
         ];

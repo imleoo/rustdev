@@ -2239,7 +2239,10 @@ impl App {
                 }
                 crate::update::CheckResult::Available { tag, url } => {
                     self.message = Some((
-                        format!("有新版本 {tag}（当前 {}），下载地址：{url}", crate::update::CURRENT_VERSION),
+                        format!(
+                            "有新版本 {tag}（当前 {}），下载地址：{url}",
+                            crate::update::CURRENT_VERSION
+                        ),
                         false,
                     ));
                 }

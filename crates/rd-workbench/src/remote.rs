@@ -1185,6 +1185,10 @@ impl RemoteHost {
             }
             HostMsg::Browse(l) => self.browse = Some(l),
             HostMsg::Opened { project } => self.opened = Some(project),
+            // “会话在等你”（推送第 0 步）：桌面端先记一条提示，系统通知后续接
+            HostMsg::SessionWaiting { tool, .. } => {
+                self.notices.push((format!("{tool} 会话在等你"), false));
+            }
             HostMsg::Error(e) => self.notices.push((e, true)),
             HostMsg::SwitchFailed(e) => {
                 if self.refresh_session.take().is_some() {

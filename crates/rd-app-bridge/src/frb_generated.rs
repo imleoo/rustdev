@@ -1669,6 +1669,16 @@ impl SseDecode for crate::api::client::HostEvent {
                 let mut var_reason = <String>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::Closed { reason: var_reason };
             }
+            16 => {
+                let mut var_session = <Option<i64>>::sse_decode(deserializer);
+                let mut var_tool = <String>::sse_decode(deserializer);
+                let mut var_cwd = <String>::sse_decode(deserializer);
+                return crate::api::client::HostEvent::SessionWaiting {
+                    session: var_session,
+                    tool: var_tool,
+                    cwd: var_cwd,
+                };
+            }
             _ => {
                 unimplemented!("");
             }
@@ -2212,6 +2222,13 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
             crate::api::client::HostEvent::Closed { reason } => {
                 [15.into_dart(), reason.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::client::HostEvent::SessionWaiting { session, tool, cwd } => [
+                16.into_dart(),
+                session.into_into_dart().into_dart(),
+                tool.into_into_dart().into_dart(),
+                cwd.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -2495,6 +2512,12 @@ impl SseEncode for crate::api::client::HostEvent {
             crate::api::client::HostEvent::Closed { reason } => {
                 <i32>::sse_encode(15, serializer);
                 <String>::sse_encode(reason, serializer);
+            }
+            crate::api::client::HostEvent::SessionWaiting { session, tool, cwd } => {
+                <i32>::sse_encode(16, serializer);
+                <Option<i64>>::sse_encode(session, serializer);
+                <String>::sse_encode(tool, serializer);
+                <String>::sse_encode(cwd, serializer);
             }
             _ => {
                 unimplemented!("");

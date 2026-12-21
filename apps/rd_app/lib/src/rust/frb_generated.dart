@@ -1421,6 +1421,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
       case 15:
         return HostEvent_Closed(reason: dco_decode_String(raw[1]));
+      case 16:
+        return HostEvent_SessionWaiting(
+          session: dco_decode_opt_box_autoadd_i_64(raw[1]),
+          tool: dco_decode_String(raw[2]),
+          cwd: dco_decode_String(raw[3]),
+        );
       default:
         throw Exception("unreachable");
     }
@@ -1851,6 +1857,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 15:
         var var_reason = sse_decode_String(deserializer);
         return HostEvent_Closed(reason: var_reason);
+      case 16:
+        var var_session = sse_decode_opt_box_autoadd_i_64(deserializer);
+        var var_tool = sse_decode_String(deserializer);
+        var var_cwd = sse_decode_String(deserializer);
+        return HostEvent_SessionWaiting(
+          session: var_session,
+          tool: var_tool,
+          cwd: var_cwd,
+        );
       default:
         throw UnimplementedError('');
     }
@@ -2333,6 +2348,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case HostEvent_Closed(reason: final reason):
         sse_encode_i_32(15, serializer);
         sse_encode_String(reason, serializer);
+      case HostEvent_SessionWaiting(
+        session: final session,
+        tool: final tool,
+        cwd: final cwd,
+      ):
+        sse_encode_i_32(16, serializer);
+        sse_encode_opt_box_autoadd_i_64(session, serializer);
+        sse_encode_String(tool, serializer);
+        sse_encode_String(cwd, serializer);
     }
   }
 

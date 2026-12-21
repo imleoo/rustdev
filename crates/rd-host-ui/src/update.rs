@@ -99,9 +99,20 @@ mod tests {
 
     #[test]
     fn compare_versions_orders_numerically() {
-        assert_eq!(compare_versions("0.1.1", "0.1.0"), std::cmp::Ordering::Greater);
+        assert_eq!(
+            compare_versions("0.1.1", "0.1.0"),
+            std::cmp::Ordering::Greater
+        );
         assert_eq!(compare_versions("0.1.0", "0.1.1"), std::cmp::Ordering::Less);
-        assert_eq!(compare_versions("0.2.0", "0.10.0"), std::cmp::Ordering::Less, "按数字比，不是字典序");
-        assert_eq!(compare_versions("1.0", "1.0.0"), std::cmp::Ordering::Equal, "段数不同按 0 补齐");
+        assert_eq!(
+            compare_versions("0.2.0", "0.10.0"),
+            std::cmp::Ordering::Less,
+            "按数字比，不是字典序"
+        );
+        assert_eq!(
+            compare_versions("1.0", "1.0.0"),
+            std::cmp::Ordering::Equal,
+            "段数不同按 0 补齐"
+        );
     }
 }

@@ -55,7 +55,7 @@ extension HostEventPatterns on HostEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( HostEvent_Sessions value)?  sessions,TResult Function( HostEvent_Tools value)?  tools,TResult Function( HostEvent_Attached value)?  attached,TResult Function( HostEvent_Snapshot value)?  snapshot,TResult Function( HostEvent_Output value)?  output,TResult Function( HostEvent_Exited value)?  exited,TResult Function( HostEvent_Detached value)?  detached,TResult Function( HostEvent_Error value)?  error,TResult Function( HostEvent_SwitchFailed value)?  switchFailed,TResult Function( HostEvent_Projects value)?  projects,TResult Function( HostEvent_Dir value)?  dir,TResult Function( HostEvent_File value)?  file,TResult Function( HostEvent_Written value)?  written,TResult Function( HostEvent_GitStatus value)?  gitStatus,TResult Function( HostEvent_GitDiff value)?  gitDiff,TResult Function( HostEvent_Closed value)?  closed,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( HostEvent_Sessions value)?  sessions,TResult Function( HostEvent_Tools value)?  tools,TResult Function( HostEvent_Attached value)?  attached,TResult Function( HostEvent_Snapshot value)?  snapshot,TResult Function( HostEvent_Output value)?  output,TResult Function( HostEvent_Exited value)?  exited,TResult Function( HostEvent_Detached value)?  detached,TResult Function( HostEvent_Error value)?  error,TResult Function( HostEvent_SwitchFailed value)?  switchFailed,TResult Function( HostEvent_Projects value)?  projects,TResult Function( HostEvent_Dir value)?  dir,TResult Function( HostEvent_File value)?  file,TResult Function( HostEvent_Written value)?  written,TResult Function( HostEvent_GitStatus value)?  gitStatus,TResult Function( HostEvent_GitDiff value)?  gitDiff,TResult Function( HostEvent_Closed value)?  closed,TResult Function( HostEvent_SessionWaiting value)?  sessionWaiting,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
@@ -74,7 +74,8 @@ return file(_that);case HostEvent_Written() when written != null:
 return written(_that);case HostEvent_GitStatus() when gitStatus != null:
 return gitStatus(_that);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that);case HostEvent_Closed() when closed != null:
-return closed(_that);case _:
+return closed(_that);case HostEvent_SessionWaiting() when sessionWaiting != null:
+return sessionWaiting(_that);case _:
   return orElse();
 
 }
@@ -92,7 +93,7 @@ return closed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( HostEvent_Sessions value)  sessions,required TResult Function( HostEvent_Tools value)  tools,required TResult Function( HostEvent_Attached value)  attached,required TResult Function( HostEvent_Snapshot value)  snapshot,required TResult Function( HostEvent_Output value)  output,required TResult Function( HostEvent_Exited value)  exited,required TResult Function( HostEvent_Detached value)  detached,required TResult Function( HostEvent_Error value)  error,required TResult Function( HostEvent_SwitchFailed value)  switchFailed,required TResult Function( HostEvent_Projects value)  projects,required TResult Function( HostEvent_Dir value)  dir,required TResult Function( HostEvent_File value)  file,required TResult Function( HostEvent_Written value)  written,required TResult Function( HostEvent_GitStatus value)  gitStatus,required TResult Function( HostEvent_GitDiff value)  gitDiff,required TResult Function( HostEvent_Closed value)  closed,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( HostEvent_Sessions value)  sessions,required TResult Function( HostEvent_Tools value)  tools,required TResult Function( HostEvent_Attached value)  attached,required TResult Function( HostEvent_Snapshot value)  snapshot,required TResult Function( HostEvent_Output value)  output,required TResult Function( HostEvent_Exited value)  exited,required TResult Function( HostEvent_Detached value)  detached,required TResult Function( HostEvent_Error value)  error,required TResult Function( HostEvent_SwitchFailed value)  switchFailed,required TResult Function( HostEvent_Projects value)  projects,required TResult Function( HostEvent_Dir value)  dir,required TResult Function( HostEvent_File value)  file,required TResult Function( HostEvent_Written value)  written,required TResult Function( HostEvent_GitStatus value)  gitStatus,required TResult Function( HostEvent_GitDiff value)  gitDiff,required TResult Function( HostEvent_Closed value)  closed,required TResult Function( HostEvent_SessionWaiting value)  sessionWaiting,}){
 final _that = this;
 switch (_that) {
 case HostEvent_Sessions():
@@ -111,7 +112,8 @@ return file(_that);case HostEvent_Written():
 return written(_that);case HostEvent_GitStatus():
 return gitStatus(_that);case HostEvent_GitDiff():
 return gitDiff(_that);case HostEvent_Closed():
-return closed(_that);}
+return closed(_that);case HostEvent_SessionWaiting():
+return sessionWaiting(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -125,7 +127,7 @@ return closed(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( HostEvent_Sessions value)?  sessions,TResult? Function( HostEvent_Tools value)?  tools,TResult? Function( HostEvent_Attached value)?  attached,TResult? Function( HostEvent_Snapshot value)?  snapshot,TResult? Function( HostEvent_Output value)?  output,TResult? Function( HostEvent_Exited value)?  exited,TResult? Function( HostEvent_Detached value)?  detached,TResult? Function( HostEvent_Error value)?  error,TResult? Function( HostEvent_SwitchFailed value)?  switchFailed,TResult? Function( HostEvent_Projects value)?  projects,TResult? Function( HostEvent_Dir value)?  dir,TResult? Function( HostEvent_File value)?  file,TResult? Function( HostEvent_Written value)?  written,TResult? Function( HostEvent_GitStatus value)?  gitStatus,TResult? Function( HostEvent_GitDiff value)?  gitDiff,TResult? Function( HostEvent_Closed value)?  closed,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( HostEvent_Sessions value)?  sessions,TResult? Function( HostEvent_Tools value)?  tools,TResult? Function( HostEvent_Attached value)?  attached,TResult? Function( HostEvent_Snapshot value)?  snapshot,TResult? Function( HostEvent_Output value)?  output,TResult? Function( HostEvent_Exited value)?  exited,TResult? Function( HostEvent_Detached value)?  detached,TResult? Function( HostEvent_Error value)?  error,TResult? Function( HostEvent_SwitchFailed value)?  switchFailed,TResult? Function( HostEvent_Projects value)?  projects,TResult? Function( HostEvent_Dir value)?  dir,TResult? Function( HostEvent_File value)?  file,TResult? Function( HostEvent_Written value)?  written,TResult? Function( HostEvent_GitStatus value)?  gitStatus,TResult? Function( HostEvent_GitDiff value)?  gitDiff,TResult? Function( HostEvent_Closed value)?  closed,TResult? Function( HostEvent_SessionWaiting value)?  sessionWaiting,}){
 final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
@@ -144,7 +146,8 @@ return file(_that);case HostEvent_Written() when written != null:
 return written(_that);case HostEvent_GitStatus() when gitStatus != null:
 return gitStatus(_that);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that);case HostEvent_Closed() when closed != null:
-return closed(_that);case _:
+return closed(_that);case HostEvent_SessionWaiting() when sessionWaiting != null:
+return sessionWaiting(_that);case _:
   return null;
 
 }
@@ -161,7 +164,7 @@ return closed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( List<SessionInfo> list)?  sessions,TResult Function( List<String> names)?  tools,TResult Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult Function( Uint8List data)?  snapshot,TResult Function( Uint8List data)?  output,TResult Function( PlatformInt64 session,  int? code)?  exited,TResult Function()?  detached,TResult Function( String message)?  error,TResult Function( String message)?  switchFailed,TResult Function( List<ProjectInfo> list)?  projects,TResult Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult Function( String project,  String path,  BigInt size,  String rev)?  written,TResult Function( String project,  String text)?  gitStatus,TResult Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult Function( String reason)?  closed,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( List<SessionInfo> list)?  sessions,TResult Function( List<String> names)?  tools,TResult Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult Function( Uint8List data)?  snapshot,TResult Function( Uint8List data)?  output,TResult Function( PlatformInt64 session,  int? code)?  exited,TResult Function()?  detached,TResult Function( String message)?  error,TResult Function( String message)?  switchFailed,TResult Function( List<ProjectInfo> list)?  projects,TResult Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult Function( String project,  String path,  BigInt size,  String rev)?  written,TResult Function( String project,  String text)?  gitStatus,TResult Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult Function( String reason)?  closed,TResult Function( PlatformInt64? session,  String tool,  String cwd)?  sessionWaiting,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
 return sessions(_that.list);case HostEvent_Tools() when tools != null:
@@ -179,7 +182,8 @@ return file(_that.project,_that.path,_that.size,_that.truncated,_that.binary,_th
 return written(_that.project,_that.path,_that.size,_that.rev);case HostEvent_GitStatus() when gitStatus != null:
 return gitStatus(_that.project,_that.text);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that.project,_that.path,_that.text,_that.truncated);case HostEvent_Closed() when closed != null:
-return closed(_that.reason);case _:
+return closed(_that.reason);case HostEvent_SessionWaiting() when sessionWaiting != null:
+return sessionWaiting(_that.session,_that.tool,_that.cwd);case _:
   return orElse();
 
 }
@@ -197,7 +201,7 @@ return closed(_that.reason);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( List<SessionInfo> list)  sessions,required TResult Function( List<String> names)  tools,required TResult Function( PlatformInt64 session,  int rows,  int cols)  attached,required TResult Function( Uint8List data)  snapshot,required TResult Function( Uint8List data)  output,required TResult Function( PlatformInt64 session,  int? code)  exited,required TResult Function()  detached,required TResult Function( String message)  error,required TResult Function( String message)  switchFailed,required TResult Function( List<ProjectInfo> list)  projects,required TResult Function( String project,  String path,  List<DirEntry> entries)  dir,required TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)  file,required TResult Function( String project,  String path,  BigInt size,  String rev)  written,required TResult Function( String project,  String text)  gitStatus,required TResult Function( String project,  String? path,  String text,  bool truncated)  gitDiff,required TResult Function( String reason)  closed,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( List<SessionInfo> list)  sessions,required TResult Function( List<String> names)  tools,required TResult Function( PlatformInt64 session,  int rows,  int cols)  attached,required TResult Function( Uint8List data)  snapshot,required TResult Function( Uint8List data)  output,required TResult Function( PlatformInt64 session,  int? code)  exited,required TResult Function()  detached,required TResult Function( String message)  error,required TResult Function( String message)  switchFailed,required TResult Function( List<ProjectInfo> list)  projects,required TResult Function( String project,  String path,  List<DirEntry> entries)  dir,required TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)  file,required TResult Function( String project,  String path,  BigInt size,  String rev)  written,required TResult Function( String project,  String text)  gitStatus,required TResult Function( String project,  String? path,  String text,  bool truncated)  gitDiff,required TResult Function( String reason)  closed,required TResult Function( PlatformInt64? session,  String tool,  String cwd)  sessionWaiting,}) {final _that = this;
 switch (_that) {
 case HostEvent_Sessions():
 return sessions(_that.list);case HostEvent_Tools():
@@ -215,7 +219,8 @@ return file(_that.project,_that.path,_that.size,_that.truncated,_that.binary,_th
 return written(_that.project,_that.path,_that.size,_that.rev);case HostEvent_GitStatus():
 return gitStatus(_that.project,_that.text);case HostEvent_GitDiff():
 return gitDiff(_that.project,_that.path,_that.text,_that.truncated);case HostEvent_Closed():
-return closed(_that.reason);}
+return closed(_that.reason);case HostEvent_SessionWaiting():
+return sessionWaiting(_that.session,_that.tool,_that.cwd);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -229,7 +234,7 @@ return closed(_that.reason);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( List<SessionInfo> list)?  sessions,TResult? Function( List<String> names)?  tools,TResult? Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult? Function( Uint8List data)?  snapshot,TResult? Function( Uint8List data)?  output,TResult? Function( PlatformInt64 session,  int? code)?  exited,TResult? Function()?  detached,TResult? Function( String message)?  error,TResult? Function( String message)?  switchFailed,TResult? Function( List<ProjectInfo> list)?  projects,TResult? Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult? Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult? Function( String project,  String path,  BigInt size,  String rev)?  written,TResult? Function( String project,  String text)?  gitStatus,TResult? Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult? Function( String reason)?  closed,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( List<SessionInfo> list)?  sessions,TResult? Function( List<String> names)?  tools,TResult? Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult? Function( Uint8List data)?  snapshot,TResult? Function( Uint8List data)?  output,TResult? Function( PlatformInt64 session,  int? code)?  exited,TResult? Function()?  detached,TResult? Function( String message)?  error,TResult? Function( String message)?  switchFailed,TResult? Function( List<ProjectInfo> list)?  projects,TResult? Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult? Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult? Function( String project,  String path,  BigInt size,  String rev)?  written,TResult? Function( String project,  String text)?  gitStatus,TResult? Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult? Function( String reason)?  closed,TResult? Function( PlatformInt64? session,  String tool,  String cwd)?  sessionWaiting,}) {final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
 return sessions(_that.list);case HostEvent_Tools() when tools != null:
@@ -247,7 +252,8 @@ return file(_that.project,_that.path,_that.size,_that.truncated,_that.binary,_th
 return written(_that.project,_that.path,_that.size,_that.rev);case HostEvent_GitStatus() when gitStatus != null:
 return gitStatus(_that.project,_that.text);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that.project,_that.path,_that.text,_that.truncated);case HostEvent_Closed() when closed != null:
-return closed(_that.reason);case _:
+return closed(_that.reason);case HostEvent_SessionWaiting() when sessionWaiting != null:
+return sessionWaiting(_that.session,_that.tool,_that.cwd);case _:
   return null;
 
 }
@@ -1330,6 +1336,76 @@ class _$HostEvent_ClosedCopyWithImpl<$Res>
 @pragma('vm:prefer-inline') $Res call({Object? reason = null,}) {
   return _then(HostEvent_Closed(
 reason: null == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class HostEvent_SessionWaiting extends HostEvent {
+  const HostEvent_SessionWaiting({this.session, required this.tool, required this.cwd}): super._();
+  
+
+ final  PlatformInt64? session;
+ final  String tool;
+ final  String cwd;
+
+/// Create a copy of HostEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$HostEvent_SessionWaitingCopyWith<HostEvent_SessionWaiting> get copyWith => _$HostEvent_SessionWaitingCopyWithImpl<HostEvent_SessionWaiting>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is HostEvent_SessionWaiting&&(identical(other.session, session) || other.session == session)&&(identical(other.tool, tool) || other.tool == tool)&&(identical(other.cwd, cwd) || other.cwd == cwd));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,session,tool,cwd);
+
+@override
+String toString() {
+  return 'HostEvent.sessionWaiting(session: $session, tool: $tool, cwd: $cwd)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $HostEvent_SessionWaitingCopyWith<$Res> implements $HostEventCopyWith<$Res> {
+  factory $HostEvent_SessionWaitingCopyWith(HostEvent_SessionWaiting value, $Res Function(HostEvent_SessionWaiting) _then) = _$HostEvent_SessionWaitingCopyWithImpl;
+@useResult
+$Res call({
+ PlatformInt64? session, String tool, String cwd
+});
+
+
+
+
+}
+/// @nodoc
+class _$HostEvent_SessionWaitingCopyWithImpl<$Res>
+    implements $HostEvent_SessionWaitingCopyWith<$Res> {
+  _$HostEvent_SessionWaitingCopyWithImpl(this._self, this._then);
+
+  final HostEvent_SessionWaiting _self;
+  final $Res Function(HostEvent_SessionWaiting) _then;
+
+/// Create a copy of HostEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? session = freezed,Object? tool = null,Object? cwd = null,}) {
+  return _then(HostEvent_SessionWaiting(
+session: freezed == session ? _self.session : session // ignore: cast_nullable_to_non_nullable
+as PlatformInt64?,tool: null == tool ? _self.tool : tool // ignore: cast_nullable_to_non_nullable
+as String,cwd: null == cwd ? _self.cwd : cwd // ignore: cast_nullable_to_non_nullable
 as String,
   ));
 }

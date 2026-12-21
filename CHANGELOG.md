@@ -10,6 +10,7 @@
 
 - **撰写栏**：终端页加原生文本框（多行、输入法、语音听写），发送时整段一次写入（bracketed paste 包裹）再回车；现有快捷按键栏原样保留。
 - **检查新版本**：App 与宿主机界面加“检查新版本”，读 GitHub Release 的最新 tag，只提示不自动安装。请求会暴露 IP 给 GitHub，提示里写明。
+- **本地通知（推送第 0 步）**：宿主机加常驻检测器，轮询 claude 的 `~/.claude/sessions/<pid>.json` 的 `status`，检测 busy→idle；协议升到 7，新增 `HostMsg::SessionWaiting`，推给所有在线 App 连接；App 收到后弹本地通知（flutter_local_notifications），点击回到该会话。codebuddy/codex/agy 无可靠状态字段，暂走通用启发式或暂缓。
 
 ## 0.1.1（预览版，2026-12-21）
 

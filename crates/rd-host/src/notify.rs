@@ -1,0 +1,282 @@
+//! “会话在等你”的检测（推送第 0 步，见 docs/Competitive-Roadmap.md 0.2.0 #9）。
+//!
+//! 信号源（只表示“会话在等你”，不带内容）：
+//! - claude：`~/.claude/sessions/<pid>.json` 的 `status`（busy/idle），检测 busy→idle。
+//! - codebuddy：pid 文件没有状态字段，只能靠通用启发式（本文件暂不处理）。
+//! - codex / agy：无可靠状态字段，同上。
+//!
+//! 本文件只负责**检测**：轮询 pid 文件，检测 status 从 busy 变 idle，产生 [`NotifyEvent`]。
+//! 怎么把事件送到 App（协议、推送、通知）在别处。
+
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+/// pid 文件大小上限，防止被塞进巨大的文件（与 external.rs 一致）。
+const MAX_PID_FILE: u64 = 64 * 1024;
+
+/// 一个“会话在等你”事件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyEvent {
+    /// 工具名，如 `claude`。
+    pub tool: String,
+    /// 会话 ID（claude 的 sessionId）；拿不到为 None。
+    pub session_id: Option<String>,
+    /// 进程工作目录。
+    pub cwd: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PidFile {
+    pid: u32,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    cwd: Option<String>,
+    #[serde(rename = "startedAt")]
+    started_at_ms: Option<i64>,
+    kind: Option<String>,
+    status: Option<String>,
+}
+
+/// 上次看到的 status 的键：(工具名, pid)。
+type SeenKey = (String, u32);
+/// 上次看到的 status 的值：(启动时间, 是否 busy)。
+type SeenVal = (i64, bool);
+
+/// 检测器：轮询各工具的 pid 文件目录，检测 busy→idle。
+pub struct Watcher {
+    /// 各工具的 sessions 目录：(工具名, 目录)。
+    dirs: Vec<(String, PathBuf)>,
+    /// 上次看到的 status。只在“上次 busy、这次 idle”时产生事件；首次看到 busy 不产生（它还没完成过）。
+    seen: Arc<Mutex<HashMap<SeenKey, SeenVal>>>,
+}
+
+impl Watcher {
+    /// 用本机各工具的默认 sessions 目录（`CLAUDE_CONFIG_DIR` / `CODEBUDDY_CONFIG_DIR` 或 `~` 下默认位置）。
+    pub fn real() -> Self {
+        let dir = |var: &str, default: &str| {
+            std::env::var_os(var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| crate::home_dir().map(|h| h.join(default)))
+        };
+        let mut dirs = Vec::new();
+        if let Some(base) = dir("CLAUDE_CONFIG_DIR", ".claude") {
+            dirs.push(("claude".to_string(), base.join("sessions")));
+        }
+        // codebuddy 的 pid 文件没有状态字段，检测不了 busy→idle，先不列。
+        Self {
+            dirs,
+            seen: Arc::default(),
+        }
+    }
+
+    /// 测试用：指定 claude 的 sessions 目录。
+    pub fn with_claude(mut self, sessions: PathBuf) -> Self {
+        self.dirs.push(("claude".to_string(), sessions));
+        self
+    }
+
+    /// 扫描一轮，返回这一轮新出现的“busy→idle”事件。
+    ///
+    /// 只认 `kind == "interactive"` 的会话（后台任务、SDK 调用不是用户在终端里用的那种）；
+    /// pid 文件里的启动时间与文件名校验一致才认（排除陈旧文件）。
+    pub fn poll(&self) -> Vec<NotifyEvent> {
+        let mut out = Vec::new();
+        let mut seen = self.seen.lock().unwrap();
+        for (tool, dir) in &self.dirs {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                    continue;
+                }
+                let Some(event) = self.check_one(tool, &path, &mut seen) else {
+                    continue;
+                };
+                out.push(event);
+            }
+        }
+        out
+    }
+
+    /// 检查一个 pid 文件，返回“busy→idle”事件（若有）。同时更新 `seen`。
+    fn check_one(
+        &self,
+        tool: &str,
+        path: &Path,
+        seen: &mut HashMap<SeenKey, SeenVal>,
+    ) -> Option<NotifyEvent> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_PID_FILE {
+            return None;
+        }
+        let f: PidFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        // 只认交互式会话
+        if f.kind.as_deref() != Some("interactive") {
+            return None;
+        }
+        let started = f.started_at_ms.unwrap_or(0) / 1000;
+        let busy = f.status.as_deref() == Some("busy");
+        let key = (tool.to_string(), f.pid);
+        let prev = seen.insert(key, (started, busy));
+        // 只在“上次 busy、这次 idle”时产生事件。首次看到 busy 不产生（它还没完成过）。
+        // 启动时间变了说明是新的同 pid 进程（pid 复用），重置。
+        let was_busy = prev.is_some_and(|(s, b)| s == started && b);
+        if was_busy && !busy {
+            return Some(NotifyEvent {
+                tool: tool.to_string(),
+                session_id: f.session_id.clone(),
+                cwd: f.cwd.clone().unwrap_or_default(),
+            });
+        }
+        None
+    }
+}
+
+/// 全局的“会话在等你”广播通道。检测器往里发，各连接的 `loop_messages` 订阅它，
+/// 收到就推 `HostMsg::SessionWaiting` 给 App。用广播而不是点对点：一个事件要通知所有在线连接。
+static BUS: std::sync::OnceLock<tokio::sync::broadcast::Sender<NotifyEvent>> =
+    std::sync::OnceLock::new();
+
+fn bus() -> &'static tokio::sync::broadcast::Sender<NotifyEvent> {
+    BUS.get_or_init(|| {
+        let (tx, _rx) = tokio::sync::broadcast::channel(64);
+        tx
+    })
+}
+
+/// 订阅“会话在等你”事件。返回的 receiver 若落后太多（缓冲区满），会收到 `RecvError::Lagged`，
+/// 调用方应重新订阅或忽略（通知丢一两个无所谓，下一个事件还会来）。
+pub fn subscribe() -> tokio::sync::broadcast::Receiver<NotifyEvent> {
+    bus().subscribe()
+}
+
+/// 启动常驻检测器：每 `interval` 扫描一轮 pid 文件，有“busy→idle”就广播。
+/// 返回的 `JoinHandle` 在宿主机退出时 abort。
+pub fn spawn_watcher(interval: std::time::Duration) -> tokio::task::JoinHandle<()> {
+    let watcher = Watcher::real();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(interval);
+        loop {
+            tick.tick().await;
+            for event in watcher.poll() {
+                tracing::info!(
+                    "session waiting: tool={} cwd={} session={:?}",
+                    event.tool,
+                    event.cwd,
+                    event.session_id
+                );
+                // 没有订阅者时 send 返回 Err，忽略即可
+                let _ = bus().send(event);
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("rd-notify-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn write_pid_file(dir: &Path, pid: u32, status: &str, session_id: &str) {
+        let f = serde_json::json!({
+            "pid": pid,
+            "sessionId": session_id,
+            "cwd": "/tmp/proj",
+            "startedAt": 1_700_000_000_000i64,
+            "kind": "interactive",
+            "status": status,
+        });
+        std::fs::write(dir.join(format!("{pid}.json")), f.to_string()).unwrap();
+    }
+
+    #[test]
+    fn busy_to_idle_produces_one_event() {
+        let dir = tmp("busy-idle");
+        let w = Watcher::real().with_claude(dir.clone());
+        write_pid_file(&dir, 100, "busy", "sess-1");
+        // 首次看到 busy：不产生事件（它还没完成过）
+        assert!(w.poll().is_empty());
+        // busy → idle：产生一个事件
+        write_pid_file(&dir, 100, "idle", "sess-1");
+        let events = w.poll();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].tool, "claude");
+        assert_eq!(events[0].session_id.as_deref(), Some("sess-1"));
+        assert_eq!(events[0].cwd, "/tmp/proj");
+        // 再次 idle：不重复产生
+        assert!(w.poll().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn idle_to_busy_does_not_produce_event() {
+        let dir = tmp("idle-busy");
+        let w = Watcher::real().with_claude(dir.clone());
+        write_pid_file(&dir, 200, "idle", "sess-2");
+        assert!(w.poll().is_empty());
+        write_pid_file(&dir, 200, "busy", "sess-2");
+        assert!(w.poll().is_empty(), "idle→busy 不产生事件");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn non_interactive_is_ignored() {
+        let dir = tmp("non-interactive");
+        let w = Watcher::real().with_claude(dir.clone());
+        let write = |status: &str| {
+            let f = serde_json::json!({
+                "pid": 300,
+                "sessionId": "sess-3",
+                "cwd": "/tmp",
+                "startedAt": 1_700_000_000_000i64,
+                "kind": "background",
+                "status": status,
+            });
+            std::fs::write(dir.join("300.json"), f.to_string()).unwrap();
+        };
+        write("busy");
+        assert!(w.poll().is_empty());
+        write("idle");
+        assert!(w.poll().is_empty(), "非交互会话不产生事件");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pid_reuse_resets() {
+        let dir = tmp("pid-reuse");
+        let w = Watcher::real().with_claude(dir.clone());
+        // 旧进程（startedAt 较早）busy
+        let old = serde_json::json!({
+            "pid": 400, "sessionId": "old", "cwd": "/tmp",
+            "startedAt": 1_600_000_000_000i64, "kind": "interactive", "status": "busy",
+        });
+        std::fs::write(dir.join("400.json"), old.to_string()).unwrap();
+        assert!(w.poll().is_empty());
+        // 同 pid 新进程（startedAt 较晚）busy：启动时间变了，重置，不产生事件
+        let new = serde_json::json!({
+            "pid": 400, "sessionId": "new", "cwd": "/tmp",
+            "startedAt": 1_700_000_000_000i64, "kind": "interactive", "status": "busy",
+        });
+        std::fs::write(dir.join("400.json"), new.to_string()).unwrap();
+        assert!(w.poll().is_empty(), "pid 复用（启动时间变了）不产生事件");
+        // 新进程 busy→idle：产生事件
+        write_pid_file(&dir, 400, "idle", "new");
+        let events = w.poll();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].session_id.as_deref(), Some("new"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

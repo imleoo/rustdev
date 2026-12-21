@@ -177,6 +177,14 @@ pub enum HostEvent {
     Closed {
         reason: String,
     },
+    /// “会话在等你”（推送第 0 步）：宿主机检测到 AI CLI 会话从 busy 变 idle。
+    /// `session` 为 `Some` 表示宿主机的 PTY 会话；`None` 表示外部终端里的进程（还没被接管）。
+    /// App 收到后弹本地通知，点击回到该会话。
+    SessionWaiting {
+        session: Option<i64>,
+        tool: String,
+        cwd: String,
+    },
 }
 
 fn to_event(m: HostMsg) -> Option<HostEvent> {
@@ -265,6 +273,11 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
             path,
             text,
             truncated,
+        },
+        HostMsg::SessionWaiting { session, tool, cwd } => HostEvent::SessionWaiting {
+            session: session.map(|s| s as i64),
+            tool,
+            cwd,
         },
         // 接管本机进程的界面在 App 侧尚未实现（docs/Session-Takeover.md M4），先不转给 Dart
         HostMsg::External(_)

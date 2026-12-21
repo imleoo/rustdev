@@ -13,7 +13,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Future<AccountStatus> accountStatus({required AccountParams params}) =>
     RustLib.instance.api.crateApiAccountAccountStatus(params: params);
 
-/// 向手机号或邮箱发送验证码，返回多少秒后可以重发。
+/// 向邮箱发送验证码，返回多少秒后可以重发。
 Future<int> accountSendCode({
   required AccountParams params,
   required String target,
@@ -22,7 +22,7 @@ Future<int> accountSendCode({
   target: target,
 );
 
-/// 校验验证码并登录；新手机号或邮箱会自动注册。
+/// 校验验证码并登录；新邮箱会自动注册。
 Future<AccountInfo> accountVerify({
   required AccountParams params,
   required String target,

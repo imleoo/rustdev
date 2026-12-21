@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:xterm/xterm.dart';
 
+import 'notify.dart';
 import 'session_flow.dart';
 import 'src/rust/api/client.dart';
 
@@ -270,6 +271,10 @@ class RemoteTerminal {
         _publishFlow();
       case HostEvent_Closed(:final reason):
         _onClosed(reason);
+      case HostEvent_SessionWaiting(:final session, :final tool):
+        // “会话在等你”（推送第 0 步）：弹本地通知，点击回到该会话。
+        // session 为 null 表示外部终端里的进程（还没被接管），通知文案不指向具体会话。
+        Notifier.instance.sessionWaiting(session: session, tool: tool);
     }
   }
 

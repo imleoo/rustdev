@@ -7,6 +7,7 @@ pub mod handler;
 pub mod ipc;
 pub mod local;
 pub mod local_client;
+pub mod notify;
 pub mod projects;
 #[cfg(unix)]
 mod ptyio;
@@ -517,6 +518,9 @@ async fn serve_conn(conn: Conn, state: Arc<HostState>) {
 
 /// 一直连着 server：断开后指数退避重连，直到任务被取消。状态变化通过 [`HostState::subscribe`] 观察。
 pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostState>) {
+    // “会话在等你”检测器（推送第 0 步）：常驻，扫描本机各工具的 pid 文件，检测 busy→idle。
+    // 与是否连上 server 无关，放这里覆盖所有宿主机形态（CLI 经 run_until、桌面经 workbench）。
+    notify::spawn_watcher(std::time::Duration::from_secs(2));
     // 本地 IPC 入口（单实例唤醒、rd-spawn）：CLI 与界面两个宿主机形态都走这里，单点覆盖。
     // 起不来只告警，不影响与 server 的连接。
     match ipc::spawn(state.clone()) {

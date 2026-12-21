@@ -220,6 +220,15 @@ sealed class HostEvent with _$HostEvent {
 
   /// 连接已结束（对端关闭、网络错误或本端 close）。Dart 侧据此决定是否重连。
   const factory HostEvent.closed({required String reason}) = HostEvent_Closed;
+
+  /// “会话在等你”（推送第 0 步）：宿主机检测到 AI CLI 会话从 busy 变 idle。
+  /// `session` 为 `Some` 表示宿主机的 PTY 会话；`None` 表示外部终端里的进程（还没被接管）。
+  /// App 收到后弹本地通知，点击回到该会话。
+  const factory HostEvent.sessionWaiting({
+    PlatformInt64? session,
+    required String tool,
+    required String cwd,
+  }) = HostEvent_SessionWaiting;
 }
 
 class ProjectInfo {

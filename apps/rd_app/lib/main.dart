@@ -4,6 +4,7 @@ import 'app_env.dart';
 import 'home_page.dart';
 import 'licenses.dart';
 import 'login_page.dart';
+import 'notify.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/account.dart';
 import 'src/rust/api/client.dart';
@@ -13,6 +14,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
   registerRustLicenses();
+  // 本地通知（推送第 0 步）：初始化通知渠道并请求权限（Android 13+）
+  await Notifier.instance.init();
   runApp(const RustDevApp());
 }
 

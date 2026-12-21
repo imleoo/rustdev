@@ -1,7 +1,7 @@
 //! 一条已被放行（同一账号）的端到端连接上的终端协议处理。
 
 use crate::session::{Reservation, Session, SessionEvent, SessionManager, SpawnSpec};
-use crate::{browse, config::ToolRegistry, external::External, files, git, projects};
+use crate::{browse, config::ToolRegistry, external::External, files, git, notify, projects};
 use anyhow::{bail, Result};
 use rd_core::proto::{
     ClientMsg, GitRequest, GitResult, HostMsg, MsgConn, SessionInfo, MIN_PROTO_VERSION,
@@ -91,6 +91,9 @@ async fn loop_messages(
     let notices = reply_tx.clone();
     // 项目列表的后台补全任务：每连接同时只保留一个，新请求取消旧任务，连接结束也取消
     let fill: FillHandle = Default::default();
+    // “会话在等你”广播（推送第 0 步）：检测器检测到外部 claude busy→idle 时广播，
+    // 这条连接收到就推 SessionWaiting 给 App。协议 7 起才有这个消息，老客户端不发。
+    let mut notify_rx = notify::subscribe();
     let worker = tokio::spawn({
         let (mgr, tools, projects, ext) =
             (mgr.clone(), tools.clone(), projects.clone(), ext.clone());
@@ -182,6 +185,24 @@ async fn loop_messages(
                             }
                         }
                         None => resync_or_finish(conn, cur, mgr, &notices).await?,
+                    }
+                }
+                res = notify_rx.recv() => {
+                    // “会话在等你”：推给 App，它弹本地通知。协议 7 起才有这个消息，老客户端不发。
+                    // 外部进程的 busy→idle：session 为 None（还没被接管）。
+                    match res {
+                        Ok(event) if version >= 7 => {
+                            conn.send(&HostMsg::SessionWaiting {
+                                session: None,
+                                tool: event.tool,
+                                cwd: event.cwd,
+                            })
+                            .await?;
+                        }
+                        Ok(_) => {} // 老客户端：不发
+                        // 通道关闭（检测器停了）或落后太多丢了事件：都不退出连接，继续服务其他消息。
+                        // 通知丢一两个无所谓，检测器是常驻的，下一个事件还会来。
+                        Err(_) => {}
                     }
                 }
             }
