@@ -201,6 +201,77 @@ async fn session_survives_client_disconnect_and_can_be_reattached() {
     );
 }
 
+/// 滚动历史补取（0.2.0 #8）：断开期间的输出在重挂时作为历史补发，手机能向上翻到。
+#[tokio::test]
+async fn scrollback_history_is_replayed_on_reattach() {
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+
+    // 新建会话，输出一个标记
+    let mut a = connect(&stack, &client).await.unwrap();
+    a.send(&ClientMsg::NewSession {
+        tool: "sh".into(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
+    let session = expect_attached(&mut a).await;
+    let mut sa = Screen::new(24, 80);
+    a.send(&ClientMsg::InputTo {
+        session,
+        data: b"echo history-marker-$((6*7))\n".to_vec(),
+    })
+    .await
+    .unwrap();
+    assert!(
+        read_until(&mut a, &mut sa, 10, |s| s
+            .text()
+            .contains("history-marker-42"))
+        .await
+        .unwrap(),
+        "{}",
+        sa.text()
+    );
+
+    // 断开（模拟手机锁屏），期间的输出累积进滚动历史
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // 重挂：应收到历史 Output（含标记），然后 Attached + Snapshot
+    let mut b = connect(&stack, &client).await.unwrap();
+    b.send(&ClientMsg::Attach {
+        session,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
+    expect_attached(&mut b).await;
+    // 收集重挂后收到的消息，验证有历史 Output 含标记
+    let mut saw_history_with_marker = false;
+    let mut got_snapshot = false;
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < end && !(saw_history_with_marker && got_snapshot) {
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        match timeout(left, b.recv::<HostMsg>()).await {
+            Ok(Ok(HostMsg::Output(data))) => {
+                let text = String::from_utf8_lossy(&data);
+                if text.contains("history-marker-42") {
+                    saw_history_with_marker = true;
+                }
+            }
+            Ok(Ok(HostMsg::Snapshot(_))) => got_snapshot = true,
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("{e:#}"),
+            Err(_) => break,
+        }
+    }
+    assert!(saw_history_with_marker, "重挂时应补发含标记的滚动历史");
+    assert!(got_snapshot, "重挂时应收到快照");
+}
+
 #[tokio::test]
 async fn input_addressed_to_a_session_we_left_never_reaches_the_new_one() {
     let client = Identity::generate().unwrap();
@@ -814,9 +885,13 @@ async fn snapshot_larger_than_one_noise_chunk_is_reassembled() {
     .await
     .unwrap();
     expect_attached(&mut b).await;
-    let snap = match timeout(T, b.recv::<HostMsg>()).await.unwrap().unwrap() {
-        HostMsg::Snapshot(s) => s,
-        other => panic!("{other:?}"),
+    // 重挂时会先补发滚动历史（0.2.0 #8）：跳过中间的 Output，等到 Snapshot
+    let snap = loop {
+        match timeout(T, b.recv::<HostMsg>()).await.unwrap().unwrap() {
+            HostMsg::Snapshot(s) => break s,
+            HostMsg::Output(_) => continue,
+            other => panic!("{other:?}"),
+        }
     };
     assert!(
         snap.len() > 100_000,

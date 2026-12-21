@@ -304,6 +304,12 @@ async fn attach_to(
         cols: att.size.1,
     })
     .await?;
+    // 滚动历史补取（0.2.0 #8）：挂接成功后、Snapshot 之前推断开期间的历史输出。
+    // 客户端的 xterm 先渲染历史并进入滚动缓冲，再被 Snapshot 重置成当前屏，用户即可向上翻到历史。
+    // 历史上限 2 MiB（HISTORY_LIMIT），小于单条消息上限 MAX_MSG（4 MiB），整块推即可。
+    if !att.history.is_empty() {
+        conn.send(&HostMsg::Output(att.history)).await?;
+    }
     conn.send(&HostMsg::Snapshot(att.snapshot)).await?;
     match att.exited {
         Some(code) => {

@@ -119,6 +119,10 @@ pub struct Attachment {
     pub sub_id: u64,
     /// 写入客户端终端即可还原当前整屏（含光标、输入模式、标题）。
     pub snapshot: Vec<u8>,
+    /// 滚动历史（累积的 PTY 输出字节，推送第 0 步 / 0.2.0 #8）。挂接时补发给手机，
+    /// 让它能向上翻到断开期间的输出。应在 `snapshot` **之前**推给客户端：
+    /// 客户端先渲染历史（进入滚动缓冲），再被 `snapshot` 重置成当前屏，用户即可向上翻。
+    pub history: Vec<u8>,
     pub size: (u16, u16),
     /// 会话已结束时不再有实时事件，`events` 立即关闭。
     pub exited: Option<Option<i32>>,
@@ -180,7 +184,14 @@ struct State {
     give_up: Duration,
     /// 已经安排了“超时后强制结束”，不重复安排。
     escalating: bool,
+    /// 滚动历史：累积的 PTY 输出字节（推送第 0 步 / 滚动历史补取，docs/Competitive-Roadmap.md 0.2.0 #8）。
+    /// 挂接时补发给手机，让它能向上翻到断开期间的输出。上限 [`HISTORY_LIMIT`]，超过丢弃最前面的字节。
+    /// vt100 0.18 的 scrollback 只暴露行数、取不了内容（`visible_rows` 被 `take` 限制在可见屏），所以自己存一份。
+    history: Vec<u8>,
 }
+
+/// 滚动历史的上限（字节）。500 行输出约几十 KB，2 MiB 足够覆盖断开期间的输出；超过丢弃最前面的。
+const HISTORY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// 往写线程的队列里排输入失败的原因。
 enum Enqueue {
@@ -432,6 +443,7 @@ impl Session {
             kill_failed: None,
             give_up: KILL_GIVE_UP,
             escalating: false,
+            history: Vec::new(),
         }));
 
         // 之后的步骤任何一步失败：先让已经启动的读写线程停下，再返回错误（守卫随后结束子进程）
@@ -481,6 +493,13 @@ impl Session {
                         }
                         s.parser.process(chunk);
                         s.last_output = Instant::now();
+                        // 滚动历史补取（0.2.0 #8）：累积输出字节，挂接时补发给手机。
+                        // 超上限丢弃最前面的字节（保留最近的）。
+                        s.history.extend_from_slice(chunk);
+                        if s.history.len() > HISTORY_LIMIT {
+                            let drop = s.history.len() - HISTORY_LIMIT;
+                            s.history.drain(..drop);
+                        }
                         // 队列满或对端已关闭：丢弃该订阅者，PTY 读取继续
                         s.subs.retain(|_, tx| {
                             tx.try_send(SessionEvent::Output(chunk.to_vec())).is_ok()
@@ -598,6 +617,7 @@ impl Session {
         Ok(Attachment {
             sub_id,
             snapshot,
+            history: s.history.clone(),
             size: s.size,
             exited,
             events,
@@ -1554,6 +1574,7 @@ mod tests {
             kill_failed: None,
             give_up: KILL_GIVE_UP,
             escalating: false,
+            history: Vec::new(),
         }))
     }
 
