@@ -89,12 +89,15 @@ async fn loop_messages(
     let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<Vec<HostMsg>>(32);
     // 结束请求的最终结果（后台才知道强杀失败）也从这里发回
     let notices = reply_tx.clone();
+    // 项目列表的后台补全任务：每连接同时只保留一个，新请求取消旧任务，连接结束也取消
+    let fill: FillHandle = Default::default();
     let worker = tokio::spawn({
         let (mgr, tools, projects, ext) =
             (mgr.clone(), tools.clone(), projects.clone(), ext.clone());
+        let fill = fill.clone();
         async move {
             while let Some(m) = slow_rx.recv().await {
-                let replies = handle_slow(&mgr, &tools, &projects, &ext, m).await;
+                let replies = handle_slow(&mgr, &tools, &projects, &ext, &fill, m).await;
                 if reply_tx.send(replies).await.is_err() {
                     break;
                 }
@@ -106,6 +109,34 @@ async fn loop_messages(
             tokio::select! {
                 msg = conn.recv::<ClientMsg>() => {
                     let msg = msg?;
+                    // 项目列表：扫描、发骨架、补全 git 信息全放进后台 fill 任务，经 notices 按序发送。
+                    // 扫描（最多 20000 个目录）与 210 个仓库的 `git status` 都可能慢，不能占住这条
+                    // 连接的处理循环——否则扫描期间终端输出与其他请求都排队。每连接只保留一个
+                    // fill 任务：新请求取消旧任务，连接结束也取消（见下方的 fill）。
+                    if matches!(msg, ClientMsg::ListProjects) {
+                        if let Some(old) = fill.lock().unwrap().take() {
+                            old.abort();
+                        }
+                        let reg = projects.clone();
+                        let notices = notices.clone();
+                        let handle = tokio::spawn(async move {
+                            // scan 是同步的目录遍历，放阻塞线程池，不占 async worker
+                            let collected = projects::collect_blocking(reg).await;
+                            if notices
+                                .send(vec![HostMsg::Projects(
+                                    projects::skeleton_of(&collected),
+                                )])
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let full = projects::list_full(collected).await;
+                            let _ = notices.send(vec![HostMsg::Projects(full)]).await;
+                        });
+                        *fill.lock().unwrap() = Some(handle);
+                        continue;
+                    }
                     // 协议 6 起输入与改尺寸必须带目标会话：没有目标的写法会让切换间隙的输入落进新会话，
                     // 只给协议 4、5 的老客户端保留
                     if version >= 6 && matches!(msg, ClientMsg::Input(_) | ClientMsg::Resize { .. }) {
@@ -131,7 +162,7 @@ async fn loop_messages(
                             conn.send(&for_version(version, refused.unwrap_or_else(|| HostMsg::Error("too many pending requests".into())))).await?;
                         }
                     } else {
-                        handle(conn, version, mgr, tools, projects, ext, cur, &notices, msg).await?;
+                        handle(conn, version, mgr, tools, projects, ext, cur, &notices, &fill, msg).await?;
                     }
                 }
                 Some(replies) = reply_rx.recv() => {
@@ -158,6 +189,10 @@ async fn loop_messages(
     }
     .await;
     worker.abort();
+    // 连接结束：取消还在跑的项目列表补全，别让它白跑
+    if let Some(h) = fill.lock().unwrap().take() {
+        h.abort();
+    }
     result
 }
 
@@ -288,6 +323,7 @@ async fn handle(
     ext: &Arc<External>,
     cur: &mut Option<Current>,
     notices: &tokio::sync::mpsc::Sender<Vec<HostMsg>>,
+    fill: &FillHandle,
     msg: ClientMsg,
 ) -> Result<()> {
     let err = |m: &str| HostMsg::Error(m.to_string());
@@ -322,8 +358,7 @@ async fn handle(
             }
             Err(e) => switch_failed(conn, version, format!("{e:#}")).await?,
         },
-        m @ (ClientMsg::ListProjects
-        | ClientMsg::ListDir { .. }
+        m @ (ClientMsg::ListDir { .. }
         | ClientMsg::ReadFile { .. }
         | ClientMsg::WriteFile { .. }
         | ClientMsg::GitStatus { .. }
@@ -334,7 +369,7 @@ async fn handle(
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }
         | ClientMsg::ListExternal) => {
-            for r in handle_slow(mgr, tools, projects, ext, m).await {
+            for r in handle_slow(mgr, tools, projects, ext, fill, m).await {
                 conn.send(&r).await?;
             }
         }
@@ -447,6 +482,8 @@ async fn handle(
                 Err(e) => switch_failed(conn, version, e).await?,
             }
         }
+        // ListProjects 在 loop_messages 里单独处理（骨架先返回、补全可取消），不会到这里
+        ClientMsg::ListProjects => {}
     }
     Ok(())
 }
@@ -456,8 +493,7 @@ async fn handle(
 fn is_slow(m: &ClientMsg) -> bool {
     matches!(
         m,
-        ClientMsg::ListProjects
-            | ClientMsg::ListDir { .. }
+        ClientMsg::ListDir { .. }
             | ClientMsg::ReadFile { .. }
             | ClientMsg::WriteFile { .. }
             | ClientMsg::GitStatus { .. }
@@ -498,16 +534,20 @@ fn for_version(version: u16, m: HostMsg) -> HostMsg {
     }
 }
 
+/// 项目列表的后台补全任务句柄：打开、关闭项目会改变列表，先取消旧任务，
+/// 免得它把已关闭的项目又推回手机（见 [`loop_messages`] 的 fill）。
+type FillHandle = std::sync::Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>;
+
 /// 处理 [`is_slow`] 的请求，返回要依次发回的应答。
 async fn handle_slow(
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
     projects: &Arc<projects::ProjectRegistry>,
     ext: &Arc<External>,
+    fill: &FillHandle,
     msg: ClientMsg,
 ) -> Vec<HostMsg> {
     match msg {
-        ClientMsg::ListProjects => vec![HostMsg::Projects(projects::list(projects.clone()).await)],
         ClientMsg::ListDir { project, path } => {
             vec![match project_path(projects, &project, &path).await {
                 Ok((_, real)) => match blocking(move || files::list_dir(&real)).await {
@@ -613,22 +653,36 @@ async fn handle_slow(
             ]
         }
         ClientMsg::OpenProject { path, init_git } => {
+            // 项目列表变了：先取消还在跑的补全，免得它把旧列表（不含新项目）推回手机
+            if let Some(old) = fill.lock().unwrap().take() {
+                old.abort();
+            }
             let reg = projects.clone();
             match blocking(move || browse::open_project(&reg, &path, init_git)).await {
                 Ok(p) => {
                     tracing::info!("project opened remotely: {}", p.name);
+                    let collected = projects::collect_blocking(projects.clone()).await;
                     vec![
                         HostMsg::Opened { project: p.id },
-                        HostMsg::Projects(projects::list(projects.clone()).await),
+                        HostMsg::Projects(projects::list_full(collected).await),
                     ]
                 }
                 Err(e) => vec![failure(e)],
             }
         }
-        ClientMsg::CloseProject { project } => vec![match projects.try_remove(&project) {
-            Err(e) => failure(e),
-            Ok(_) => HostMsg::Projects(projects::list(projects.clone()).await),
-        }],
+        ClientMsg::CloseProject { project } => {
+            // 同上：关闭项目后旧补全若还在跑，会把已关闭的项目又推回手机
+            if let Some(old) = fill.lock().unwrap().take() {
+                old.abort();
+            }
+            vec![match projects.try_remove(&project) {
+                Err(e) => failure(e),
+                Ok(_) => {
+                    let collected = projects::collect_blocking(projects.clone()).await;
+                    HostMsg::Projects(projects::list_full(collected).await)
+                }
+            }]
+        }
         ClientMsg::ListExternal => vec![HostMsg::External(
             ext.list_excluding_all(tools, &mgr.ttys(), &mgr.own_pids())
                 .await,
@@ -910,5 +964,83 @@ mod tests {
         );
         assert!(validate_cwd(Some("Z:\\definitely-missing-dir-xyz")).is_err());
         assert!(validate_cwd(Some("not-a-path-镁")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    /// 项目列表变了（打开、关闭项目）必须先取消还在跑的补全任务，免得旧结果晚到，
+    /// 把已关闭的项目又推回手机。e2e 里补全与关闭谁先结束不确定，抓不住这个回归，所以直接测 `handle_slow`。
+    #[tokio::test]
+    async fn opening_or_closing_a_project_cancels_the_running_fill() {
+        let dir = std::env::temp_dir().join(format!("rd-handler-fill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let a = dir.join("a");
+        let b = dir.join("b");
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+            let ok = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(d)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        }
+        let mgr = Arc::new(SessionManager::new());
+        let tools = Arc::new(ToolRegistry::builtin());
+        let ext = Arc::new(External::real());
+        let projects = projects::ProjectRegistry::new();
+        let id_a = projects.open(&a).unwrap().id;
+        let fill: FillHandle = Default::default();
+
+        // 一个永远不会自己结束的“补全任务”：被取消时它持有的发送端被丢弃，接收端立刻收到 Err
+        let pending_fill = |fill: &FillHandle| {
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let h = tokio::spawn(async move {
+                let _keep = tx;
+                std::future::pending::<()>().await;
+            });
+            *fill.lock().unwrap() = Some(h);
+            rx
+        };
+        let cancelled = |rx: tokio::sync::oneshot::Receiver<()>| async move {
+            matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), rx).await,
+                Ok(Err(_))
+            )
+        };
+
+        let rx = pending_fill(&fill);
+        let _ = handle_slow(
+            &mgr,
+            &tools,
+            &projects,
+            &ext,
+            &fill,
+            ClientMsg::OpenProject {
+                path: b.display().to_string(),
+                init_git: false,
+            },
+        )
+        .await;
+        assert!(cancelled(rx).await, "OpenProject 必须取消还在跑的补全");
+        assert!(fill.lock().unwrap().is_none());
+
+        let rx = pending_fill(&fill);
+        let _ = handle_slow(
+            &mgr,
+            &tools,
+            &projects,
+            &ext,
+            &fill,
+            ClientMsg::CloseProject { project: id_a },
+        )
+        .await;
+        assert!(cancelled(rx).await, "CloseProject 必须取消还在跑的补全");
+        assert!(fill.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

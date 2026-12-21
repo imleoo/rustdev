@@ -10,6 +10,8 @@ import json, re, subprocess, sys, html
 tag = sys.argv[1]
 root = sys.argv[2]
 REPO = 'imleoo/rustdev'
+# 文件名里的版本号从 tag 推导（v0.1.1 → 0.1.1），不再写死：换版本时只改命令行参数
+ver = tag.lstrip('v')
 
 rel = json.loads(subprocess.check_output(
     ['gh', 'release', 'view', tag, '--repo', REPO, '--json', 'tagName,assets,url,isPrerelease,isDraft']))
@@ -23,9 +25,9 @@ for line in sums_raw.splitlines():
     if m:
         sums[m.group(2)] = m.group(1)
 
-# (文件名, 平台中文, 平台英文, 说明中文, 说明英文)
+# (文件名, 平台中文, 平台英文, 说明中文, 说明英文)。文件名里的版本号用 {ver} 占位，按 tag 填充。
 ROWS = [
-    ('RustDev-Android-0.1.0.apk', 'Android 手机', 'Android phone',
+    ('RustDev-Android-{ver}.apk', 'Android 手机', 'Android phone',
      '仅 arm64 真机。允许“安装未知来源应用”后安装；<b>不是 Google Play 版本</b>',
      'arm64 devices only. Allow “install unknown apps”. <b>Not a Google Play build</b>'),
     ('RustDev-Host-macos-arm64.zip', 'macOS（Apple 芯片）', 'macOS (Apple silicon)',
@@ -36,17 +38,18 @@ ROWS = [
      'Not Authenticode-signed; SmartScreen warns “unknown publisher”: More info → Run anyway'),
     ('rd-host-windows-x86_64.zip', 'Windows x64（免安装 zip）', 'Windows x64 (portable zip)',
      '同上，解压即用', 'Same warning; unzip and run'),
-    ('rustdev-host_0.1.0-1_amd64.deb', 'Linux x86_64（deb）', 'Linux x86_64 (deb)',
+    ('rustdev-host_{ver}-1_amd64.deb', 'Linux x86_64（deb）', 'Linux x86_64 (deb)',
      '<b>Ubuntu 24.04 及以上</b>（libc6 ≥ 2.39）：<code>sudo apt install ./文件名</code>',
      '<b>Ubuntu 24.04 or newer</b> (libc6 ≥ 2.39): <code>sudo apt install ./file</code>'),
     ('RustDev-Host-linux-x86_64.tar.gz', 'Linux x86_64（tar.gz）', 'Linux x86_64 (tar.gz)',
      '含 rd-host、rd-host-ui、rd-host-tui、rd-cli', 'Contains rd-host, rd-host-ui, rd-host-tui, rd-cli'),
 ]
 
-missing = [r[0] for r in ROWS if r[0] not in assets]
+rows = [(name.format(ver=ver), pz, pe, nz, ne) for name, pz, pe, nz, ne in ROWS]
+missing = [r[0] for r in rows if r[0] not in assets]
 if missing:
     sys.exit('Release 里缺这些附件：' + ', '.join(missing))
-nosum = [r[0] for r in ROWS if r[0] not in sums]
+nosum = [r[0] for r in rows if r[0] not in sums]
 if nosum:
     sys.exit('SHA256SUMS 里缺这些文件的哈希：' + ', '.join(nosum))
 
@@ -57,7 +60,7 @@ def build(lang):
     zh = lang == 'zh'
     L = lambda a, b: a if zh else b
     trs = []
-    for name, pz, pe, nz, ne in ROWS:
+    for name, pz, pe, nz, ne in rows:
         a = assets[name]
         url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
         h = sums[name]

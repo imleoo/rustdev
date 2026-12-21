@@ -599,9 +599,7 @@ async fn every_numbered_git_request_gets_exactly_one_answer_even_when_the_queue_
     let client = Identity::generate().unwrap();
     let (stack, _state) = start_full(&[&client], vec![root.clone()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!()
-    };
+    let list = ask_projects_full(&mut m).await;
     let id = list[0].id.clone();
 
     // 一口气发 200 个（编号 1..=200，状态与 diff 交替）：队列只有 32 格，多出来的会被拒收，
@@ -690,9 +688,7 @@ async fn numbered_git_requests_that_fail_say_so_under_their_own_id() {
     let client = Identity::generate().unwrap();
     let (stack, _state) = start_full(&[&client], vec![root.clone()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!()
-    };
+    let list = ask_projects_full(&mut m).await;
     let id = list[0].id.clone();
     let root_s = root.display().to_string();
     let bad = [
@@ -909,6 +905,25 @@ async fn ask(m: &mut MsgConn, q: ClientMsg) -> HostMsg {
     timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap()
 }
 
+/// 项目列表现在是两段式：先立刻返回骨架（git 信息为空），后台补齐后再推一条完整的。
+/// 这个辅助发 `ListProjects` 并等待**第二条**（后台补全的完整列表），返回它。
+/// 用于验证 git 项目功能的测试；只关心项目能否被发现、能否跑的测试用 [`ask`] 收骨架即可。
+async fn ask_projects_full(m: &mut MsgConn) -> Vec<rd_core::proto::ProjectInfo> {
+    m.send(&ClientMsg::ListProjects).await.unwrap();
+    let end = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut count = 0;
+    loop {
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        let msg = timeout(left, m.recv::<HostMsg>()).await.unwrap().unwrap();
+        if let HostMsg::Projects(list) = msg {
+            count += 1;
+            if count >= 2 {
+                return list;
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
     let root = std::env::temp_dir().join(format!("rd-e2e-root-{}", std::process::id()));
@@ -930,10 +945,8 @@ async fn projects_files_and_git_end_to_end_and_hostile_inputs_are_refused() {
     let (stack, _state) = start_full(&[&client], vec![proj.canonicalize().unwrap()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
 
-    // 项目列表：只有 git 仓库，且客户端看不到绝对路径
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!("expected Projects")
-    };
+    // 项目列表：只有 git 仓库，且客户端看不到绝对路径。等后台补齐 git 信息后的完整列表。
+    let list = ask_projects_full(&mut m).await;
     assert_eq!(list.len(), 1);
     let p = &list[0];
     assert_eq!(
@@ -1187,17 +1200,13 @@ async fn opened_and_closed_projects_take_effect_without_restarting_the_host() {
     let (stack, state) = start_full(&[&client], vec![a.canonicalize().unwrap()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
 
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!("expected Projects")
-    };
+    let list = ask_projects_full(&mut m).await;
     assert_eq!(list.len(), 1);
     let id_a = list[0].id.clone();
 
     // 运行中的宿主机直接打开新目录：无需重启，手机立刻能看到
     let p_b = state.projects.open(&b).unwrap();
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!("expected Projects")
-    };
+    let list = ask_projects_full(&mut m).await;
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|p| p.id == p_b.id && p.name == "b"));
     let HostMsg::File { data, .. } = ask(
@@ -1215,9 +1224,7 @@ async fn opened_and_closed_projects_take_effect_without_restarting_the_host() {
 
     // 关闭项目后远端不再可见，旧 ID 的文件与目录请求被拒绝
     assert!(state.projects.remove(&id_a).is_some());
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!("expected Projects")
-    };
+    let list = ask_projects_full(&mut m).await;
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, p_b.id);
     assert!(matches!(
@@ -1253,9 +1260,7 @@ async fn mobile_can_list_and_run_discovered_git_projects_without_host_opening_th
         .set_discovery_roots(vec![scan_root.canonicalize().unwrap()]);
     let mut m = connect(&stack, &client).await.unwrap();
 
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!("expected Projects")
-    };
+    let list = ask_projects_full(&mut m).await;
     assert_eq!(
         list.len(),
         1,
@@ -1318,10 +1323,8 @@ async fn without_configured_roots_no_projects_are_visible() {
     let client = Identity::generate().unwrap();
     let stack = start(&[&client]).await;
     let mut m = connect(&stack, &client).await.unwrap();
-    assert_eq!(
-        ask(&mut m, ClientMsg::ListProjects).await,
-        HostMsg::Projects(vec![])
-    );
+    // 没有配置任何项目：骨架与后台补全的完整列表都是空
+    assert!(ask_projects_full(&mut m).await.is_empty());
     assert!(matches!(
         ask(
             &mut m,
@@ -1333,6 +1336,152 @@ async fn without_configured_roots_no_projects_are_visible() {
         .await,
         HostMsg::Error(_)
     ));
+}
+
+/// 项目列表是两段式：第一条是骨架（git 字段为空），第二条才是后台补齐的完整列表。
+/// 这个测试在旧实现（一次返回完整列表）上会失败：旧实现只有一条消息，且 git 字段有值。
+#[tokio::test]
+async fn project_list_arrives_as_skeleton_then_filled() {
+    let root = std::env::temp_dir().join(format!("rd-e2e-twostage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("a.txt"), "a\n").unwrap();
+    git(&proj, &["init", "-q", "-b", "main"]);
+    git(&proj, &["add", "."]);
+    git(&proj, &["commit", "-q", "-m", "init"]);
+
+    let client = Identity::generate().unwrap();
+    let (stack, _state) = start_full(&[&client], vec![proj.canonicalize().unwrap()]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+
+    // 第一条：骨架，git 字段为空
+    m.send(&ClientMsg::ListProjects).await.unwrap();
+    let first = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap();
+    let HostMsg::Projects(list) = &first else {
+        panic!("expected Projects, got {first:?}")
+    };
+    assert_eq!(list.len(), 1);
+    assert!(
+        list[0].branch.is_none() && !list[0].dirty && list[0].last_commit.is_none(),
+        "骨架的 git 字段应为空：{:?}",
+        list[0]
+    );
+
+    // 第二条：后台补齐的完整列表，git 字段有值
+    let second = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap();
+    let HostMsg::Projects(list) = &second else {
+        panic!("expected second Projects, got {second:?}")
+    };
+    assert_eq!(list[0].branch.as_deref(), Some("main"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 收干连接上的 `Projects`：连续 `quiet` 没有新消息就返回，按到达顺序给出每一份列表。
+async fn drain_projects(m: &mut MsgConn, quiet: Duration) -> Vec<Vec<rd_core::proto::ProjectInfo>> {
+    let mut out = Vec::new();
+    while let Ok(Ok(msg)) = timeout(quiet, m.recv::<HostMsg>()).await {
+        if let HostMsg::Projects(list) = msg {
+            out.push(list);
+        }
+    }
+    out
+}
+
+/// 连发多次 `ListProjects`：每连接只保留一个补全任务，新请求取消旧任务，
+/// 所以完整列表（git 字段有值）的份数远少于请求数，且最后一条是完整列表。
+/// 旧实现每个请求各起一个补全任务，会收到与请求数相同的完整列表。
+#[tokio::test]
+async fn repeated_list_projects_keeps_only_one_fill_running() {
+    let root = std::env::temp_dir().join(format!("rd-e2e-fillonce-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("f.txt"), "x\n").unwrap();
+    git(&proj, &["init", "-q", "-b", "main"]);
+    git(&proj, &["add", "."]);
+    git(&proj, &["commit", "-q", "-m", "init"]);
+
+    let client = Identity::generate().unwrap();
+    let (stack, _state) = start_full(&[&client], vec![proj.canonicalize().unwrap()]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+
+    const N: usize = 40;
+    for _ in 0..N {
+        m.send(&ClientMsg::ListProjects).await.unwrap();
+    }
+    let lists = drain_projects(&mut m, Duration::from_millis(1500)).await;
+    let fulls = lists
+        .iter()
+        .filter(|l| l.iter().any(|p| p.branch.is_some()))
+        .count();
+    assert!(
+        fulls >= 1,
+        "最后一次请求的补全必须完成：共收到 {} 份",
+        lists.len()
+    );
+    assert!(
+        fulls < N / 2,
+        "{N} 次请求只应留下少量完整列表（旧任务被取消），实际 {fulls} 份"
+    );
+    assert!(
+        lists
+            .last()
+            .is_some_and(|l| l.iter().any(|p| p.branch.is_some())),
+        "最后一条必须是完整列表，不能被旧任务的骨架盖掉"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 补全进行中关闭项目：关闭会取消还在跑的补全并推一份不含该项目的列表，
+/// 最后一条 `Projects` 不能把已关闭的项目又推回来。
+#[tokio::test]
+async fn closing_a_project_during_fill_does_not_resurrect_it() {
+    let root = std::env::temp_dir().join(format!("rd-e2e-closefill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let a = root.join("a");
+    let b = root.join("b");
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("f.txt"), "x\n").unwrap();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["add", "."]);
+        git(d, &["commit", "-q", "-m", "init"]);
+    }
+
+    let client = Identity::generate().unwrap();
+    let (stack, state) = start_full(
+        &[&client],
+        vec![a.canonicalize().unwrap(), b.canonicalize().unwrap()],
+    )
+    .await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    let id_b = state
+        .projects
+        .list()
+        .iter()
+        .find(|p| p.name == "b")
+        .unwrap()
+        .id
+        .clone();
+
+    // 触发补全，随后经协议立刻关闭 b：CloseProject 会取消还在跑的补全，再推一份不含 b 的列表
+    m.send(&ClientMsg::ListProjects).await.unwrap();
+    m.send(&ClientMsg::CloseProject {
+        project: id_b.clone(),
+    })
+    .await
+    .unwrap();
+
+    // 收干这条连接上的所有 Projects（安静 1.5 秒视为收完），最后一条不能含 b
+    let lists = drain_projects(&mut m, Duration::from_millis(1500)).await;
+    let last = lists.last().expect("关闭后至少要收到一份项目列表");
+    assert!(
+        last.iter().all(|p| p.id != id_b),
+        "关闭后的最后一条列表不能含已关闭的项目：{:?}",
+        last.iter().map(|p| &p.id).collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
@@ -1353,9 +1502,7 @@ async fn markdown_can_be_read_edited_and_saved_over_the_wire_with_conflict_and_h
     let canon_root = root.canonicalize().unwrap();
     let (stack, _state) = start_full(&[&client], vec![proj.canonicalize().unwrap()]).await;
     let mut m = connect(&stack, &client).await.unwrap();
-    let HostMsg::Projects(list) = ask(&mut m, ClientMsg::ListProjects).await else {
-        panic!()
-    };
+    let list = ask_projects_full(&mut m).await;
     let id = list[0].id.clone();
     let write = |path: &str, text: &str, rev: &str| ClientMsg::WriteFile {
         project: id.clone(),

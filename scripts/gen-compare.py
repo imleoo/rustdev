@@ -60,11 +60,11 @@ ROWS = [
   ['是（MIT OR Apache-2.0）', '是（MIT）', '否', '否'],
   ['Yes (MIT OR Apache-2.0)', 'Yes (MIT)', 'No', 'No']),
  ('推送通知', 'Push notifications',
-  ['暂无', '有（agent 需要你时提醒）', '—', '—'],
-  ['Not yet', 'Yes (pings you when an agent needs you)', '—', '—']),
+  ['暂无', '有（agent 需要你时提醒）', '有（任务完成、需要决策时推送）', '—'],
+  ['Not yet', 'Yes (pings you when an agent needs you)', 'Yes (pushed when a task finishes or needs a decision)', '—']),
  ('成熟度', 'Maturity',
-  ['0.1.0 预览版；真机验证不完整；没有 iOS', 'GitHub 约 20 万星标；手机端已上架商店', '官方功能', '官方功能；Remote 于 2026-06-25 正式可用'],
-  ['0.1.0 preview; real-device verification incomplete; no iOS', 'About 200k GitHub stars; phone app is in the stores', 'Official feature', 'Official feature; Remote reached general availability on 2026-06-25']),
+  ['0.1.1 预览版；真机验证不完整；没有 iOS', 'GitHub 约 20 万星标；手机端已上架商店', '官方功能', '官方功能；Remote 于 2026-06-25 正式可用'],
+  ['0.1.1 preview; real-device verification incomplete; no iOS', 'About 200k GitHub stars; phone app is in the stores', 'Official feature', 'Official feature; Remote reached general availability on 2026-06-25']),
 ]
 
 SRC = [

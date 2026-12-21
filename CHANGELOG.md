@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。预览阶段不承诺协议兼容，升级时中继、宿主机、App 需用同一版本（协议版本见 `docs/Design.md`）。
 
+## 0.1.1（预览版，2026-12-21）
+
+对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.1.1 范围与 [Code-Review-0.1.1](docs/Code-Review-0.1.1) 评审意见的修订。
+
+### 变更
+
+- **Android 只允许 arm64 安装**：`build.gradle.kts` 设 `abiFilters` 只含 arm64-v8a。Rust 原生库只编了 arm64，其他 ABI 现在得到明确的“不支持”提示，而不是装上后闪退；下载页已写明“仅 arm64 真机”。
+- **项目列表先返回**：`ListProjects` 立刻返回骨架（只有 ID 与名字），git 信息（分支、dirty、最近提交）由后台补齐后再推一条完整的。210 个仓库逐个 `git status` 要十几秒，首屏不再等它。扫描放进阻塞线程池，不占 async worker；骨架与完整列表共用一次扫描；每连接只保留一个补全任务，新请求取消旧任务，连接结束也取消。
+- **App 不被骨架闪空**：项目列表的两段式到达时，App 合并新旧值——骨架的 git 字段为空不代表“干净”，不拿它覆盖已经显示出来的分支与改动标记。
+- **版本不兼容报错方向修正**：客户端收到宿主机的 `expected Hello with version 4..=6` 后，按 `PROTO_VERSION` 与范围两端比较——高于上限报“宿主机太旧”（最常见：新 App 连旧宿主机），低于下限报“请升级 App”，不再一律误导成“宿主机版本太旧”。
+- **对比表勘误**：Claude 官方 Remote Control 的推送格从“—”改为“有（任务完成、需要决策时推送）”，出处见其官方文档的 Mobile push notifications 章节。
+- 工作区、App 版本统一为 `0.1.1`（App `0.1.1+2`）。
+
 ## 0.1.0（预览版，2026-12-21）
 
 首个开源预览版：手机经自建中继，端到端加密地操控电脑上的 CLI AI 编程会话。

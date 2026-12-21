@@ -250,7 +250,10 @@ class RemoteTerminal {
         _projectsTimer?.cancel();
         projectsLoading.value = false;
         projectsError.value = null;
-        projects.value = list;
+        // 项目列表是两段式：先骨架（git 字段为空），后台补齐后再推完整的。
+        // 骨架的 git 字段为空不代表“干净”，不能拿它覆盖已经显示出来的分支与改动标记，
+        // 否则下拉刷新时它们会闪空。只在新值 git 字段全空而旧值非空时沿用旧值。
+        projects.value = _mergeProjects(projects.value, list);
       case HostEvent_Dir() || HostEvent_File() || HostEvent_Written() || HostEvent_GitStatus() || HostEvent_GitDiff():
         _browse.add(e);
       case HostEvent_Error(:final message):
@@ -379,6 +382,33 @@ class RemoteTerminal {
     projectsLoading.value = false;
     projectsError.value = message;
   }
+
+  /// 合并两段式的项目列表：新列表里某项目的 git 字段（分支、改动、最近提交）全空，
+  /// 而已有列表里同 ID 的项目这些字段非空时，沿用已有值——骨架的“空”不代表“干净”，
+  /// 不能拿它把已经显示出来的分支与改动标记抹掉。完整列表到达时 git 字段有值，正常覆盖。
+  static List<ProjectInfo> _mergeProjects(List<ProjectInfo> old, List<ProjectInfo> fresh) {
+    if (old.isEmpty) return fresh;
+    final byId = {for (final p in old) p.id: p};
+    return [
+      for (final p in fresh)
+        if (_isGitEmpty(p) && byId[p.id] != null && !_isGitEmpty(byId[p.id]!))
+          ProjectInfo(
+            id: p.id,
+            name: p.name,
+            relPath: p.relPath,
+            branch: byId[p.id]!.branch,
+            dirty: byId[p.id]!.dirty,
+            lastCommit: byId[p.id]!.lastCommit,
+            lastCommitTime: byId[p.id]!.lastCommitTime,
+          )
+        else
+          p,
+    ];
+  }
+
+  /// git 字段是否全空（骨架的样子）。
+  static bool _isGitEmpty(ProjectInfo p) =>
+      p.branch == null && !p.dirty && p.lastCommit == null && p.lastCommitTime == null;
 
   /// 键盘、快捷键栏的输入统一从这里发出；没有挂接上会话时丢弃并提示。
   void _sendInput(List<int> bytes) {

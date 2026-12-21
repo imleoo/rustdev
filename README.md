@@ -13,7 +13,7 @@
 
 离开电脑后，用手机接着操控电脑上正在跑的 CLI AI 编程会话（claude / codex / codebuddy / agy），查看项目与 Git 改动，编辑 Markdown。手机与电脑之间经中继服务器端到端加密，**服务器只转发密文，看不到终端内容**。
 
-> **预览版 `0.1.0`。** 手机端目前只有 Android。安装包**没有经过完整的真机验收，也没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
+> **预览版 `0.1.1`。** 手机端目前只有 Android。安装包**没有经过完整的真机验收，也没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
 
 | 手机：会话 | 手机：终端 | 桌面宿主机 |
 |---|---|---|
@@ -60,8 +60,8 @@ Orca，以及 Claude、Codex 的官方手机端。
 | **能否自建服务器** | 可以，自建中继 | 可连接自己运行的 Remote Orca Server | 否 | 否 |
 | **费用** | 免费；自建需要一台服务器 | 免费开源（MIT）；AI 订阅自备 | 需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise） | 需要有 Codex 权限的 ChatGPT 账号 |
 | **手机端开源** | 是（MIT OR Apache-2.0） | 是（MIT） | 否 | 否 |
-| **推送通知** | 暂无 | 有（agent 需要你时提醒） | — | — |
-| **成熟度** | 0.1.0 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
+| **推送通知** | 暂无 | 有（agent 需要你时提醒） | 有（任务完成、需要决策时推送） | — |
+| **成熟度** | 0.1.1 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
 
 **怎么选**
 
@@ -125,7 +125,7 @@ cargo test --workspace
 
 RustDev lets you continue a CLI AI coding session (claude, codex, codebuddy, agy) running on your computer from your phone: attach to the same terminal session, review the project and Git changes, and edit Markdown. Traffic between phone and computer is end-to-end encrypted (Noise) through a relay server that only forwards ciphertext.
 
-**Status: preview (`0.1.0`).** The phone client is Android only. Prebuilt packages are on the [Releases page](https://github.com/imleoo/rustdev/releases/tag/v0.1.0) (Android APK, macOS arm64, Windows x64, Linux x86_64 on Ubuntu 24.04+). They have **not been fully verified on real devices and are not code-signed or notarized**, so expect OS warnings. Each file has a SHA-256 in `SHA256SUMS`. The packages connect to the maintainer's preview relay at `b517.com` by default: open email sign-up, no availability guarantee, data may be wiped; it cannot read terminal content (end-to-end encrypted), but it does receive your email address (to send the code; only a hash and a mask are stored), device public keys, and connection metadata such as time and IP (see `docs/Data-Inventory.md`). **For anything long-lived, run your own relay and build the host and the app against its address and public-key pin:**
+**Status: preview (`0.1.1`).** The phone client is Android only. Prebuilt packages are on the [Releases page](https://github.com/imleoo/rustdev/releases/tag/v0.1.0) (Android APK, macOS arm64, Windows x64, Linux x86_64 on Ubuntu 24.04+). They have **not been fully verified on real devices and are not code-signed or notarized**, so expect OS warnings. Each file has a SHA-256 in `SHA256SUMS`. The packages connect to the maintainer's preview relay at `b517.com` by default: open email sign-up, no availability guarantee, data may be wiped; it cannot read terminal content (end-to-end encrypted), but it does receive your email address (to send the code; only a hash and a mask are stored), device public keys, and connection metadata such as time and IP (see `docs/Data-Inventory.md`). **For anything long-lived, run your own relay and build the host and the app against its address and public-key pin:**
 
 1. **Deploy the relay.** `cp server.yaml.example server.yaml`, fill it in, run `./scripts/build-server-vps.sh` (builds in Docker) then `./scripts/deploy-server.sh`; it prints the server public-key pin. See [`docs/Deployment.md`](docs/Deployment.md) (Chinese).
 2. **Build the host** (macOS / Windows / Linux) with `RD_SERVER=wss://<domain>/rustdev/ws` and `RD_PIN=<pin>` via the `scripts/package-*` scripts.

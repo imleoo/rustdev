@@ -41,6 +41,11 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Rust 原生库只编了 arm64-v8a（见 rust_builder）；只让 arm64 设备安装，
+        // 其他 ABI 得到明确的“不支持”提示，而不是装上后闪退。下载页须同步写明。
+        ndk {
+            abiFilters.add("arm64-v8a")
+        }
     }
 
     signingConfigs {

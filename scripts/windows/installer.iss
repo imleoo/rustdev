@@ -6,7 +6,7 @@
 #define MyAppName "RustDev Host"
 ; 版本号由 package-windows.ps1 按 Cargo.toml 传入（/DMyAppVersion=…）；单独运行时用下面的缺省值
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #endif
 #define MyAppPublisher "RustDev"
 #define MyAppExeName "rd-host-ui.exe"

@@ -41,6 +41,11 @@ fn login_lists_hosts_and_a_session_runs_on_the_other_machine() {
     assert_eq!(h.projects.len(), 1);
     let pid = h.projects[0].id.clone();
     assert_eq!(h.projects[0].name, "demo");
+    // 项目列表是两段式：先骨架（git 信息为空），后台补齐后再推完整的。
+    // dirty 要等完整列表到达才为真。
+    pump_until(&mut h, "项目 git 信息补齐", |h| {
+        h.projects.first().and_then(|p| p.dirty.then_some(()))
+    });
     assert!(h.projects[0].dirty);
 
     // 文件树与文件

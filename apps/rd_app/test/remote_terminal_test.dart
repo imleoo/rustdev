@@ -362,4 +362,63 @@ void main() {
     c.emit(HostEvent.written(project: 'p', path: 'a.md', size: BigInt.one, rev: 'rev2'));
     expect((await write).rev, 'rev2');
   });
+
+  // ---- 项目列表的两段式合并（骨架不覆盖已有 git 信息） ----
+
+  ProjectInfo proj(String id, {String? branch, bool dirty = false, String? lastCommit}) =>
+      ProjectInfo(
+        id: id,
+        name: id,
+        relPath: '.',
+        branch: branch,
+        dirty: dirty,
+        lastCommit: lastCommit,
+      );
+
+  rtest('骨架不覆盖已有的分支与改动标记', (t) async {
+    await r.connect();
+    final c = net.current;
+    // 先收到完整列表：有分支、有改动
+    c.emit(HostEvent.projects(list: [
+      proj('p1', branch: 'main', dirty: true, lastCommit: 'abc 提交'),
+    ]));
+    await t.pump();
+    expect(r.projects.value.single.branch, 'main');
+    expect(r.projects.value.single.dirty, isTrue);
+    // 再收到骨架：git 字段为空，不能把上面已经显示的抹掉
+    c.emit(HostEvent.projects(list: [proj('p1')]));
+    await t.pump();
+    expect(r.projects.value.single.branch, 'main', reason: '骨架的“空”不代表干净');
+    expect(r.projects.value.single.dirty, isTrue);
+    expect(r.projects.value.single.lastCommit, 'abc 提交');
+  });
+
+  rtest('完整列表正常覆盖骨架', (t) async {
+    await r.connect();
+    final c = net.current;
+    c.emit(HostEvent.projects(list: [proj('p1')]));
+    await t.pump();
+    expect(r.projects.value.single.branch, isNull);
+    c.emit(HostEvent.projects(list: [
+      proj('p1', branch: 'dev', dirty: false, lastCommit: 'def 提交'),
+    ]));
+    await t.pump();
+    expect(r.projects.value.single.branch, 'dev');
+    expect(r.projects.value.single.lastCommit, 'def 提交');
+  });
+
+  rtest('已关闭的项目不残留', (t) async {
+    await r.connect();
+    final c = net.current;
+    c.emit(HostEvent.projects(list: [
+      proj('p1', branch: 'main'),
+      proj('p2', branch: 'main'),
+    ]));
+    await t.pump();
+    expect(r.projects.value.length, 2);
+    c.emit(HostEvent.projects(list: [proj('p2', branch: 'main')]));
+    await t.pump();
+    expect(r.projects.value.length, 1);
+    expect(r.projects.value.single.id, 'p2');
+  });
 }

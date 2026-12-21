@@ -926,6 +926,44 @@ impl RemoteHost {
         self.viewers = Some(s.attached);
     }
 
+    /// 合并两段式的项目列表：新列表里某项目的 git 字段（分支、dirty、最近提交）全空，
+    /// 而已有列表里同 ID 的项目这些字段非空时，沿用已有值——骨架的“空”不代表“干净”，
+    /// 不能拿它把已经显示出来的分支与改动标记抹掉。完整列表到达时 git 字段有值，正常覆盖。
+    fn merge_projects(old: Vec<ProjectInfo>, fresh: Vec<ProjectInfo>) -> Vec<ProjectInfo> {
+        if old.is_empty() {
+            return fresh;
+        }
+        let by_id: std::collections::HashMap<&str, &ProjectInfo> =
+            old.iter().map(|p| (p.id.as_str(), p)).collect();
+        fresh
+            .into_iter()
+            .map(|p| {
+                let git_empty = p.branch.is_none()
+                    && !p.dirty
+                    && p.last_commit.is_none()
+                    && p.last_commit_time.is_none();
+                if git_empty {
+                    if let Some(old) = by_id.get(p.id.as_str()) {
+                        let old_git_empty = old.branch.is_none()
+                            && !old.dirty
+                            && old.last_commit.is_none()
+                            && old.last_commit_time.is_none();
+                        if !old_git_empty {
+                            return ProjectInfo {
+                                branch: old.branch.clone(),
+                                dirty: old.dirty,
+                                last_commit: old.last_commit.clone(),
+                                last_commit_time: old.last_commit_time,
+                                ..p
+                            };
+                        }
+                    }
+                }
+                p
+            })
+            .collect()
+    }
+
     fn apply(&mut self, m: HostMsg) {
         match m {
             HostMsg::Hello { .. } => {}
@@ -938,8 +976,9 @@ impl RemoteHost {
                 self.sessions_loaded = true;
             }
             HostMsg::Projects(p) => {
-                // 已经不在列表里的项目（被关闭）：它名下的 git 状态、diff 缓存和请求记账一并清掉，
-                // 迟到的应答找不到对应的请求编号，被忽略，也不会触发补发
+                // 先算“已经不在列表里的项目”（被关闭）：它名下的 git 状态、diff 缓存和请求
+                // 记账一并清掉，迟到的应答找不到对应的请求编号，被忽略，也不会触发补发。
+                // 注意要在合并之前用旧列表算，否则旧列表被 take 走后就什么都看不到了。
                 let gone: Vec<String> = self
                     .projects
                     .iter()
@@ -953,7 +992,9 @@ impl RemoteHost {
                     self.dirs.retain(|(project, _), _| project != &id);
                     self.files.retain(|(project, _), _| project != &id);
                 }
-                self.projects = p;
+                // 项目列表是两段式：先骨架（git 字段为空），后台补齐后再推完整的。
+                // 骨架的“空”不代表“干净”，不能拿它覆盖已经显示出来的分支与改动标记。
+                self.projects = Self::merge_projects(std::mem::take(&mut self.projects), p);
                 self.projects_loaded = true;
             }
             HostMsg::External(e) => self.externals = e,
@@ -1182,6 +1223,59 @@ mod tests {
         let (text, ok) = decode_file_text(false, b"ok \xff\xfe bytes");
         assert!(!ok);
         assert!(text.contains('\u{FFFD}'));
+    }
+
+    fn project(id: &str, branch: Option<&str>, dirty: bool) -> rd_core::proto::ProjectInfo {
+        rd_core::proto::ProjectInfo {
+            id: id.into(),
+            name: id.into(),
+            rel_path: id.into(),
+            branch: branch.map(Into::into),
+            dirty,
+            last_commit: branch.map(|_| "abc 提交".into()),
+            last_commit_time: branch.map(|_| 100),
+        }
+    }
+
+    /// 项目列表两段式：git 字段全空的骨架不能抹掉已经显示的分支与改动标记。
+    /// 去掉合并逻辑后，第一条断言失败（骨架直接覆盖）。
+    #[test]
+    fn skeleton_project_list_keeps_git_info_already_shown() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Projects(vec![project("p", Some("main"), true)]));
+        f.h.apply(HostMsg::Projects(vec![project("p", None, false)]));
+        let p = &f.h.projects[0];
+        assert_eq!(p.branch.as_deref(), Some("main"), "骨架的“空”不代表干净");
+        assert!(p.dirty);
+        assert_eq!(p.last_commit.as_deref(), Some("abc 提交"));
+
+        // 完整列表到达：正常覆盖，改动标记可以由真变假
+        f.h.apply(HostMsg::Projects(vec![project("p", Some("dev"), false)]));
+        let p = &f.h.projects[0];
+        assert_eq!(p.branch.as_deref(), Some("dev"));
+        assert!(!p.dirty);
+    }
+
+    /// 骨架里新出现的项目没有旧值可沿用，保持为空；已不在列表里的项目不残留。
+    #[test]
+    fn skeleton_project_list_drops_closed_projects_and_adds_new_ones_empty() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Projects(vec![
+            project("p", Some("main"), true),
+            project("q", Some("main"), false),
+        ]));
+        f.h.apply(HostMsg::Projects(vec![
+            project("q", None, false),
+            project("r", None, false),
+        ]));
+        let ids: Vec<&str> = f.h.projects.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["q", "r"], "p 已关闭，不能残留");
+        assert_eq!(
+            f.h.projects[0].branch.as_deref(),
+            Some("main"),
+            "q 沿用旧值"
+        );
+        assert!(f.h.projects[1].branch.is_none(), "新项目没有旧值，保持为空");
     }
 
     /// 一台没有网络的 RemoteHost：发出的请求进 `sent`，应答由测试用 `apply` 灌进去（可以任意乱序、重复）。

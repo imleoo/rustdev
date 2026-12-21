@@ -13,6 +13,32 @@ use std::time::Duration;
 
 const ROUTE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 解析宿主机 Hello 拒绝信息里的协议版本范围，如 `expected Hello with version 4..=6`。
+/// 返回 `(最低, 最高)`；无法解析返回 `None`。
+fn parse_hello_range(e: &str) -> Option<(u16, u16)> {
+    let rest = e.strip_prefix("expected Hello with version ")?;
+    let (lo, hi) = rest.split_once("..=")?;
+    Some((lo.parse().ok()?, hi.parse().ok()?))
+}
+
+/// 按两端版本号判断该升级哪一端。宿主机支持范围 [lo, hi]（编译时写死），客户端版本是 `PROTO_VERSION`。
+/// 宿主机只在客户端版本落在范围**之外**时才拒绝（`handler.rs` 的 hello），所以走到这里必然在范围外：
+/// - `PROTO_VERSION > hi`：宿主机太旧，升级宿主机（最常见：新 App 连旧宿主机）
+/// - `PROTO_VERSION < lo`：App 太旧，升级 App
+/// - 无法解析时退回中性提示，不误导用户升级错误的一端
+fn version_mismatch_error(e: &str) -> String {
+    match parse_hello_range(e) {
+        Some((lo, hi)) => {
+            if PROTO_VERSION > hi {
+                format!("宿主机版本太旧，不支持这个客户端（需要协议版本 {lo}..={hi}）：{e}")
+            } else {
+                format!("App 版本太旧，不支持这个宿主机（需要协议版本 {lo}..={hi}），请升级 App")
+            }
+        }
+        None => format!("协议版本不匹配：{e}"),
+    }
+}
+
 /// 连接到指定宿主机并完成协议握手，返回可收发 L3 消息的连接。
 ///
 /// - `server_url`：`ws://` 或（启用 `tls` feature 时）`wss://`
@@ -65,9 +91,48 @@ pub async fn connect_host(
     {
         HostMsg::Hello { version } if version == PROTO_VERSION => Ok(m),
         HostMsg::Error(e) if e.starts_with("expected Hello") => {
-            bail!("宿主机版本太旧，不支持这个客户端（需要协议版本 {PROTO_VERSION}）：{e}")
+            bail!("{}", version_mismatch_error(&e))
         }
         HostMsg::Error(e) => bail!("host refused: {e}"),
         other => bail!("unexpected reply to Hello: {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 宿主机只在客户端版本落在 [lo, hi] 之外时才拒绝，所以两个方向分别是：
+    /// 客户端版本 > hi（宿主机太旧，最常见）与客户端版本 < lo（App 太旧）。
+    /// PROTO_VERSION 当前是 6，用 1..=2 模拟“宿主机太旧”，用 7..=9 模拟“App 太旧”。
+    #[test]
+    fn hello_rejection_points_at_the_right_end() {
+        // 宿主机范围上限低于客户端版本 → 宿主机太旧
+        let host_old = version_mismatch_error("expected Hello with version 1..=2");
+        assert!(
+            host_old.contains("宿主机版本太旧"),
+            "客户端版本高于宿主机范围上限时应报宿主机太旧：{host_old}"
+        );
+        assert!(
+            host_old.contains("1..=2"),
+            "要带上宿主机支持的范围：{host_old}"
+        );
+
+        // 宿主机范围下限高于客户端版本 → App 太旧
+        let app_old = version_mismatch_error("expected Hello with version 7..=9");
+        assert!(
+            app_old.contains("请升级 App") || app_old.contains("App 版本太旧"),
+            "客户端版本低于宿主机范围下限时应提示升级 App：{app_old}"
+        );
+        assert_ne!(host_old, app_old, "两种情况的文案必须不同");
+    }
+
+    #[test]
+    fn unparseable_rejection_falls_back_to_neutral_hint() {
+        let e = version_mismatch_error("expected Hello with version something");
+        assert!(
+            e.contains("协议版本不匹配"),
+            "解析不了就退回中性提示，不误导用户：{e}"
+        );
     }
 }

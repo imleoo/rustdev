@@ -406,34 +406,63 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Project> {
     out
 }
 
-/// 取每个远端可见项目的 git 摘要：显式打开的项目 + 自动发现根目录下的 git 仓库。
-/// 同一目录只出现一次，显式打开的项目优先；缺失目录与 git 调用失败不返回给远端。
-pub async fn list(registry: Arc<ProjectRegistry>) -> Vec<ProjectInfo> {
+/// 项目目录的集合：显式打开的项目 + 自动发现根目录下的 git 仓库。
+/// 同一目录只出现一次，显式打开的项目优先；缺失目录不返回。
+/// `scan` 最多访问 20000 个目录，网络盘或冷缓存下可能慢，调用方负责放进 [`blocking`]。
+fn collect(registry: &ProjectRegistry) -> Vec<Project> {
     let opened: Vec<Project> = registry
         .list()
         .into_iter()
         .filter(|p| !p.missing())
         .collect();
     let roots = registry.discovery_roots();
-    let scanned = if roots.is_empty() {
-        Vec::new()
-    } else {
-        tokio::task::spawn_blocking(move || scan(&roots))
-            .await
-            .unwrap_or_default()
-    };
-    let mut seen: HashSet<String> = opened.iter().map(|p| dir_key(&p.dir)).collect();
     let mut projects = opened;
-    for p in scanned {
-        if seen.insert(dir_key(&p.dir)) {
-            projects.push(Project {
-                id: format!("d:{}", p.id),
-                name: p.name,
-                rel: p.rel,
-                dir: p.dir,
-            });
+    if !roots.is_empty() {
+        let mut seen: HashSet<String> = projects.iter().map(|p| dir_key(&p.dir)).collect();
+        let scanned = scan(&roots);
+        for p in scanned {
+            if seen.insert(dir_key(&p.dir)) {
+                projects.push(Project {
+                    id: format!("d:{}", p.id),
+                    name: p.name,
+                    rel: p.rel,
+                    dir: p.dir,
+                });
+            }
         }
     }
+    projects
+}
+
+/// 在阻塞线程池里收集项目目录（`scan` 是同步的目录遍历，不能占住 async worker）。
+pub async fn collect_blocking(registry: Arc<ProjectRegistry>) -> Vec<Project> {
+    tokio::task::spawn_blocking(move || collect(&registry))
+        .await
+        .unwrap_or_default()
+}
+
+/// 项目列表的“骨架”：只有 ID、名字、相对路径，git 信息（分支、dirty、最近提交）为空。
+/// 用于立刻返回给远端，让首屏不等 210 个仓库的 `git status`；git 信息随后由 [`list_full`] 补齐。
+pub fn skeleton_of(projects: &[Project]) -> Vec<ProjectInfo> {
+    let mut out: Vec<ProjectInfo> = projects
+        .iter()
+        .map(|p| ProjectInfo {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            rel_path: p.rel.clone(),
+            branch: None,
+            dirty: false,
+            last_commit: None,
+            last_commit_time: None,
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// 取每个项目的 git 摘要。慢在 210 个仓库逐个 `git status`（合计约 19 秒），供后台补齐用。
+/// `projects` 是 [`collect_blocking`] 的结果，与骨架共用同一次扫描，不重扫。
+pub async fn list_full(projects: Vec<Project>) -> Vec<ProjectInfo> {
     let gate = Arc::new(Semaphore::new(6));
     let mut set = JoinSet::new();
     for p in projects {
@@ -601,12 +630,12 @@ mod tests {
 
         let reg = ProjectRegistry::new();
         let opened = reg.open(&opened_dir).unwrap();
-        let out = list(reg.clone()).await;
+        let out = list_full(collect_blocking(reg.clone()).await).await;
         assert_eq!(out.len(), 1, "没有任何发现根目录时只有显式打开的项目");
         assert_eq!(out[0].id, opened.id);
 
         reg.set_discovery_roots(vec![scan_root.clone()]);
-        let out = list(reg.clone()).await;
+        let out = list_full(collect_blocking(reg.clone()).await).await;
         assert_eq!(out.len(), 2, "{out:?}");
         let d = out.iter().find(|p| p.name == "repo").unwrap();
         assert!(d.id.starts_with("d:"), "发现的项目用 d: 前缀 ID：{}", d.id);
@@ -621,7 +650,7 @@ mod tests {
 
         // 同一目录被显式打开后以显式项目为准，不重复出现
         let opened_repo = reg.open(&discovered_dir).unwrap();
-        let out = list(reg.clone()).await;
+        let out = list_full(collect_blocking(reg.clone()).await).await;
         assert_eq!(out.len(), 2, "{out:?}");
         assert!(out.iter().any(|p| p.id == opened_repo.id));
         assert!(!out.iter().any(|p| p.id == d.id));
