@@ -36,6 +36,15 @@ pub struct CodeInfo {
     pub expires_unix: u64,
 }
 
+/// 等待宿主机确认的设备（推送/接管安全：新设备首次连宿主机时，宿主机侧确认再放行）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingConfirm {
+    /// 设备公钥指纹，与界面、日志里显示的一致。
+    pub fingerprint: String,
+    /// 发起确认的时刻，Unix 秒。
+    pub since_unix: u64,
+}
+
 /// 当前连着的客户端。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveDevice {
@@ -74,6 +83,8 @@ pub struct HostStatus {
     /// 本地「显示窗口」请求的累计次数（单实例唤醒：第二次启动 rd-host-ui 时经命名管道发来）。
     /// 不进手机协议，只给界面轮询比对。
     pub show_requests: u64,
+    /// 等待宿主机确认的设备（新设备首次连时，宿主机侧确认再放行）。`None` 表示没有待确认。
+    pub pending_confirm: Option<PendingConfirm>,
 }
 
 impl Default for HostStatus {
@@ -85,6 +96,7 @@ impl Default for HostStatus {
             devices: vec![],
             events: VecDeque::new(),
             show_requests: 0,
+            pending_confirm: None,
         }
     }
 }
@@ -102,12 +114,15 @@ impl HostStatus {
 }
 
 /// 界面下发给宿主机的命令。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCmd {
     /// 让本机退出当前账号（之后会自动申请新的设备码）
     LeaveAccount,
     /// 作废当前设备码并申请新的
     NewCode,
+    /// 确认或拒绝一个待加入的设备（宿主机侧确认再放行，docs/Competitive-Roadmap.md 0.2.0 #10）。
+    /// `allow` 为真放行该设备，为假拒绝并关闭它的连接。
+    ConfirmDevice { fingerprint: String, allow: bool },
 }
 
 pub fn now_unix() -> u64 {

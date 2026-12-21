@@ -68,7 +68,8 @@ async fn same_account_phone_reaches_the_host_without_any_pairing_step() {
         registry(),
         rd_host::projects::ProjectRegistry::new(),
     )
-    .with_device_name("测试宿主机");
+    .with_device_name("测试宿主机")
+    .with_auto_confirm(true);
     tokio::spawn(serve_link(hl, state));
 
     let tools = list_tools(&url, &phone, &host.public)
@@ -150,7 +151,8 @@ async fn removing_the_host_from_the_account_cuts_access_at_once() {
         registry(),
         rd_host::projects::ProjectRegistry::new(),
     )
-    .with_device_name("测试宿主机");
+    .with_device_name("测试宿主机")
+    .with_auto_confirm(true);
     tokio::spawn(serve_link(hl, state));
     assert!(list_tools(&url, &phone, &host.public).await.is_ok());
 
@@ -192,7 +194,8 @@ async fn a_service_host_requests_its_own_device_code_and_joins_when_claimed() {
         registry(),
         rd_host::projects::ProjectRegistry::new(),
     )
-    .with_device_name("RK3588");
+    .with_device_name("RK3588")
+    .with_auto_confirm(true);
     let link = Link::connect(&url, &host, None).await.unwrap();
     tokio::spawn(serve_link(link, state.clone()));
     let code = tokio::time::timeout(T, async {
@@ -264,6 +267,7 @@ async fn the_status_follows_code_join_clients_leaving_and_removal_by_the_owner()
         rd_host::projects::ProjectRegistry::new(),
     )
     .with_device_name("RK3588")
+    .with_auto_confirm(true)
     .with_account_poll(Duration::from_millis(300));
     let mut st = state.subscribe();
     assert_eq!(st.borrow().link, LinkState::Connecting, "还没连上");
@@ -364,4 +368,55 @@ async fn the_status_follows_code_join_clients_leaving_and_removal_by_the_owner()
     })
     .await;
     assert!(s.code.is_some());
+}
+
+/// 宿主机侧确认再放行（0.2.0 #10）：新设备首次连时，宿主机不立即放行，
+/// 等用户在界面上确认；拒绝则关闭连接。变异检查：去掉确认逻辑，本测试失败。
+#[tokio::test]
+async fn new_device_is_held_until_confirmed_on_the_host() {
+    use rd_host::status::{EventKind, PendingConfirm};
+    let (url, sms) = start_server("confirm").await;
+    let (phone, host) = (
+        Identity::generate().unwrap(),
+        Arc::new(Identity::generate().unwrap()),
+    );
+    let mut plink = email_login(&url, &sms, &phone, EMAIL).await;
+    let hl = host_join(&url, &mut plink, &host).await;
+    // 不开 auto_confirm：新设备首次连要宿主机确认
+    let state = HostState::new(
+        host.clone(),
+        registry(),
+        rd_host::projects::ProjectRegistry::new(),
+    )
+    .with_device_name("测试宿主机");
+    let mut st = state.subscribe();
+    tokio::spawn(serve_link(hl, state.clone()));
+
+    let phone_fp = rd_core::account::fingerprint(&phone.public);
+
+    // 手机连接：宿主机应产生 pending_confirm（手机指纹）
+    let conn = tokio::spawn(async move { list_tools(&url, &phone, &host.public).await });
+    let s = wait_status(&mut st, "待确认设备", |s| {
+        s.pending_confirm
+            .as_ref()
+            .is_some_and(|p: &PendingConfirm| p.fingerprint == phone_fp)
+    })
+    .await;
+    assert!(s.pending_confirm.is_some());
+
+    // 用户在宿主机上确认：连接放行
+    state.confirm_device(&phone_fp, true);
+    let tools = tokio::time::timeout(T, conn)
+        .await
+        .expect("确认后应能连接")
+        .unwrap()
+        .expect("同账号的手机确认后应能连接");
+    assert!(tools.iter().any(|t| t == "shell"), "{tools:?}");
+    assert!(
+        st.borrow()
+            .events
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::DeviceConnected { .. })),
+        "确认后应记录设备连接"
+    );
 }

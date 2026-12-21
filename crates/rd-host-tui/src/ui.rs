@@ -903,6 +903,16 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) -> bool {
                     for d in &st.devices {
                         v.push(Line::from(format!("  {}", d.fingerprint)));
                     }
+                    if let Some(p) = &st.pending_confirm {
+                        v.push(Line::from(Span::styled(
+                            format!("{}  {}", app.t("设备请求加入：", "Device requests to join:"), p.fingerprint),
+                            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                        )));
+                        v.push(Line::from(app.t(
+                            "不是你的设备就拒绝；是你的一台就允许（在桌面界面 rd-host-ui 上确认，或按下面的键）",
+                            "Reject if it isn't yours; allow if it is (confirm in the desktop app rd-host-ui, or use the keys below)",
+                        )));
+                    }
                 }
             }
             v.push(Line::from(Span::styled(format!("{} {}", app.t("配置与密钥目录：", "Config & key folder:"), app.dir.display()), Style::default().fg(GRAY))));

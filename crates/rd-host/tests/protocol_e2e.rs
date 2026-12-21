@@ -71,7 +71,8 @@ async fn start_full(
         host,
         Arc::new(registry()),
         rd_host::projects::ProjectRegistry::from_dirs(&projects),
-    );
+    )
+    .with_auto_confirm(true);
     let url = start_stack("e2e", Limits::default(), state.clone(), clients).await;
     let host_pub = state.id.public.clone();
     (Stack { url, host_pub }, state)
@@ -1751,6 +1752,7 @@ async fn takeover_a_real_process_over_the_full_stack() {
         Arc::new(reg),
         rd_host::projects::ProjectRegistry::new(),
     )
+    .with_auto_confirm(true)
     .with_external(External::new(
         Arc::new(RealSystem),
         Some(dir.clone()),

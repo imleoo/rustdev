@@ -12,6 +12,7 @@
 - **检查新版本**：App 与宿主机界面加“检查新版本”，读 GitHub Release 的最新 tag，只提示不自动安装。请求会暴露 IP 给 GitHub，提示里写明。
 - **本地通知（推送第 0 步）**：宿主机加常驻检测器，轮询 claude 的 `~/.claude/sessions/<pid>.json` 的 `status`，检测 busy→idle；协议升到 7，新增 `HostMsg::SessionWaiting`，推给所有在线 App 连接；App 收到后弹本地通知（flutter_local_notifications），点击回到该会话。codebuddy/codex/agy 无可靠状态字段，暂走通用启发式或暂缓。
 - **滚动历史补取**：宿主机 `Session` 累积 PTY 输出到滚动历史缓冲（上限 2 MiB），挂接时在 Snapshot 之前补发给手机；手机的 xterm 先渲染历史进入滚动缓冲、再被快照重置成当前屏，用户可向上翻到断开期间的输出。vt100 0.18 的 scrollback 只暴露行数取不了内容，所以自己存一份。
+- **宿主机确认加入**：新设备首次连宿主机时，宿主机不立即放行，而是在界面上弹出“设备 X 请求加入”，允许后才放行；拒绝或 60 秒超时自动拒绝。无人值守宿主机（如 RK3588）可配置自动放行（`with_auto_confirm`，默认关）。桌面界面与 TUI 都有确认入口，命令行宿主机打印提示。
 
 ## 0.1.1（预览版，2026-12-21）
 

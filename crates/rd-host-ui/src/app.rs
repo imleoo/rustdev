@@ -885,6 +885,49 @@ impl App {
     }
 
     fn devices_panel(&mut self, ui: &mut egui::Ui, status: &HostStatus) {
+        // 新设备请求加入（0.2.0 #10）：宿主机侧确认再放行。不确认就不放行，60 秒超时自动拒绝。
+        if let Some(p) = &status.pending_confirm {
+            ui.group(|ui| {
+                ui.label(
+                    RichText::new(self.t("设备请求加入", "Device requests to join")).strong(),
+                );
+                ui.label(self.t(
+                    "一个新设备正在连接本宿主机。不是你的设备就拒绝；是你的一台就允许。",
+                    "A new device is connecting to this host. Reject if it isn't yours; allow if it is.",
+                ));
+                ui.add(
+                    egui::Label::new(RichText::new(&p.fingerprint).monospace())
+                        .wrap(),
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(self.t("允许", "Allow"))
+                        .on_hover_text(self.t(
+                            "放行这个设备，它之后可以直接连接本宿主机。",
+                            "Admit this device; it can connect to this host directly afterwards.",
+                        ))
+                        .clicked()
+                    {
+                        if let Some(r) = &self.running {
+                            r.state.confirm_device(&p.fingerprint, true);
+                        }
+                    }
+                    if ui
+                        .button(self.t("拒绝", "Reject"))
+                        .on_hover_text(self.t(
+                            "关闭这个设备的连接。",
+                            "Close this device's connection.",
+                        ))
+                        .clicked()
+                    {
+                        if let Some(r) = &self.running {
+                            r.state.confirm_device(&p.fingerprint, false);
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+        }
         let sessions = self.running.as_ref().map_or(0, |r| r.running_sessions());
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(self.t("已连接设备", "Connected devices")).strong());

@@ -171,7 +171,8 @@ pub fn world(tag: &str) -> World {
         Arc::new(tools()),
         ProjectRegistry::from_dirs(&[project]),
     )
-    .with_device_name("RK3588");
+    .with_device_name("RK3588")
+    .with_auto_confirm(true);
     let (url, host2) = srv.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
