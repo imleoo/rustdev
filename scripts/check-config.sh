@@ -27,5 +27,4 @@ row() { # 用途 键...
 echo "各用途所需的键："
 row "部署服务器" server.ssh_alias server.user server.domain server.baseline_paths resend.api_key resend.mail_domain
 row "打包客户端" server.domain server.pin
-row "腾讯云短信" tencent.secret_id tencent.secret_key tencent.app_id tencent.sms_template_id
 exit $status

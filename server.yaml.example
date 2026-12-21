@@ -22,13 +22,3 @@ server:
 resend:
   api_key: "<Resend API 密钥>"
   mail_domain: "<已在 Resend 验证的发信域名>"   # 发件人为 RustDev <login@mail_domain>
-
-# 腾讯云（短信验证码，可选）
-tencent:
-  secret_id: "<SecretId>"
-  secret_key: "<SecretKey>"
-  region: "<地域，如 ap-singapore>"
-  app_id: "<短信应用 SdkAppId>"
-  sms_template_id: "<已审核的短信模板 ID>"
-  # sms_sign: ""                         # 国际短信可留空
-  # sms_params: 2                        # 模板变量个数，1 或 2

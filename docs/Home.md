@@ -1,6 +1,6 @@
 # RustDev
 
-手机 App 经公网中转服务器，端到端加密地远程操控宿主机上的 CLI AI 编程工具（claude / codex / codebuddy / agy），并浏览、编辑宿主机上的 git 项目与 Markdown 文件。用户用邮箱（或手机号）登录，宿主机用 8 位数字设备码加入账号。
+手机 App 经公网中转服务器，端到端加密地远程操控宿主机上的 CLI AI 编程工具（claude / codex / codebuddy / agy），并浏览、编辑宿主机上的 git 项目与 Markdown 文件。用户用邮箱登录，宿主机用 8 位数字设备码加入账号。
 
 ```mermaid
 flowchart LR
@@ -28,7 +28,7 @@ flowchart LR
 | 端到端加密中继、终端会话、断线重连与整屏还原 | ✅ | [设计与协议](Design)、[P0 验证报告](P0-Validation-Report) |
 | 项目与文件浏览、git diff | ✅ | [设计与协议](Design) §4.8 |
 | 邮箱登录与账号体系（线上仅名单注册） | ✅ | [账号体系](Accounts)、[运营维度验收](Acceptance) |
-| 手机号（短信）登录 | ⏳ 缺腾讯云短信模板 | [账号体系](Accounts) |
+| 手机号（短信）登录 | ❌ 已下线（2026-12-20），只保留邮箱 | [账号体系](Accounts) |
 | 运营后台、每日备份、部署脚本 | ✅ | [运营后台与运维](Operations)、[VPS 部署](Deployment) |
 | 宿主机桌面界面（macOS） | ⚠️ 状态层已测试，按钮交互未验证 | [宿主机部署](Host-Setup) §3.1 |
 | Markdown 阅读与编辑 | ⚠️ 宿主机侧已测试，App 侧真机未验证 | [使用指南](User-Guide) |

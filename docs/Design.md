@@ -1,6 +1,6 @@
 # RustDev 设计
 
-手机 App 经公网 server 中转，端到端加密地操控宿主机上的 CLI AI 编程工具（claude / codex / codebuddy / agy），并浏览、编辑宿主机上的 git 项目与 Markdown 文件。用户用邮箱（或手机号）账号登录，宿主机用 8 位数字设备码加入账号，不再接触公钥与令牌（见 [账号体系](Accounts)）。旧的公钥配对方式已于 2026-12-07 移除。
+手机 App 经公网 server 中转，端到端加密地操控宿主机上的 CLI AI 编程工具（claude / codex / codebuddy / agy），并浏览、编辑宿主机上的 git 项目与 Markdown 文件。用户用邮箱账号登录，宿主机用 8 位数字设备码加入账号，不再接触公钥与令牌（见 [账号体系](Accounts)）。旧的公钥配对方式已于 2026-12-07 移除。
 
 状态图例：✅ 已实现并验证　⏳ 未实现　❓ 待验证
 
@@ -286,7 +286,7 @@ sequenceDiagram
 | 路由表 | 公钥 → 当前连接；conn_id → 两端设备，均在内存 | ✅ |
 | 持久化 | 账号库用 `redb`（嵌入式，纯 Rust），见 [账号体系](Accounts) §5.4 | ✅ |
 | 部署 | 单二进制 + 域名 + TLS + systemd | ✅ 已部署，见 [VPS 部署](Deployment)；构建用 Docker（glibc） |
-| 账号 | 邮箱与手机号规范化、验证码、限流与熔断、设备登记与按账号路由、设备码流程、停用与注销、审计、每日备份；发送器：开发、Resend、腾讯云短信 | ✅ `tests/accounts.rs`；线上只开邮件，短信缺模板 |
+| 账号 | 邮箱规范化、验证码、限流与熔断、设备登记与按账号路由、设备码流程、停用与注销、审计、每日备份；发送器：开发、Resend（腾讯云短信代码保留，手机号 2026-12-20 下线，无入口可达） | ✅ `tests/accounts.rs`；线上只开邮件 |
 | 运营后台 | 内置 axum，只监听环回，Bearer 令牌；概览、用户、审计、设置、`/metrics`、备份 | ✅ `tests/admin.rs`，见 [运营后台与运维](Operations) |
 
 ### 6.3 rd-app
@@ -296,7 +296,7 @@ sequenceDiagram
 | UI | Flutter + xterm.dart：`Terminal.write` 喂输出，`onOutput` 回传输入，`onResize` 回传尺寸 | ✅ 真机 |
 | 核心 | 复用 `rd-core`，经 flutter_rust_bridge 暴露：`RdClient.connect()` 返回客户端，`events()` 返回 `Stream<HostEvent>`；发送类方法为同步且不阻塞（写入无界队列），保证按键延迟最低 | ✅ 真机验证 |
 | 输入 | 底部快捷键栏（Esc、Tab、粘滞 Ctrl、^C、^D、方向键、Enter、y、n、/、-、\|、~、PgUp、PgDn），特殊键经 xterm 的 `keyInput` 按当前终端模式编码；应用栏有收起 / 唤出软键盘按钮 | ✅ 真机截图验证；整行输入框未做 |
-| 页面 | 启动页（按登录状态分流）、登录页（邮箱或手机号 + 验证码）、我的宿主机（添加宿主机：数字键盘输入设备码）、账号与设备（指纹、重命名、移除、退出、注销）、会话列表、终端页、项目列表、项目详情（文件与改动两个标签、在此启动）、文件查看器、diff 着色、**Markdown 阅读器**（预览与源码，横屏并排，保存与冲突处理） | ✅ 真机截图验证；Markdown 阅读器、数字码输入框、账号页的重命名与移除未在真机点过 |
+| 页面 | 启动页（按登录状态分流）、登录页（邮箱 + 验证码）、我的宿主机（添加宿主机：数字键盘输入设备码）、账号与设备（指纹、重命名、移除、退出、注销）、会话列表、终端页、项目列表、项目详情（文件与改动两个标签、在此启动）、文件查看器、diff 着色、**Markdown 阅读器**（预览与源码，横屏并排，保存与冲突处理） | ✅ 真机截图验证；Markdown 阅读器、数字码输入框、账号页的重命名与移除未在真机点过 |
 | 密钥 | 目前是应用私有目录下的文件（`device.key`）；计划改为系统安全存储，可加生物识别 | ⏳ |
 | 交叉编译 | cargokit + NDK r28.2 编译到 `aarch64-linux-android`，含 TLS | ✅ |
 
@@ -324,7 +324,7 @@ xterm.dart 的来源信誉为中等，维护活跃度待查；渲染全屏 TUI �
 | 部署 | `scripts/deploy-server.sh`（基线对比、校验、自动回滚），见 [VPS 部署](Deployment) §9 |
 | macOS 界面 | `scripts/package-macos-app.sh` 生成 `RustDev Host.app` 与 zip |
 | App | `flutter build apk --release --target-platform android-arm64 --dart-define=RD_SERVER=wss://<域名>/rustdev/ws --dart-define=RD_PIN=<server 公钥>`；构建时写入的地址优先于设备上保存过的设置 |
-| 配置文件 | 仓库根的 `server.yaml`（合法 YAML，按 `server`、`resend`、`tencent` 分组）保存服务器信息与第三方凭据，**不进文档与仓库**；进仓库的是不含任何值的模板 `server.yaml.example`。部署与打包脚本经 `scripts/lib/cfg.sh` 读取，`scripts/check-config.sh` 检查是否填全，键的含义见 [VPS 部署](Deployment) §9 |
+| 配置文件 | 仓库根的 `server.yaml`（合法 YAML，按 `server`、`resend` 分组）保存服务器信息与第三方凭据，**不进文档与仓库**；进仓库的是不含任何值的模板 `server.yaml.example`。部署与打包脚本经 `scripts/lib/cfg.sh` 读取，`scripts/check-config.sh` 检查是否填全，键的含义见 [VPS 部署](Deployment) §9 |
 
 ### Android release 签名
 

@@ -212,13 +212,17 @@ rd-server 一旦经域名暴露，就是公网上的未认证入口，必须先�
 |---|---|---|
 | `server.name`、`server.ip` | 服务器的备注名与公网 IP，仅作记录 | — |
 | `server.ssh_alias` | `~/.ssh/config` 里的 SSH 别名，也可用环境变量 `DEPLOY_HOST` 覆盖 | `deploy-server.sh` |
-| `server.user` | 远程登录用户，同时是服务的运行用户；远端目录是该用户 `$HOME` 下的 `rustdev/` | `deploy-server.sh` |
+| `server.user` | 远程登录用户。未设 `service_user` 时它也是服务的运行用户，远端目录是其 `$HOME` 下的 `rustdev/` | `deploy-server.sh` |
+| `server.service_user` | 可选：服务的专用运行用户（无登录 shell，不得为 root）。用 root 登录时必填；脚本自动创建 | `deploy-server.sh` |
+| `server.service_dir` | 可选：服务目录，默认 `$HOME/rustdev`；生产机用 `/opt/rustdev` | `deploy-server.sh` |
+| `server.registration` | 可选：首次启动的注册策略 `allowlist`\|`open`\|`closed`；之后以运营后台保存的为准 | `deploy-server.sh` |
+| `server.admin_allow_ips` | 可选：运营后台公网入口只放行这些 IP（空 = 不限） | `deploy-admin-nginx.sh` |
 | `server.domain` | 站点域名：部署前后的状态码基线、App 与宿主机界面的服务器地址（`wss://<domain>/rustdev/ws`） | `deploy-server.sh`、`package-macos-app.sh` |
 | `server.pin` | server 公钥（64 位十六进制），写进 App 与宿主机界面用于钉扎 | `package-macos-app.sh` |
 | `server.baseline_paths` | 基线检查的路径，缺省为 `/` 与 `/nonexistent-path-xyz`；建议再加一个现有业务的接口 | `deploy-server.sh` |
 | `resend.api_key` | Resend 的 API 密钥，只经 ssh 标准输入写进服务器的 `secrets.env` | `deploy-server.sh` |
 | `resend.mail_domain` | 已在 Resend 验证的发信域名（环境变量 `MAIL_DOMAIN` 可覆盖） | `deploy-server.sh` |
-| `tencent.*` | 腾讯云短信的 `secret_id`、`secret_key`、`region`、`app_id`、`sms_template_id`；目前缺模板 ID，服务端尚未启用短信 | 将来接入短信时用 |
+| `tencent.*` | **已不需要**：手机号与短信 2026-12-20 下线。旧的 `server.yaml` 里留着也无害，脚本不再读取 | — |
 
 `./scripts/deploy-server.sh --print-unit` 只打印将要安装的 systemd 单元，不部署；可以和服务器上现行的单元对比（2026-12-07 对比结果逐字一致）。
 
@@ -258,7 +262,6 @@ rd-server 一旦经域名暴露，就是公网上的未认证入口，必须先�
 | 取后台令牌 | `ssh <服务器> 'cat ~/rustdev/accounts/admin.token'`（**必须加引号**，否则 `~` 会被本机的 shell 先展开成本机的家目录）；不想让令牌留在终端里可以接 `\| pbcopy`（macOS）直接放进剪贴板 |
 | 开隧道 | `ssh -N -L 18444:127.0.0.1:18444 <服务器>`，浏览器开 `http://127.0.0.1:18444/` |
 | 回滚到上一版 | 部署脚本失败时自动执行；手工：把最新的 `rd-server.prev.*` 复制成 `rd-server`、最新的 `rustdev-server.service.prev.*` 装回 `/etc/systemd/system/`，`daemon-reload` 后重启 |
-| 接入腾讯云短信 | 在 `secrets.env` 增加 `TENCENT_*` 变量，单元 `ExecStart` 加 `--sms tencent`，重启；见 [运营后台与运维](Operations) §2 |
 | 把邮箱加进注册名单 | 运营后台“设置”页改名单并保存，立即生效，无需重启。命令行等价做法：在服务器上用 `admin.token` 作为 Bearer，`GET /api/settings` 取当前设置，把邮箱追加进 `allowlist` 后 `PUT /api/settings`（接口只在 `127.0.0.1:18444`，路径带 `/api` 前缀） |
 
 ### 9.5 数字设备码版本（2026-12-07，第二次部署）

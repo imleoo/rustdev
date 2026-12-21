@@ -8,8 +8,7 @@
 运营者浏览器 ──https──▶ nginx /rustdev-admin/ ──▶ 127.0.0.1:ADMIN_PORT（rd-server 内置后台，Bearer 令牌）
              └──SSH 隧道──────────────────────────▶ 同一个端口（备用）
 用户 App / host ──wss──▶ nginx ──▶ 127.0.0.1:BIND_PORT（rd-server）──▶ accounts.redb + pepper
-                                                    ├─▶ Resend（邮件验证码）
-                                                    └─▶ 腾讯云短信（短信验证码）
+                                                    └─▶ Resend（邮件验证码）
 ```
 
 ## 2. 启动参数与密钥
@@ -18,10 +17,10 @@
 |---|---|
 | `--accounts DIR` | 账号库目录：`accounts.redb`、`pepper`、`admin.token`、`backups/` |
 | `--registration open\|allowlist\|closed` | 仅首次启动的默认值；运营后台保存过设置后，以保存的为准 |
-| `--allow-contact V` | 名单内的手机号（+国家码）或邮箱，可重复 |
-| `--country-codes 86,1` | 允许的手机号国家码 |
-| `--sms none\|dev\|tencent`、`--email none\|dev\|resend` | 验证码通道；`dev` 会把验证码写进日志，**禁止用于线上** |
-| `--sms-daily-cap`、`--email-daily-cap` | 滚动 24 小时全站上限，到顶后一律拒发 |
+| `--allow-contact V` | 名单内的邮箱，可重复（只在 `--registration allowlist` 时起作用） |
+| `--country-codes 86,1` | **已无效**：手机号登录已下线（2026-12-20），参数仅为兼容保留 |
+| `--email none\|dev\|resend` | 验证码通道；`dev` 会把验证码写进日志，**禁止用于线上**。`--sms` 同理**已无效**，不要配置 |
+| `--email-daily-cap` | 滚动 24 小时全站邮件上限（默认 100），到顶后一律拒发。`--sms-daily-cap` 已无效 |
 | `--admin-bind 127.0.0.1:PORT` | 启用后台；非环回地址会被拒绝 |
 | `--admin-token-file FILE` | 默认 `DIR/admin.token`，不存在则生成 256 位随机令牌（0600） |
 | `--admin-allow-host 域名` | 经 nginx 公网访问后台时，放行代理转来的 Host（站点域名），可重复；默认只认 `127.0.0.1`、`localhost`、`[::1]`，其他 Host 返回 403 |
@@ -33,18 +32,16 @@
 | 变量 | 说明 |
 |---|---|
 | `RESEND_API_KEY`、`RESEND_FROM` | 发信域名必须已在 Resend 验证；`RESEND_FROM` 形如 `RustDev <login@你的域名>` |
-| `TENCENT_SECRET_ID`、`TENCENT_SECRET_KEY` | 腾讯云访问密钥，建议子账号只授予短信权限 |
-| `TENCENT_SMS_APP_ID`、`TENCENT_SMS_TEMPLATE_ID` | 短信应用与已审核的模板 |
-| `TENCENT_SMS_REGION`、`TENCENT_SMS_SIGN`、`TENCENT_SMS_PARAMS` | 地域（默认 `ap-singapore`）、签名（国际短信可空）、模板变量个数（1 或 2） |
+| `TENCENT_*` | **已无效**：短信通道没有入口可达，不需要配置，也不要把腾讯云密钥放进服务器 |
 
 ## 3. 后台功能
 
 | 页面 | 能做什么 | 对应接口 |
 |---|---|---|
-| 概览 | 账号数、设备数、在线数、24 小时短信与邮件用量及上限、等待认领的宿主机 | `GET /api/overview` |
-| 用户 | 按手机号、邮箱、编号、掩码片段查；看设备与指纹；停用、恢复、删除账号；移除设备 | `GET /api/users`、`/api/users/{id}`、`POST …/suspend`、`POST …/unsuspend`、`DELETE /api/users/{id}?confirm={id}`、`DELETE /api/devices/{hex}` |
+| 概览 | 账号数、设备数、在线数、24 小时邮件用量及上限（短信一栏恒为 0，界面仍显示）、等待认领的宿主机 | `GET /api/overview` |
+| 用户 | 按邮箱、编号、掩码片段查（存量手机号账号也能按掩码查到）；看设备与指纹；停用、恢复、删除账号；移除设备 | `GET /api/users`、`/api/users/{id}`、`POST …/suspend`、`POST …/unsuspend`、`DELETE /api/users/{id}?confirm={id}`、`DELETE /api/devices/{hex}` |
 | 审计 | 最近事件：发码、登录失败、注册、设备增删、停用、设置变更 | `GET /api/audit` |
-| 设置 | 注册策略、名单、短信与邮件上限、单 IP 上限、国家码；保存即生效并持久化 | `GET/PUT /api/settings` |
+| 设置 | 注册策略、名单、邮件上限、单 IP 上限；保存即生效并持久化（界面里的短信上限与国家码已无效） | `GET/PUT /api/settings` |
 | 指标 | Prometheus 文本 | `GET /metrics` |
 
 停用立即切断该账号全部连接并禁止登录与路由，数据保留；删除不可恢复，接口要求重复账号编号确认。
@@ -89,11 +86,11 @@ open http://127.0.0.1:18444/                  # 浏览器输入令牌，令牌�
 |---|---|---|
 | 备份 | **自动**：服务每天一次把一致的快照连同 `pepper` 写到 `账号目录/backups/<时间戳>/`，保留最近 7 份；后台“设置”页有“立即备份”（`POST /api/backup`）。**这些备份在同一台机器上，不防整机故障**：定期把 `backups/` 拷到别处（`scp` 或对象存储） | 自动化测试里用备份在全新目录启动，账号、设备、号码映射都在 |
 | 恢复 | 停服务；把某份备份里的 `accounts.redb` 与 `pepper` 复制成账号目录里的同名文件（旧文件先改名保留）；启动 | 后台用户数与备份时刻一致，老用户无需重新登录 |
-| 丢失 `pepper` | 所有手机号与邮箱哈希失效，**所有人无法登录**，只能清库重来；备份已包含它，权限 0600 | — |
+| 丢失 `pepper` | 所有邮箱（及存量手机号）哈希失效，**所有人无法登录**，只能清库重来；备份已包含它，权限 0600 | — |
 | 轮换后台令牌 | 删除 `admin.token` 并重启 | 旧令牌返回 401 |
-| 被刷短信或邮件 | 后台设置里把注册策略改成“仅名单”或“关闭”，或调低上限，立即生效 | 概览里用量不再增长 |
+| 被刷邮件 | 后台设置里把注册策略改成“仅名单”或“关闭”，或调低上限，立即生效 | 概览里用量不再增长 |
 | 滥用账号 | 后台“停用”并填原因 | 该账号设备被断开，审计有 `admin_suspend` |
-| 用户要求注销 | 用户可在 App 里自助注销；也可后台删除 | 审计有 `account_deleted`，同一号码再登录是新账号 |
+| 用户要求注销 | 用户可在 App 里自助注销；也可后台删除 | 审计有 `account_deleted`，同一邮箱再登录是新账号 |
 | 升级 server | `scripts/build-server-vps.sh` 构建、`scripts/deploy-server.sh` 部署（基线对比、SHA-256 校验、保留 3 份旧版、状态码变化或起不来就自动回滚，见 [VPS 部署](Deployment) §9）。账号数据保留，在线连接断开后客户端自动重连，**宿主机上的会话不受影响**，host 重启才会丢会话 | 概览在线数恢复 |
 | 把人加进注册名单 | 后台“设置”页改名单并保存，立即生效，不用重启 | 审计里有设置变更 |
 
