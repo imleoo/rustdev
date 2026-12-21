@@ -148,6 +148,16 @@ class _AccountPageState extends State<AccountPage> {
           ),
           const Divider(height: 32),
           OutlinedButton.icon(
+            onPressed: () => showLicensePage(
+              context: context,
+              applicationName: 'RustDev',
+              applicationLegalese: 'MIT OR Apache-2.0',
+            ),
+            icon: const Icon(Icons.description_outlined),
+            label: const Text('开源许可'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
             onPressed: _busy
                 ? null
                 : () async {

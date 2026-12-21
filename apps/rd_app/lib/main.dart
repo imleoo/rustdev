@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_env.dart';
 import 'home_page.dart';
+import 'licenses.dart';
 import 'login_page.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/account.dart';
@@ -11,6 +12,7 @@ import 'src/rust/frb_generated.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
+  registerRustLicenses();
   runApp(const RustDevApp());
 }
 
