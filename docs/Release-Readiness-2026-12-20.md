@@ -2,6 +2,32 @@
 
 基线 `main` @ `6373c0f`，工作区干净，macOS arm64，Rust 1.95。取代 [Release-Readiness-v0.1](Release-Readiness-v0.1) 的状态判断（该页 B1、B2、B3、B5 已修，B6 已加 CI 但 main 当前是红的）。仓库 `imleoo/rustdev` **已经是 PUBLIC**，所以下面的“发布”指打标签、发 Release 附件和对外宣布，不是首次公开。
 
+## 0. 处理进展（2026-12-21）
+
+| # | 状态 | 做了什么 / 还差什么 |
+|---|---|---|
+| B1 24 个测试失败 | ✅ | `rd-host` 测试夹具改用邮箱登录；`cargo test --workspace` 559 通过，release 模式的 `rd-host` 也全过 |
+| B2 `cargo fmt` | ✅ | 单独一个提交；CI 的 `rust`、`flutter` 在 `main` 上全绿 |
+| B3 私有漏洞报告 | ✅ | 已开启，`enabled: true` |
+| B4 版本基线 | ⚠️ 部分 | 工作区、App 统一 `0.1.0`（App `0.1.0+1`），CHANGELOG 已写。**标签 `v0.1.0` 和 draft Release 没有创建**：要等 B5 的人工验收 |
+| B5 候选包 | ⚠️ 部分 | 同一 SHA 手动构建了 Linux、macOS、Windows 三个候选包并核验（见 [候选记录](Release-Candidate)）。**未完成：Android 正式签名（缺 keystore）、全部真机冒烟、macOS 干净机器启动** |
+| P1-1 手机号残留 | ✅ | 文档与 `server.yaml.example` 对齐。`TencentSms`、`--sms`、`--country-codes` 的代码**保留**（无入口可达），文档标“已无效”；是否删除仍待你决定 |
+| P1-2 README | ✅ | 面向外部用户重写，含截图、三步自建、英文摘要 |
+| P1-3 内部文档 | ✅ | `Commercial-Product-Review.md` 移出 HEAD；其余评审文档判断为工程记录，保留 |
+| P1-4 社区文件与设置 | ✅ | CONTRIBUTING、CODE_OF_CONDUCT、Issue/PR 模板；10 个 topics；Dependabot 安全更新开启；`main` 保护：必须通过 `rust`、`flutter` 才能合并 PR，禁止强推与删除。`enforce_admins` 为 `false`，所有者仍可直接推送 |
+| P1-5 第三方声明 | ⚠️ 部分 | Rust 依赖完整清单已生成（`scripts/gen-third-party.sh`），App 内有“开源许可”页。**缺口：`mermaid.min.js` 内除 DOMPurify、lodash 等已确认的库外，其余打包模块未能核实**，公开发布前须补全 |
+| P1-6 依赖告警 | ✅ | 24 → 9；逐条处置见 [依赖告警处置记录](Dependency-Advisories) |
+| P1-7 yanked 依赖 | ✅ | 5 个已升级；`ab_glyph` 须同时升级（否则 Linux 编译失败，CI 才发现） |
+| P2 个人路径 | ✅ | 已换成中性路径 |
+| P2 过期分支 | ✅ | 远端只剩 `main` |
+| P2 提交邮箱 | — | 按评估建议不改 |
+| P2 release 模式测试 | ✅ | `rd-host` 全过 |
+| P2 `unsafe` 132 处 | ❌ | 未审计 |
+
+另修了评估之外发现的问题：运营后台刷新退出登录；远程终端在宿主机把共享尺寸改回旧值后停在错误行数（Linux CI 稳定复现）；Windows 候选包的 SHA256SUMS 用了 CRLF，Linux 与 macOS 的 `sha256sum -c` 会报找不到文件。
+
+**一次未复现的失败：** 全量测试中 `external::tests::tools_running_inside_the_hosts_own_sessions_are_never_listed_or_taken_over` 失败过一次（`list_excluding` 没有排除宿主机自己 PTY 里的进程），之后连续 45 次整库测试（含 CPU 加压）、80 次单测、多次全量均通过。**未找到根因。**
+
 ## 1. 结论
 
 **不能发布。** 阻断项 5 个，其中前 3 个是同一次提交（`6373c0f` 去掉手机号登录）留下的，合计半天内可修。补齐后可发 `v0.1.0` 预览版；不建议标 1.0（理由见 §5）。

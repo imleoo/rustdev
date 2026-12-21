@@ -34,10 +34,13 @@ jobs:
           Copy-Item dist/x86_64-windows/rd-host-windows-x86_64.zip release-assets/
           Copy-Item dist/x86_64-windows/RustDev-Host-setup.exe release-assets/
           $hash = (Get-FileHash release-assets/rd-host-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  rd-host-windows-x86_64.zip" | Set-Content -Encoding ascii release-assets/rd-host-windows-x86_64.SHA256SUMS
+          # 清单与 BUILD-COMMIT 用 LF 换行、无 BOM：CRLF 会让 Linux/macOS 上的 sha256sum -c 把 \r 当成文件名的一部分
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          $dir = (Resolve-Path release-assets).Path
+          [System.IO.File]::WriteAllText("$dir/rd-host-windows-x86_64.SHA256SUMS", "$hash  rd-host-windows-x86_64.zip`n", $utf8)
           $hash2 = (Get-FileHash release-assets/RustDev-Host-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash2  RustDev-Host-setup.exe" | Set-Content -Encoding ascii release-assets/RustDev-Host-setup.SHA256SUMS
-          Set-Content -Encoding ascii release-assets/BUILD-COMMIT $env:GITHUB_SHA
+          [System.IO.File]::WriteAllText("$dir/RustDev-Host-setup.SHA256SUMS", "$hash2  RustDev-Host-setup.exe`n", $utf8)
+          [System.IO.File]::WriteAllText("$dir/BUILD-COMMIT", "$env:GITHUB_SHA`n", $utf8)
           Get-ChildItem release-assets
       - uses: actions/upload-artifact@v4
         with:
