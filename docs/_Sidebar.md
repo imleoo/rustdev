@@ -9,6 +9,7 @@
 - [运营后台与运维](Operations)
 - [VPS 部署](Deployment)
 - [数据清单](Data-Inventory)
+- [依赖告警处置](Dependency-Advisories)
 
 **设计与规划**
 - [设计与协议](Design)

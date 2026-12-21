@@ -112,7 +112,10 @@ Compress-Archive -Path (Join-Path $Stage '*') -DestinationPath $Zip -Compression
 $setupExe = $null
 if ($Installer) {
     $iss = Join-Path $Root 'scripts/windows/installer.iss'
-    & $iscc ("/DStageDir=$Stage") $iss
+    $verLine = Select-String -Path (Join-Path $Root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+    if (-not $verLine) { throw 'Cannot read the workspace version from Cargo.toml' }
+    $appVersion = $verLine.Matches[0].Groups[1].Value
+    & $iscc ("/DStageDir=$Stage") ("/DMyAppVersion=$appVersion") $iss
     if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
     $setupExe = Join-Path $Stage 'RustDev-Host-setup.exe'
     if (-not (Test-Path $setupExe)) { throw "Inno Setup did not produce $setupExe" }

@@ -7,9 +7,9 @@ description = "RustDev 宿主机的控制台界面（Linux / macOS 终端、SSH 
 
 [dependencies]
 anyhow = "1.0.105"
-rd-core = { version = "0.0.1", path = "../rd-core" }
-rd-host = { version = "0.0.1", path = "../rd-host" }
-rd-workbench = { version = "0.0.1", path = "../rd-workbench" }
+rd-core = { version = "0.1.0", path = "../rd-core" }
+rd-host = { version = "0.1.0", path = "../rd-host" }
+rd-workbench = { version = "0.1.0", path = "../rd-workbench" }
 unicode-width = "0.2"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

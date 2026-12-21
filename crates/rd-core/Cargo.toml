@@ -8,7 +8,7 @@ license.workspace = true
 anyhow = "1.0.105"
 futures-util = "0.3.34"
 hex = "0.4.3"
-postcard = { version = "1.2.0", features = ["use-std"] }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"], optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.11.3"
