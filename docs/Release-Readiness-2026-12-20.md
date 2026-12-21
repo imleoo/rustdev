@@ -9,7 +9,7 @@
 | B1 24 个测试失败 | ✅ | `rd-host` 测试夹具改用邮箱登录；`cargo test --workspace` 559 通过，release 模式的 `rd-host` 也全过 |
 | B2 `cargo fmt` | ✅ | 单独一个提交；CI 的 `rust`、`flutter` 在 `main` 上全绿 |
 | B3 私有漏洞报告 | ✅ | 已开启，`enabled: true` |
-| B4 版本基线 | ✅ | 统一 `0.1.0`（App `0.1.0+1`），CHANGELOG 已写；标签 `v0.1.0` 已创建并指向 `9891d39`，Release 为预览版 |
+| B4 版本基线 | ✅ | 统一 `0.1.0`（App `0.1.0+1`），CHANGELOG 已写；标签 `v0.1.0` 已创建并指向 `9891d39`，Release 标题标注预览版（未勾选 pre-release，见 Release-Candidate） |
 | B5 候选包 | ⚠️ 部分 | 同一 SHA 构建 Linux、macOS、Windows、Android 并核验，已公开为预览版 Release（见 [候选记录](Release-Candidate)）。**步骤 2、3 的人工验收没有做就发布了**：所有平台的真机启动与冒烟、macOS 干净机器启动均未做；Android 用新生成的密钥签名，只含 arm64 原生库 |
 | P1-1 手机号残留 | ✅ | 文档与 `server.yaml.example` 对齐。`TencentSms`、`--sms`、`--country-codes` 的代码**保留**（无入口可达），文档标“已无效”；是否删除仍待你决定 |
 | P1-2 README | ✅ | 面向外部用户重写，含截图、三步自建、英文摘要 |
