@@ -96,7 +96,9 @@ fn load_or_create_token(path: &std::path::Path) -> Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(path).with_context(|| format!("create {}", path.display()))?;
+    let mut f = opts
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?;
     writeln!(f, "{t}")?;
     Ok(t)
 }

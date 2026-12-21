@@ -863,7 +863,10 @@ impl RemoteHost {
         if self.refresh_session.is_some() || self.pending_attach.is_some() || t.exited.is_some() {
             return;
         }
-        let Some(s) = sessions.iter().find(|s| s.id == t.session_id() && s.running) else {
+        let Some(s) = sessions
+            .iter()
+            .find(|s| s.id == t.session_id() && s.running)
+        else {
             return;
         };
         let reported = (s.rows, s.cols);
@@ -894,7 +897,11 @@ impl RemoteHost {
                 return;
             }
             self.refresh_session = Some(s.id);
-            self.send(ClientMsg::Attach { session: s.id, rows: s.rows, cols: s.cols });
+            self.send(ClientMsg::Attach {
+                session: s.id,
+                rows: s.rows,
+                cols: s.cols,
+            });
         }
         self.viewers = Some(s.attached);
     }
@@ -1519,15 +1526,8 @@ mod tests {
             cols: 42,
         });
         f.h.apply(HostMsg::Snapshot(b"stale seven".to_vec()));
-        assert_eq!(
-            f.h.attached_id(),
-            None,
-            "迟到的同步快照不能把会话 7 装回来"
-        );
-        assert!(
-            f.h.is_switching(),
-            "同步回执不能消耗切到会话 8 的在途请求"
-        );
+        assert_eq!(f.h.attached_id(), None, "迟到的同步快照不能把会话 7 装回来");
+        assert!(f.h.is_switching(), "同步回执不能消耗切到会话 8 的在途请求");
 
         // 再回切换的回执：正常挂上会话 8。
         f.h.apply(HostMsg::Attached {
@@ -1541,7 +1541,10 @@ mod tests {
         let t = f.h.term.as_mut().unwrap();
         t.pump();
         let text = t.screen().contents();
-        assert!(text.contains("eight") && !text.contains("seven"), "{text:?}");
+        assert!(
+            text.contains("eight") && !text.contains("seven"),
+            "{text:?}"
+        );
     }
 
     /// 同步刷新的 Attach 失败，不能解除用户正在进行的切换在途标记。
@@ -1570,10 +1573,7 @@ mod tests {
 
         // 刷新那条 Attach 失败：只记提示，不能清掉切到会话 8 的在途标记。
         f.h.apply(HostMsg::SwitchFailed("attach failed".into()));
-        assert!(
-            f.h.is_switching(),
-            "刷新失败不能解除切会话的在途标记"
-        );
+        assert!(f.h.is_switching(), "刷新失败不能解除切会话的在途标记");
         assert!(f.h.refresh_session.is_none());
         assert!(f
             .h

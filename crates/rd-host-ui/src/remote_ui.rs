@@ -1027,7 +1027,11 @@ impl RemoteUi {
         }
         host.last_written = None;
         // 显示终端时及时发现其他端的加入、退出和键盘引起的行列变化。
-        let interval = if host.term.is_some() { Duration::from_secs(1) } else { POLL };
+        let interval = if host.term.is_some() {
+            Duration::from_secs(1)
+        } else {
+            POLL
+        };
         if self.last_sessions.elapsed() >= interval {
             self.last_sessions = Instant::now();
             host.send(rd_core::proto::ClientMsg::ListSessions);

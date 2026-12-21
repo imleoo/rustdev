@@ -325,7 +325,9 @@ fn load_pepper(path: &Path) -> Result<[u8; 32]> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(path).with_context(|| format!("create {}", path.display()))?;
+    let mut f = opts
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?;
     f.write_all(&p)?;
     Ok(p)
 }
@@ -459,7 +461,10 @@ impl Accounts {
         // 只保留邮件登录：不含 @ 的 target（手机号等）一律拒绝，封死发码与登录入口。
         // 手机号账号数据仍留在数据库，只是没有入口，符合"数据保留但不可登录"。
         if !target.contains('@') {
-            return Err(Handled::err(CtlError::MethodUnavailable, "phone login disabled; use email"));
+            return Err(Handled::err(
+                CtlError::MethodUnavailable,
+                "phone login disabled; use email",
+            ));
         }
         contact::parse(target, &cfg.allowed_country_codes).map_err(|e| match e {
             ParseError::InvalidPhone => {

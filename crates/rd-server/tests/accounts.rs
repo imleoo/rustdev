@@ -56,7 +56,8 @@ async fn phone_login_registers_the_account_and_the_device() {
 
     // 另一种写法的同一号码：登录到同一个账号，不是新账号
     let (mut l2, _) = connect(&env).await;
-    let CtlReply::LoggedIn { new_account, .. } = login(&env, &mut l2, "a@example.com", EMAIL_C).await
+    let CtlReply::LoggedIn { new_account, .. } =
+        login(&env, &mut l2, "a@example.com", EMAIL_C).await
     else {
         panic!()
     };

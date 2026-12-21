@@ -307,12 +307,20 @@ fn exercise_remote_tab(multiple_projects: bool) {
             } else if rows == 16 {
                 session.resize(rows, cols).unwrap();
             }
-            frames_until(&ctx, &mut app, "第三端加入、改尺寸、离开后同步共享屏幕", |a| {
-                let h = a.remote_ui.host_mut().unwrap();
-                h.sessions.iter().any(|s| s.id == sid && s.attached == viewers)
-                    && h.term.as_ref().is_some_and(|t| t.size() == (rows, cols)
-                        && t.last_fit() == Some(grid))
-            });
+            frames_until(
+                &ctx,
+                &mut app,
+                "第三端加入、改尺寸、离开后同步共享屏幕",
+                |a| {
+                    let h = a.remote_ui.host_mut().unwrap();
+                    h.sessions
+                        .iter()
+                        .any(|s| s.id == sid && s.attached == viewers)
+                        && h.term
+                            .as_ref()
+                            .is_some_and(|t| t.size() == (rows, cols) && t.last_fit() == Some(grid))
+                },
+            );
             assert_eq!((session.info().rows, session.info().cols), (rows, cols));
         }
     }
@@ -408,14 +416,19 @@ fn exercise_remote_tab(multiple_projects: bool) {
     // 再切回这个远程页签：原来打开的文件自动重新读取，上次激活的 AI 会话自动重新挂接
     app.remote_ui.activate(0);
     assert!(app.remote_ui.is_active());
-    frames_until(&ctx, &mut app, "切回远程页签后重新读取 README.md 并挂回会话", |a| {
-        let Some(h) = a.remote_ui.host_mut() else {
-            return false;
-        };
-        h.status == Status::Ready
-            && h.files.contains_key(&(pid.clone(), "README.md".into()))
-            && h.attached_id() == Some(first)
-    });
+    frames_until(
+        &ctx,
+        &mut app,
+        "切回远程页签后重新读取 README.md 并挂回会话",
+        |a| {
+            let Some(h) = a.remote_ui.host_mut() else {
+                return false;
+            };
+            h.status == Status::Ready
+                && h.files.contains_key(&(pid.clone(), "README.md".into()))
+                && h.attached_id() == Some(first)
+        },
+    );
 
     // 即使关闭页签再打开，也优先恢复手动选过的第一个会话。
     app.remote_ui.close_tab(0);
