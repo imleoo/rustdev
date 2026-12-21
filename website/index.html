@@ -17,6 +17,7 @@
       <a href="#features">功能</a>
       <a href="#shots">截图</a>
       <a href="#how">原理</a>
+      <a href="#download">下载</a>
       <a href="#start">开始使用</a>
       <a href="en/">English</a>
       <a class="btn" href="https://github.com/imleoo/rustdev">GitHub</a>
@@ -32,7 +33,8 @@
       <h1>离开电脑，<br>AI 编程会话还在继续</h1>
       <p class="lead">手机经中继服务器，端到端加密地接管电脑上正在跑的 claude、codex、codebuddy、agy 等命令行 AI 工具。在手机上看进度、回复一句、检查改动，回到电脑前接着干。服务器只转发密文。</p>
       <div class="cta">
-        <a class="btn primary" href="#start">开始使用</a>
+        <a class="btn primary" href="#download">下载</a>
+        <a class="btn" href="#start">开始使用</a>
         <a class="btn" href="https://github.com/imleoo/rustdev">查看源码</a>
       </div>
       <p class="meta">Rust 核心 · Flutter 手机端 · 宿主机桌面与终端两种界面 · 可自建中继</p>
@@ -107,10 +109,33 @@
   </div>
 </section>
 
+<!-- downloads:start -->
+<section id="download">
+  <div class="wrap">
+    <h2>下载 v0.1.0</h2>
+    <p class="sub">预览版，GitHub Release 托管；也可以在 <a href="https://github.com/imleoo/rustdev/releases/tag/v0.1.0">Release 页面</a>查看更新说明。</p>
+    <div class="warn">这些安装包<b>没有经过完整的真机验收，也没有代码签名或公证</b>，系统会弹出安全警告，请只从本页或 GitHub Release 下载，并核对下方 SHA-256。</div>
+    <div class="dlwrap"><table class="dl">
+      <thead><tr><th>平台</th><th>文件</th><th>SHA-256</th></tr></thead>
+      <tbody>
+        <tr><td>Android 手机</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.1.0/RustDev-Android-0.1.0.apk">RustDev-Android-0.1.0.apk</a><br><span class="note">20.9 MB · 仅 arm64 真机。允许“安装未知来源应用”后安装；<b>不是 Google Play 版本</b></span></td><td class="sum">9a6334c08af4c026088eb1ab3375490cc80b8daffad5bc4919203247f0d8ef02<br><button data-copy="9a6334c08af4c026088eb1ab3375490cc80b8daffad5bc4919203247f0d8ef02" data-done="已复制">复制</button></td></tr>
+        <tr><td>macOS（Apple 芯片）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.1.0/RustDev-Host-macos-arm64.zip">RustDev-Host-macos-arm64.zip</a><br><span class="note">13.3 MB · 解压得到 RustDev Host.app。仅 ad-hoc 签名、未公证：首次<b>右键 → 打开</b></span></td><td class="sum">700db2928e0939e2f9a2083547f8c151cb871802a2c41d1888351d81be94dce7<br><button data-copy="700db2928e0939e2f9a2083547f8c151cb871802a2c41d1888351d81be94dce7" data-done="已复制">复制</button></td></tr>
+        <tr><td>Windows 10/11 x64（安装向导）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.1.0/RustDev-Host-setup.exe">RustDev-Host-setup.exe</a><br><span class="note">16.7 MB · 未做 Authenticode 签名，SmartScreen 会提示“未知发布者”，选“更多信息 → 仍要运行”</span></td><td class="sum">923e39e55e0ca1360c2c3c921ea087e820e250ebbfe150d72e56933c5a624d2b<br><button data-copy="923e39e55e0ca1360c2c3c921ea087e820e250ebbfe150d72e56933c5a624d2b" data-done="已复制">复制</button></td></tr>
+        <tr><td>Windows x64（免安装 zip）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.1.0/rd-host-windows-x86_64.zip">rd-host-windows-x86_64.zip</a><br><span class="note">25.0 MB · 同上，解压即用</span></td><td class="sum">2f69bdf23a0024ee5934a20b55beb6250913ec7c9f191b75bb30145422a0035e<br><button data-copy="2f69bdf23a0024ee5934a20b55beb6250913ec7c9f191b75bb30145422a0035e" data-done="已复制">复制</button></td></tr>
+        <tr><td>Linux x86_64（deb）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.1.0/rustdev-host_0.1.0-1_amd64.deb">rustdev-host_0.1.0-1_amd64.deb</a><br><span class="note">17.8 MB · <b>Ubuntu 24.04 及以上</b>（libc6 ≥ 2.39）：<code>sudo apt install ./文件名</code></span></td><td class="sum">b4a7c742243b2134af1f9dc22dd0b64b90dd61cf3c0b032b013bb6ce998def19<br><button data-copy="b4a7c742243b2134af1f9dc22dd0b64b90dd61cf3c0b032b013bb6ce998def19" data-done="已复制">复制</button></td></tr>
+        <tr><td>Linux x86_64（tar.gz）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.1.0/RustDev-Host-linux-x86_64.tar.gz">RustDev-Host-linux-x86_64.tar.gz</a><br><span class="note">28.1 MB · 含 rd-host、rd-host-ui、rd-host-tui、rd-cli</span></td><td class="sum">222ed684dc697fa365ba13f4fb3767a5598f5da2c9435f21fe843db51fbec4db<br><button data-copy="222ed684dc697fa365ba13f4fb3767a5598f5da2c9435f21fe843db51fbec4db" data-done="已复制">复制</button></td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">校验：<code>shasum -a 256 文件名</code>（Linux 用 <code>sha256sum</code>，Windows 用 <code>Get-FileHash 文件名</code>），结果应与上表一致；也可以下载 Release 里的 <code>SHA256SUMS</code> 统一校验。</p>
+    <p class="note"><b>安装包默认连接维护者的预览中继 b517.com</b>：开放邮箱注册，不承诺可用性，数据可能被清除。它看不到终端内容，但会收到你的邮箱地址（发验证码用，库里只存哈希与掩码）、设备公钥和连接 IP。要长期使用请自建中继并自行打包，见下方“开始使用”。</p>
+  </div>
+</section>
+<!-- downloads:end -->
+
 <section id="start" class="alt">
   <div class="wrap">
     <h2>开始使用</h2>
-    <div class="warn">目前是<b>预览版</b>，还没有预编译安装包，需要从源码构建宿主机和 Android App。协议版本仍在演进，宿主机与 App 请使用同一次构建。</div>
+    <div class="warn">目前是<b>预览版</b>。上方可以直接下载安装包；要连自己的中继，则需要从源码自行构建宿主机和 Android App。协议版本仍在演进，宿主机与 App 请使用同一个版本。</div>
 
     <h3 class="group">1. 连接哪个中继</h3>
     <p class="sub" style="margin-bottom:8px">推荐自建，见下方文档。也可以先用本站的预览中继：开放邮箱注册，验证码邮件全站每日限量，不提供可用性承诺。</p>
