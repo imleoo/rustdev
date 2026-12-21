@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 重新生成第三方声明：THIRD-PARTY-NOTICES.md（Mermaid + 全部 Rust 依赖）与 App 内置的 Rust 依赖许可证文本。
+# 重新生成第三方声明：THIRD-PARTY-NOTICES.md（Mermaid 及其依赖 + 全部 Rust 依赖）；Mermaid 依赖清单见 scripts/third-party/gen-mermaid-deps.sh与 App 内置的 Rust 依赖许可证文本。
 # 依赖：cargo install cargo-about --locked --features cli。发布平台与白名单见仓库根的 about.toml。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,6 +11,9 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 cargo about generate --workspace -c about.toml scripts/third-party/rust.hbs -o "$TMP/rust.md"
 {
   cat scripts/third-party/head.md
+  echo
+  sed 's/^### /### 1.1 /' scripts/third-party/mermaid-deps.md
+  echo
   echo '## 二、Rust 依赖'
   echo
   echo '以下按许可证文本分组（同一许可证的版权行不同会分成多组）。'
