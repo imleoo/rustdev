@@ -21,21 +21,27 @@ flowchart LR
 | Deciding whether it can serve the public | [Operational acceptance](Acceptance) | [Roadmap](Roadmap) |
 | Working on the Windows host | [Windows development guide](Windows-Dev), [Windows host](Windows-Host) | |
 
-## Current status (2026-12-07)
+## Current status (0.4.0, 2026-12-22)
+
+[v0.4.0](https://github.com/imleoo/rustdev/releases/tag/v0.4.0) is a preview: packages are unsigned and not fully verified on real devices. Gaps per roadmap item are in [0.4.0 quality control](QC-0.4.0) §5.
 
 | Capability | Status | Details |
 |---|---|---|
-| End-to-end encrypted relay, terminal sessions, reconnect with full-screen restore | ✅ | [Design](Design), [P0 report](P0-Validation-Report) |
+| End-to-end encrypted relay, terminal sessions, reconnect with full-screen restore | ✅ | [Design](Design), [P0 report](P0-Validation-Report), [QC 0.4.0](QC-0.4.0) |
 | Project and file browsing, git diff | ✅ | [Design](Design) §4.8 |
-| Email sign-in and accounts (production was allowlist-only) | ✅ | [Accounts](Accounts), [Acceptance](Acceptance) |
+| Email sign-in and accounts (production relay `b517.com`: open registration) | ✅ | [Accounts](Accounts), [Deployment](Deployment) §10 |
 | Phone number (SMS) sign-in | ❌ Removed (2026-12-20); email only | [Accounts](Accounts) |
-| Operations console, daily backup, deploy scripts | ✅ | [Operations](Operations), [Deployment](Deployment) |
+| New-device confirmation on the host | ⚠️ Terminal UI verified on one device; command-line `rd-host` cannot confirm, only `--auto-confirm` | [QC 0.4.0](QC-0.4.0) |
+| Android background connection and local notifications | ⚠️ Verified on one device with a simulated claude status; tapping does not jump to the session; no server push | [QC 0.4.0](QC-0.4.0) |
+| Scrollback catch-up and compose box | ⚠️ Verified on one device; pinyin input and voice dictation not tested | [QC 0.4.0](QC-0.4.0) |
+| Take over claude sessions from other terminals | ⚠️ Code and UI done; not verified with a real claude | [Session takeover](Session-Takeover), [Takeover validation](Takeover-Validation) |
+| Markdown reading and editing | ⚠️ Verified on one device (2026-12-07); "load new version" and Chinese input not tested | [Acceptance](Acceptance) U8 |
+| Operations console, daily backup, deploy scripts | ✅ Backups are on the same disk only | [Operations](Operations), [Deployment](Deployment) |
+| Public operations console entry (`/rustdev-admin/`, token plus failure lockout) | ✅ Open; IP allowlist off by default | [Deployment](Deployment) §10 |
+| Image captcha | ❌ Open registration runs without it | [Deployment](Deployment) §10.5 |
 | Host desktop UI (macOS) | ⚠️ State layer tested; button interaction not verified | [Host setup](Host-Setup) §3.1 |
-| Markdown reading and editing | ⚠️ Host side tested; app side not verified on a real device | [User guide](User-Guide) |
-| Old public-key pairing | Removed (protocol version 3); "same account" is the only way in | [Accounts](Accounts) §8 |
-| Public operations console entry (`/rustdev-admin/`, token plus failure rate limit) | ✅ Open; IP allowlist off by default | [Operations](Operations) §4 |
-| Image captcha, open registration | ❌ | [Acceptance](Acceptance) S4 |
-| Windows host | ⚠️ Code and compile checks done; not verified on Windows | [Windows development guide](Windows-Dev), [Windows host](Windows-Host) |
+| Windows host | ⚠️ Session tests passed on Windows 11 (2026-12-11); 0.4.0 packages not accepted on a real machine | [Windows host](Windows-Host), [Host verification](Host-Verification-0.4.0) |
+| Linux host | ⚠️ 0.4.0 packages built and tested by CI only | [Host verification](Host-Verification-0.4.0) |
 
 ## Repository layout
 
