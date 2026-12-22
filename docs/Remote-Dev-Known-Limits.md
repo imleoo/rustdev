@@ -1,45 +1,45 @@
-# 远程开发：设计决策与已知限制
+# Remote development: design decisions and known limits
 
-本页取代逐轮评审记录，是后续评审的固定输入。评审时**不再**把下面“已知限制”里的内容报为 P0 / P1。
+This page replaces round-by-round review notes and is a fixed input to later reviews. Reviews must **no longer** report anything under "Known limits" below as P0 / P1.
 
-## 放行线
+## Release bar
 
-| 级别 | 定义 |
+| Level | Definition |
 |---|---|
-| P0 | 普通操作造成数据丢失 / 越出项目目录 / 误提交 |
-| P1 | 普通操作造成错误状态 |
-| 已知限制 | 外部工具在确认窗口（毫秒–秒级）内替换磁盘对象、改仓库内部状态或 Git 配置、换掉被接管的进程；要求只有：不越出项目、不误删 |
+| P0 | A normal operation loses data / escapes the project directory / commits by mistake |
+| P1 | A normal operation produces a wrong state |
+| Known limit | An external tool replaces on-disk objects, changes repository internals or Git config, or swaps the process being taken over inside the confirmation window (milliseconds to seconds). The only requirement: never escape the project, never delete the wrong thing |
 
-## 关键设计决策
+## Key design decisions
 
-| 主题 | 决策 |
+| Topic | Decision |
 |---|---|
-| 协议 | 版本 6：`InputTo` / `ResizeTo` 带目标会话号，宿主机丢弃不符的输入；先升级宿主机，再升级客户端。本机 IPC 保留旧 `Input` / `Resize` |
-| 会话号 | 高位带宿主机启动时间，重启后旧号失效 |
-| 手机挂接 | `session_flow.dart` 纯 Dart 状态机：请求排队、同时只有一个在途、超时即重连 |
-| Git 请求 | `GitReq` / `GitReply` 带请求编号（`git_sync.rs`），只认当前在途请求的应答 |
-| PTY IO | `ptyio.rs`：非阻塞 + `poll`，可取消；输入有界队列（总字节 1 MiB），独立写线程 |
-| 输入被拒绝 | 被拒绝后除单独 Ctrl-C 外全部暂停，直到清行或在界面确认（宿主机无法知道 Shell 的全部提交键） |
-| 进程收尾 | 创建即拥有进程组；结束 = SIGHUP 整组 → 3 秒 → SIGKILL 整组。同组 `nohup` 出去的进程会被一并结束，要保留需 `setsid` |
-| 文件操作 | `entry_path` 末级不跟随链接；新建用 `create_new`；写入同目录临时文件后替换；进程内写锁 |
-| 保存 | 桌面保存回执按内容 SHA-256 匹配；冲突覆盖以用户看到的磁盘版本为基准 |
-| 推送 | 推送前核对当前分支、HEAD 与 `get-url --push` 地址，按远端名推送（首次带 `-u`），从不加 `--force` |
-| 提交 | 打开提交说明时记 `{HEAD, 分支, 暂存树}`，提交前复核 |
-| 模态 | 桌面 `any_modal_open()` 是“什么算模态”的唯一定义；TUI 确认框只认文档列出的按键，带 Shift 以外修饰键都不算 |
-| TUI 前缀 | `Ctrl-5` 与 `Ctrl-]` 无法区分，都当前缀；连按两次发送 `0x1d` |
+| Protocol | Version 6: `InputTo` / `ResizeTo` carry the target session ID and the host drops mismatched input; upgrade the host first, then clients. Local IPC keeps the old `Input` / `Resize` |
+| Session IDs | High bits carry the host start time, so old IDs are invalid after a restart |
+| Phone attach | `session_flow.dart`, a pure Dart state machine: requests queue, only one in flight, timeout reconnects |
+| Git requests | `GitReq` / `GitReply` carry a request ID (`git_sync.rs`); only the reply to the in-flight request is accepted |
+| PTY IO | `ptyio.rs`: non-blocking + `poll`, cancellable; bounded input queue (1 MiB total) with its own writer thread |
+| Rejected input | After a rejection, everything except a lone Ctrl-C pauses until the line is cleared or confirmed in the UI (the host cannot know all the shell's submit keys) |
+| Process cleanup | The host owns the process group from creation; ending = SIGHUP the group → 3 s → SIGKILL the group. `nohup` processes in the same group end too; use `setsid` to keep them |
+| File operations | `entry_path` does not follow a link at the last component; new files use `create_new`; writes go to a temp file in the same directory then replace; in-process write lock |
+| Saving | Desktop save receipts are matched by content SHA-256; conflict overwrite is based on the disk version the user saw |
+| Push | Before pushing, recheck current branch, HEAD and `get-url --push`; push by remote name (`-u` the first time), never `--force` |
+| Commit | Record `{HEAD, branch, staged tree}` when the message box opens and recheck before committing |
+| Modals | On desktop, `any_modal_open()` is the only definition of "what is modal"; TUI confirmations accept only the documented keys, and any modifier other than Shift does not count |
+| TUI prefix | `Ctrl-5` and `Ctrl-]` are indistinguishable, so both are the prefix; pressing twice sends `0x1d` |
 
-## 已知限制
+## Known limits
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| 外部替换磁盘对象 | 确认期间外部工具替换目录 / 文件 / 链接：只保证不越出项目、不误删 |
-| 接管外部进程 | 保留 `TakeoverChecked` 对象比对、`TakeClaim` 互斥、三态 `Liveness`；发信号前的极短窗口内原进程切会话/换目录或并发关闭不设门锁二次核对 |
-| Git 内部并发 | 其他终端在确认窗口内改 Git 配置、远端地址；`pushRemote` / `pushDefault` 未按 Git 语义解析 |
-| Windows | 代码已按 macOS 基线补齐（Job Object、本机通道、外部接管、文件身份、agy 桥接、托盘/自启）；ConPTY、PEB 读取、托盘退出等仍待真机验收（见 [异地真机验收](Remote-Verification)） |
-| 进程组外后代 | `setsid` 出去的守护进程、作业控制下的前台任务不在结束范围 |
-| 终端搜索 | `σ` 与 `ς` 不互相匹配；零宽组合字符高亮至少一格 |
-| 远程输入返回 `true` | 只表示进入本机发送通道，宿主机仍可异步拒绝 |
-| 手机产品范围 | 手机端接管外部 AI CLI、直接编辑源码：超出“远程只写 Markdown”的设计范围 |
-| 未做的体验项 | 账号刷新与终端连接互相顶线、会话项目归属、断线期间滚动历史补取、多端尺寸同步、手机多行粘贴保护、远程脏缓冲随重连恢复 |
-| 未实测 | 真机、真实弱网、中文输入法、旋转、小屏、辅助功能、桌面 GUI 实际交互 |
-| Android ABI | App 只允许 arm64-v8a 安装（`build.gradle.kts` 的 `abiFilters`），x86_64 模拟器装不上；将来若用 `--split-per-abi` 出多 ABI 包，需同步调整这里 |
+| External replacement of disk objects | An external tool replaces a directory / file / link during confirmation: only guaranteed not to escape the project or delete the wrong thing |
+| Taking over external processes | Keeps the `TakeoverChecked` object comparison, `TakeClaim` mutual exclusion and three-state `Liveness`; no extra locked recheck for the tiny window before the signal in which the process switches session or directory, or closes concurrently |
+| Git internal concurrency | Another terminal changes Git config or remote URLs inside the confirmation window; `pushRemote` / `pushDefault` are not resolved by Git's rules |
+| Windows | Code is on par with the macOS baseline (Job Object, local channel, external takeover, file identity, agy bridge, tray/autostart); ConPTY, PEB reading, tray exit and others still await real-device acceptance (see [Remote verification](Remote-Verification)) |
+| Descendants outside the process group | Daemons started with `setsid` and foreground jobs under job control are not ended |
+| Terminal search | `σ` and `ς` do not match each other; zero-width combining characters highlight at least one cell |
+| Remote input returns `true` | It only means the input entered the local send channel; the host may still reject it asynchronously |
+| Phone product scope | Taking over external AI CLIs from the phone and editing source directly go beyond the "remote writes Markdown only" design scope |
+| Experience items not done | Account refresh and terminal connections kicking each other, session-to-project ownership, scrollback catch-up during disconnects, size sync across devices, multi-line paste protection on the phone, restoring dirty remote buffers after reconnect |
+| Not measured | Real devices, real weak networks, Chinese input methods, rotation, small screens, accessibility, actual desktop GUI interaction |
+| Android ABI | The app installs only on arm64-v8a (`abiFilters` and release packaging excludes in `build.gradle.kts`), so x86_64 emulators cannot install release builds; adjust both if multi-ABI packages are ever produced with `--split-per-abi` |
