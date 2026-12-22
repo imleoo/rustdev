@@ -1,4 +1,4 @@
-# Per-user installer for RustDev Host on Windows (no administrator rights required).
+﻿# Per-user installer for RustDev Host on Windows (no administrator rights required).
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -AddToPath
