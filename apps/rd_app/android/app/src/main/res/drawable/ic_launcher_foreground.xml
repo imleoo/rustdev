@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标前景。 字形坐标与 scripts/macos/make-icon.py 的母版一致。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1008" android:viewportHeight="1008">
+    <group android:translateX="-21" android:translateY="-41">
+        <path android:pathData="M330,400 L500,530 L330,660" android:strokeColor="#60E296"
+            android:strokeWidth="58" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M560,690 L720,690" android:strokeColor="#EBF2F8"
+            android:strokeWidth="58" android:strokeLineCap="round" />
+    </group>
+</vector>

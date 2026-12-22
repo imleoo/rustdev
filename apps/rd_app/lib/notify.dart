@@ -23,7 +23,7 @@ class Notifier {
     try {
       await _plugin.initialize(
         const InitializationSettings(
-          android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+          android: AndroidInitializationSettings('ic_stat_rd'),
         ),
       );
       _initialized = true;

@@ -12,8 +12,8 @@ testkit = ["dep:rd-server"]
 [dependencies]
 anyhow = "1.0.105"
 hex = "0.4.3"
-rd-core = { version = "0.1.0", path = "../rd-core", features = ["tls"] }
-rd-host = { version = "0.1.0", path = "../rd-host" }
+rd-core = { version = "0.4.0", path = "../rd-core", features = ["tls"] }
+rd-host = { version = "0.4.0", path = "../rd-host" }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }

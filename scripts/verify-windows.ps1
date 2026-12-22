@@ -62,8 +62,14 @@ if (-not $SkipTests) {
     if (Get-Command cargo -ErrorAction SilentlyContinue) {
         Push-Location $Root
         try {
-            & cargo test -p rd-host -p rd-host-ui -p rd-workbench --lib -p rd-host-tui --lib
-            if ($LASTEXITCODE -eq 0) { Pass 'cargo 测试通过' } else { Fail "cargo 测试失败 (exit $LASTEXITCODE)" }
+            # 与 .github/workflows/windows.yml 一致；一条命令里写两个 --lib 会被 cargo 直接拒绝
+            & cargo test -p rd-host -p rd-host-ui
+            $a = $LASTEXITCODE
+            & cargo test -p rd-workbench --lib
+            $b = $LASTEXITCODE
+            & cargo test -p rd-host-tui
+            $c = $LASTEXITCODE
+            if ($a -eq 0 -and $b -eq 0 -and $c -eq 0) { Pass 'cargo 测试通过' } else { Fail "cargo 测试失败 (exit $a / $b / $c)" }
         } finally { Pop-Location }
     } else { Skip '未安装 cargo，跳过源码测试' }
 } else { Skip '源码测试（默认运行，-SkipTests 跳过）' }

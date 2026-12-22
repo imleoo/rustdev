@@ -72,21 +72,7 @@ impl From<DeviceView> for AccountDevice {
 
 /// 发一条请求。服务端错误转成面向用户的中文提示；`NotLoggedIn` 保留为特殊错误文本供调用方识别。
 async fn call(p: AccountParams, req: CtlRequest) -> Result<CtlReply> {
-    let pin = match p
-        .server_pin_hex
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(s) => {
-            let v = hex::decode(s).context("server pin is not valid hex")?;
-            if v.len() != 32 {
-                bail!("server pin must be 32 bytes (64 hex chars)");
-            }
-            Some(v)
-        }
-        None => None,
-    };
+    let pin = decode_pin(p.server_pin_hex.as_deref())?;
     let (id, _) = load_identity_from_params(&p.key_path, p.device_key_hex.as_ref())?;
     let url = p.server_url;
     let reply = rt()
@@ -109,6 +95,33 @@ async fn call(p: AccountParams, req: CtlRequest) -> Result<CtlReply> {
 
 fn unexpected(r: CtlReply) -> anyhow::Error {
     anyhow!("服务返回了意料之外的内容：{r:?}")
+}
+
+/// 中继服务器本次出示的公钥（hex）。填了 pin 而两者不一致时连接直接失败，走不到返回。
+pub async fn relay_server_key(params: AccountParams) -> Result<String> {
+    let pin = decode_pin(params.server_pin_hex.as_deref())?;
+    let (id, _) = load_identity_from_params(&params.key_path, params.device_key_hex.as_ref())?;
+    let url = params.server_url;
+    let key = rt()
+        .spawn(async move {
+            Link::connect(&url, &id, pin.as_deref())
+                .await
+                .map(|l| l.server_key)
+        })
+        .await
+        .map_err(|e| anyhow!("account task failed: {e}"))??;
+    Ok(hex::encode(key))
+}
+
+fn decode_pin(pin: Option<&str>) -> Result<Option<Vec<u8>>> {
+    let Some(s) = pin.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let v = hex::decode(s).context("server pin is not valid hex")?;
+    if v.len() != 32 {
+        bail!("server pin must be 32 bytes (64 hex chars)");
+    }
+    Ok(Some(v))
 }
 
 /// 当前设备是否已登录。没登录是正常状态，不当作错误；网络等问题才会抛出。

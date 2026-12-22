@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1205608505;
+  int get rustContentHash => 143029717;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -231,6 +231,8 @@ abstract class RustLibApi extends BaseApi {
   });
 
   String crateApiClientLoadOrCreateIdentity({required String keyPath});
+
+  Future<String> crateApiAccountRelayServerKey({required AccountParams params});
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_RdClient;
@@ -1348,6 +1350,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         debugName: "load_or_create_identity",
         argNames: ["keyPath"],
       );
+
+  @override
+  Future<String> crateApiAccountRelayServerKey({
+    required AccountParams params,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_account_params(params, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 34,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiAccountRelayServerKeyConstMeta,
+        argValues: [params],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAccountRelayServerKeyConstMeta =>
+      const TaskConstMeta(debugName: "relay_server_key", argNames: ["params"]);
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_RdClient => wire

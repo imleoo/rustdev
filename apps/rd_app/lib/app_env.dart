@@ -13,7 +13,7 @@ const defServer = String.fromEnvironment('RD_SERVER');
 const defPin = String.fromEnvironment('RD_PIN');
 
 /// App 版本，与 pubspec.yaml 的 `version:` 保持一致；“检查新版本”拿它与 GitHub 上的最新 tag 比较。
-const appVersion = '0.1.1';
+const appVersion = '0.4.0';
 
 /// 本机运行环境：服务地址、钉扎公钥、设备密钥路径与设备名。账号与终端连接共用。
 class AppEnv {

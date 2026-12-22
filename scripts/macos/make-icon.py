@@ -51,6 +51,11 @@ def main():
     pad = 80
     tray_src = base.crop((pad, pad, S - pad, S - pad))
     tray_src.resize((64, 64), Image.LANCZOS).save(ui_assets / "tray-icon.png")
+    # Android 8 以下用的位图图标（8 及以上走 res/ 里的自适应矢量图标）
+    res = here.parent.parent / "apps" / "rd_app" / "android" / "app" / "src" / "main" / "res"
+    legacy = base.crop((60, 60, S - 60, S - 60))
+    for density, size in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
+        legacy.resize((size, size), Image.LANCZOS).save(res / f"mipmap-{density}" / "ic_launcher.png")
     print("wrote", here / "AppIcon.icns")
     print("wrote", ui_assets / "app-icon.png")
     print("wrote", ui_assets / "tray-icon.png")

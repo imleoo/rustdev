@@ -26,10 +26,10 @@ void main() {
     });
 
     test('与当前版本比较决定是否有更新', () {
-      // 宿主机上的最新 release 是 v0.1.1，当前 App 是 0.1.1：不应提示更新
-      expect(compareVersions(stripTag('v0.1.1'), appVersion), 0);
-      // 假如最新是 v0.2.0：应提示更新
-      expect(compareVersions(stripTag('v0.2.0'), appVersion), greaterThan(0));
+      // 最新 release 就是当前版本：不应提示更新
+      expect(compareVersions(stripTag('v$appVersion'), appVersion), 0);
+      // 更高的版本：应提示更新
+      expect(compareVersions(stripTag('v99.0.0'), appVersion), greaterThan(0));
     });
   });
 
