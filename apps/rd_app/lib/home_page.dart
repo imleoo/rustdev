@@ -28,6 +28,8 @@ class _HomePageState extends State<HomePage> {
   String? _error;
   bool _loading = false;
   bool _inSession = false;
+  /// 正在连接的宿主机。首次连接要等电脑上确认（最长 60 秒），这段时间界面必须有说明。
+  String? _connecting;
   Timer? _timer;
 
   AppEnv get env => widget.env;
@@ -82,19 +84,26 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _open(AccountDevice h) async {
+    // 等确认的时候再点一次会另起一条连接
+    if (_inSession) return;
     if (!h.online) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(const SnackBar(content: Text('宿主机不在线。请确认它上面的 rd-host 在运行。')));
       return;
     }
-    await env.ensureDeviceKey();
-    final remote = RemoteTerminal(params: env.hostParams(h.idHex));
-    setState(() => _inSession = true);
+    setState(() {
+      _inSession = true;
+      _connecting = h.idHex;
+    });
+    RemoteTerminal? remote;
     try {
+      await env.ensureDeviceKey();
+      remote = RemoteTerminal(params: env.hostParams(h.idHex));
       await remote.connect();
       if (!mounted) return;
-      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SessionsPage(remote: remote)));
+      setState(() => _connecting = null);
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SessionsPage(remote: remote!)));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -102,8 +111,13 @@ class _HomePageState extends State<HomePage> {
           ..showSnackBar(SnackBar(content: Text(shortError(e))));
       }
     } finally {
-      remote.close();
-      if (mounted) setState(() => _inSession = false);
+      remote?.close();
+      if (mounted) {
+        setState(() {
+          _inSession = false;
+          _connecting = null;
+        });
+      }
     }
     _refresh();
   }
@@ -205,8 +219,12 @@ class _HomePageState extends State<HomePage> {
                 child: ListTile(
                   leading: Icon(h.online ? Icons.computer : Icons.computer_outlined, color: h.online ? Colors.greenAccent : null),
                   title: Text(h.name),
-                  subtitle: Text('${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}', style: const TextStyle(fontSize: 12)),
-                  trailing: const Icon(Icons.chevron_right),
+                  subtitle: Text(
+                      _connecting == h.idHex ? '正在连接… 首次连接需要在电脑上点“允许”' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
+                      style: const TextStyle(fontSize: 12)),
+                  trailing: _connecting == h.idHex
+                      ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.chevron_right),
                   onTap: () => _open(h),
                 ),
               ),

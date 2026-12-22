@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:xterm/xterm.dart';
 
+import 'keep_alive.dart';
 import 'notify.dart';
 import 'session_flow.dart';
 import 'src/rust/api/client.dart';
@@ -61,6 +62,10 @@ class RemoteTerminal {
   /// 弹“会话在等你”通知；测试里换成记录调用的假实现。
   @visibleForTesting
   Future<void> Function({required String tool}) notifyWaiting = Notifier.instance.sessionWaiting;
+
+  /// 连着期间保持进程存活的前台服务；测试里换成记录调用的实例。
+  @visibleForTesting
+  KeepAlive keepAlive = KeepAlive.instance;
 
   /// App 是否在前台；测试里可换。
   @visibleForTesting
@@ -162,6 +167,8 @@ class RemoteTerminal {
     _client = client;
     _sub = sub;
     state.value = LinkState.connected;
+    // 断线重连期间也保持登记，只有 close() 才放手
+    unawaited(keepAlive.acquire(this));
     _backoff = const Duration(seconds: 1);
     lastError.value = null;
     // 重连：回到原会话，宿主机会下发整屏快照；用户在断线期间排下的请求接着做
@@ -231,8 +238,11 @@ class RemoteTerminal {
           // 宿主机紧接着会把这个会话的滚动历史整段补发（Snapshot 之前的 Output），所以不管是切到另一个会话
           // 还是重连回同一个会话，都先清掉本地遗留的屏幕与滚动历史：重连回同一会话时若保留，
           // 补发的历史会和本地已有的那份叠在一起，向上翻到的是重复内容。
+          // clear() 不归位光标：不归位的话补发内容从最底行写起，上面一整屏空行会卷进滚动历史
           terminal.mainBuffer.clear();
+          terminal.mainBuffer.setCursor(0, 0);
           terminal.altBuffer.clear();
+          terminal.altBuffer.setCursor(0, 0);
           exitCode.value = null;
         }
         _publishFlow();
@@ -581,6 +591,7 @@ class RemoteTerminal {
     _client?.close();
     _sub?.cancel();
     _client = null;
+    unawaited(keepAlive.release(this));
     state.value = LinkState.closed;
   }
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rd_app/keep_alive.dart';
 import 'package:rd_app/remote_terminal.dart';
 import 'package:rd_app/src/rust/api/client.dart';
 
@@ -200,6 +201,21 @@ void main() {
     final text = r.terminal.buffer.getText();
     expect(count(text, 'history-line-A'), 1, reason: '补发的历史替换本地旧内容，而不是追加在后面：\n$text');
     expect(count(text, 'history-line-B'), 1);
+  });
+
+  rtest('补发历史从屏幕左上角写起：上方不能卷进一整屏空行', (t) async {
+    await connectAndAttach(t, 1);
+    // 把光标推到屏幕底部，再重连回同一会话
+    net.current.emit(HostEvent.output(data: Uint8List.fromList(('x\r\n' * 100).codeUnits)));
+    await t.pump();
+    net.current.emit(const HostEvent.closed(reason: 'lock screen'));
+    await t.pump(const Duration(seconds: 2));
+    net.current.emit(attached(1));
+    await t.pump();
+    net.current.emit(HostEvent.output(data: Uint8List.fromList('first-line\r\n'.codeUnits)));
+    await t.pump();
+
+    expect(r.terminal.buffer.lines[0].toString(), startsWith('first-line'));
   });
 
   rtest('会话在等你：正在前台看着的那个会话不弹通知，其他情况都弹', (t) async {
@@ -551,4 +567,19 @@ void main() {
     expect(r.failureFor(op), 'the process changed since you looked');
     expect(r.flowFailures.value, 1);
   });
+  test('连着时持有前台服务，断线重连期间不放，关闭才放', () async {
+    final calls = <String>[];
+    final net = FakeNet();
+    final t = RemoteTerminal(params: params, connector: net.connect)
+      ..keepAlive = KeepAlive(invoke: (m) async => calls.add(m), supported: true);
+    await t.connect();
+    expect(calls, ['start']);
+    t.debugConnectionLost('断了');
+    await pumpEventQueue();
+    expect(calls, ['start']);
+    t.close();
+    await pumpEventQueue();
+    expect(calls, ['start', 'stop']);
+  });
+
 }

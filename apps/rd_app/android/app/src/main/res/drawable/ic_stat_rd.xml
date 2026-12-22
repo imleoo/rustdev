@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态栏通知小图标：系统只取透明度。 字形坐标与 scripts/macos/make-icon.py 的母版一致。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="480" android:viewportHeight="480">
+    <group android:translateX="-285" android:translateY="-305">
+        <path android:pathData="M330,400 L500,530 L330,660" android:strokeColor="#FFFFFF"
+            android:strokeWidth="58" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M560,690 L720,690" android:strokeColor="#FFFFFF"
+            android:strokeWidth="58" android:strokeLineCap="round" />
+    </group>
+</vector>
