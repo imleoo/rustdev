@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""用已发布的 GitHub Release 生成网站“下载”区块，写进 website/index.html 与 website/en/index.html。
+"""用已发布的 GitHub Release 生成网站“下载”区块，写进 website/index.html 与 website/zh/index.html。
 
 区块位于页面里的 <!-- downloads:start --> 与 <!-- downloads:end --> 之间，整段替换，可重复运行。
 文件名、大小、SHA-256 全部取自 Release 本身（SHA256SUMS 附件），不手抄。
@@ -90,7 +90,7 @@ def build(lang):
   </div>
 </section>'''
 
-for lang, path in (('zh', root + '/website/index.html'), ('en', root + '/website/en/index.html')):
+for lang, path in (('zh', root + '/website/zh/index.html'), ('en', root + '/website/index.html')):
     s = open(path, encoding='utf-8').read()
     a, b = '<!-- downloads:start -->', '<!-- downloads:end -->'
     if s.count(a) != 1 or s.count(b) != 1:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成“与其他手机端对比”：写进 README.md、website/index.html、website/en/index.html 里 compare 标记之间的内容。
+"""生成“与其他手机端对比”：写进 README.md（英文）、README.zh-CN.md、website/index.html（英文）、website/zh/index.html 里 compare 标记之间的内容。
 
 数据只在本文件里写一份。每个格子只写能从一手文档查到的事实，查不到的写“—”。核对日期见 ASOF。
 用法：scripts/gen-compare.sh
@@ -27,8 +27,8 @@ ROWS = [
   ['无', '有', '—', '—'],
   ['No', 'Yes', '—', '—']),
  ('接管已在运行的会话', 'Taking over a running session',
-  ['以后经宿主机启动的会话，本机与手机可随时来回切；已在别的终端里跑的 claude 等可发现并接管（结束原进程、用 resume 续上对话）。手机 App 上的接管界面还没做，目前在宿主机桌面端操作', '—', '接续本机已开启 Remote Control 的 Claude Code 会话', '启动或继续主机上的工作'],
-  ['Sessions started through the host can move between the computer and the phone at any time; a claude already running in another terminal can be discovered and taken over (original process ended, conversation resumed). The takeover screen is not in the phone app yet; use the host desktop for now', '—', 'Continue a local Claude Code session that has Remote Control on', 'Start or continue work on the host']),
+  ['以后经宿主机启动的会话，本机与手机可随时来回切；已在别的终端里跑的 claude 等可发现并接管（结束原进程、用 resume 续上对话）。手机 App 与宿主机桌面端都能操作；agy 只能列出、不能接管；接管流程真机未验收', '—', '接续本机已开启 Remote Control 的 Claude Code 会话', '启动或继续主机上的工作'],
+  ['Sessions started through the host can move between the computer and the phone at any time; a claude already running in another terminal can be discovered and taken over (original process ended, conversation resumed). Works from the phone app and the host desktop; agy can be listed but not taken over; not yet verified on real devices', '—', 'Continue a local Claude Code session that has Remote Control on', 'Start or continue work on the host']),
  ('手机端呈现形式', 'What the phone shows',
   ['原始终端', '聊天界面', '对话界面', '对话界面'],
   ['Raw terminal', 'Chat view', 'Conversation view', 'Conversation view']),
@@ -60,8 +60,8 @@ ROWS = [
   ['是（MIT OR Apache-2.0）', '是（MIT）', '否', '否'],
   ['Yes (MIT OR Apache-2.0)', 'Yes (MIT)', 'No', 'No']),
  ('推送通知', 'Push notifications',
-  ['暂无', '有（agent 需要你时提醒）', '有（任务完成、需要决策时推送）', '—'],
-  ['Not yet', 'Yes (pings you when an agent needs you)', 'Yes (pushed when a task finishes or needs a decision)', '—']),
+  ['仅本地通知：App 与宿主机保持连接时提醒，没有服务端推送', '有（agent 需要你时提醒）', '有（任务完成、需要决策时推送）', '—'],
+  ['Local notifications only, while the app stays connected; no server push', 'Yes (pings you when an agent needs you)', 'Yes (pushed when a task finishes or needs a decision)', '—']),
  ('成熟度', 'Maturity',
   ['0.4.0 预览版；真机验证不完整；没有 iOS', 'GitHub 约 20 万星标；手机端已上架商店', '官方功能', '官方功能；Remote 于 2026-06-25 正式可用'],
   ['0.4.0 preview; real-device verification incomplete; no iOS', 'About 200k GitHub stars; phone app is in the stores', 'Official feature', 'Official feature; Remote reached general availability on 2026-06-25']),
@@ -74,15 +74,15 @@ SRC = [
 ]
 
 CHOOSE_ZH = [
- '想要**并行跑多个 agent、worktree 管理、推送通知、iOS**：选 Orca，它功能更全、更成熟。',
+ '想要**并行跑多个 agent、worktree 管理、服务端推送、iOS**：选 Orca，它功能更全、更成熟。',
  '只用官方的 Claude 或 Codex，账号与网络都没问题：官方手机端最省事。',
- '想把**电脑上已经在跑的会话接到手机上**，并在手机上看 Git 改动和 diff：RustDev（接管的手机端界面还没做，目前要在宿主机桌面端操作）。',
+ '想把**电脑上已经在跑的会话接到手机上**，并在手机上看 Git 改动和 diff：RustDev。',
  '想要**自建中继、端到端加密**，或电脑上的 CLI 用 **API key、网关、第三方模型**，又不想让手机端依赖厂商账号：RustDev。',
 ]
 CHOOSE_EN = [
- 'You want **parallel agents, worktree management, push notifications, iOS**: pick Orca; it is more complete and more mature.',
+ 'You want **parallel agents, worktree management, server push, iOS**: pick Orca; it is more complete and more mature.',
  'You only use official Claude or Codex and your account and network are fine: the official phone apps are the least effort.',
- 'You want to **move a session that is already running on your computer to your phone** and see Git changes and diffs there: RustDev (the phone-side takeover screen is not built yet; use the host desktop for now).',
+ 'You want to **move a session that is already running on your computer to your phone** and see Git changes and diffs there: RustDev.',
  'You want a **self-hosted relay and end-to-end encryption**, or your CLI uses an **API key, a gateway or a non-vendor model**, and you do not want the phone to depend on a vendor account: RustDev.',
 ]
 NOTE_ZH = f'信息来自各产品的公开文档，核对于 {ASOF}，之后可能变化；“—”表示没有在一手文档里查到。本表由 RustDev 作者编写，可能带有倾向，请以各产品官方文档为准，发现错误欢迎提 Issue。'
@@ -123,23 +123,25 @@ def build_html(zh):
   </div>
 </section>'''
 
-def build_md():
-    head = '| | ' + ' | '.join(COLS) + ' |\n|---|' + '---|' * len(COLS)
-    rows = ['| **%s** | %s |' % (r[0], ' | '.join(r[2])) for r in ROWS]
-    pick = '\n'.join('- ' + x for x in CHOOSE_ZH)
-    srcs = '、'.join(f'[{n}]({u})' for n, u, _ in SRC)
-    return f'''## 与其他手机端对比
+def build_md(zh):
+    cols = COLS if zh else COLS_EN
+    head = '| | ' + ' | '.join(cols) + ' |\n|---|' + '---|' * len(cols)
+    rows = ['| **%s** | %s |' % (r[0 if zh else 1], ' | '.join(r[2 if zh else 3])) for r in ROWS]
+    pick = '\n'.join('- ' + x for x in (CHOOSE_ZH if zh else CHOOSE_EN))
+    L = lambda a, b: a if zh else b
+    srcs = L('、', ', ').join(f'[{n}]({u})' for n, u, _ in SRC)
+    return f'''## {L('与其他手机端对比', 'How it compares')}
 
-Orca，以及 Claude、Codex 的官方手机端。
+{L('Orca，以及 Claude、Codex 的官方手机端。', 'Orca, and the official Claude and Codex phone apps.')}
 
 {head}
 {chr(10).join(rows)}
 
-**怎么选**
+**{L('怎么选', 'Which to pick')}**
 
 {pick}
 
-> {NOTE_ZH} 来源：{srcs}。'''
+> {L(NOTE_ZH + ' 来源：' + srcs + '。', NOTE_EN + ' Sources: ' + srcs + '.')}'''
 
 def put(path, block):
     s = open(path, encoding='utf-8').read()
@@ -150,6 +152,7 @@ def put(path, block):
     open(path, 'w', encoding='utf-8').write(s[:i] + '\n' + block + '\n' + s[j:])
     print('已更新', path)
 
-put(root + '/README.md', build_md())
-put(root + '/website/index.html', build_html(True))
-put(root + '/website/en/index.html', build_html(False))
+put(root + '/README.md', build_md(False))
+put(root + '/README.zh-CN.md', build_md(True))
+put(root + '/website/zh/index.html', build_html(True))
+put(root + '/website/index.html', build_html(False))

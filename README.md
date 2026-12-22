@@ -5,130 +5,120 @@
 <h1 align="center">RustDev</h1>
 
 <p align="center">
-  用手机接着操控电脑上的 CLI AI 编程会话 · Continue your CLI AI coding sessions from your phone<br>
-  <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.0">下载 / Download</a> ·
-  <a href="https://b517.com/">网站 / Website</a> ·
-  <a href="#english-summary">English summary</a>
+  Continue your CLI AI coding sessions from your phone<br>
+  <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.0">Download</a> ·
+  <a href="https://b517.com/">Website</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-离开电脑后，用手机接着操控电脑上正在跑的 CLI AI 编程会话（claude / codex / codebuddy / agy），查看项目与 Git 改动，编辑 Markdown。手机与电脑之间经中继服务器端到端加密，**服务器只转发密文，看不到终端内容**。
+English | [简体中文](README.zh-CN.md)
 
-> **预览版 `0.4.0`。** 手机端目前只有 Android。安装包**没有经过完整的真机验收，也没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
+Step away from your computer and keep driving the CLI AI coding session running on it (claude / codex / codebuddy / agy) from your phone, review the project and its Git changes, and edit Markdown. Traffic between phone and computer is end-to-end encrypted through a relay server, which **only forwards ciphertext and cannot see terminal content**.
 
-| 手机：会话 | 手机：终端 | 桌面宿主机 |
+> **Preview `0.4.0`.** The phone client is Android only. The packages have **not been fully verified on real devices and are not code-signed or notarized**, so treat them as a trial. See [Known limits](docs/Remote-Dev-Known-Limits.md).
+
+| Phone: sessions | Phone: terminal | Desktop host |
 |---|---|---|
 | <img src="website/assets/img/phone-sessions.webp" width="220"> | <img src="website/assets/img/phone-terminal.webp" width="220"> | <img src="website/assets/img/host-desktop.webp" width="420"> |
 
-截图是演示数据；手机截图由 App 真实页面渲染而成，不是真机截屏。
+The screenshots show demo data. Phone screenshots are rendered from the real app pages rather than captured on a device.
 
-## 下载
+## Download
 
-到 **[Releases · v0.4.0](https://github.com/imleoo/rustdev/releases/tag/v0.4.0)** 下载，每个文件都附 SHA-256（`SHA256SUMS`）。
+Get the packages from **[Releases · v0.4.0](https://github.com/imleoo/rustdev/releases/tag/v0.4.0)**. Each file has a SHA-256 in `SHA256SUMS`.
 
-| 平台 | 文件 | 安装与注意 |
+| Platform | File | Install notes |
 |---|---|---|
-| Android 手机 | `RustDev-Android-0.4.0.apk` | 允许“安装未知来源应用”后安装。仅 arm64 真机；**不是 Google Play 版本** |
-| macOS（Apple 芯片） | `RustDev-Host-macos-arm64.zip` | 解压得到 `RustDev Host.app`。仅 ad-hoc 签名、未公证：首次**右键 → 打开**，或在“系统设置 → 隐私与安全性”里放行 |
-| Windows 10/11 x64 | `RustDev-Host-setup.exe`（向导安装）或 `rd-host-windows-x86_64.zip` | 未做 Authenticode 签名，SmartScreen 会提示“未知发布者”，选“更多信息 → 仍要运行” |
-| Linux x86_64 | `rustdev-host_0.4.0-1_amd64.deb` 或 `RustDev-Host-linux-x86_64.tar.gz` | **Ubuntu 24.04 及以上**（需要 libc6 ≥ 2.39）；`sudo apt install ./rustdev-host_0.4.0-1_amd64.deb` |
+| Android phone | `RustDev-Android-0.4.0.apk` | Allow “install unknown apps”. arm64 devices only; **not a Google Play build** |
+| macOS (Apple silicon) | `RustDev-Host-macos-arm64.zip` | Unzip to `RustDev Host.app`. Ad-hoc signed, not notarized: first launch via **right-click → Open**, or allow it in System Settings → Privacy & Security |
+| Windows 10/11 x64 | `RustDev-Host-setup.exe` (installer) or `rd-host-windows-x86_64.zip` | No Authenticode signature; SmartScreen warns “unknown publisher”: More info → Run anyway |
+| Linux x86_64 | `rustdev-host_0.4.0-1_amd64.deb` or `RustDev-Host-linux-x86_64.tar.gz` | **Ubuntu 24.04 or newer** (libc6 ≥ 2.39); `sudo apt install ./rustdev-host_0.4.0-1_amd64.deb` |
 
-校验：下载 `SHA256SUMS` 后 `shasum -a 256 -c SHA256SUMS --ignore-missing`（Linux 用 `sha256sum -c --ignore-missing`）；Windows 用 `Get-FileHash <文件> -Algorithm SHA256` 对照。
+Verify: download `SHA256SUMS`, then `shasum -a 256 -c SHA256SUMS --ignore-missing` (Linux: `sha256sum -c --ignore-missing`); on Windows compare with `Get-FileHash <file> -Algorithm SHA256`.
 
-**这些安装包默认连接维护者运行的预览中继 `b517.com`：** 开放邮箱注册，验证码邮件全站每日限量，**不承诺可用性，数据可能被清除**，仅供体验。端到端加密使它看不到你的终端内容；但它会收到你的邮箱地址（用来发验证码，账号库里只存哈希与掩码）、设备公钥、连接时间与 IP 等元数据，详见 [`docs/Data-Inventory.md`](docs/Data-Inventory.md)。**要长期使用，请自建中继并自行打包**，见下方“三步自建”。
+**These packages connect to the maintainer’s preview relay `b517.com` by default:** open email sign-up, a site-wide daily limit on verification emails, **no availability guarantee, data may be wiped**. It cannot read your terminal content, but it receives your email address (to send codes; the account store keeps only a hash and a mask), device public keys, and connection metadata such as time and IP. See the [data inventory](docs/Data-Inventory.md). **For long-term use, run your own relay and build your own packages**; see [Self-host in three steps](#self-host-in-three-steps).
 
-使用步骤：电脑上装好宿主机并打开 → 手机装 App，用邮箱收验证码登录 → 宿主机窗口里显示 8 位设备码 → 在手机“添加宿主机”里输入。详见 [`docs/User-Guide.md`](docs/User-Guide.md)。
+Usage: install and open the host on your computer → install the app and sign in with an emailed code → the host window shows an 8-digit device code → enter it under “Add host” on the phone. See the [user guide](docs/User-Guide.md).
 
 <!-- compare:start -->
-## 与其他手机端对比
+## How it compares
 
-Orca，以及 Claude、Codex 的官方手机端。
+Orca, and the official Claude and Codex phone apps.
 
-| | RustDev | Orca | Claude（官方 Remote Control） | Codex（官方，ChatGPT 手机端） |
+| | RustDev | Orca | Claude (official Remote Control) | Codex (official, ChatGPT app) |
 |---|---|---|---|---|
-| **定位** | 手机接管电脑上正在跑的 CLI AI 会话，中继可自建 | 开源 Agent IDE：并行 worktree 里跑多个 agent，手机是配套应用 | Claude app / claude.ai/code 接管本机的 Claude Code 会话 | ChatGPT 手机端连接 Mac / Windows 主机上的 Codex |
-| **支持的 AI 工具** | claude、codex、codebuddy、agy，以及 shell | Claude Code、Codex 及其他 CLI agent | 仅 Claude Code | Codex |
-| **并行多 agent、worktree** | 无。可以手动开多个会话，但没有编排和 worktree 管理 | 有：并行跑多个 agent，每个在独立的 git worktree 里 | — | — |
-| **机器人（在 Slack、Linear、GitHub 里派活）** | 无 | 有 | — | — |
-| **接管已在运行的会话** | 以后经宿主机启动的会话，本机与手机可随时来回切；已在别的终端里跑的 claude 等可发现并接管（结束原进程、用 resume 续上对话）。手机 App 上的接管界面还没做，目前在宿主机桌面端操作 | — | 接续本机已开启 Remote Control 的 Claude Code 会话 | 启动或继续主机上的工作 |
-| **手机端呈现形式** | 原始终端 | 聊天界面 | 对话界面 | 对话界面 |
-| **手机端能做什么** | 终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理，真机未验证） | 收到提醒、聊天回复、查看进度 | 发消息、查看会话与子任务进展 | 启动或继续任务、查看进度 |
-| **手机平台** | Android（直接分发的 APK，不在应用商店） | iOS、Android（App Store、Google Play、APK） | iOS、Android（Claude app） | iOS、Android（ChatGPT app） |
-| **电脑端** | macOS、Windows、Linux | macOS、Windows、Linux | 运行 Claude Code 的机器，需保持运行 | 运行 ChatGPT 桌面应用的 macOS 或 Windows |
-| **手机端要登录什么** | 你自己中继的邮箱账号，不登录任何 AI 厂商 | 与桌面端配对 | claude.ai 付费订阅账号 | 与主机相同的 ChatGPT 账号和工作区 |
-| **对 AI 工具登录方式的限制** | 无。电脑上的 CLI 用 API key、网关还是订阅，由 CLI 自己决定，RustDev 不介入 | — | 不支持 API key；用 Bedrock、Vertex、Foundry，或把 ANTHROPIC_BASE_URL 指向网关或代理时不可用 | 账号和工作区须有 Codex 权限 |
-| **传输与数据** | 端到端加密（Noise），中继只转发密文 | README 未说明加密方式 | 经 Anthropic API 走 TLS；会话记录存放在 Anthropic 服务器 | 官方页面未说明传输路径与加密方式 |
-| **能否自建服务器** | 可以，自建中继 | 可连接自己运行的 Remote Orca Server | 否 | 否 |
-| **费用** | 免费；自建需要一台服务器 | 免费开源（MIT）；AI 订阅自备 | 需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise） | 需要有 Codex 权限的 ChatGPT 账号 |
-| **手机端开源** | 是（MIT OR Apache-2.0） | 是（MIT） | 否 | 否 |
-| **推送通知** | 暂无 | 有（agent 需要你时提醒） | 有（任务完成、需要决策时推送） | — |
-| **成熟度** | 0.4.0 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
+| **What it is** | Take over CLI AI sessions running on your computer from a phone; self-hostable relay | Open-source agent IDE running many agents in parallel worktrees; the phone is a companion app | Claude app / claude.ai/code attaches to a Claude Code session on your machine | ChatGPT mobile app connects to Codex on a Mac / Windows host |
+| **AI tools** | claude, codex, codebuddy, agy, plus a shell | Claude Code, Codex and other CLI agents | Claude Code only | Codex |
+| **Parallel agents, worktrees** | No. You can open several sessions by hand, but there is no orchestration or worktree management | Yes: many agents in parallel, each in its own git worktree | — | — |
+| **Bots (assign work from Slack, Linear, GitHub)** | No | Yes | — | — |
+| **Taking over a running session** | Sessions started through the host can move between the computer and the phone at any time; a claude already running in another terminal can be discovered and taken over (original process ended, conversation resumed). Works from the phone app and the host desktop; agy can be listed but not taken over; not yet verified on real devices | — | Continue a local Claude Code session that has Remote Control on | Start or continue work on the host |
+| **What the phone shows** | Raw terminal | Chat view | Conversation view | Conversation view |
+| **What you can do on the phone** | Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling (not verified on a real device) | Get pinged, reply in chat, follow progress | Send messages, follow the session and subagent progress | Start or continue tasks, follow progress |
+| **Phone platforms** | Android (APK, not in a store) | iOS, Android (App Store, Google Play, APK) | iOS, Android (Claude app) | iOS, Android (ChatGPT app) |
+| **Computer side** | macOS, Windows, Linux | macOS, Windows, Linux | The machine running Claude Code, kept running | macOS or Windows running the ChatGPT desktop app |
+| **Phone-side sign-in** | An email account on your own relay; no AI vendor sign-in | Pair with the desktop app | A paid claude.ai subscription account | The same ChatGPT account and workspace as the host |
+| **Limits on how the AI tool signs in** | None. Whether the CLI uses an API key, a gateway or a subscription is up to the CLI; RustDev stays out of it | — | API keys unsupported; unavailable with Bedrock, Vertex, Foundry, or when ANTHROPIC_BASE_URL points at a gateway or proxy | Account and workspace must have Codex access |
+| **Transport and data** | End-to-end encrypted (Noise); the relay forwards ciphertext only | README does not describe encryption | TLS via the Anthropic API; the session transcript is stored on Anthropic servers | The official page does not describe the transport path or encryption |
+| **Self-hosting** | Yes, run your own relay | Can connect to a Remote Orca Server you run | No | No |
+| **Cost** | Free; self-hosting needs a server | Free and open source (MIT); bring your own AI subscription | Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise) | Requires a ChatGPT account with Codex access |
+| **Phone app open source** | Yes (MIT OR Apache-2.0) | Yes (MIT) | No | No |
+| **Push notifications** | Local notifications only, while the app stays connected; no server push | Yes (pings you when an agent needs you) | Yes (pushed when a task finishes or needs a decision) | — |
+| **Maturity** | 0.4.0 preview; real-device verification incomplete; no iOS | About 200k GitHub stars; phone app is in the stores | Official feature | Official feature; Remote reached general availability on 2026-06-25 |
 
-**怎么选**
+**Which to pick**
 
-- 想要**并行跑多个 agent、worktree 管理、推送通知、iOS**：选 Orca，它功能更全、更成熟。
-- 只用官方的 Claude 或 Codex，账号与网络都没问题：官方手机端最省事。
-- 想把**电脑上已经在跑的会话接到手机上**，并在手机上看 Git 改动和 diff：RustDev（接管的手机端界面还没做，目前要在宿主机桌面端操作）。
-- 想要**自建中继、端到端加密**，或电脑上的 CLI 用 **API key、网关、第三方模型**，又不想让手机端依赖厂商账号：RustDev。
+- You want **parallel agents, worktree management, server push, iOS**: pick Orca; it is more complete and more mature.
+- You only use official Claude or Codex and your account and network are fine: the official phone apps are the least effort.
+- You want to **move a session that is already running on your computer to your phone** and see Git changes and diffs there: RustDev.
+- You want a **self-hosted relay and end-to-end encryption**, or your CLI uses an **API key, a gateway or a non-vendor model**, and you do not want the phone to depend on a vendor account: RustDev.
 
-> 信息来自各产品的公开文档，核对于 2026-12-21，之后可能变化；“—”表示没有在一手文档里查到。本表由 RustDev 作者编写，可能带有倾向，请以各产品官方文档为准，发现错误欢迎提 Issue。 来源：[Orca](https://github.com/stablyai/orca)、[Claude Remote Control](https://code.claude.com/docs/en/remote-control)、[Codex remote connections](https://developers.openai.com/codex/remote-connections)。
+> Based on each product’s public documentation, checked on 2026-12-21; it may change. “—” means not found in first-party documentation. Written by the RustDev author and possibly biased; rely on each product’s own docs, and please open an issue if something is wrong. Sources: [Orca](https://github.com/stablyai/orca), [Claude Remote Control](https://code.claude.com/docs/en/remote-control), [Codex remote connections](https://developers.openai.com/codex/remote-connections).
 <!-- compare:end -->
 
-## 组成
+## Components
 
-| 组件 | 说明 |
+| Component | Description |
 |---|---|
-| `crates/rd-server` | 中继服务器：账号、限流、运营后台 |
-| `crates/rd-host`、`rd-host-ui`、`rd-host-tui` | 宿主机：命令行、桌面界面（macOS / Windows / Linux）、终端界面 |
-| `apps/rd_app` + `crates/rd-app-bridge` | Android App（Flutter + Rust 核心） |
-| `crates/rd-core`、`rd-cli` | 协议核心；协议验证用客户端 |
+| `crates/rd-server` | Relay server: accounts, rate limiting, operations console |
+| `crates/rd-host`, `rd-host-ui`, `rd-host-tui` | Host: command line, desktop UI (macOS / Windows / Linux), terminal UI |
+| `apps/rd_app` + `crates/rd-app-bridge` | Android app (Flutter + Rust core) |
+| `crates/rd-core`, `rd-cli` | Protocol core; client used to verify the protocol |
 
-## 三步自建
+## Self-host in three steps
 
-官方安装包里写死了所连中继的地址与公钥（`RD_SERVER`、`RD_PIN`），要连自己的中继就必须自己打包：先有中继，再打包。
+The official packages have the relay address and public key (`RD_SERVER`, `RD_PIN`) compiled in, so using your own relay means building your own packages: set up the relay first, then build.
 
-| 步骤 | 做什么 | 详见 |
+| Step | What to do | Details |
 |---|---|---|
-| 1. 部署中继 | `cp server.yaml.example server.yaml`，填服务器与域名；`./scripts/build-server-vps.sh`（Docker 里构建 x86_64）再 `./scripts/deploy-server.sh` 部署，结束时打印**公钥 pin** | [`docs/Deployment.md`](docs/Deployment.md) |
-| 2. 打包宿主机 | 带上地址与 pin：`scripts/package-macos-app.sh`、`package-linux-deb.sh`、`package-windows.ps1` | [`docs/Host-Setup.md`](docs/Host-Setup.md) |
-| 3. 打包 App | `flutter build apk --release --dart-define=RD_SERVER=wss://<域名>/rustdev/ws --dart-define=RD_PIN=<pin>`；release 需要自己的签名 keystore | [`docs/Design.md`](docs/Design.md) §7 |
+| 1. Deploy the relay | `cp server.yaml.example server.yaml` and fill in server and domain; `./scripts/build-server-vps.sh` (builds x86_64 in Docker), then `./scripts/deploy-server.sh`, which prints the **public-key pin** | [Deployment](docs/Deployment.md) |
+| 2. Build the host | With the address and pin: `scripts/package-macos-app.sh`, `package-linux-deb.sh`, `package-windows.ps1` | [Host setup](docs/Host-Setup.md) |
+| 3. Build the app | `flutter build apk --release --dart-define=RD_SERVER=wss://<domain>/rustdev/ws --dart-define=RD_PIN=<pin>`; release builds need your own signing keystore | [Design](docs/Design.md) §7 |
 
-之后：手机用邮箱收验证码登录，宿主机窗口里显示 8 位设备码，在手机“添加宿主机”里输入即可。使用方法见 [`docs/User-Guide.md`](docs/User-Guide.md)。验证码邮件走 [Resend](https://resend.com)，需要一个已验证的发信域名。
+Then sign in on the phone with an emailed code and enter the 8-digit device code shown by the host under “Add host”. Verification emails go through [Resend](https://resend.com), which requires a verified sending domain.
 
-## 开发
+## Development
 
 ```bash
-export PATH="$HOME/.cargo/bin:$PATH"   # 必须：Homebrew 的 cargo 太旧，不认 rust-toolchain.toml
+export PATH="$HOME/.cargo/bin:$PATH"   # required: Homebrew's cargo is too old to read rust-toolchain.toml
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 (cd apps/rd_app && flutter analyze && flutter test)
 ```
 
-`server.yaml` 存服务器地址与密钥，已被 `.gitignore` 排除，**不要提交**；`./scripts/check-config.sh` 检查是否填全（只显示有没有值）。贡献流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
+`server.yaml` holds the server address and secrets. It is listed in `.gitignore`; **do not commit it**. `./scripts/check-config.sh` checks that it is complete (it only shows whether each value is set). For the contribution workflow see [CONTRIBUTING](CONTRIBUTING.md).
 
-## 文档
+## Documentation
 
-源文件在 [`docs/`](docs)，入口 [`docs/Home.md`](docs/Home.md)。页面之间用 wiki 式链接（`[文字](Page-Name)`，不带扩展名），在仓库里浏览时按页面名打开对应的 `.md`。
+Sources are in [`docs/`](docs); start at [`docs/Home.md`](docs/Home.md). Pages link to each other wiki-style (`[text](Page-Name)`, no extension); when browsing the repository, open the `.md` file with that name.
 
-| 想了解 | 页面 |
+| To learn | Pages |
 |---|---|
-| 怎么用 | `User-Guide`、`Host-Setup` |
-| 怎么运营 | `Operations`、`Deployment` |
-| 怎么设计的 | `Design`、`Accounts` |
-| 做到哪了 | `Roadmap`、`Acceptance`、`Remote-Dev-Known-Limits` |
+| How to use it | `User-Guide`, `Host-Setup` |
+| How to operate it | `Operations`, `Deployment` |
+| How it is designed | `Design`, `Accounts` |
+| Where it stands | `Roadmap`, `Acceptance`, `Remote-Dev-Known-Limits` |
 
-## 许可证与安全
+## License and security
 
-**MIT OR Apache-2.0** 双许可证，任选其一：[`LICENSE-MIT`](LICENSE-MIT)、[`LICENSE-APACHE`](LICENSE-APACHE)。第三方依赖声明见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。漏洞请按 [`SECURITY.md`](SECURITY.md) 私下上报，不要开公开 Issue。
-
-## English summary
-
-RustDev lets you continue a CLI AI coding session (claude, codex, codebuddy, agy) running on your computer from your phone: attach to the same terminal session, review the project and Git changes, and edit Markdown. Traffic between phone and computer is end-to-end encrypted (Noise) through a relay server that only forwards ciphertext.
-
-**Status: preview (`0.4.0`).** The phone client is Android only. Prebuilt packages are on the [Releases page](https://github.com/imleoo/rustdev/releases/tag/v0.4.0) (Android APK, macOS arm64, Windows x64, Linux x86_64 on Ubuntu 24.04+). They have **not been fully verified on real devices and are not code-signed or notarized**, so expect OS warnings. Each file has a SHA-256 in `SHA256SUMS`. The packages connect to the maintainer's preview relay at `b517.com` by default: open email sign-up, no availability guarantee, data may be wiped; it cannot read terminal content (end-to-end encrypted), but it does receive your email address (to send the code; only a hash and a mask are stored), device public keys, and connection metadata such as time and IP (see `docs/Data-Inventory.md`). **For anything long-lived, run your own relay and build the host and the app against its address and public-key pin:**
-
-1. **Deploy the relay.** `cp server.yaml.example server.yaml`, fill it in, run `./scripts/build-server-vps.sh` (builds in Docker) then `./scripts/deploy-server.sh`; it prints the server public-key pin. See [`docs/Deployment.md`](docs/Deployment.md) (Chinese).
-2. **Build the host** (macOS / Windows / Linux) with `RD_SERVER=wss://<domain>/rustdev/ws` and `RD_PIN=<pin>` via the `scripts/package-*` scripts.
-3. **Build the Android app:** `flutter build apk --release --dart-define=RD_SERVER=... --dart-define=RD_PIN=...` (release builds need your own signing keystore).
-
-Then sign in with an email code on the phone and enter the 8-digit device code shown by the host. Docs are mostly in Chinese. Licensed under MIT OR Apache-2.0; report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
+Dual-licensed under **MIT OR Apache-2.0**, at your option: [`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE). Third-party notices are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md), not in public issues.
