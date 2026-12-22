@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1112656072;
+  int get rustContentHash => 1205608505;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -221,7 +221,14 @@ abstract class RustLibApi extends BaseApi {
     required String deviceName,
   });
 
+  String crateApiClientGenerateDeviceKey();
+
   Future<void> crateApiSimpleInitApp();
+
+  (String, bool) crateApiClientLoadIdentityFromKey({
+    required String keyPath,
+    String? deviceKeyHex,
+  });
 
   String crateApiClientLoadOrCreateIdentity({required String keyPath});
 
@@ -1238,6 +1245,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  String crateApiClientGenerateDeviceKey() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiClientGenerateDeviceKeyConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientGenerateDeviceKeyConstMeta =>
+      const TaskConstMeta(debugName: "generate_device_key", argNames: []);
+
+  @override
   Future<void> crateApiSimpleInitApp() {
     return handler.executeNormal(
       NormalTask(
@@ -1246,7 +1275,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1265,13 +1294,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "init_app", argNames: []);
 
   @override
+  (String, bool) crateApiClientLoadIdentityFromKey({
+    required String keyPath,
+    String? deviceKeyHex,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(keyPath, serializer);
+          sse_encode_opt_String(deviceKeyHex, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_record_string_bool,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiClientLoadIdentityFromKeyConstMeta,
+        argValues: [keyPath, deviceKeyHex],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientLoadIdentityFromKeyConstMeta =>
+      const TaskConstMeta(
+        debugName: "load_identity_from_key",
+        argNames: ["keyPath", "deviceKeyHex"],
+      );
+
+  @override
   String crateApiClientLoadOrCreateIdentity({required String keyPath}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(keyPath, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1376,12 +1435,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AccountParams dco_decode_account_params(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return AccountParams(
       serverUrl: dco_decode_String(arr[0]),
       serverPinHex: dco_decode_opt_String(arr[1]),
       keyPath: dco_decode_String(arr[2]),
+      deviceKeyHex: dco_decode_opt_String(arr[3]),
     );
   }
 
@@ -1437,13 +1497,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ConnectParams dco_decode_connect_params(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return ConnectParams(
       serverUrl: dco_decode_String(arr[0]),
       hostPublicHex: dco_decode_String(arr[1]),
       serverPinHex: dco_decode_opt_String(arr[2]),
       keyPath: dco_decode_String(arr[3]),
+      deviceKeyHex: dco_decode_opt_String(arr[4]),
     );
   }
 
@@ -1670,6 +1731,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  (String, bool) dco_decode_record_string_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2) {
+      throw Exception('Expected 2 elements, got ${arr.length}');
+    }
+    return (dco_decode_String(arr[0]), dco_decode_bool(arr[1]));
+  }
+
+  @protected
   SessionInfo dco_decode_session_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -1815,10 +1886,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_serverUrl = sse_decode_String(deserializer);
     var var_serverPinHex = sse_decode_opt_String(deserializer);
     var var_keyPath = sse_decode_String(deserializer);
+    var var_deviceKeyHex = sse_decode_opt_String(deserializer);
     return AccountParams(
       serverUrl: var_serverUrl,
       serverPinHex: var_serverPinHex,
       keyPath: var_keyPath,
+      deviceKeyHex: var_deviceKeyHex,
     );
   }
 
@@ -1879,11 +1952,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_hostPublicHex = sse_decode_String(deserializer);
     var var_serverPinHex = sse_decode_opt_String(deserializer);
     var var_keyPath = sse_decode_String(deserializer);
+    var var_deviceKeyHex = sse_decode_opt_String(deserializer);
     return ConnectParams(
       serverUrl: var_serverUrl,
       hostPublicHex: var_hostPublicHex,
       serverPinHex: var_serverPinHex,
       keyPath: var_keyPath,
+      deviceKeyHex: var_deviceKeyHex,
     );
   }
 
@@ -2216,6 +2291,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  (String, bool) sse_decode_record_string_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_field0 = sse_decode_String(deserializer);
+    var var_field1 = sse_decode_bool(deserializer);
+    return (var_field0, var_field1);
+  }
+
+  @protected
   SessionInfo sse_decode_session_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_i_64(deserializer);
@@ -2367,6 +2450,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.serverUrl, serializer);
     sse_encode_opt_String(self.serverPinHex, serializer);
     sse_encode_String(self.keyPath, serializer);
+    sse_encode_opt_String(self.deviceKeyHex, serializer);
   }
 
   @protected
@@ -2431,6 +2515,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.hostPublicHex, serializer);
     sse_encode_opt_String(self.serverPinHex, serializer);
     sse_encode_String(self.keyPath, serializer);
+    sse_encode_opt_String(self.deviceKeyHex, serializer);
   }
 
   @protected
@@ -2733,6 +2818,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.dirty, serializer);
     sse_encode_opt_String(self.lastCommit, serializer);
     sse_encode_opt_box_autoadd_i_64(self.lastCommitTime, serializer);
+  }
+
+  @protected
+  void sse_encode_record_string_bool(
+    (String, bool) self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.$1, serializer);
+    sse_encode_bool(self.$2, serializer);
   }
 
   @protected

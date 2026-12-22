@@ -1,7 +1,6 @@
 // RemoteTerminal 的连接生命周期、会话切换与输入绑定：用假连接驱动真实的状态机，不需要原生库和网络。
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/remote_terminal.dart';
@@ -528,5 +527,28 @@ void main() {
     // 有会话 ID：发出接管请求
     expect(r.takeover(info(sessionId: 'sess-1')), isTrue);
     expect(c.calls, contains('takeover:claude:123'));
+  });
+
+  rtest('takeover 被宿主机拒绝（进程已变、会话 ID 不符…）：失败记在这次请求上，终端页据此提示并退回列表', (t) async {
+    await r.connect();
+    final info = ExternalInfo(
+      pid: 123,
+      started: 1700000000,
+      tool: 'claude',
+      cwd: '/tmp/proj',
+      sessionId: 'sess-1',
+      confirmed: true,
+      status: ExternalStatus.idle,
+      tty: 'ttys001',
+    );
+    expect(r.takeover(info), isTrue);
+    await t.pump();
+    final op = r.lastEnterId;
+    expect(op, isNonZero, reason: '接管和新建会话一样是“进入会话”的请求，终端页按它认领失败');
+    expect(r.failureFor(op), isNull);
+    net.current.emit(const HostEvent.switchFailed(message: 'the process changed since you looked'));
+    await t.pump();
+    expect(r.failureFor(op), 'the process changed since you looked');
+    expect(r.flowFailures.value, 1);
   });
 }

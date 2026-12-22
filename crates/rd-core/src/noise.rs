@@ -32,25 +32,33 @@ impl Identity {
         if path.exists() {
             let text = std::fs::read_to_string(path)
                 .with_context(|| format!("read {}", path.display()))?;
-            let mut lines = text.lines();
-            let private = hex::decode(lines.next().unwrap_or("").trim())
-                .context("private key is not valid hex")?;
-            let public = hex::decode(lines.next().unwrap_or("").trim())
-                .context("public key is not valid hex")?;
-            if private.len() != 32 || public.len() != 32 {
-                return Err(anyhow!("key file must hold two 32-byte hex lines"));
+            Self::from_hex(&text).context("device key file is invalid")
+        } else {
+            let id = Self::generate()?;
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
             }
-            return Ok(Self { private, public });
+            write_private(path, id.to_text().as_bytes())?;
+            Ok(id)
         }
-        let id = Self::generate()?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+    }
+
+    /// 两行 hex（私钥、公钥），与密钥文件、[`Identity::from_hex`] 的格式一致。
+    pub fn to_text(&self) -> String {
+        format!("{}\n{}\n", hex::encode(&self.private), self.public_hex())
+    }
+
+    /// 从 hex 字符串（两行：私钥、公钥）加载密钥。
+    pub fn from_hex(text: &str) -> Result<Self> {
+        let mut lines = text.lines();
+        let private = hex::decode(lines.next().unwrap_or("").trim())
+            .context("private key is not valid hex")?;
+        let public = hex::decode(lines.next().unwrap_or("").trim())
+            .context("public key is not valid hex")?;
+        if private.len() != 32 || public.len() != 32 {
+            return Err(anyhow!("device key must hold two 32-byte hex lines"));
         }
-        write_private(
-            path,
-            format!("{}\n{}\n", hex::encode(&id.private), id.public_hex()).as_bytes(),
-        )?;
-        Ok(id)
+        Ok(Self { private, public })
     }
 
     pub fn private(&self) -> &[u8] {
@@ -63,7 +71,7 @@ impl Identity {
 }
 
 #[cfg(unix)]
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()
@@ -76,7 +84,7 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     std::fs::write(path, data)?;
     Ok(())
 }

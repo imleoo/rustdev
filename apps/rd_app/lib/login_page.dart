@@ -78,7 +78,10 @@ class _LoginPageState extends State<LoginPage> {
       _error = null;
     });
     try {
-      final secs = await _tryServer(() => accountSendCode(params: env.account, target: _target.text.trim()));
+      final secs = await _tryServer(() async {
+        await env.ensureDeviceKey();
+        return accountSendCode(params: env.account, target: _target.text.trim());
+      });
       if (!mounted) return;
       setState(() => _codeSent = true);
       _startCountdown(secs);
@@ -96,6 +99,7 @@ class _LoginPageState extends State<LoginPage> {
     });
     try {
       final name = env.deviceName.trim().isEmpty ? 'Android 设备' : env.deviceName.trim();
+      await env.ensureDeviceKey();
       await accountVerify(params: env.account, target: _target.text.trim(), code: _code.text.trim(), deviceName: name);
       if (!mounted) return;
       Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => HomePage(env: env)));

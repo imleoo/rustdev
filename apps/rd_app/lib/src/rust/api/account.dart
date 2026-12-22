@@ -144,15 +144,22 @@ class AccountParams {
   final String? serverPinHex;
   final String keyPath;
 
+  /// 安全存储里的设备密钥内容；由 Dart 侧从 Android Keystore 取出后传入。
+  final String? deviceKeyHex;
+
   const AccountParams({
     required this.serverUrl,
     this.serverPinHex,
     required this.keyPath,
+    this.deviceKeyHex,
   });
 
   @override
   int get hashCode =>
-      serverUrl.hashCode ^ serverPinHex.hashCode ^ keyPath.hashCode;
+      serverUrl.hashCode ^
+      serverPinHex.hashCode ^
+      keyPath.hashCode ^
+      deviceKeyHex.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -161,7 +168,8 @@ class AccountParams {
           runtimeType == other.runtimeType &&
           serverUrl == other.serverUrl &&
           serverPinHex == other.serverPinHex &&
-          keyPath == other.keyPath;
+          keyPath == other.keyPath &&
+          deviceKeyHex == other.deviceKeyHex;
 }
 
 class AccountStatus {

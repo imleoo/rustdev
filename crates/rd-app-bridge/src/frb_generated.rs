@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1112656072;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1205608505;
 
 // Section: executor
 
@@ -1441,6 +1441,37 @@ fn wire__crate__api__account__account_verify_impl(
         },
     )
 }
+fn wire__crate__api__client__generate_device_key_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "generate_device_key",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                (move || {
+                    let output_ok = crate::api::client::generate_device_key()?;
+                    std::result::Result::Ok(output_ok)
+                })(),
+            )
+        },
+    )
+}
 fn wire__crate__api__simple__init_app_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1472,6 +1503,42 @@ fn wire__crate__api__simple__init_app_impl(
                     std::result::Result::Ok(output_ok)
                 })())
             }
+        },
+    )
+}
+fn wire__crate__api__client__load_identity_from_key_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "load_identity_from_key",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_key_path = <String>::sse_decode(&mut deserializer);
+            let api_device_key_hex = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                (move || {
+                    let output_ok = crate::api::client::load_identity_from_key(
+                        api_key_path,
+                        api_device_key_hex,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })(),
+            )
         },
     )
 }
@@ -1602,10 +1669,12 @@ impl SseDecode for crate::api::account::AccountParams {
         let mut var_serverUrl = <String>::sse_decode(deserializer);
         let mut var_serverPinHex = <Option<String>>::sse_decode(deserializer);
         let mut var_keyPath = <String>::sse_decode(deserializer);
+        let mut var_deviceKeyHex = <Option<String>>::sse_decode(deserializer);
         return crate::api::account::AccountParams {
             server_url: var_serverUrl,
             server_pin_hex: var_serverPinHex,
             key_path: var_keyPath,
+            device_key_hex: var_deviceKeyHex,
         };
     }
 }
@@ -1636,11 +1705,13 @@ impl SseDecode for crate::api::client::ConnectParams {
         let mut var_hostPublicHex = <String>::sse_decode(deserializer);
         let mut var_serverPinHex = <Option<String>>::sse_decode(deserializer);
         let mut var_keyPath = <String>::sse_decode(deserializer);
+        let mut var_deviceKeyHex = <Option<String>>::sse_decode(deserializer);
         return crate::api::client::ConnectParams {
             server_url: var_serverUrl,
             host_public_hex: var_hostPublicHex,
             server_pin_hex: var_serverPinHex,
             key_path: var_keyPath,
+            device_key_hex: var_deviceKeyHex,
         };
     }
 }
@@ -2008,6 +2079,15 @@ impl SseDecode for crate::api::client::ProjectInfo {
     }
 }
 
+impl SseDecode for (String, bool) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_field0 = <String>::sse_decode(deserializer);
+        let mut var_field1 = <bool>::sse_decode(deserializer);
+        return (var_field0, var_field1);
+    }
+}
+
 impl SseDecode for crate::api::client::SessionInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2094,7 +2174,7 @@ fn pde_ffi_dispatcher_primary_impl(
         27 => wire__crate__api__account__account_send_code_impl(port, ptr, rust_vec_len, data_len),
         28 => wire__crate__api__account__account_status_impl(port, ptr, rust_vec_len, data_len),
         29 => wire__crate__api__account__account_verify_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2129,7 +2209,9 @@ fn pde_ffi_dispatcher_sync_impl(
         18 => wire__crate__api__client__RdClient_resize_impl(ptr, rust_vec_len, data_len),
         19 => wire__crate__api__client__RdClient_takeover_impl(ptr, rust_vec_len, data_len),
         20 => wire__crate__api__client__RdClient_write_file_impl(ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__client__load_or_create_identity_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__client__generate_device_key_impl(ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__client__load_identity_from_key_impl(ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__client__load_or_create_identity_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2205,6 +2287,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::account::AccountParams {
             self.server_url.into_into_dart().into_dart(),
             self.server_pin_hex.into_into_dart().into_dart(),
             self.key_path.into_into_dart().into_dart(),
+            self.device_key_hex.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2249,6 +2332,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::ConnectParams {
             self.host_public_hex.into_into_dart().into_dart(),
             self.server_pin_hex.into_into_dart().into_dart(),
             self.key_path.into_into_dart().into_dart(),
+            self.device_key_hex.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2586,6 +2670,7 @@ impl SseEncode for crate::api::account::AccountParams {
         <String>::sse_encode(self.server_url, serializer);
         <Option<String>>::sse_encode(self.server_pin_hex, serializer);
         <String>::sse_encode(self.key_path, serializer);
+        <Option<String>>::sse_encode(self.device_key_hex, serializer);
     }
 }
 
@@ -2611,6 +2696,7 @@ impl SseEncode for crate::api::client::ConnectParams {
         <String>::sse_encode(self.host_public_hex, serializer);
         <Option<String>>::sse_encode(self.server_pin_hex, serializer);
         <String>::sse_encode(self.key_path, serializer);
+        <Option<String>>::sse_encode(self.device_key_hex, serializer);
     }
 }
 
@@ -2917,6 +3003,14 @@ impl SseEncode for crate::api::client::ProjectInfo {
         <bool>::sse_encode(self.dirty, serializer);
         <Option<String>>::sse_encode(self.last_commit, serializer);
         <Option<i64>>::sse_encode(self.last_commit_time, serializer);
+    }
+}
+
+impl SseEncode for (String, bool) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.0, serializer);
+        <bool>::sse_encode(self.1, serializer);
     }
 }
 

@@ -29,10 +29,50 @@ pub(crate) fn rt() -> &'static Runtime {
     })
 }
 
+/// 从 Dart 侧传入的安全存储内容加载身份；为空则降级到文件，文件也没有就生成并**写入文件**。
+/// 返回 `(identity, should_persist_to_secure_storage)`：
+/// `true` 表示当前身份来自明文文件，调用方应把它写入安全存储。
+///
+/// 任何情况下同一个 `key_path` 都得到同一个身份：没落盘的随机身份会让每次连接都换一个设备，
+/// 账号登录态和宿主机上的“已确认设备”都对不上。
+pub(crate) fn load_identity_from_params(
+    key_path: &str,
+    device_key_hex: Option<&String>,
+) -> Result<(Identity, bool)> {
+    if let Some(text) = device_key_hex.filter(|s| !s.trim().is_empty()) {
+        let id = Identity::from_hex(text)?;
+        return Ok((id, false));
+    }
+    let path = Path::new(key_path);
+    if path.exists() {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let id = Identity::from_hex(&text).context("device key file is invalid")?;
+        return Ok((id, true));
+    }
+    Ok((Identity::load_or_create(path)?, true))
+}
+
+/// 生成一把新的设备密钥，返回两行 hex（私钥、公钥）。不落盘：由 Dart 侧写进 Android Keystore 保护的安全存储。
+#[frb(sync)]
+pub fn generate_device_key() -> Result<String> {
+    Ok(Identity::generate()?.to_text())
+}
+
 /// 读取本机身份，不存在则生成并保存；返回公钥（hex）。
 #[frb(sync)]
 pub fn load_or_create_identity(key_path: String) -> Result<String> {
     Ok(Identity::load_or_create(Path::new(&key_path))?.public_hex())
+}
+
+/// 供 Dart 侧调用：加载或创建身份，返回 `(public_hex, should_persist_to_secure_storage)`。
+#[frb(sync)]
+pub fn load_identity_from_key(
+    key_path: String,
+    device_key_hex: Option<String>,
+) -> Result<(String, bool)> {
+    let (id, persist) = load_identity_from_params(&key_path, device_key_hex.as_ref())?;
+    Ok((id.public_hex(), persist))
 }
 
 pub struct ConnectParams {
@@ -42,8 +82,11 @@ pub struct ConnectParams {
     pub host_public_hex: String,
     /// 钉扎 server 公钥（64 位 hex），为空则不钉扎
     pub server_pin_hex: Option<String>,
-    /// 本机密钥文件路径
+    /// 本机密钥文件路径（迁移来源 / 降级存储）
     pub key_path: String,
+    /// 安全存储里的设备密钥内容；由 Dart 侧从 Android Keystore 取出后传入。
+    /// 为空则从 [key_path] 明文文件读取并生成。
+    pub device_key_hex: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -377,7 +420,7 @@ impl RdClient {
             .filter(|s| !s.trim().is_empty())
             .map(|s| decode_key("server pin", s))
             .transpose()?;
-        let id = Identity::load_or_create(Path::new(&params.key_path))?;
+        let (id, _) = load_identity_from_params(&params.key_path, params.device_key_hex.as_ref())?;
         let url = params.server_url;
 
         let conn = rt()
@@ -616,6 +659,56 @@ async fn run(mut conn: MsgConn, mut cmds: UnboundedReceiver<Cmd>, events: Stream
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_key_path(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rd-bridge-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("device.key")
+    }
+
+    /// 新装机：安全存储里没有、文件也不存在。每次调用必须得到同一个身份，否则登录之后的下一次调用
+    /// 就是另一台“设备”，账号显示未登录。
+    #[test]
+    fn a_fresh_install_gets_one_stable_identity_that_is_written_down() {
+        let path = temp_key_path("fresh");
+        let p = path.to_str().unwrap();
+        let (a, persist_a) = load_identity_from_params(p, None).unwrap();
+        let (b, _) = load_identity_from_params(p, None).unwrap();
+        assert_eq!(a.public_hex(), b.public_hex());
+        assert!(persist_a, "来自明文文件，调用方要把它迁进安全存储");
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn the_secure_storage_content_wins_over_the_file() {
+        let path = temp_key_path("wins");
+        let p = path.to_str().unwrap();
+        let (from_file, _) = load_identity_from_params(p, None).unwrap();
+        let other = Identity::generate().unwrap();
+        let text = other.to_text();
+        let (id, persist) = load_identity_from_params(p, Some(&text)).unwrap();
+        assert_eq!(id.public_hex(), other.public_hex());
+        assert_ne!(id.public_hex(), from_file.public_hex());
+        assert!(!persist);
+    }
+
+    #[test]
+    fn broken_secure_storage_content_is_an_error_not_a_new_identity() {
+        let path = temp_key_path("broken");
+        let bad = "not-hex\nnot-hex\n".to_string();
+        assert!(load_identity_from_params(path.to_str().unwrap(), Some(&bad)).is_err());
+        assert!(!path.exists(), "读不懂的密钥不能被悄悄换成新的");
+    }
+
+    #[test]
+    fn generated_device_keys_round_trip_and_differ() {
+        let a = generate_device_key().unwrap();
+        let b = generate_device_key().unwrap();
+        assert_ne!(a, b);
+        let id = Identity::from_hex(&a).unwrap();
+        assert_eq!(id.to_text(), a);
+    }
 
     /// 手机端的 Dart 只认识 `Error`：宿主机对 git 请求失败的 `GitFailed` 要原样转成带原因的 `Error`，
     /// 不能被丢掉（丢掉的话 `_ask` 会一直等到 15 秒超时才报“宿主机没有应答”）。
