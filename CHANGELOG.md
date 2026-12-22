@@ -2,6 +2,36 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。预览阶段不承诺协议兼容，升级时中继、宿主机、App 需用同一版本（协议版本见 `docs/Design.md`）。
 
+## 0.4.0（开发中，2026-12-22）
+
+补 [Competitive-Roadmap](docs/Competitive-Roadmap) 里 0.3.0 范围的 #16②③、#17 与 0.2.0 #9 的前台服务。验收结论见 [QC-0.4.0](docs/QC-0.4.0.md)。协议版本不变（7）。
+
+### 新增
+
+- **后台保持连接（Android 前台服务）**：连着宿主机时显示常驻通知，App 切后台、锁屏、从最近任务划掉后连接仍在，“会话在等你”照常提醒；通知上可“停止后台连接”。进程被系统杀掉或“强行停止”后收不到。
+- **Android 应用图标**：换掉 Flutter 默认图标，与桌面宿主机同一套 `>_`（含自适应图标、单色主题图标、通知小图标）。
+- **中继公钥显示**：“账号与设备”页显示中继公钥，并说明是否与固定值一致。
+- **中继密文验证**：`scripts/verify-relay-ciphertext.sh` 一条命令起真实中继、宿主机与客户端，证明中继收到的数据帧里没有明文。
+- **自建计时**：`scripts/measure-selfhost.sh --deploy-to <ssh_alias>` 给 README 三步计时。会部署到该服务器；干净 VPS 上的 3 次验收未做。
+
+### 修复
+
+- 首次连接等电脑确认时手机没有任何提示，重复点击会另起连接。
+- 重连或重新挂接后，滚动历史顶部多出一整屏空行。
+
+### 变更
+
+- 工作区与 App 版本改为 `0.4.0`（App `0.4.0+3`）。
+
+## 0.3.0（开发中，2026-12-22）
+
+对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.3.0 范围。
+
+### 新增
+
+- **App 接管界面（M4）**：会话页加“本机其他终端里的 AI 工具”入口，列出本机正在运行、可以接管的 claude / codex / codebuddy / agy；点它弹确认对话框（工具、目录、会话 ID、状态、将结束原进程、busy 提示），确认后发 `TakeoverChecked`，宿主机结束原进程、在 PTY 里 resume 并自动挂接，App 进入终端页。拿不到会话 ID 的进程（如 agy）不能接管，列表里标注。
+- **设备私钥进 Android Keystore 保护的安全存储**：新装机生成的密钥直接存进安全存储（回读比对一致才算数），旧版的明文 `device.key` 在迁移成功后删除；读取失败时报错，不换新身份。启动页、登录页、首页、账号页连接之前都会先取密钥。真机未验证。威胁模型见 [E2E-Threat-Model](docs/E2E-Threat-Model.md)。
+
 ## 0.2.0（开发中，2026-12-21）
 
 对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.2.0 范围。
@@ -13,15 +43,6 @@
 - **本地通知（推送第 0 步）**：宿主机加常驻检测器，轮询 claude 的 `~/.claude/sessions/<pid>.json` 的 `status`，检测 busy→idle；协议升到 7，新增 `HostMsg::SessionWaiting`，推给所有在线 App 连接；App 收到后弹本地通知（flutter_local_notifications），点击通知打开 App。宿主机自己会话里的进程会带上会话号，App 在前台、正看着那个会话时不弹通知；外部终端里的进程没有会话号，照常弹。codebuddy/codex/agy 无可靠状态字段，暂走通用启发式或暂缓。
 - **滚动历史补取**：宿主机 `Session` 累积 PTY 输出到滚动历史缓冲（上限 2 MiB），挂接时在 Snapshot 之前补发给手机；手机的 xterm 先清掉本地旧内容、渲染历史进入滚动缓冲、再被快照重置成当前屏，用户可向上翻到断开期间的输出；桌面远程视图不用这份历史，直接丢弃。vt100 0.18 的 scrollback 只暴露行数取不了内容，所以自己存一份。
 - **宿主机确认加入**：新设备首次连宿主机时，宿主机不立即放行，而是在界面上弹出“设备 X 请求加入”，允许后才放行；拒绝或 60 秒超时自动拒绝。同一设备等待期间重连共用一个请求。桌面界面显示确认框（宿主机面板收起时自动展开），TUI 自动弹出确认框（y 允许，n / Esc 拒绝）；命令行 `rd-host` 在终端打印请求，无人值守的宿主机（如 RK3588）用 `--auto-confirm` 启动自动放行（默认关）。确认过的设备指纹存在密钥目录的 `host.key.confirmed`（每行一个），宿主机重启后不再重复确认；删掉该文件即让所有设备重新确认。
-
-## 0.3.0（开发中，2026-12-22）
-
-对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.3.0 范围。
-
-### 新增
-
-- **App 接管界面（M4）**：会话页加“本机其他终端里的 AI 工具”入口，列出本机正在运行、可以接管的 claude / codex / codebuddy / agy；点它弹确认对话框（工具、目录、会话 ID、状态、将结束原进程、busy 提示），确认后发 `TakeoverChecked`，宿主机结束原进程、在 PTY 里 resume 并自动挂接，App 进入终端页。拿不到会话 ID 的进程（如 agy）不能接管，列表里标注。
-- **设备私钥进 Android Keystore 保护的安全存储**：新装机生成的密钥直接存进安全存储（回读比对一致才算数），旧版的明文 `device.key` 在迁移成功后删除；读取失败时报错，不换新身份。启动页、登录页、首页、账号页连接之前都会先取密钥。真机未验证。威胁模型见 [E2E-Threat-Model](docs/E2E-Threat-Model.md)。
 
 ## 0.1.1（预览版，2026-12-21）
 
