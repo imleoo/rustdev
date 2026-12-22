@@ -6,8 +6,12 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `call_raw_status`, `call`, `dev_id`, `unexpected`
+// These functions are ignored because they are not marked as `pub`: `call_raw_status`, `call`, `decode_pin`, `dev_id`, `unexpected`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `from`, `from`
+
+/// 中继服务器本次出示的公钥（hex）。填了 pin 而两者不一致时连接直接失败，走不到返回。
+Future<String> relayServerKey({required AccountParams params}) =>
+    RustLib.instance.api.crateApiAccountRelayServerKey(params: params);
 
 /// 当前设备是否已登录。没登录是正常状态，不当作错误；网络等问题才会抛出。
 Future<AccountStatus> accountStatus({required AccountParams params}) =>

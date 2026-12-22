@@ -16,6 +16,7 @@ class AccountPage extends StatefulWidget {
 }
 
 class _AccountPageState extends State<AccountPage> {
+  String? _serverKey;
   AccountInfo? _account;
   List<AccountDevice> _devices = const [];
   String? _error;
@@ -38,11 +39,14 @@ class _AccountPageState extends State<AccountPage> {
     try {
       await env.ensureDeviceKey();
       final s = await accountStatus(params: env.account);
+      // 只是展示用：读不到不影响设备列表
+      final key = await relayServerKey(params: env.account).then<String?>((k) => k).catchError((Object _) => null);
       final d = s.loggedIn ? await accountDevices(params: env.account) : <AccountDevice>[];
       if (mounted) {
         setState(() {
           _account = s.account;
           _devices = d;
+          _serverKey = key;
           _error = null;
         });
       }
@@ -177,6 +181,14 @@ class _AccountPageState extends State<AccountPage> {
               style: TextStyle(fontSize: 12),
             ),
           ),
+          if (_serverKey != null)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.dns_outlined),
+                title: Text(env.pin.trim().isEmpty ? '中继公钥（未固定）' : '中继公钥（与固定值一致）'),
+                subtitle: SelectableText(_serverKey!, style: const TextStyle(fontSize: 12)),
+              ),
+            ),
           const Divider(height: 32),
           OutlinedButton.icon(
             onPressed: _busy ? null : _checkUpdate,

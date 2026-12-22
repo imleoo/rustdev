@@ -104,7 +104,7 @@ mod tests {
 
     /// 宿主机只在客户端版本落在 [lo, hi] 之外时才拒绝，所以两个方向分别是：
     /// 客户端版本 > hi（宿主机太旧，最常见）与客户端版本 < lo（App 太旧）。
-    /// PROTO_VERSION 当前是 6，用 1..=2 模拟“宿主机太旧”，用 7..=9 模拟“App 太旧”。
+    /// 范围按 `PROTO_VERSION` 相对构造，升协议版本不会让场景悄悄失效。
     #[test]
     fn hello_rejection_points_at_the_right_end() {
         // 宿主机范围上限低于客户端版本 → 宿主机太旧
@@ -119,7 +119,11 @@ mod tests {
         );
 
         // 宿主机范围下限高于客户端版本 → App 太旧
-        let app_old = version_mismatch_error("expected Hello with version 7..=9");
+        let app_old = version_mismatch_error(&format!(
+            "expected Hello with version {}..={}",
+            PROTO_VERSION + 1,
+            PROTO_VERSION + 3
+        ));
         assert!(
             app_old.contains("请升级 App") || app_old.contains("App 版本太旧"),
             "客户端版本低于宿主机范围下限时应提示升级 App：{app_old}"

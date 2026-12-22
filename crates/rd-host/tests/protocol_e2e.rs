@@ -1907,3 +1907,73 @@ async fn takeover_a_real_process_over_the_full_stack() {
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 路线图 #16②：抓中继收到的全部终端流量，证明里面没有明文。真实中继、宿主机、PTY 与客户端。
+/// `scripts/verify-relay-ciphertext.sh` 跑的就是它。
+#[tokio::test]
+async fn relay_sees_no_plaintext_of_a_real_terminal_session() {
+    let client = Identity::generate().unwrap();
+    let host = Arc::new(Identity::generate().unwrap());
+    let state = HostState::new(
+        host,
+        Arc::new(registry()),
+        rd_host::projects::ProjectRegistry::new(),
+    )
+    .with_auto_confirm(true);
+    let (tx, mut tap) = tokio::sync::mpsc::unbounded_channel();
+    let url = start_stack_tapped(
+        "tap",
+        Limits::default(),
+        state.clone(),
+        &[&client],
+        Some(tx),
+    )
+    .await;
+    let host_pub = state.id.public.clone();
+    let stack = Stack { url, host_pub };
+
+    let mut m = connect(&stack, &client).await.unwrap();
+    m.send(&ClientMsg::NewSession {
+        tool: "sh".into(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
+    let session = expect_attached(&mut m).await;
+    let mut screen = Screen::new(24, 80);
+    // 两个方向都要查：输入（手机 → 宿主机）与只出现在输出里的计算结果（宿主机 → 手机）
+    m.send(&ClientMsg::InputTo {
+        session,
+        data: b"echo TYPED-SECRET; echo OUT-$((111111*7))\n".to_vec(),
+    })
+    .await
+    .unwrap();
+    // 对照：客户端确实拿到了这些内容，否则“中继里找不到”什么也说明不了
+    assert!(
+        read_until(&mut m, &mut screen, 10, |s| s.text().contains("OUT-777777"))
+            .await
+            .unwrap()
+    );
+
+    let mut frames = Vec::new();
+    while let Ok(p) = tap.try_recv() {
+        frames.push(p);
+    }
+    let bytes: usize = frames.iter().map(Vec::len).sum();
+    assert!(frames.len() >= 4 && bytes > 100, "没抓到流量");
+    for secret in ["TYPED-SECRET", "OUT-777777"] {
+        assert!(screen.text().contains(secret));
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f.windows(secret.len()).any(|w| w == secret.as_bytes())),
+            "中继看到了明文 {secret}"
+        );
+    }
+    println!(
+        "中继收到 {} 个数据帧、共 {bytes} 字节；客户端屏幕里的两段内容在其中均未出现明文。",
+        frames.len()
+    );
+}

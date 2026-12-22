@@ -85,6 +85,15 @@ pub async fn start_server_with_clock(
     tag: &str,
     limits: Limits,
 ) -> (String, Arc<Capture>, Arc<Manual>) {
+    start_server_tapped(tag, limits, None).await
+}
+
+/// 同上；`tap` 非空时，中继收到的每个 Data 帧载荷都送一份出来（即中继能看到的全部终端流量）。
+pub async fn start_server_tapped(
+    tag: &str,
+    limits: Limits,
+    tap: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+) -> (String, Arc<Capture>, Arc<Manual>) {
     let sms = Arc::new(Capture::default());
     let clock = Arc::new(Manual(AtomicU64::new(1_000_000)));
     let cfg = AccountConfig {
@@ -105,7 +114,7 @@ pub async fn start_server_with_clock(
         listener,
         ServerOpts {
             identity: Identity::generate().unwrap(),
-            tap: None,
+            tap,
             limits,
             accounts: Some(accounts),
             admin: None,
@@ -199,7 +208,17 @@ pub async fn start_stack(
     state: Arc<HostState>,
     clients: &[&Identity],
 ) -> String {
-    let (url, sms, clock) = start_server_with_clock(tag, limits).await;
+    start_stack_tapped(tag, limits, state, clients, None).await
+}
+
+pub async fn start_stack_tapped(
+    tag: &str,
+    limits: Limits,
+    state: Arc<HostState>,
+    clients: &[&Identity],
+    tap: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+) -> String {
+    let (url, sms, clock) = start_server_tapped(tag, limits, tap).await;
     attach_host(&url, &state).await;
     for (i, c) in clients.iter().enumerate() {
         clock.0.fetch_add(61, Ordering::SeqCst); // 同一号码的发码冷却
