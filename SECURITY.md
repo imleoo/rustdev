@@ -1,27 +1,27 @@
-# 安全策略
+# Security Policy
 
-## 上报漏洞
+## Reporting a vulnerability
 
-请**不要**通过公开 Issue、讨论区或邮件列表提交安全漏洞。
+Please **do not** report security vulnerabilities through public issues, discussions or mailing lists.
 
-使用本仓库 GitHub 页面的 **Security** 标签页中的 **Report a vulnerability**（私有漏洞报告）提交。报告会只发送给维护者，不会公开。
+Use **Report a vulnerability** (private vulnerability reporting) on the **Security** tab of this repository. The report goes only to the maintainers and is not public.
 
-为便于复现，请尽量包含：
+To help reproduce it, include where possible:
 
-- 受影响的组件与版本（服务器、宿主机、App 或协议）
-- 复现步骤或最小可复现代码
-- 漏洞的影响与可能的攻击场景
+- The affected component and version (server, host, app or protocol)
+- Reproduction steps or a minimal reproducer
+- Impact and likely attack scenario
 
-## 响应时限
+## Response times
 
-| 阶段 | 时限 |
+| Stage | Target |
 |---|---|
-| 确认收到报告 | 3 个工作日内 |
-| 初步评估与定级 | 7 个工作日内 |
-| 修复与发布安排 | 确认后 30 个工作日内，复杂问题另行沟通 |
+| Acknowledge receipt | Within 3 business days |
+| Initial assessment and severity | Within 7 business days |
+| Fix and release plan | Within 30 business days of confirmation; complex issues are discussed separately |
 
-## 受支持版本
+## Supported versions
 
-只有最新的 `v0.x` 发布版本会收到安全修复。请升级到最新版本后再报告问题；旧版本不在支持范围内。
+Only the latest `v0.x` release receives security fixes. Upgrade to the latest version before reporting; older versions are not supported.
 
-> 注意：GitHub 私有漏洞报告需要维护者在仓库设置中开启 **Private vulnerability reporting** 后才会显示。
+> Note: GitHub private vulnerability reporting only appears after a maintainer enables **Private vulnerability reporting** in the repository settings.

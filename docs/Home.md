@@ -1,63 +1,63 @@
 # RustDev
 
-手机 App 经公网中转服务器，端到端加密地远程操控宿主机上的 CLI AI 编程工具（claude / codex / codebuddy / agy），并浏览、编辑宿主机上的 git 项目与 Markdown 文件。用户用邮箱登录，宿主机用 8 位数字设备码加入账号。
+A phone app that remotely drives the CLI AI coding tools (claude / codex / codebuddy / agy) on a host computer through a public relay server with end-to-end encryption, and browses and edits the git projects and Markdown files on the host. Users sign in with email; a host joins the account with an 8-digit numeric device code.
 
 ```mermaid
 flowchart LR
-    A[手机 App<br/>Flutter + Rust 核心] -- 出站 WSS --> S[rd-server<br/>VPS · 账号 · 路由]
-    H[宿主机<br/>rd-host / rd-host-ui] -- 出站 WSS --> S
-    A <-. Noise 端到端加密，server 只转发密文 .-> H
+    A[Phone app<br/>Flutter + Rust core] -- outbound WSS --> S[rd-server<br/>VPS · accounts · routing]
+    H[Host<br/>rd-host / rd-host-ui] -- outbound WSS --> S
+    A <-. Noise end-to-end encryption; server forwards ciphertext only .-> H
     H --- T[claude · codex · shell]
 ```
 
-## 按角色阅读
+## Reading by role
 
-| 我是 | 先读 | 再读 |
+| I am | Read first | Then |
 |---|---|---|
-| 手机上的使用者 | [使用指南](User-Guide) | [宿主机部署](Host-Setup) §3 |
-| 宿主机管理员 | [宿主机部署](Host-Setup) | [使用指南](User-Guide) §4 安全须知 |
-| 服务运营者 | [运营后台与运维](Operations) | [VPS 部署](Deployment)、[账号体系](Accounts)、[数据清单](Data-Inventory) |
-| 开发者 | [设计与协议](Design) | [账号体系](Accounts)、[路线图](Roadmap)、[P0 验证报告](P0-Validation-Report) |
-| 判断能不能对外服务 | [运营维度验收](Acceptance) | [路线图](Roadmap) |
-| 想做 Windows 宿主机 | [Windows 开发指南](Windows-Dev)、[Windows 宿主机](Windows-Host) | |
+| A phone user | [User guide](User-Guide) | [Host setup](Host-Setup) §3 |
+| A host administrator | [Host setup](Host-Setup) | [User guide](User-Guide) §4, safety notes |
+| A service operator | [Operations](Operations) | [VPS deployment](Deployment), [Accounts](Accounts), [Data inventory](Data-Inventory) |
+| A developer | [Design and protocol](Design) | [Accounts](Accounts), [Roadmap](Roadmap), [P0 validation report](P0-Validation-Report) |
+| Deciding whether it can serve the public | [Operational acceptance](Acceptance) | [Roadmap](Roadmap) |
+| Working on the Windows host | [Windows development guide](Windows-Dev), [Windows host](Windows-Host) | |
 
-## 当前状态（2026-12-07）
+## Current status (2026-12-07)
 
-| 能力 | 状态 | 详情 |
+| Capability | Status | Details |
 |---|---|---|
-| 端到端加密中继、终端会话、断线重连与整屏还原 | ✅ | [设计与协议](Design)、[P0 验证报告](P0-Validation-Report) |
-| 项目与文件浏览、git diff | ✅ | [设计与协议](Design) §4.8 |
-| 邮箱登录与账号体系（线上仅名单注册） | ✅ | [账号体系](Accounts)、[运营维度验收](Acceptance) |
-| 手机号（短信）登录 | ❌ 已下线（2026-12-20），只保留邮箱 | [账号体系](Accounts) |
-| 运营后台、每日备份、部署脚本 | ✅ | [运营后台与运维](Operations)、[VPS 部署](Deployment) |
-| 宿主机桌面界面（macOS） | ⚠️ 状态层已测试，按钮交互未验证 | [宿主机部署](Host-Setup) §3.1 |
-| Markdown 阅读与编辑 | ⚠️ 宿主机侧已测试，App 侧真机未验证 | [使用指南](User-Guide) |
-| 旧的公钥配对方式 | 已移除（协议版本 3），只剩“同一账号”一种放行方式 | [账号体系](Accounts) §8 |
-| 运营后台公网入口（`/rustdev-admin/`，令牌加失败限流） | ✅ 已开放，IP 白名单默认未启用 | [运营后台与运维](Operations) §4 |
-| 图形验证码、开放注册 | ❌ | [运营维度验收](Acceptance) S4 |
-| Windows 宿主机 | ⚠️ 代码与编译检查完成，未在 Windows 上验证 | [Windows 开发指南](Windows-Dev)、[Windows 宿主机](Windows-Host) |
+| End-to-end encrypted relay, terminal sessions, reconnect with full-screen restore | ✅ | [Design](Design), [P0 report](P0-Validation-Report) |
+| Project and file browsing, git diff | ✅ | [Design](Design) §4.8 |
+| Email sign-in and accounts (production was allowlist-only) | ✅ | [Accounts](Accounts), [Acceptance](Acceptance) |
+| Phone number (SMS) sign-in | ❌ Removed (2026-12-20); email only | [Accounts](Accounts) |
+| Operations console, daily backup, deploy scripts | ✅ | [Operations](Operations), [Deployment](Deployment) |
+| Host desktop UI (macOS) | ⚠️ State layer tested; button interaction not verified | [Host setup](Host-Setup) §3.1 |
+| Markdown reading and editing | ⚠️ Host side tested; app side not verified on a real device | [User guide](User-Guide) |
+| Old public-key pairing | Removed (protocol version 3); "same account" is the only way in | [Accounts](Accounts) §8 |
+| Public operations console entry (`/rustdev-admin/`, token plus failure rate limit) | ✅ Open; IP allowlist off by default | [Operations](Operations) §4 |
+| Image captcha, open registration | ❌ | [Acceptance](Acceptance) S4 |
+| Windows host | ⚠️ Code and compile checks done; not verified on Windows | [Windows development guide](Windows-Dev), [Windows host](Windows-Host) |
 
-## 仓库结构
+## Repository layout
 
-| 目录 | 内容 |
+| Directory | Contents |
 |---|---|
-| `crates/rd-core` | 帧、Noise、链路、端到端会话、终端与账号协议 |
-| `crates/rd-server` | 中继服务器：账号、限流、运营后台 |
-| `crates/rd-host` | 宿主机：PTY 会话、项目与文件、账号放行；命令行程序 |
-| `crates/rd-host-ui` | 宿主机桌面界面（egui） |
-| `crates/rd-cli` | 协议验证与账号调试用的命令行客户端 |
-| `crates/rd-app-bridge` | Rust 核心经 flutter_rust_bridge 暴露给 Dart |
-| `apps/rd_app` | Flutter App（Android） |
-| `scripts/` | 构建、打包、部署、同步 wiki 的脚本 |
-| `docs/` | 本 wiki 的源文件 |
-| `dist/` | 构建产物，不进 git |
+| `crates/rd-core` | Frames, Noise, links, end-to-end sessions, terminal and account protocol |
+| `crates/rd-server` | Relay server: accounts, rate limiting, operations console |
+| `crates/rd-host` | Host: PTY sessions, projects and files, account admission; command-line program |
+| `crates/rd-host-ui` | Host desktop UI (egui) |
+| `crates/rd-cli` | Command-line client for protocol verification and account debugging |
+| `crates/rd-app-bridge` | Rust core exposed to Dart through flutter_rust_bridge |
+| `apps/rd_app` | Flutter app (Android) |
+| `scripts/` | Build, packaging, deployment and wiki sync scripts |
+| `docs/` | Sources of this wiki |
+| `dist/` | Build outputs, not in git |
 
-## 维护这套文档
+## Maintaining these docs
 
-| 事项 | 说明 |
+| Item | Notes |
 |---|---|
-| 源文件位置 | 仓库的 `docs/`；wiki 不支持子目录，所以是扁平的，页面名就是文件名 |
-| 链接写法 | `[文字](Page-Name)`，不带 `.md`；跨页引用章节写成 `[设计与协议](Design) §4.8` |
-| 特殊页面 | `Home.md` 首页、`_Sidebar.md` 侧边栏、`_Footer.md` 页脚 |
-| 同步到 GitHub wiki | `scripts/sync-wiki.sh <wiki 仓库的本地副本>`，只复制，不提交、不推送 |
-| 以谁为准 | 代码与测试；文档与实现不一致时先改文档并注明原因 |
+| Source location | `docs/` in the repository; the wiki has no subdirectories, so it is flat and the page name is the file name |
+| Link style | `[text](Page-Name)`, without `.md`; cite a section on another page as `[Design](Design) §4.8` |
+| Special pages | `Home.md` (home), `_Sidebar.md` (sidebar), `_Footer.md` (footer) |
+| Sync to the GitHub wiki | `scripts/sync-wiki.sh <local wiki clone>`; copies only, no commit or push |
+| What is authoritative | Code and tests; when a doc disagrees with the implementation, fix the doc and say why |
