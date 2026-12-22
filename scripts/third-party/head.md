@@ -1,34 +1,34 @@
-# 第三方声明
+# Third-party notices
 
-本文件随源码与安装包交付。RustDev 自身按 **MIT OR Apache-2.0** 授权（见 `LICENSE-MIT`、`LICENSE-APACHE`）；下面是随发布产物分发的第三方软件及其许可证。
+This file ships with the source and installers. RustDev itself is licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`); below are the third-party software distributed with release artifacts and their licenses.
 
-| 部分 | 范围 | 来源 |
+| Part | Scope | Source |
 |---|---|---|
-| Mermaid 及其依赖 | 宿主机桌面界面内置的图表预览脚本 | 下文第一节（含 1.1 依赖清单） |
-| Rust 依赖 | 服务器、宿主机、App 的 Rust 核心 | 下文第二节，由 `scripts/gen-third-party.sh`（`cargo about`）按发布平台生成 |
-| Flutter / Dart 依赖 | Android App | App 内“账号 → 开源许可”页，由 Flutter 自动汇总；Rust 部分也已并入该页 |
+| Mermaid and its dependencies | Diagram preview script built into the host desktop UI | Section 1 below (including dependency list 1.1) |
+| Rust dependencies | Rust core of server, host and app | Section 2 below, generated per release platform by `scripts/gen-third-party.sh` (`cargo about`) |
+| Flutter / Dart dependencies | Android app | "Account → Open source licenses" page in the app, collected by Flutter; the Rust part is merged into that page too |
 
-**更新方法**：依赖变化后运行 `./scripts/gen-third-party.sh`，提交生成结果。CI 不检查它是否最新，发版前必须重新生成。
+**How to update**: after dependencies change, run `./scripts/gen-third-party.sh` and commit the result. CI does not check it is current; it must be regenerated before a release.
 
-## 一、Mermaid
+## 1. Mermaid
 
-源码中的 `crates/rd-host-ui/assets/mermaid.min.js` 用于本地 Markdown 图表预览。上游项目：[mermaid-js/mermaid](https://github.com/mermaid-js/mermaid)，对应 [11.17.2 发布版本许可证](https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/LICENSE)。
+`crates/rd-host-ui/assets/mermaid.min.js` in the source is used for local Markdown diagram preview. Upstream: [mermaid-js/mermaid](https://github.com/mermaid-js/mermaid), corresponding to the [11.17.2 release license](https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/LICENSE).
 
-`mermaid.min.js` 是 esbuild 打包产物，里面还内嵌了其他 JavaScript 库。**产物里保留了版权横幅、因而能确认的**如下：
+`mermaid.min.js` is an esbuild bundle that also embeds other JavaScript libraries. **Those whose copyright banner survived in the bundle, and can therefore be confirmed**, are:
 
-| 库 | 版本 | 许可证（据产物内的横幅） | 版权 |
+| Library | Version | License (per banner in the bundle) | Copyright |
 |---|---|---|---|
-| DOMPurify | 3.4.12 | Apache-2.0 与 MPL-2.0（可任选，横幅写 “Apache license 2.0 and Mozilla Public License 2.0”） | Cure53 and other contributors |
+| DOMPurify | 3.4.12 | Apache-2.0 and MPL-2.0 (either may be chosen; the banner says “Apache license 2.0 and Mozilla Public License 2.0”) | Cure53 and other contributors |
 | lodash-es | 4.18.1 | MIT | OpenJS Foundation and other contributors |
-| Underscore.js（lodash 所基于） | 1.8.3 | MIT | Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors |
-| Cytoscape 内嵌的 Promises/A+ Thenable | 1.1.1 | MIT | 2013-2014 Ralf S. Engelschall |
-| Cytoscape 内嵌的事件对象（取自 jQuery） | — | MIT | jQuery 项目 |
-| Bezier 曲线生成器 | — | MIT | Gaetan Renaudeau |
-| Runge-Kutta 弹簧物理函数（改编自 Framer.js） | — | MIT | Koen Bok |
+| Underscore.js (which lodash is based on) | 1.8.3 | MIT | Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors |
+| Promises/A+ Thenable embedded in Cytoscape | 1.1.1 | MIT | 2013-2014 Ralf S. Engelschall |
+| Event object embedded in Cytoscape (taken from jQuery) | — | MIT | The jQuery project |
+| Bezier curve generator | — | MIT | Gaetan Renaudeau |
+| Runge-Kutta spring physics function (adapted from Framer.js) | — | MIT | Koen Bok |
 
-打包时其余模块的横幅被去掉了，无法从产物逐个确认实际打进去了哪些，所以下面 1.1 节按 `mermaid@11.17.2` 在 npm 上的**全部生产依赖**列出（含间接依赖，比实际打进去的多，宁多勿漏），许可证文本取自各包自带的文件。
+Banners of the other modules were stripped during bundling, so what was actually included cannot be confirmed one by one from the bundle. Section 1.1 below therefore lists **all production dependencies** of `mermaid@11.17.2` on npm (including transitive ones; more than is actually bundled, erring on the side of inclusion), with license texts taken from the files shipped in each package.
 
-以下是 Mermaid 本身的许可证；上表 MIT 条目的条款与它相同，版权人以上表为准。
+Below is the license of Mermaid itself; the MIT entries in the table above have the same terms, with the copyright holders listed in the table.
 
 The MIT License (MIT)
 

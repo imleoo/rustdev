@@ -1,160 +1,160 @@
-# RustDev 宿主机桌面端体验优化方案
+# RustDev host desktop experience plan
 
-2026-12-13 · 评审基线 `e413bd0` · 范围为 macOS、Windows 的 `rd-host-ui`。手机作为同一会话的协作端参与回归，Linux 控制台保留现有布局与键位。
+2026-12-13 · review baseline `e413bd0` · scope is `rd-host-ui` on macOS and Windows. The phone takes part in regression as the collaborating end of the same session; the Linux console keeps its current layout and key bindings.
 
-**首版先解决三个每天都会遇到的动作：打开文件就能改、随时回到原终端、从 AI 输出定位并核对改动。** 建议保留现有 Rust 工作台和桌面框架，先交付可与 VS Code 同机对照的版本。需要语言服务、调试或插件时提供「在 VS Code 中打开」，首版不自建这些能力。
+**The first version solves three daily actions: edit a file as soon as it is opened, return to the original terminal at any time, and locate and check changes from AI output.** Keep the existing Rust workbench and desktop framework and first deliver a version that can be compared side by side with VS Code on the same machine. For language services, debugging or extensions offer "Open in VS Code"; the first version does not build these.
 
-本次依据工作区源码、Rust 语言服务和项目文档，未做桌面实机对比。下文尺寸是布局估算，耗时与成功率是验收目标。工作区已有的输入法和跨端尺寸修改单独列为待回归项。
+This is based on the working tree source, Rust language server and project docs; no side-by-side desktop measurement. Sizes below are layout estimates; times and success rates are acceptance targets. Existing uncommitted input method and cross-device size changes are listed separately as pending regression.
 
-## 1. 差距最大的地方
+## 1. The largest gaps
 
-源码简称 UI 指 `crates/rd-host-ui/src/`，WB 指 `crates/rd-workbench/src/`。行号按本次工作区记录。
+UI below means `crates/rd-host-ui/src/`, WB means `crates/rd-workbench/src/`. Line numbers as recorded in this working tree.
 
-| 用户动作 | 当前行为与证据 | 改完后的体验 |
+| User action | Current behavior and evidence | Experience after change |
 |---|---|---|
-| 打开工程读代码 | 默认窗口 1280×800。宽屏左栏 22%、右栏 38%，再扣 46 点活动栏，中间约 466 点，尚未扣内边距。UI `main.rs:30`、`app.rs:812–833` | 保留左中右三栏，收窄两侧。中栏上方编辑代码，下方运行 Shell，右侧始终可看 AI 输出 |
-| 浏览几个文件，改其中一个 | 点击文件按路径和类型打开标签，新文件追加。查看与编辑分别绘制，还要点「编辑」。UI `panes.rs:179–193,416–462,508–514`，WB `workbench.rs:515–525` | 单击临时打开、双击保留，点击正文即可输入，首次修改自动保留标签。切换时保留行号、选区和视口 |
-| 从项目 A 到 B 再回来 | 切项目清空展开目录、标签和活动位置。WB `workbench.rs:346–355` | 每个项目恢复自己的标签和阅读位置。终端始终显示所属项目，避免在错误目录发指令 |
-| 多开 8 个任务 | 工具、目录、提示、可换行会话列表和外部接管入口排在终端之前。会话名旁紧邻关闭按钮。UI `app.rs:521–579` | 会话增加时正文高度不变。会话可重命名、按项目区分，隐藏面板、分离、结束进程有不同入口 |
-| 往上翻，复制一段报错 | 历史视图直接跳过拖选，滚动同时清空选区。UI `terminal.rs:75–90`，WB `term.rs:140–158` | 滚动后仍可选，跨屏拖选、复制、查找。新输出到达时保留阅读位置 |
-| 从 diff 回代码再回终端 | 当前按行绘制加减色和区块头，未跟踪文件打开正文。UI `panes.rs:483–514`，WB `workbench.rs:533–540` | 按改动块跳转，一键打开对应源码行，后退回到原 diff，再按一次快捷键回到原会话 |
+| Open a project to read code | Default window 1280×800. Wide layout left 22%, right 38%, minus a 46 pt activity bar, middle about 466 pt before padding. UI `main.rs:30`, `app.rs:812–833` | Keep three columns, narrow the sides. Edit code in the upper middle, run Shell below, AI output always visible on the right |
+| Browse several files, change one | Clicking opens a tab by path and type, new files appended. Viewing and editing are drawn separately and need "Edit". UI `panes.rs:179–193,416–462,508–514`, WB `workbench.rs:515–525` | Single click opens temporarily, double click keeps, click in the text to type, first change keeps the tab. Line, selection and viewport preserved when switching |
+| Go from project A to B and back | Switching clears expanded directories, tabs and activity position. WB `workbench.rs:346–355` | Each project restores its tabs and reading position. The terminal always shows its project, avoiding commands sent in the wrong directory |
+| Open 8 tasks | Tool, directory, hints, a wrapping session list and external takeover entry are above the terminal. A close button right next to the session name. UI `app.rs:521–579` | Body height unchanged as sessions grow. Sessions renameable and distinguished by project; hide panel, detach and end process have different entries |
+| Scroll up and copy an error | The history view skips drag selection and scrolling clears it. UI `terminal.rs:75–90`, WB `term.rs:140–158` | Selection works after scrolling, drag across screens, copy, find. Reading position kept when new output arrives |
+| From diff to code and back to terminal | Added/removed colors and hunk headers drawn line by line, untracked files open their content. UI `panes.rs:483–514`, WB `workbench.rs:533–540` | Jump by hunk, open the source line in one action, back returns to the diff, one more shortcut returns to the session |
 
-交互对照采用 VS Code 的[工作台与预览标签](https://code.visualstudio.com/docs/editing/getting-started/userinterface)和[集成终端](https://code.visualstudio.com/docs/terminal/basics)。以下布局数值与键位为 RustDev 的产品决策。
+Interaction comparison uses VS Code's [workbench and preview tabs](https://code.visualstudio.com/docs/editing/getting-started/userinterface) and [integrated terminal](https://code.visualstudio.com/docs/terminal/basics). The layout numbers and key bindings below are RustDev product decisions.
 
-## 2. 默认界面与布局规则
+## 2. Default UI and layout rules
 
-### 左中右三栏，中栏下方独立终端
+### Three columns with a separate terminal under the middle
 
-**左栏管理项目，中栏上方看代码和 diff、下方运行 Shell，右栏专供 AI 会话。** 左右栏贯穿工作区全高。展开底部终端只改变中栏高度，右侧 AI 输出和输入位置保持不动。
+**Left column manages projects, upper middle shows code and diff, lower middle runs Shell, the right column is for AI sessions only.** Left and right columns span the full workbench height. Expanding the bottom terminal only changes the middle height; AI output and input position on the right do not move.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│ remote-console             搜索文件或运行命令                         布局   设备    │
+│ remote-console             Search files or run commands         Layout   Devices     │
 ├──────────────────┬────────────────────────────────────────┬──────────────────────────┤
-│ 文件  搜索  Git  │ app.rs *    panes.rs    Diff           │ ● claude ×  ○ agy   Codex +│
-│ ▾ crates         │ src / app.rs                           │ 正在检查改动…            │
+│ Files Search Git │ app.rs *    panes.rs    Diff           │ ● claude ×  ○ agy  Codex+│
+│ ▾ crates         │ src / app.rs                           │ Checking changes…        │
 │   ▾ rd-host-ui   │ 214   …                                │                          │
-│     ▾ src        │ 215   ▏                                │ 改动涉及 2 个文件        │
+│     ▾ src        │ 215   ▏                                │ 2 files changed          │
 │       app.rs     │ 216   …                                │   app.rs                 │
 │       panes.rs   │                                        │   panes.rs               │
 │                  ├────────────────────────────────────────┤                          │
-│                  │ 终端   Shell 1   Shell 2    +  □  −    │                          │
+│                  │ Terminal  Shell 1   Shell 2    +  □  − │                          │
 │                  │ $ cargo test                           │                          │
-│ 设置             │ test result: ok                        │ > ▏                      │
+│ Settings         │ test result: ok                        │ > ▏                      │
 ├──────────────────┴────────────────────────────────────────┴──────────────────────────┤
-│ 分支   3 项改动                          已连接                 行 215 列 1  UTF-8   │
+│ Branch   3 changes                        Connected              Ln 215 Col 1  UTF-8 │
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-| 组件 | 建议默认值与交互 | 边界 |
+| Component | Suggested defaults and interaction | Boundary |
 |---|---|---|
-| 顶栏 | 高 36 点，项目名、前进后退、快速打开、布局、设备。未绑定时显示设备码和复制按钮 | 绑定后账号、启停、接管移入设备菜单，离线显示重试入口。长错误放详情，顶栏不随错误换行 |
-| 左侧 | 活动栏 44 点，侧栏默认 200 点，可拖动、隐藏、双击分隔线复位。文件树行高 22 点，当前文件与键盘焦点分开标识 | 1280 点宽时扣除活动栏、左栏和 360 点右栏，中栏约 676 点，比原默认多约 210 点，未计分隔线。文件名中间省略，悬停看完整路径 |
-| 编辑区 | 标签 32 点，面包屑 24 点，代码默认 14 点、行高 21 点。行号固定，支持横向滚动和切换自动换行。Markdown、HTML 文件提供「源码 / 预览 / 分栏」 | 标签过多横滚，活动项始终可见。同名文件补最短可区分父目录。未保存圆点与关闭按钮共用固定宽度 |
-| 右侧 AI 栏 | 默认宽 360 点，显示 Claude、Codex 等 AI 工具。顶部是会话标签条（一个会话一个标签，圆点表示进程是否在跑，× 结束进程前会确认，右键重命名 / 分离），右侧是新建、工具选择和接管入口，下方保留完整交互终端；终端底色与前景跟随应用主题（浅色主题下 ANSI 色换浅色调色板，前景对比度不足 4.5:1 时自动加深） | 切换底部 Shell 不切换 AI 会话。可单独调宽、收起和恢复，右栏收起后仍显示任务入口 |
-| 中栏底部终端 | 首次默认展开，高 220 点。单行标签栏高 32 点，支持多个 Shell、切换、新建、向上拖高和收起。最大化只占中栏 | 未创建 Shell 时显示「在当前项目新建终端」。展开面板不启动进程。标签溢出显示列表，左右栏宽高均不变 |
-| 状态栏 | 高 22 点，左侧分支和改动数，右侧连接状态、其他挂接数、行列、编码。点击进入对应详情 | 用文字和图标表达状态，连接变化不改变整条背景色。没有设备类型证据时不把挂接数标成手机数 |
+| Top bar | 36 pt high: project name, back/forward, quick open, layout, devices. Device code and copy button when not bound | After binding, account, start/stop and takeover move into the device menu; offline shows retry. Long errors go into details, the bar does not wrap |
+| Left side | 44 pt activity bar, sidebar 200 pt by default, draggable, hideable, double click the separator to reset. 22 pt tree rows, current file and keyboard focus marked separately | At 1280 pt minus activity bar, left column and a 360 pt right column the middle is about 676 pt, about 210 pt more than the old default, separators not counted. Middle-ellipsis file names, hover for full path |
+| Editor | 32 pt tabs, 24 pt breadcrumbs, code 14 pt, line height 21 pt. Fixed line numbers, horizontal scroll and wrap toggle. Markdown and HTML offer "Source / Preview / Split" | Many tabs scroll horizontally, active one always visible. Same-named files get the shortest distinguishing parent. Unsaved dot and close button share a fixed width |
+| Right AI column | 360 pt by default, shows AI tools such as Claude and Codex. A session tab strip on top (one tab per session, dot = process running, × confirms before ending, right click to rename / detach), then new, tool choice and takeover entries, then a full interactive terminal; terminal colors follow the app theme (on light themes ANSI colors use a light palette, foregrounds under 4.5:1 contrast are darkened automatically) | Switching the bottom Shell does not switch AI session. Width adjustable, collapsible and restorable; task entry still shown when collapsed |
+| Bottom terminal in the middle | Expanded by default first time, 220 pt. Single 32 pt tab row, several Shells, switch, new, drag taller and collapse. Maximize occupies only the middle column | With no Shell it shows "New terminal in this project". Expanding does not start a process. Overflowing tabs show a list, left and right widths and heights unchanged |
+| Status bar | 22 pt: branch and change count on the left, connection, other attach count, position and encoding on the right. Click for details | State shown by text and icon; connection changes do not recolor the whole bar. Without evidence of device type, attach count is not labeled as phones |
 
-**窗口缩放**：优先保留三栏，先将左栏和右栏分别缩至 160、300 点，中栏至少 480 点。空间仍不够时先把左栏收为抽屉，再将右侧 AI 改为可呼出的独立面板。高度不足时先收起底部终端，若焦点在 Shell 则临时占满中栏。放大后恢复原布局，临时折叠不覆盖用户偏好。桌面规则独立于 WB `layout.rs:1–8,54–75` 的控制台布局。
+**Window resizing**: keep three columns as long as possible, first shrinking left and right to 160 and 300 pt with the middle at least 480 pt. If still too narrow the left column becomes a drawer, then the AI column becomes a callable panel. If too short, collapse the bottom terminal; if focus is in Shell, temporarily fill the middle. Enlarging restores the layout; temporary folding does not override user preference. Desktop rules are independent of the console layout in WB `layout.rs:1–8,54–75`.
 
-## 3. 交互合同
+## 3. Interaction contract
 
-### 3.1 键盘与焦点
+### 3.1 Keyboard and focus
 
-| 动作 | macOS | Windows | 行为 |
+| Action | macOS | Windows | Behavior |
 |---|---|---|---|
-| 快速打开 / 命令面板 | ⌘P / ⇧⌘P | Ctrl+P / Ctrl+Shift+P | 输入文件名或相对路径，支持末尾 `:行号`。输入 > 切命令。Esc 回原焦点 |
-| 显示或隐藏左侧栏 | ⌘B | Ctrl+B | 保留上次使用的文件树、搜索或 Git 视图 |
-| 底部 Shell 往返 | Control + 反引号 | Ctrl + 反引号 | 显示并聚焦底部 Shell，再按返回先前区域。无会话时聚焦新建按钮，不自动执行 |
-| 右侧 AI 往返 | ⌘⌥I | Ctrl+Alt+I | 聚焦右侧上次使用的 AI 会话，再按返回先前区域。底部终端保持原状 |
-| 文件内查找 / 项目搜索 | ⌘F / ⇧⌘F | Ctrl+F / Ctrl+Shift+F | 命中结果显示路径、行号与上下文，Enter 跳转，Esc 返回 |
-| 保存 / 关闭当前文件 | ⌘S / ⌘W | Ctrl+S / Ctrl+W | 仅对编辑器生效。脏文件提供保存、放弃、取消。关闭最后一个标签保留工作台 |
-| 终端查找 | ⌘F | Ctrl+Shift+F | 只查当前会话可用历史，标明查找范围，不与项目搜索同时执行 |
+| Quick open / command palette | ⌘P / ⇧⌘P | Ctrl+P / Ctrl+Shift+P | Type file name or relative path, trailing `:line` supported. Type > for commands. Esc returns focus |
+| Show or hide left sidebar | ⌘B | Ctrl+B | Keeps the last used tree, search or Git view |
+| To and from bottom Shell | Control + backtick | Ctrl + backtick | Show and focus the bottom Shell, again to return. With no session focus the new button, never run automatically |
+| To and from right AI | ⌘⌥I | Ctrl+Alt+I | Focus the last AI session on the right, again to return. Bottom terminal unchanged |
+| Find in file / search project | ⌘F / ⇧⌘F | Ctrl+F / Ctrl+Shift+F | Results show path, line and context, Enter jumps, Esc returns |
+| Save / close current file | ⌘S / ⌘W | Ctrl+S / Ctrl+W | Editor only. Dirty files offer save, discard, cancel. Closing the last tab keeps the workbench |
+| Find in terminal | ⌘F | Ctrl+Shift+F | Only the available history of the current session, scope stated, not run together with project search |
 
-桌面端统一分派输入，顺序为输入法组合 → 模态框或浮层 → 当前控件 → 工作台。每个事件只消费一次。终端聚焦时只拦截明确保留的切换和终端操作，其余控制键交给 CLI，尤其是 Windows 的 Ctrl+P、Ctrl+B、Ctrl+W、Ctrl+S。编辑区可用 F1 打开命令面板，终端中的 F1 交给 CLI。对话框关闭后按稳定对象标识恢复焦点，目标已关闭时回编辑区。
+The desktop dispatches input centrally in the order input method composition → modal or popup → current widget → workbench. Each event is consumed once. With the terminal focused only explicitly reserved switching and terminal actions are intercepted, other control keys go to the CLI, especially Ctrl+P, Ctrl+B, Ctrl+W, Ctrl+S on Windows. F1 opens the command palette in the editor and goes to the CLI in the terminal. After a dialog closes focus is restored by stable object identity, to the editor if the target is gone.
 
-### 3.2 找文件、编辑与返回
+### 3.2 Find, edit and return
 
-1. **快速打开**先返回最近文件，再异步补齐工程内可访问的文件。文件名精确命中优先，其次前缀、路径模糊匹配。相同文件名显示父目录。新查询取消旧结果，切项目立即隔离索引。沿用既有目录、敏感文件和忽略规则。
-2. **临时标签与固定标签**共用编辑体验。单击文件复用临时标签，首次输入、粘贴或双击固定标签，未保存的文件绝不被替换。二进制、截断、非 UTF-8 文件和 diff 保持只读并注明原因。完整文本若尚未加载，先显示加载状态，避免吞掉首个字符。
-3. **基础编辑**补齐文件内查找替换、撤销重做、选区缩进与反缩进、沿用上一行缩进。切走再回来仍能撤销。AI 改写磁盘时，干净标签刷新并保持可见行，脏标签保留本地内容并提供比较、重新载入和确认覆盖。
-4. **项目恢复**以规范化的工程路径、相对路径与标签类型保存布局、标签顺序、活动文件、折叠目录、光标和滚动位置。切项目先处理脏文件，取消后停在原项目。重新打开只恢复仍可访问的文件，跳过已删除项并提示。禁止持久化终端正文、设备码或未保存源码。
-5. **外部编辑**在文件树、标签和 diff 提供「在 VS Code 中打开」，携带工程、文件和行号。先提示未保存差异，找不到外部程序时允许复制路径。切回后复用磁盘变更与冲突检测。
+1. **Quick open** returns recent files first, then fills accessible files of the project asynchronously. Exact name matches first, then prefix and fuzzy path. Same names show the parent. A new query cancels old results and switching project isolates the index. Existing directory, sensitive file and ignore rules apply.
+2. **Temporary and pinned tabs** share the editing experience. A single click reuses the temporary tab; the first input, paste or double click pins it, and unsaved files are never replaced. Binary, truncated, non-UTF-8 files and diffs stay read only with the reason. If the full text is not loaded yet show a loading state so the first character is not swallowed.
+3. **Basic editing** adds find and replace in file, undo/redo, indent and outdent selection, keep previous indentation. Undo survives switching away. When AI rewrites the disk file, clean tabs refresh keeping the visible line; dirty tabs keep local content and offer compare, reload and confirm overwrite.
+4. **Project restore** saves layout, tab order, active file, folded directories, cursor and scroll by canonical project path, relative path and tab type. Switching handles dirty files first, cancel stays. Reopening restores only still accessible files, skipping deleted ones with a note. Never persist terminal text, device codes or unsaved source.
+5. **External editing** offers "Open in VS Code" in tree, tabs and diff with project, file and line. Warn about unsaved differences first; allow copying the path if the program is not found. On return reuse disk change and conflict detection.
 
-#### 中栏 Markdown 与 HTML 预览
+#### Markdown and HTML preview in the middle column
 
-打开 `.md`、`.markdown`、`.html` 或 `.htm` 文件时，在面包屑右侧显示视图切换按钮。首次默认显示源码，之后按标签记住视图。切换视图只改变中栏上半部，左侧文件树、右侧 AI 和底部 Shell 保持原位。
+When a `.md`, `.markdown`, `.html` or `.htm` file is open, show view switch buttons right of the breadcrumbs. Source by default the first time, then remembered per tab. Switching only changes the upper middle; tree, right AI and bottom Shell stay.
 
-| 视图 | 交互与内容 |
+| View | Interaction and content |
 |---|---|
-| 源码 | 直接编辑，保留语法高亮、撤销、查找和冲突检测。由预览切回时恢复光标、选区及滚动位置 |
-| 预览 | 占满中栏编辑区，只读渲染。Markdown 支持标题、列表、任务框、引用、表格、代码块、图片和页内锚点。HTML 支持静态页面、内联样式、项目内样式表与图片 |
-| 分栏 | 左侧源码、右侧实时预览，中间可拖动。中栏可用宽度不足 640 点时改为源码与预览单视图切换，变宽后恢复分栏比例 |
+| Source | Edit directly with highlighting, undo, find and conflict detection. Returning from preview restores cursor, selection and scroll |
+| Preview | Fills the editor area, read only. Markdown supports headings, lists, task boxes, quotes, tables, code blocks, images and in-page anchors. HTML supports static pages, inline styles, project stylesheets and images |
+| Split | Source left, live preview right, draggable. Under 640 pt of middle width switch between single views and restore the ratio when wider |
 
-- **实时更新**：预览读取当前编辑缓冲区，停键约 250 毫秒后刷新，只显示最新版本，不触发保存。磁盘被 AI 改写时，干净文件自动重载，存在未保存修改时继续预览本地版本并提示冲突。
-- **资源范围**：图片和样式表按文档目录解析，样式表内引用按其自身目录解析。所有资源只允许读取当前项目内可访问文件，沿用敏感文件限制。缺失或越界资源显示占位与原因。
-- **静态预览**：两种格式均禁止脚本、事件处理、表单提交、嵌入外部页面、联网请求及宿主命令调用。Markdown 内嵌 HTML 同样受限。依赖 JavaScript 的页面提示「仅显示静态内容」。
-- **异常处理**：截断或非 UTF-8 文件禁用渲染并解释原因。渲染失败可直接返回源码，保留未保存内容和撤销记录。
+- **Live update**: preview reads the current edit buffer, refreshes about 250 ms after typing stops, shows only the latest, never saves. When AI rewrites the disk file, clean files reload; with unsaved changes keep previewing the local version and warn of the conflict.
+- **Resource scope**: images and stylesheets resolve relative to the document directory, references inside stylesheets relative to theirs. Only accessible files of the current project may be read, sensitive file limits apply. Missing or out-of-scope resources show a placeholder and reason.
+- **Static preview**: both formats forbid scripts, event handlers, form submission, embedding external pages, network requests and host commands. HTML embedded in Markdown is restricted too. Pages relying on JavaScript say "static content only".
+- **Errors**: truncated or non-UTF-8 files disable rendering with an explanation. On render failure you can return to source, keeping unsaved content and undo history.
 
-### 3.3 终端与多会话
+### 3.3 Terminals and sessions
 
-右侧 AI 与底部 Shell 各自维护活动会话、选区、滚动位置和尺寸。两边可同时刷新，只有焦点所在区域接收键盘和粘贴。用标题栏高亮及实心光标标出输入目标。按会话 ID 去重，已在另一面板打开的会话直接定位到原处，避免两个视图争抢同一进程的行列数。
+The right AI and bottom Shell each keep their own active session, selection, scroll and size. Both can refresh at once; only the focused area receives keyboard and paste. Mark the input target with title bar highlight and a solid cursor. Deduplicate by session ID: a session open in the other panel is focused there, so two views never fight over one process's rows and columns.
 
-| 场景 | 行为 | 必测失败路径 |
+| Scenario | Behavior | Failure paths to test |
 |---|---|---|
-| 从历史复制错误 | 普通屏按逻辑行和列锚定选区，双击选词、三击选行，拖到边缘自动滚动。新输出只增加「回到最新」提示 | 历史被淘汰时提示选区失效。软换行复制不多出换行，中文宽字符不得截半。先验证解析器可读取的历史范围，再决定是否增加有上限的内存缓存 |
-| 全屏 AI 工具 | 应用启用鼠标报告时将滚轮交给应用，Shift 拖选保留本地选择。备用屏没有历史时不拼接其他会话输出 | 进入、退出全屏后恢复对应滚动模式。未声明鼠标能力时不擅自把滚轮改成方向键 |
-| 中文输入和粘贴 | 组合中的 Enter 只确认候选，提交一次。Windows 有选区时 Ctrl+C 复制，无选区才中断。多行粘贴在工具未启用括号粘贴时先预览并确认 | 选中纯空白也不能误发中断。中文、emoji、路径和多行命令分别测试。弹窗或切会话不得把候选词送往另一个进程 |
-| 会话切换 | 标签展示工具、启动项目和自定义名称。数量溢出后可筛选。默认分离保留任务，「结束进程」单列并显示受影响的其他挂接数 | 从项目 A 切到 B 不改变已有进程目录，不把 B 的路径当成 A 的实时目录。已退出会话保留可见退出码 |
-| 手机同时操作 | 展示其他挂接数。桌面窗口大小变化、手机连上或离开时自动适配回本机窗口；普通重绘与面板隐藏不改会话行列数，不抢回手机自己调整的尺寸。「适配本机」用于用户主动抢回 | 手机转屏后桌面静置 30 秒，尺寸不来回跳。手机连上后一帧内桌面恢复窗口尺寸，不需要手动拖右栏。关闭面板后手机仍能输入，重新显示仍是同一会话 |
+| Copy an error from history | On the normal screen anchor selection by logical line and column, double click word, triple click line, auto scroll at edges. New output only adds "Back to latest" | Say the selection expired when history is evicted. Soft wraps add no newlines, wide CJK characters not cut in half. First verify how far the parser can read history before adding a bounded cache |
+| Full-screen AI tools | When the application enables mouse reporting give it the wheel, Shift drag keeps local selection. Alternate screen without history does not splice other sessions' output | Restore scroll mode on enter and exit. Do not turn the wheel into arrow keys without declared mouse capability |
+| Chinese input and paste | Enter during composition only confirms the candidate, submit once. On Windows Ctrl+C copies with a selection, interrupts only without. Multiline paste without bracketed paste enabled previews and confirms first | Selecting only whitespace must not send interrupt. Test Chinese, emoji, paths and multiline commands separately. Popups or session switches must not send candidates to another process |
+| Session switching | Tabs show tool, start project and custom name. Filter when overflowing. Default detach keeps the task; "End process" is separate and shows affected other attachments | Switching from project A to B does not change the directory of existing processes, and B's path is not treated as A's live directory. Exited sessions keep a visible exit code |
+| Phone operating at the same time | Show other attach count. Auto adapt back to the local window on window resize, phone connect or leave; ordinary redraw and hidden panels do not change rows and columns or take back the phone's size. "Fit to this window" for taking it back | After rotating the phone and leaving the desktop idle 30 s the size does not jump. Within one frame of the phone connecting the desktop restores window size without dragging the right column. With the panel closed the phone can still type, reopening shows the same session |
 
-工作区 UI `terminal.rs:31–49,93–133` 已包含输入法处理，WB `term.rs:101–114` 已按上次本机尺寸过滤重复调整。先保留并跑回归，再处理实测失败项。历史选择和滚动调整应单独提交，避免与现有改动混在一起。
+The working tree already has input method handling in UI `terminal.rs:31–49,93–133`, and WB `term.rs:101–114` filters repeated resizes by the last local size. Keep and regression test first, then fix measured failures. History selection and scroll changes should be committed separately from existing changes.
 
-### 3.4 从 AI 输出到 Git 审查
+### 3.4 From AI output to Git review
 
 ```text
-终端出现 src/app.rs:215 → 按住修饰键点击 → 打开对应源码行
-        ↓                                  ↓
-   保留终端视口                     查看此文件的工作区改动
-        ↑                                  ↓
-   返回原会话 ← 后退恢复 diff 位置 ← 上一处 / 下一处改动
+Terminal shows src/app.rs:215 → modifier-click → open that source line
+        ↓                                         ↓
+   keep terminal viewport                  view working tree changes of the file
+        ↑                                         ↓
+   return to session ← back restores diff ← previous / next change
 ```
 
-- 终端路径优先按可信的会话工作目录解析，无法确认时列出项目内候选。越界路径不自动打开，文本只作导航，不能执行。
-- 默认统一 diff，显示新旧行号和改动块导航。删除行跳到最近保留行并提示，已删除文件保留旧版只读视图。宽屏并排比较放在下一阶段。
-- 已暂存与未暂存分开展示，同一文件可同时出现。暂存后保留列表位置，刷新过期 diff。提交前显示分支和实际暂存清单，保留现有提交钩子、推送预览及确认。
-- AI 持续写入时保留当前查看位置并显示更新提示。不同会话共用仓库时只称「项目改动」，不推断归属。
+- Resolve terminal paths against the trusted session working directory first, else list candidates in the project. Out-of-scope paths are not opened automatically; text only navigates and is never executed.
+- Unified diff by default with old/new line numbers and hunk navigation. Deleted lines jump to the nearest kept line with a note; deleted files keep a read-only old version. Side-by-side comparison on wide screens in the next stage.
+- Staged and unstaged shown separately; one file may appear in both. Keep list position after staging and refresh stale diffs. Show branch and actual staged list before committing, keep commit hooks, push preview and confirmation.
+- While AI keeps writing, keep the current position and show an update hint. When sessions share a repository call them "project changes" without guessing ownership.
 
-## 4. 分批交付
+## 4. Delivery batches
 
-| 批次 | 负责人及改动范围 | 可独立验收的产物 |
+| Batch | Owner and scope | Independently acceptable artifact |
 |---|---|---|
-| 0 · 建基线 | 产品与 QA，用现有安装包和同机 VS Code 录制下表任务。记录版本、系统缩放、分辨率、仓库与 CLI 版本 | 每项耗时、点击、焦点丢失和失败原因。未支持的任务记录阻塞点，不估算时间 |
-| 1 · P0 布局和焦点 | 桌面端，UI `app.rs`、`panes.rs`、`widgets.rs` | 左中右三栏与中栏底部终端同时可见，AI 和 Shell 独立切换，隐藏与结束分离。通过任务 C、E |
-| 2 · P0 终端 | 终端负责人，UI `terminal.rs`、WB `term.rs` | 历史选择、复制、中文输入、多行粘贴和跨端尺寸回归。通过任务 D、F |
-| 3 · P0 文件操作 | 工作台与桌面端，WB `workbench.rs`、UI `panes.rs` | 快速打开、命令面板、标签固定、直接编辑、基础查找、项目恢复和外部打开。通过任务 A、B、G |
-| 3B · P0 文档预览 | 桌面端负责视图和渲染，工作台提供缓冲区版本及项目资源读取 | Markdown、HTML 的源码、预览、分栏视图及静态资源限制。通过任务 I、J |
-| 4 · P1 审查效率 | 工作台与桌面端，复用现有 Git 查询和写操作 | 项目内容搜索、路径跳转、改动块导航与返回。通过任务 H，再据实测决定是否做并排 diff |
+| 0 · Baseline | Product and QA, record the tasks below with the existing installer and VS Code on the same machine. Record version, scaling, resolution, repository and CLI versions | Time, clicks, focus loss and failure reasons per task. Unsupported tasks note the blocker, no time estimate |
+| 1 · P0 layout and focus | Desktop, UI `app.rs`, `panes.rs`, `widgets.rs` | Three columns and bottom terminal visible together, AI and Shell switch independently, hide and end separated. Passes tasks C, E |
+| 2 · P0 terminal | Terminal owner, UI `terminal.rs`, WB `term.rs` | History selection, copy, Chinese input, multiline paste and cross-device size regression. Passes tasks D, F |
+| 3 · P0 file operations | Workbench and desktop, WB `workbench.rs`, UI `panes.rs` | Quick open, command palette, pinned tabs, direct editing, basic find, project restore and external open. Passes tasks A, B, G |
+| 3B · P0 document preview | Desktop does views and rendering, workbench provides buffer versions and project resource reading | Source, preview, split views of Markdown and HTML and static resource limits. Passes tasks I, J |
+| 4 · P1 review efficiency | Workbench and desktop, reuse existing Git queries and writes | Project content search, path jumps, hunk navigation and return. Passes task H, then decide on side-by-side diff from measurements |
 
-每批提交前先跑受影响模块测试，再跑 `cargo test --workspace`。布局沿用 UI `app.rs:886–967` 的几何测试，增加窗口往返缩放、8 个会话、长路径和 125% 缩放。输入分派用事件序列断言，终端同时检查写入进程的字节。真机验收另附录屏，自动化通过不能替代输入法、触控板与多端实测。
+Before committing each batch run the affected module tests, then `cargo test --workspace`. Keep the geometry tests in UI `app.rs:886–967` and add round-trip window resizing, 8 sessions, long paths and 125% scaling. Assert input dispatch with event sequences, and for the terminal check bytes written to the process. Real-device acceptance adds screen recordings; passing automation does not replace input method, trackpad and multi-device testing.
 
-## 5. 用同一套任务与 VS Code 对照
+## 5. Compare with VS Code on the same tasks
 
-同机同仓库，固定字号、键盘、CLI 和测试文件。让 5 名日常使用 VS Code 的开发者各练习一次，再各做 3 次，交替安排产品顺序。每人先取中位数，再取 5 人中位数。A–E 对比耗时，F–J 以正确性为主。未完成单列，不能从结果中静默剔除。
+Same machine and repository, fixed font size, keyboard, CLI and test files. Five developers who use VS Code daily each practice once and then run 3 times, alternating product order. Take each person's median, then the median of the 5. Compare time for A–E; F–J focus on correctness. Incomplete runs are listed separately, never silently removed.
 
-| 任务 | 起点 → 终点 | 放行标准 |
+| Task | Start → end | Release bar |
 |---|---|---|
-| A 找文件 | 在含 1 万个可见文件的工程中，找到两个同名文件之一并定位第 215 行 | 无需鼠标，已建索引后输入到结果刷新 P95 ≤ 100 ms，单独采集 50 次输入 |
-| B 修改 | 连看 5 个文件，改最后一个，保存，切走后返回 | 最多新增 1 个临时标签，首次输入不丢，光标与撤销记录保留 |
-| C 切焦点 | 编辑器 → 右侧 AI → 底部 Shell → 右侧 AI → 编辑器，重复 10 轮 | 每次切换只需一组按键，零误输入、零额外点击 |
-| D 复制历史 | 普通终端输出 500 行，向上翻 100 行，复制跨屏中文日志 | 内容逐字一致，新输出不抢滚动位置，进程未被中断 |
-| E 多会话 | 同时打开 4 个 AI 和 4 个 Shell，切换任务，收起、最大化再恢复底部终端 | 两栏各自保留活动会话，底部操作不改变右栏尺寸和阅读位置，进程不退出 |
-| F 跨端 | 手机挂接、旋转，桌面隐藏再恢复，输入中文并连续确认候选 20 次 | 无重复提交、错发或持续重排。普通屏和全屏各测一次 |
-| G 切项目 | A 留有未保存修改，切 B 时取消，再保存并完成 A → B → A | 取消时内容完整，返回时标签顺序、目录、光标和活动文件一致 |
-| H 查改动 | AI 写入文件，查看第二个改动块，跳源码，再回 diff 和原终端 | 行号与仓库实际内容一致，原会话与视口保留。暂存区内容不因浏览而变化 |
-| I Markdown 预览 | 修改含中文、表格、代码块和相对路径图片的文档，不保存直接分栏，再缩窄窗口并切回源码 | 预览展示最新修改，磁盘内容不变，光标和撤销记录保留，AI 与 Shell 会话不受影响 |
-| J HTML 预览 | 打开含本地 CSS、图片、脚本、远程资源和越界引用的页面，编辑样式后切换视图 | 本地样式和图片正确显示，脚本不执行、无外部请求、越界资源不可读。渲染失败仍能编辑源码 |
+| A find a file | In a project with 10,000 visible files, find one of two same-named files and go to line 215 | No mouse; after indexing, input to refreshed results P95 ≤ 100 ms over 50 inputs |
+| B edit | View 5 files in a row, change the last, save, switch away and back | At most 1 new temporary tab, first input not lost, cursor and undo kept |
+| C switch focus | Editor → right AI → bottom Shell → right AI → editor, 10 rounds | One key chord per switch, zero wrong input, zero extra clicks |
+| D copy history | Ordinary terminal outputs 500 lines, scroll up 100, copy Chinese log across screens | Byte-exact, new output does not move the position, process not interrupted |
+| E multiple sessions | 4 AI and 4 Shells open, switch tasks, collapse, maximize and restore the bottom terminal | Each column keeps its active session, bottom actions do not change right column size or position, processes do not exit |
+| F cross-device | Phone attaches and rotates, desktop hides and restores, type Chinese and confirm candidates 20 times | No duplicate submit, misdelivery or continuous reflow. Test once on normal and once on full screen |
+| G switch project | A has unsaved changes, cancel when switching to B, then save and do A → B → A | Content intact on cancel; tab order, directory, cursor and active file the same on return |
+| H check changes | AI writes a file, view the second hunk, jump to source, back to diff and terminal | Line numbers match the repository, session and viewport kept. Staged content unchanged by browsing |
+| I Markdown preview | Edit a document with Chinese, tables, code blocks and relative images, split without saving, narrow the window and return to source | Preview shows latest edits, disk unchanged, cursor and undo kept, AI and Shell unaffected |
+| J HTML preview | Open a page with local CSS, images, scripts, remote resources and out-of-scope references, edit styles and switch views | Local styles and images correct, scripts not run, no external requests, out-of-scope not readable. Source editable after render failure |
 
-**首版验收建议**：A–E 每项至少 14/15 次独立完成，对每位参与者计算两款产品成功用时中位数之比，5 人比值的中位数不超过 1.25（RustDev ÷ VS Code）。若任一人缺少可比记录，该项待复测。F、G、I、J 全部通过。出现误杀进程、误发指令、静默覆盖或丢失未保存内容，立即阻断该版本发布。H 作为第 4 批放行条件。
+**First version acceptance**: each of A–E completed independently at least 14/15 times; for each participant compute the ratio of median successful times of the two products, and the median of the 5 ratios at most 1.25 (RustDev ÷ VS Code). If anyone lacks a comparable record, retest that item. F, G, I, J all pass. Any accidental process kill, misdirected command, silent overwrite or lost unsaved content blocks the release immediately. H gates batch 4.
 
-若连续两轮仍有同一项明显落后，先按录屏拆分键鼠步骤、等待时间与渲染延迟。只有测量表明瓶颈来自现有编辑或终端控件，才用失败任务验证替代组件，避免先重写整个客户端。
+If the same item still lags clearly after two rounds, first split keyboard/mouse steps, waiting time and render latency from recordings. Only when measurements show the bottleneck is the existing edit or terminal widget, verify a replacement component with the failing task, avoiding rewriting the whole client first.

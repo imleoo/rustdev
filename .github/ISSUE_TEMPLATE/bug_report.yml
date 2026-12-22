@@ -1,37 +1,37 @@
-name: 缺陷报告 / Bug report
-description: 某个功能与文档或预期不符
+name: Bug report / 缺陷报告
+description: Something does not match the documentation or expectations
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        **不要贴**设备码、验证码、`server.yaml`、密钥、完整的服务器公钥以外的任何凭据。终端截图里如有私人路径或邮箱请先打码。
-        安全漏洞请走 [私有上报](https://github.com/imleoo/rustdev/security/advisories/new)，不要在这里提。
+        **Do not paste** device codes, verification codes, `server.yaml`, keys or any credential other than the full server public key. Redact private paths and email addresses in terminal screenshots.
+        Report security vulnerabilities [privately](https://github.com/imleoo/rustdev/security/advisories/new), not here.
   - type: dropdown
     id: component
     attributes:
-      label: 组件 / Component
-      options: [手机 App (Android), 宿主机桌面界面 (rd-host-ui), 宿主机终端界面 (rd-host-tui), 宿主机命令行 (rd-host), 中继服务器 (rd-server), 运营后台, 文档, 其他]
+      label: Component / 组件
+      options: [Phone app (Android), Host desktop UI (rd-host-ui), Host terminal UI (rd-host-tui), Host command line (rd-host), Relay server (rd-server), Operations console, Documentation, Other]
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: 版本或提交 / Version or commit
-      description: 例如 `0.1.0` 或 `git rev-parse --short HEAD` 的输出
+      label: Version or commit / 版本或提交
+      description: For example `0.1.0` or the output of `git rev-parse --short HEAD`
     validations:
       required: true
   - type: input
     id: platform
     attributes:
-      label: 系统与设备 / OS and device
-      placeholder: macOS 15 arm64 / Windows 11 / Ubuntu 24.04 / Android 14（一加 9 Pro）
+      label: OS and device / 系统与设备
+      placeholder: macOS 15 arm64 / Windows 11 / Ubuntu 24.04 / Android 14 (OnePlus 9 Pro)
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤 / Steps to reproduce
+      label: Steps to reproduce / 复现步骤
       placeholder: |
         1. ...
         2. ...
@@ -40,11 +40,11 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: 预期与实际 / Expected vs actual
+      label: Expected vs actual / 预期与实际
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: 日志或截图 / Logs or screenshots
-      description: 已去掉敏感信息。
+      label: Logs or screenshots / 日志或截图
+      description: With sensitive information removed.

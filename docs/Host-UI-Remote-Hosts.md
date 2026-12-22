@@ -1,100 +1,100 @@
-# 桌面界面连接远程宿主机
+# Desktop UI connecting to remote hosts
 
-桌面界面（`rd-host-ui`）作为"电脑上的手机端"：登录同一账号，连接账号下另一台宿主机，操作它的项目与 AI 会话。server 不改；协议升到版本 5（只在末尾追加，手机端不受影响），为的是远程选择目录与新建项目，见 §3。
+The desktop UI (`rd-host-ui`) acts as "a phone on a computer": sign in to the same account, connect to another host of that account, and operate its projects and AI sessions. The server is unchanged; the protocol was raised to version 5 (append only, phone unaffected) for choosing directories and creating projects remotely, see §3.
 
-## 1. 范围（第一版）
+## 1. Scope (first version)
 
-| 能力 | 手机端 | 桌面远程 | 说明 |
+| Capability | Phone | Desktop remote | Notes |
 |---|---|---|---|
-| 账号登录（邮箱 / 手机验证码） | ✅ | ✅ | 桌面用独立的客户端密钥，设备类型 `Phone` |
-| 同账号宿主机列表（在线状态） | ✅ | ✅ | 排除自己（内嵌宿主机） |
-| 项目列表、文件树、只读查看、语法高亮 | ✅ | ✅ | 复用现有行渲染 |
-| Git 状态、diff | ✅ | ✅ | |
-| Markdown 编辑保存（`rev` 冲突检测） | ✅ | ✅ | 只允许 `.md` / `.markdown` |
-| AI 会话：新建（在项目里）、挂接、输入、改尺寸、结束 | ✅ | ✅ | 复用 `TermCore` 与终端控件；右栏顶行（会话标签、新建、工具选择）和空状态复用 `ai_panel.rs`，与本机界面是同一份代码 |
-| 接管宿主机上正在跑的 CLI | ✅ | ✅ | `ListExternal` / `Takeover` |
-| 选择宿主机上的任意目录作为项目、新建文件夹并 `git init`、关闭项目 | — | ✅ | 协议版本 5 新增，见下 |
-| 同时连多台宿主机 | — | ❌ | 见 §3 |
+| Account sign-in (email / phone code) | ✅ | ✅ | The desktop uses a separate client key, device type `Phone` |
+| Host list of the account (online state) | ✅ | ✅ | Excluding itself (embedded host) |
+| Project list, file tree, read-only viewing, syntax highlighting | ✅ | ✅ | Reuses existing line rendering |
+| Git status, diff | ✅ | ✅ | |
+| Markdown edit and save (`rev` conflict detection) | ✅ | ✅ | Only `.md` / `.markdown` |
+| AI sessions: create (in a project), attach, input, resize, end | ✅ | ✅ | Reuses `TermCore` and the terminal widget; the top row of the right column (session tabs, new, tool choice) and the empty state reuse `ai_panel.rs`, the same code as the local UI |
+| Take over a CLI running on the host | ✅ | ✅ | `ListExternal` / `Takeover` |
+| Choose any directory on the host as a project, create a folder and `git init`, close a project | — | ✅ | New in protocol version 5, below |
+| Connect several hosts at once | — | ❌ | See §3 |
 
-## 2. 架构
+## 2. Architecture
 
 ```mermaid
 flowchart LR
-    subgraph GUI[桌面界面 rd-host-ui]
-        tab[顶部标签栏<br/>本机项目 + 远程宿主机]
-        rv[远程视图 remote_ui]
-        eng[rd-workbench::remote<br/>账号 · 连接 · 模型]
-        term[TermCore 远程后端]
+    subgraph GUI[Desktop UI rd-host-ui]
+        tab[Top tab bar<br/>local projects + remote hosts]
+        rv[Remote view remote_ui]
+        eng[rd-workbench::remote<br/>account · connection · model]
+        term[TermCore remote backend]
         tab --> rv --> eng
         rv --> term --> eng
     end
     eng -- "Noise_XX → server<br/>Route → Noise_IK" --> S[rd-server]
-    S --> H[另一台宿主机 rd-host]
+    S --> H[Another host rd-host]
 ```
 
-| 模块 | 职责 |
+| Module | Responsibility |
 |---|---|
-| `rd-workbench/src/remote.rs` | 与界面无关：客户端密钥与账号请求、单条宿主机连接（后台任务 + 通道）、把 `HostMsg` 汇总成可绘制的模型 |
-| `rd-workbench/src/term.rs` | `TermCore` 增加远程后端：快照/输出来自远程连接，输入/改尺寸/结束发 `ClientMsg` |
-| `rd-host-ui/src/remote_ui.rs` | 远程视图：左（项目与文件、Git）、中（文件 / diff）、右（AI 终端）；登录与选宿主机弹窗 |
-| `rd-host-ui/src/widgets.rs` | 标签栏的远程标签与"连接远程宿主机"入口 |
+| `rd-workbench/src/remote.rs` | UI independent: client key and account requests, one host connection (background task + channel), aggregating `HostMsg` into a drawable model |
+| `rd-workbench/src/term.rs` | `TermCore` gains a remote backend: snapshot/output from the remote connection, input/resize/end send `ClientMsg` |
+| `rd-host-ui/src/remote_ui.rs` | Remote view: left (projects and files, Git), middle (file / diff), right (AI terminal); sign-in and host picker dialogs |
+| `rd-host-ui/src/widgets.rs` | Remote tabs in the tab bar and the "Connect to a remote host" entry |
 
-## 3. 远程选择目录与新建项目
+## 3. Choosing directories and creating projects remotely
 
-只有 git 仓库和手机端发现根目录下的项目可选，新建一个项目要跑到那台机器上操作，所以补了目录选择：
+Only git repositories and projects under phone discovery roots were selectable, and creating a project meant operating on that machine, so directory selection was added:
 
-| 步骤 | 界面 | 协议 |
+| Step | UI | Protocol |
 |---|---|---|
-| 入口 | 左栏项目行的 `＋`、项目下拉里的"打开其他目录…"、没有项目时的"打开目录…"按钮 | — |
-| 浏览 | 路径栏（可输入绝对路径回车跳转）、上一级、主目录、子目录列表（git 仓库带标记）、显示隐藏目录 | `BrowseDir` → `Browse` |
-| 新建 | 列表下方输入名称 → "新建文件夹"，成功后自动进入并默认勾上"初始化 git 仓库" | `CreateDir` → `Browse` |
-| 打开 | "打开此目录"，成功后对话框关闭并选中新项目 | `OpenProject` → `Opened` + `Projects` |
-| 关闭 | 项目行的 `⋯` → "关闭此项目"（目录和文件都保留） | `CloseProject` → `Projects` |
+| Entry | `＋` on the project row in the left column, "Open another directory…" in the project dropdown, "Open directory…" button when there is no project | — |
+| Browse | Path bar (type an absolute path and Enter to jump), up, home, subdirectory list (git repositories marked), show hidden | `BrowseDir` → `Browse` |
+| Create | Type a name under the list → "New folder"; on success enters it with "Initialize git repository" checked by default | `CreateDir` → `Browse` |
+| Open | "Open this directory"; the dialog closes and the new project is selected | `OpenProject` → `Opened` + `Projects` |
+| Close | `⋯` on the project row → "Close this project" (directory and files kept) | `CloseProject` → `Projects` |
 
-兼容：宿主机接受版本 4 与 5，回应客户端发来的版本；新桌面端连旧宿主机会得到"宿主机版本太旧"的提示。持久化：桌面宿主机把远程打开 / 关闭的项目写回 `host.toml`；无界面 `rd-host` 不持久化。
+Compatibility: the host accepts versions 4 and 5 and answers with the client's version; a new desktop connecting to an old host gets "host version too old". Persistence: the desktop host writes remotely opened / closed projects back to `host.toml`; the headless `rd-host` does not persist them.
 
-## 4. 约束与取舍
+## 4. Constraints and trade-offs
 
-| 约束 | 原因 | 处理 |
+| Constraint | Reason | Handling |
 |---|---|---|
-| 同一设备密钥在 server 上只保留一条连接 | 新连接顶掉旧连接（[设计](Design) §4.6） | 桌面客户端用**独立密钥**，不影响内嵌宿主机；客户端自己同一时刻只保持一条远程连接，切换远程标签即重连 |
-| 账号请求也占用同一条连接 | 同上 | 宿主机列表只在登录后、打开连接面板、点刷新时拉取；已连接时刷新会断开当前连接，界面先提示 |
-| `HostMsg::Error` 不带请求编号 | 协议如此 | 错误统一弹 Toast，不绑定到某个请求 |
-| 同一连接上同一时刻只挂接一个会话 | `Attach` / `Detach` 是连接级状态 | 切会话 = 重新 `Attach`，快照还原整屏 |
-| 宿主机终端尺寸 | 见 [终端尺寸策略](Host-Desktop-UX-Plan) | 以本机窗口为准：面板尺寸变化时发 `Resize`，不按对端挂接数反复适配 |
+| One device key keeps one connection on the server | A new one replaces the old ([Design](Design) §4.6) | The desktop client uses a **separate key**, not affecting the embedded host; the client itself keeps only one remote connection at a time and reconnects when switching remote tabs |
+| Account requests also use that same connection | Same | The host list is fetched only after sign-in, when opening the connect panel, and on refresh; refreshing while connected drops the current connection, and the UI warns first |
+| `HostMsg::Error` carries no request number | Protocol | Errors pop up as a toast, not bound to a request |
+| One attached session at a time per connection | `Attach` / `Detach` are connection-level state | Switching session = `Attach` again, the snapshot restores the screen |
+| Host terminal size | See [terminal size policy](Host-Desktop-UX-Plan) | The local window is authoritative: send `Resize` when the panel size changes, without repeatedly adapting to the peer's attach count |
 
-## 5. 使用
+## 5. Usage
 
-| 步骤 | 操作 |
+| Step | Action |
 |---|---|
-| 1 | 顶部标签栏最右的显示器图标 → "连接远程宿主机" |
-| 2 | 首次：输入和手机端相同的邮箱 → 发送验证码 → 登录。桌面端以「<本机设备名> · 桌面端」登记进账号，之后不用再登录 |
-| 3 | 列表里选在线的宿主机 → 连接。标签栏出现带显示器图标、绿色顶线的远程标签 |
-| 4 | 左栏选项目、浏览文件或看改动；中栏看文件 / diff，`.md` 可编辑并 ⌘S 保存；右栏新建、切换、结束 AI 会话，或接管那台宿主机上正在跑的 CLI |
-| 5 | 点任意本机项目标签回到本机；连接随即释放，对端会话继续运行 |
+| 1 | The monitor icon at the far right of the top tab bar → "Connect to a remote host" |
+| 2 | First time: enter the same email as on the phone → send code → sign in. The desktop registers in the account as "<device name> · desktop" and needs no further sign-in |
+| 3 | Choose an online host in the list → connect. A remote tab with a monitor icon and a green top line appears |
+| 4 | Left column: choose a project, browse files or view changes; middle: view file / diff, `.md` editable and saved with ⌘S; right: create, switch, end AI sessions, or take over a CLI running on that host |
+| 5 | Click any local project tab to return; the connection is released and the remote session keeps running |
 
-## 6. 验收与状态
+## 6. Acceptance and status
 
-| # | 验收项 | 方式 | 状态 |
+| # | Item | Method | Status |
 |---|---|---|---|
-| 1 | 登录（邮箱验证码）、列出同账号宿主机、连接、读项目与文件、git status / diff | `rd-workbench/tests/remote_e2e.rs`（真实 server + 真实 host） | ✅ |
-| 2 | Markdown 写入：版本号对得上成功；旧版本号返回 `conflict` 且文件不动；源码文件被拒绝 | 同上 | ✅ |
-| 3 | 新建会话在项目目录里启动、输入、收到输出、改尺寸后对端 PTY 同步、丢连接重连后重新挂接并还原屏幕、结束会话 | 同上 | ✅ |
-| 4 | 另一个账号的客户端被 server 拒绝（`not allowed`）；错误验证码有提示且保持未登录 | 同上 | ✅ |
-| 5 | 界面：连上后自动请求项目与根目录；点文件树展开目录并打开文件；新建会话后终端按右栏大小改对端尺寸；切回本机释放连接 | `rd-host-ui` 的 `remote_tests.rs`，逐帧驱动真实界面代码 | ✅ |
-| 6 | 登录面板在未登录状态下能绘制，验证码错误显示在面板里 | 同上 | ✅ |
-| 7 | 目录选择：浏览、新建文件夹（非法名被拒）、`git init` 后打开为项目、关闭项目；版本 4 客户端仍能连接 | `remote_e2e.rs`、`protocol_e2e.rs`、`browse.rs` 单元测试 | ✅ |
-| 8 | 目录选择对话框的整条界面路径（含新建后自动进入、勾选 git init、打开后选中） | `remote_ui.rs` 的 `the_folder_picker_…` | ✅ |
-| 9 | 外观：连接面板、目录选择、确认框等对话框，远程三栏 | 本机截图目视（macOS 浅色主题，窗口 1280×832） | ✅ 深色主题与窄窗口未看 |
+| 1 | Sign in (email code), list hosts of the account, connect, read projects and files, git status / diff | `rd-workbench/tests/remote_e2e.rs` (real server + real host) | ✅ |
+| 2 | Markdown write: matching revision succeeds; old revision returns `conflict` and leaves the file; source files refused | Same | ✅ |
+| 3 | New session starts in the project directory, input, output received, remote PTY follows resize, re-attach and restore after losing the connection, end session | Same | ✅ |
+| 4 | A client of another account is refused by the server (`not allowed`); a wrong code shows a message and stays signed out | Same | ✅ |
+| 5 | UI: requests projects and roots after connecting; clicking the tree expands directories and opens files; after creating a session the terminal resizes the remote to the right column size; switching back to local releases the connection | `remote_tests.rs` of `rd-host-ui`, driving real UI code frame by frame | ✅ |
+| 6 | The sign-in panel draws when signed out, code errors show in the panel | Same | ✅ |
+| 7 | Directory selection: browse, new folder (illegal names refused), open as project after `git init`, close; version 4 clients can still connect | `remote_e2e.rs`, `protocol_e2e.rs`, `browse.rs` unit tests | ✅ |
+| 8 | The whole UI path of the directory picker (auto enter after creation, check git init, selected after opening) | `the_folder_picker_…` in `remote_ui.rs` | ✅ |
+| 9 | Appearance: connect panel, directory picker, confirmation dialogs, remote three columns | Visual check of screenshots on this machine (macOS light theme, 1280×832 window) | ✅ dark theme and narrow windows not checked |
 
-## 7. 已知限制
+## 7. Known limits
 
-| 限制 | 说明 |
+| Limit | Notes |
 |---|---|
-| 一次只连一台 | 切换远程标签即重连；对端会话不受影响 |
-| 刷新宿主机列表会断开当前连接 | 账号请求与宿主机连接共用 server 上的同一条连接。已连接时点"刷新"会先断开并提示 |
-| 连接断开不会自动重连 | 显示"重新连接"按钮；对端会话仍在，重连后点右栏顶部的会话标签重新挂接 |
-| 终端里的路径点击不能跳转到远程文件 | 本机终端可以，远程暂不支持 |
-| Markdown 只有源码编辑，没有预览；非 `.md` 文件只读 | 与手机端一致（协议只允许写 Markdown） |
-| 超过 5000 行的文件不做语法着色 | 着色在界面线程里做 |
-| 修改设置里的 server 或钉扎后，已建立的远程连接会被释放 | 下次使用时按新设置重建客户端 |
+| One host at a time | Switching remote tabs reconnects; remote sessions unaffected |
+| Refreshing the host list drops the current connection | Account requests and the host connection share one server connection. "Refresh" while connected warns and disconnects first |
+| No automatic reconnect | A "Reconnect" button appears; the remote session remains, click its tab at the top of the right column to re-attach |
+| Clicking a path in the terminal does not jump to a remote file | Works in the local terminal, not yet remote |
+| Markdown has source editing only, no preview; non-`.md` files are read-only | Same as the phone (the protocol only allows writing Markdown) |
+| No syntax coloring for files over 5000 lines | Coloring runs on the UI thread |
+| Changing server or pin in settings releases an established remote connection | The client is rebuilt with the new settings on next use |

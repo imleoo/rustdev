@@ -1,158 +1,158 @@
-# 账号体系：邮箱注册登录与多用户
+# Accounts: email sign-up and multiple users
 
-> **2026-12-20 变更：只保留邮箱登录。** 服务端与 App 的 `SendCode`/`Verify` 不再接受手机号 `target`（返回 `MethodUnavailable`），手机登录入口已关闭。已有手机号账号的**数据仍保留在数据库中**，但无法再用手机号登录。下文凡涉及"手机号注册登录/发送"的描述均为历史设计，仅对存量数据仍成立；新登录一律用邮箱。
+> **Change on 2026-12-20: email sign-in only.** `SendCode`/`Verify` in the server and app no longer accept a phone number as `target` (they return `MethodUnavailable`), and the phone sign-in entry is closed. **Data of existing phone accounts stays in the database** but can no longer be used to sign in. Anything below about "phone sign-up/sending" is historical design that applies only to legacy data; all new sign-ins use email.
 
-状态（2026-12-21）：**A1 server、A2 host、A3 App 已完成；A4 部署已上线（仅邮件通道）。** 线上 `b517.com` 当前为**开放注册**，见 [VPS 部署](Deployment) §10。手机号与短信已下线：`TencentSms`、`--sms`、`--country-codes` 的代码仍在，但没有任何请求能走到它们。进度见 §9；验收见 [运营维度验收](Acceptance)。
+Status (2026-12-21): **A1 server, A2 host and A3 app done; A4 deployment live (email channel only).** Production `b517.com` currently has **open registration**, see [VPS deployment](Deployment) §10. Phone and SMS are removed: the `TencentSms`, `--sms` and `--country-codes` code remains, but no request can reach it. Progress in §9; acceptance in [Operational acceptance](Acceptance).
 
-2026-12-06 变更：登录标识增加**邮箱**（Resend 发信，`SendCode`/`Verify` 的 `target` 含 `@` 即邮箱）；增加账号停用、自助注销、审计与运营后台（见 [运营后台与运维](Operations)）。手机号登录随后在 2026-12-20 下线（见页首说明）。
+2026-12-06 change: **email** added as a sign-in identifier (sent through Resend; a `target` containing `@` in `SendCode`/`Verify` is an email); account suspension, self-service deletion, audit and the operations console added (see [Operations](Operations)). Phone sign-in was later removed on 2026-12-20 (see the note at the top).
 
-2026-12-07 变更：设备码改为 **8 位纯数字**，并增加按 IP 的认领失败限制（§5.3）；宿主机有了桌面界面 `rd-host-ui`，设备码直接显示在窗口里，并支持“退出账号”和被移除后自动换新码（[宿主机部署](Host-Setup) §3）。
+2026-12-07 change: device codes are **8 digits**, with a per-IP limit on failed claims (§5.3); the host has a desktop UI `rd-host-ui` that shows the device code in the window and supports "Sign out" and automatically getting a new code after removal ([Host setup](Host-Setup) §3).
 
-## 1. 目标与范围
+## 1. Goals and scope
 
-| 项 | 内容 |
+| Item | Content |
 |---|---|
-| 目标 | 用户用邮箱加验证码注册、登录；每个用户只能管理自己的宿主机和手机；用户不再接触公钥、配对令牌、配对链接 |
-| 本期不做 | 密码登录、第三方登录、同一台宿主机共享给其他用户、套餐与计费 |
-| 不变 | 终端与文件内容仍然端到端加密；server 仍然只转发密文；设备密钥仍然是数据面的凭据 |
+| Goal | Users sign up and in with email plus a code; each user manages only their own hosts and phones; users never deal with public keys, pairing tokens or pairing links |
+| Not in this phase | Password or third-party sign-in, sharing one host with other users, plans and billing |
+| Unchanged | Terminal and file content stays end-to-end encrypted; the server still only forwards ciphertext; device keys remain the data plane credential |
 
-## 2. 已确认的决策（2026-12-06）
+## 2. Confirmed decisions (2026-12-06)
 
-| # | 决策 | 结论 | 影响 |
+| # | Decision | Outcome | Effect |
 |---|---|---|---|
-| 1 | 信任模型 | **A 账号托管 + 指纹展示** | server 进入信任链，见 §3 |
-| 2 | 验证码通道 | ~~腾讯云短信~~ → **只用邮件（Resend）**（2026-12-20 改） | 短信模板始终没有开通；手机号登录已下线，不再需要短信凭据 |
-| 3 | 注册策略 | **开放注册**（线上自 2026-12-21 生效） | 邮件额度被占满的风险，见 §4 |
-| 4 | 旧的公钥配对模式 | **移除**（2026-12-07 已执行） | 旧代码、测试与文档已删除，协议版本升到 3，见 §8 |
+| 1 | Trust model | **A: account-hosted + fingerprint display** | The server joins the trust chain, see §3 |
+| 2 | Code channel | ~~Tencent Cloud SMS~~ → **email only (Resend)** (changed 2026-12-20) | The SMS template was never approved; phone sign-in is removed and SMS credentials are no longer needed |
+| 3 | Registration policy | **Open registration** (live in production since 2026-12-21) | Risk of the email quota being exhausted, see §4 |
+| 4 | Old public-key pairing | **Removed** (done 2026-12-07) | Old code, tests and docs deleted, protocol version raised to 3, see §8 |
 
-## 3. 核心判断与信任边界
+## 3. Core judgment and trust boundary
 
-**账号层在上，设备密钥在下。** 邮箱账号替换的是"身份与授权"；设备的 X25519 密钥继续存在，只是自动生成、自动登记到账号，用户看不见。不能去掉它：Noise 握手和端到端加密依赖它，去掉就等于 server 能读全部终端内容。
+**The account layer sits on top; device keys sit underneath.** The email account replaces "identity and authorization"; each device's X25519 key still exists, only it is generated and registered to the account automatically and the user never sees it. It cannot be removed: the Noise handshake and end-to-end encryption depend on it, and removing it would let the server read all terminal content.
 
-| 层 | 现在 | 目标 |
+| Layer | Before | Target |
 |---|---|---|
-| 用户身份 | 无 | 邮箱 + 邮件验证码 |
-| 授权 | ~~host 本机白名单 + 配对令牌~~（已移除） | server 按账号判断：同一账号下、未被撤销的设备才能互相路由；宿主机再检查 server 的声明 |
-| 设备凭据 | 用户可见的公钥、令牌、链接 | 同一把设备密钥，自动生成、自动登记 |
-| 数据面 | Noise 端到端加密 | 不变 |
+| User identity | None | Email + email code |
+| Authorization | ~~host-local allowlist + pairing token~~ (removed) | The server decides by account: only unrevoked devices of the same account are routed to each other; the host additionally checks the server's claim |
+| Device credential | Public keys, tokens, links visible to users | The same device key, generated and registered automatically |
+| Data plane | Noise end-to-end encryption | Unchanged |
 
-**方案 A 的信任边界（必须如实告知用户）：** 手机从 server 的账号目录得知宿主机身份，所以**控制 server 的人理论上可以给某个账号添加一台伪造设备，进而读取该账号的会话**。缓解：App 与 host 日志都显示设备指纹，在意的用户可以手工核对；以后可以加方案 B（新设备首次连宿主机时在宿主机侧确认）。对"自己的 VPS 加少数朋友"可以接受；若作为公开多租户服务，需要在隐私说明里写明。
+**Trust boundary of option A (users must be told plainly):** the phone learns host identities from the server's account directory, so **whoever controls the server could in theory add a forged device to an account and read that account's sessions**. Mitigations: the app and host log both show device fingerprints for users who want to compare; option B (confirm on the host when a new device first connects) can be added later. Acceptable for "your own VPS plus a few friends"; a public multi-tenant service must state it in the privacy notice.
 
-## 4. 开放注册的风险与前置条件
+## 4. Risks of open registration and preconditions
 
-任何人都能触发发送邮件，**被刷会占满免费额度，之后所有人都收不到验证码**。已有的防护：
+Anyone can trigger sending email, and **abuse exhausts the free quota, after which nobody receives codes**. Existing protections:
 
-| 防护 | 默认值 |
+| Protection | Default |
 |---|---|
-| 每邮箱冷却 | 60 秒 1 条 |
-| 每邮箱 | 1 小时 5 条、1 天 10 条 |
-| 每 IP | 1 小时 20 条 |
-| **全站每日条数熔断** | 邮件 100 条（`--email-daily-cap`，也可在后台改），到顶后所有发送被拒；计数落盘，重启不清零。Resend 免费档日上限也是 100，被占满时所有人收不到验证码 |
-| 验证码 | 6 位、5 分钟有效、最多试 5 次、单次有效 |
-| 不泄露邮箱是否已注册 | 发送接口对新老邮箱返回完全相同 |
+| Per-email cooldown | 1 per 60 seconds |
+| Per email | 5 per hour, 10 per day |
+| Per IP | 20 per hour |
+| **Site-wide daily circuit breaker** | 100 emails (`--email-daily-cap`, also adjustable in the console); beyond it every send is refused; the count is persisted and survives restarts. Resend's free tier is also 100 a day, and when exhausted nobody receives codes |
+| Code | 6 digits, valid 5 minutes, at most 5 attempts, single use |
+| No disclosure of whether an email is registered | The send endpoint returns exactly the same for new and existing emails |
 
-**现状：图形验证码没有做，线上却是开放注册。** 被刷时在运营后台“设置”里把注册策略改成“仅名单”或“关闭”，立即生效，不用重启。图形验证码做完之前，对公网开放的风险由运营者承担。
+**Current state: there is no image captcha, yet production has open registration.** If abused, change the registration policy to "allowlist" or "closed" under "Settings" in the console; it takes effect immediately without restart. Until a captcha exists, the operator bears the risk of being open to the public internet.
 
-## 5. 设计
+## 5. Design
 
-### 5.1 账号操作走现有的 WebSocket，不新增 HTTP 接口
+### 5.1 Account operations use the existing WebSocket; no new HTTP API
 
-| 点 | 说明 |
+| Point | Notes |
 |---|---|
-| 为什么 | 设备密钥本身就是凭据，Noise 握手已经证明了"这个连接持有这把密钥"。账号操作直接绑定到这把已证明的密钥，**无法拿别人的公钥去占位注册**；也不需要新的 nginx 路径、令牌或会话 |
-| 新帧 | `Ctl`（设备 → server，请求，`conn_id` 作请求 ID）、`CtlReply`（server → 设备，应答或推送）。载荷为 postcard 编码的请求与应答 |
-| 未登记设备 | 只允许发 `SendCode`、`Verify`、`HostEnroll` 与 Ping；不能路由 |
-| 登录状态 | 就是"这把密钥已登记到某个账号"，持久化在 server。没有令牌，也没有会话过期；退出登录就是删除这条登记 |
-| 路由 | `Route(src → dst)` 放行当且仅当：两台设备都已登记，且属于同一账号。放行时在 `ConnOpen` 载荷末尾追加一个字节 `0x01` 表示"server 声明同一账号"，宿主机没看到它就拒绝。只有开发用的 `--dev-open-routing` 下不带该字节 |
+| Why | The device key itself is the credential, and the Noise handshake already proves "this connection holds this key". Account operations bind directly to that proven key, so **nobody can register someone else's public key to squat on it**; no new nginx path, token or session is needed |
+| New frames | `Ctl` (device → server, request, `conn_id` as request ID) and `CtlReply` (server → device, reply or push). Payloads are postcard-encoded requests and replies |
+| Unregistered devices | May only send `SendCode`, `Verify`, `HostEnroll` and Ping; cannot route |
+| Signed-in state | Simply "this key is registered to an account", persisted on the server. No tokens and no session expiry; signing out deletes the registration |
+| Routing | `Route(src → dst)` is allowed if and only if both devices are registered and belong to the same account. When allowed, one byte `0x01` is appended to the `ConnOpen` payload meaning "the server claims same account"; the host refuses without it. Only the development flag `--dev-open-routing` omits it |
 
-### 5.2 请求
+### 5.2 Requests
 
-| 请求 | 谁发 | 作用 |
+| Request | Sender | Effect |
 |---|---|---|
-| `SendCode{target}` | 未登记或已登记的手机 | `target` 必须是邮箱（含 `@`）；不含 `@` 的一律返回 `MethodUnavailable`。校验、限流、熔断、生成验证码并通过邮件发出 |
-| `Verify{target, code, device_name, kind}` | 手机 | 校验验证码；新账号按注册策略创建；把当前连接的设备密钥登记到该账号 |
-| `Whoami` / `ListDevices` | 已登记设备 | 账号信息、设备列表（名称、类型、指纹、是否在线、是否本机） |
-| `RenameDevice` / `RemoveDevice` | 已登记设备 | 只能操作自己账号下的设备；撤销立即断开该设备的连接 |
-| `Logout` | 已登记设备 | 删除本机的登记（宿主机界面的“退出账号”也是它） |
-| `DeleteAccount` | 已登记设备 | 注销账号：删除账号、全部设备登记与登录索引，不可恢复 |
-| `HostEnroll{name}` | 宿主机（未登记） | 申请 8 位数字设备码，10 分钟有效；连接保持，等待被认领 |
-| `ClaimHost{code}` | 手机（已登记） | 把对应宿主机登记到自己的账号；向等待中的宿主机推送 `HostEnrolled` |
+| `SendCode{target}` | Unregistered or registered phone | `target` must be an email (contains `@`); anything else returns `MethodUnavailable`. Validates, rate limits, checks the breaker, generates the code and emails it |
+| `Verify{target, code, device_name, kind}` | Phone | Checks the code; creates a new account per registration policy; registers this connection's device key to the account |
+| `Whoami` / `ListDevices` | Registered device | Account info and device list (name, type, fingerprint, online, whether this device) |
+| `RenameDevice` / `RemoveDevice` | Registered device | Only devices of its own account; revoking disconnects that device immediately |
+| `Logout` | Registered device | Deletes this device's registration (also what "Sign out" in the host UI does) |
+| `DeleteAccount` | Registered device | Deletes the account, all device registrations and sign-in indexes; irreversible |
+| `HostEnroll{name}` | Host (unregistered) | Requests an 8-digit device code valid for 10 minutes; keeps the connection waiting to be claimed |
+| `ClaimHost{code}` | Phone (registered) | Registers the corresponding host to its account and pushes `HostEnrolled` to the waiting host |
 
-### 5.3 宿主机加入账号（设备码流程，宿主机上不用收验证码）
+### 5.3 Joining a host (device code flow; no email code on the host)
 
-| 步 | 操作 |
+| Step | Action |
 |---|---|
-| 1 | 宿主机运行（`rd-host-ui` 或 `rd-host`）；连上 server 后发 `Whoami`，未登记就自动发 `HostEnroll` 申请设备码，窗口或日志里显示 `1234 5678` 与倒计时。码过期会自动换新 |
-| 2 | 用户在已登录的 App 里点"添加宿主机"，输入这个码 |
-| 3 | server 把宿主机密钥登记到该账号，向宿主机推送 `HostEnrolled` |
-| 4 | 之后宿主机自动出站连接；App 的"宿主机"列表里出现它 |
-| 5 | 宿主机每 30 秒发一次 `Whoami` 确认归属：在 App 或后台被移除后会发现自己已不在账号里，自动申请新码；界面的“退出账号”发 `Logout`，同样自动换新码 |
+| 1 | The host runs (`rd-host-ui` or `rd-host`); after connecting it sends `Whoami`, and if unregistered sends `HostEnroll` for a device code, shown in the window or log as `1234 5678` with a countdown. Expired codes are replaced automatically |
+| 2 | In the signed-in app the user taps "Add host" and enters the code |
+| 3 | The server registers the host key to the account and pushes `HostEnrolled` to the host |
+| 4 | From then on the host connects out automatically and appears in the app's "Hosts" list |
+| 5 | The host sends `Whoami` every 30 seconds to confirm ownership: after removal from the app or console it notices and requests a new code; "Sign out" in the UI sends `Logout` and likewise gets a new code |
 
-`rd-host login` 是手工方式，只在服务没运行时用：同一密钥只保留一条 server 连接，服务和它会互相顶掉。
+`rd-host login` is the manual way, for use only when the service is not running: one key keeps one server connection, so the service and this command would kick each other off.
 
-设备码是 **8 位纯数字**（显示为 `1234 5678`，认领时空格和连字符会被忽略）。码空间只有 10⁸，所以限制认领失败：
+The device code is **8 digits** (shown as `1234 5678`; spaces and hyphens are ignored when claiming). The code space is only 10⁸, so failed claims are limited:
 
-| 限制 | 值 | 说明 |
+| Limit | Value | Notes |
 |---|---|---|
-| 按账号 | 失败 5 次，冷却 10 分钟 | 冷却期内连正确的码也不受理 |
-| 按 IP | 失败 20 次（可配 `claim_ip_max_failures`），冷却 10 分钟 | 拦住多个账号从同一 IP 轮流猜；IP 取自反向代理的 `X-Real-IP` |
-| 有效期 | 10 分钟，单次有效，重新申请旧码作废 | |
-| 残余风险 | 攻击者用大量账号和 IP 猜，并且恰好撞上某个在有效期内的码 | 后果是对方账号获得该宿主机的终端权限。已有的缓解：注册受邮件上限约束；宿主机界面显示加入的账号并可随时“退出账号”。更强的做法是宿主机上弹确认（显示申请加入的账号，点允许才生效），未做 |
+| Per account | 5 failures, 10-minute cooldown | During cooldown even the correct code is refused |
+| Per IP | 20 failures (configurable `claim_ip_max_failures`), 10-minute cooldown | Stops several accounts guessing in turn from one IP; IP from the reverse proxy's `X-Real-IP` |
+| Lifetime | 10 minutes, single use, requesting a new one voids the old | |
+| Residual risk | An attacker guesses with many accounts and IPs and happens to hit a live code | The attacker's account gains terminal access to that host. Existing mitigations: registration is bounded by the email cap; the host UI shows the joined account and can "Sign out" at any time. Stronger would be a confirmation popup on the host (show the requesting account, effective only after Allow); not done |
 
-### 5.4 存储
+### 5.4 Storage
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| 引擎 | `redb` 5.0.1：纯 Rust、嵌入式、ACID，不需要 C 编译器，交叉编译到 VPS 无障碍（SQLite 与 TLS 客户端库 `ring` 都需要）。要求 Rust 1.90，仓库固定的 1.95 满足 |
-| 表 | `users`、`contact_index`（邮箱哈希 → 用户；存量手机号账号的哈希也在这里）、`devices`（公钥 → 设备）、`otp`、`send_log`（用于限流与熔断，保留 2 天）、`meta`、`audit`（审计，默认保留 30 天）、`kv`（运营后台保存的设置） |
-| 邮箱 | 转小写；库里存 HMAC-SHA256(pepper, 规范化后的标识) 用于查找，另存掩码（`a***@example.com`）用于显示。pepper 单独存一个 0600 文件，不与数据库放一起。存量手机号账号（E.164 规范化，掩码如 `138****8000`）数据保留，不可再登录；**手机号熵很低，其哈希只是纵深防御，不能当作匿名化** |
-| 验证码 | 只存 HMAC 哈希；常量时间比较；先递增尝试次数并落盘再比较，防并发爆破 |
-| 设备码与认领失败计数 | 只在内存（计数按账号和按 IP），10 分钟有效，重启即失效 |
+| Engine | `redb` 5.0.1: pure Rust, embedded, ACID, no C compiler needed, so cross-compiling to the VPS is straightforward (SQLite and the TLS library `ring` both need one). Requires Rust 1.90; the pinned 1.95 qualifies |
+| Tables | `users`, `contact_index` (email hash → user; legacy phone account hashes too), `devices` (public key → device), `otp`, `send_log` (rate limiting and breaker, kept 2 days), `meta`, `audit` (kept 30 days by default), `kv` (settings saved by the console) |
+| Email | Lowercased; stored as HMAC-SHA256(pepper, normalized identifier) for lookup plus a mask (`a***@example.com`) for display. The pepper is a separate 0600 file, not stored with the database. Legacy phone accounts (E.164 normalized, masks like `138****8000`) keep their data and cannot sign in; **phone numbers have very low entropy, so their hashes are defense in depth only and not anonymization** |
+| Codes | Only HMAC hashes; constant-time comparison; the attempt count is incremented and persisted before comparing, against concurrent brute force |
+| Device codes and claim failure counters | Memory only (counted per account and per IP), 10 minutes, gone on restart |
 
-### 5.5 验证码发送器
+### 5.5 Code senders
 
-抽象成 `CodeSender`：`DevSender`（验证码写日志，供开发与测试，线上禁用）、`ResendEmail`（邮件，Resend HTTP 接口）、`TencentSms`（腾讯云短信，TC3-HMAC-SHA256 签名；**代码保留，没有入口可达，从未真实发送过**）。凭据放 systemd 的 `EnvironmentFile`（0600），不进仓库。
+Abstracted as `CodeSender`: `DevSender` (writes codes to the log, for development and tests, forbidden in production), `ResendEmail` (email via Resend's HTTP API), `TencentSms` (Tencent Cloud SMS with TC3-HMAC-SHA256 signing; **code kept, no entry point reaches it, never actually sent**). Credentials go in the systemd `EnvironmentFile` (0600), not the repository.
 
-### 5.6 host 侧
+### 5.6 Host side
 
-host 只接受 `ConnOpen` 带 `0x01` 的对端（server 声明属于同一账号），并在日志与界面里记录对端的设备指纹；没有这个声明的连接一律关闭，也没有任何别的放行方式。host 自己也必须已登记到账号：服务模式会自动申请设备码，不用另外运行 `rd-host login`。
+The host accepts only peers whose `ConnOpen` carries `0x01` (server claims same account) and records the peer's device fingerprint in the log and UI; connections without it are closed, and there is no other way in. The host itself must also be registered to an account: service mode requests a device code automatically, with no need to run `rd-host login`.
 
-## 6. 构建影响
+## 6. Build impact
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| 存储 | `redb` 纯 Rust，无影响 |
-| 邮件 HTTPS 调用 | 需要 TLS 客户端，用 rustls + `ring`，含 C 代码，所以 VPS 构建已改为在 Docker 里构建 x86_64（glibc），见 `scripts/build-server-vps.sh` |
+| Storage | `redb` is pure Rust, no impact |
+| HTTPS for email | Needs a TLS client; rustls + `ring` contain C code, so the VPS build now builds x86_64 (glibc) in Docker, see `scripts/build-server-vps.sh` |
 
-## 7. 需要你确认或自己完成的事项
+## 7. Items you must confirm or complete yourself
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| 合规 | 邮箱（以及库里存量的手机号）属于个人信息：多用户公开使用需要隐私政策、用户同意、最小化保存、账号注销能力。仅自己与少数朋友使用时可从简，但数据层按此设计，避免返工 |
-| 公开注册前 | 先做图形验证码，见 §4 |
+| Compliance | Email (and legacy phone numbers in the store) is personal information: public multi-user use needs a privacy policy, user consent, data minimization and account deletion. For yourself and a few friends this can be light, but the data layer is designed for it to avoid rework |
+| Before public registration | Add an image captcha first, see §4 |
 
-## 8. 旧模式的移除（A6，2026-12-07 已完成）
+## 8. Removal of the old mode (A6, done 2026-12-07)
 
-用户明确要求后执行。移除的内容：
+Executed at the user's explicit request. Removed:
 
-| 层 | 移除 |
+| Layer | Removed |
 |---|---|
-| 协议 | `Allow`（8）、`PairWindow`（9）两种帧，编号保留不再使用；`Pair`、`Paired` 两条消息；协议版本 2→3 |
-| server | 配对关系与配对窗口的内存表、`max_pair_window`；`require_pairing` 改名 `require_account`（关闭仅用于开发测试）；`--allow-unpaired` 改名 `--dev-open-routing`；错误文字 `not paired` 改为 `not allowed` |
-| 宿主机 | `policy.rs`（设备白名单文件）与 `Pairing`、令牌与窗口、`--pair`、`--allow`、`--allow-any`、`--devices`、`rd-host devices`、`SIGUSR1`；`--trust-accounts` 成为默认（参数仍被接受，只提示可去掉） |
-| 命令行与桥接 | `rd-cli pair`、`pair_host`、配对链接解析 |
-| App | “粘贴配对链接”页面与所有入口 |
-| 测试 | 配对相关的 5 个宿主机端到端测试、5 个服务器加固测试、1 个旧模式并存测试、2 个桥接测试；宿主机的端到端测试改成全部经过真实的账号流程 |
+| Protocol | `Allow` (8) and `PairWindow` (9) frames, numbers reserved and unused; the `Pair` and `Paired` messages; protocol version 2→3 |
+| server | In-memory pairing relations and pairing windows, `max_pair_window`; `require_pairing` renamed `require_account` (disabling only for development tests); `--allow-unpaired` renamed `--dev-open-routing`; error text `not paired` became `not allowed` |
+| Host | `policy.rs` (device allowlist file) and `Pairing`, tokens and windows, `--pair`, `--allow`, `--allow-any`, `--devices`, `rd-host devices`, `SIGUSR1`; `--trust-accounts` became the default (still accepted, only says it can be dropped) |
+| Command line and bridge | `rd-cli pair`, `pair_host`, pairing link parsing |
+| App | The "Paste pairing link" page and all entry points |
+| Tests | 5 pairing-related host e2e tests, 5 server hardening tests, 1 old-mode coexistence test, 2 bridge tests; host e2e tests now all go through the real account flow |
 
-删除后只剩一种放行方式：同一账号。`host.devices` 文件如果还在磁盘上，不再被读取，可以删除。
+After removal there is one way in: same account. A leftover `host.devices` file on disk is no longer read and can be deleted.
 
-## 9. 分阶段与进度
+## 9. Phases and progress
 
-| 阶段 | 交付 | 验收 | 状态 |
+| Phase | Deliverables | Acceptance | Status |
 |---|---|---|---|
-| A1 | server：存储、邮箱规范化（手机号 2026-12-20 下线）、验证码、限流与熔断、发送器（开发、Resend；腾讯云代码保留未启用）、`Ctl` 帧、设备登记与列表与撤销、按账号路由、宿主机设备码流程（纯数字，按账号与按 IP 限流）、停用与注销、审计、每日备份、运营后台 | `tests/accounts.rs`（24）、`tests/admin.rs`（15）；对安全关键逻辑的变异检查 8 项全部被抓住（[运营维度验收](Acceptance) §8） | ✅ |
-| A2 | host：`rd-host login`、账号放行、指纹日志、状态与命令（退出账号、换新码、定时确认归属）、桌面界面 `rd-host-ui` | `rd-host/tests/account_e2e.rs`（5）：设备码加入、同账号免配对连接、别的账号被拒、宿主机拒绝 server 没担保的设备、撤销即断、状态跟随加入与退出与被移除 | ✅ 界面的按钮交互未自动化 |
-| A3 | App：登录页（邮箱）、我的宿主机、添加宿主机（数字键盘）、账号与设备（指纹、重命名、移除、退出、注销） | 真机（平板与一加 9 Pro）：登录、设备码添加宿主机、开会话、看项目 | ✅ 重命名、移除、退出、注销的界面操作未在真机点过 |
-| A4 | 部署：Docker 构建、systemd 环境文件、部署脚本（基线对比与自动回滚）、邮件通道 | 公网端到端；现有业务前后对比 | ✅ 邮件通道已上线，运营者邮箱真机登录成功；短信不再计划接入 |
-| A5 | 图形验证码、宿主机确认（方案 B：宿主机上弹确认再放行加入申请）、持久审计查看 | 视需要 | ⏳ 全部未做（后台已有审计查看） |
-| A6 | 移除旧模式 | 全工作区 141 个测试通过；对宿主机放行与服务器路由授权做了变异检查 | ✅ 2026-12-07 |
+| A1 | server: storage, email normalization (phone removed 2026-12-20), codes, rate limiting and breaker, senders (dev, Resend; Tencent code kept disabled), `Ctl` frames, device registration/list/revoke, routing by account, host device code flow (digits, limited per account and IP), suspension and deletion, audit, daily backup, operations console | `tests/accounts.rs` (24), `tests/admin.rs` (15); all 8 mutation checks on security-critical logic caught ([Acceptance](Acceptance) §8) | ✅ |
+| A2 | host: `rd-host login`, account admission, fingerprint logging, state and commands (sign out, new code, periodic ownership check), desktop UI `rd-host-ui` | `rd-host/tests/account_e2e.rs` (5): join by device code, same-account connection without pairing, other account refused, host refuses devices the server does not vouch for, revocation disconnects, state follows join, sign out and removal | ✅ UI button interaction not automated |
+| A3 | App: sign-in (email), My hosts, Add host (numeric keypad), Account and devices (fingerprint, rename, remove, sign out, delete) | Devices (tablet and OnePlus 9 Pro): sign in, add host by code, open session, view project | ✅ Rename, remove, sign out and delete not tapped on a device |
+| A4 | Deployment: Docker build, systemd environment file, deploy script (baseline comparison and automatic rollback), email channel | Public end to end; existing services compared before and after | ✅ Email live, operator email signed in on a device; SMS no longer planned |
+| A5 | Image captcha, host confirmation (option B: popup on the host before accepting a join request), persistent audit view | As needed | ⏳ None done (the console already has an audit view) |
+| A6 | Remove old mode | 141 workspace tests pass; mutation checks on host admission and server route authorization | ✅ 2026-12-07 |

@@ -1,17 +1,17 @@
-## 改了什么，为什么
+## What changed and why
 
-<!-- 一两句话。关联的 Issue：Fixes # -->
+<!-- One or two sentences. Related issue: Fixes # -->
 
-## 怎么验证的
+## How it was verified
 
 - [ ] `cargo fmt --all --check`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo test --workspace --no-fail-fast`
-- [ ] 涉及 App：`flutter analyze` 与 `flutter test`
-- [ ] 修 bug：新增的测试在旧代码上会失败
+- [ ] App changes: `flutter analyze` and `flutter test`
+- [ ] Bug fixes: the new test fails on the old code
 
-## 检查
+## Checklist
 
-- [ ] 没有提交密钥、`server.yaml`、keystore、个人路径或邮箱
-- [ ] 格式化与逻辑改动分开提交
-- [ ] 改了协议或用户可见行为：已更新 `docs/` 与 `CHANGELOG.md`
+- [ ] No secrets, `server.yaml`, keystore, personal paths or email addresses committed
+- [ ] Formatting and logic changes are in separate commits
+- [ ] Protocol or user-visible behavior changed: `docs/` and `CHANGELOG.md` updated

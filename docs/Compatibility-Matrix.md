@@ -1,36 +1,36 @@
-# 兼容性矩阵（0.2.0 #12）
+# Compatibility matrix (0.2.0 #12)
 
-RustDev 不介入 AI 工具的登录方式：电脑上的 CLI 用 API key、网关还是订阅，由 CLI 自己决定。但“手机接管 / 挂接某个工具”是否真的能用，取决于该工具在对应配置下的行为。本矩阵只写**测过的**：每格填“版本 + 日期 + 通过/不通过”，没测的留空。
+RustDev does not interfere with how an AI tool signs in: whether the CLI on your computer uses an API key, a gateway or a subscription is up to the CLI. But whether "take over / attach to a tool from the phone" actually works depends on how that tool behaves in that configuration. This matrix records only what has been **tested**: each cell gets "version + date + pass/fail"; untested cells stay empty.
 
-测什么：对每个工具 × 配置，走通“宿主机发现 → 接管（或挂接）→ 手机上看得到、能输入、对话历史完整”。
+What is tested: for each tool × configuration, run through "host discovers → take over (or attach) → phone can see and type, conversation history is complete".
 
 ## claude
 
-| 配置 | 版本 | 日期 | 结果 | 备注 |
+| Configuration | Version | Date | Result | Notes |
 |---|---|---|---|---|
-| API key（ANTHROPIC_API_KEY） | | | | |
-| 网关（ANTHROPIC_BASE_URL 指向代理） | | | | |
-| 第三方模型（Bedrock / Vertex / Foundry） | | | | |
+| API key (ANTHROPIC_API_KEY) | | | | |
+| Gateway (ANTHROPIC_BASE_URL points at a proxy) | | | | |
+| Third-party model (Bedrock / Vertex / Foundry) | | | | |
 
 ## codex
 
-| 配置 | 版本 | 日期 | 结果 | 备注 |
+| Configuration | Version | Date | Result | Notes |
 |---|---|---|---|---|
-| ChatGPT 账号（订阅） | | | | |
+| ChatGPT account (subscription) | | | | |
 | API key | | | | |
 
 ## codebuddy
 
-| 配置 | 版本 | 日期 | 结果 | 备注 |
+| Configuration | Version | Date | Result | Notes |
 |---|---|---|---|---|
-| 默认登录 | | | | |
+| Default sign-in | | | | |
 
 ## agy
 
-| 配置 | 版本 | 日期 | 结果 | 备注 |
+| Configuration | Version | Date | Result | Notes |
 |---|---|---|---|---|
-| 默认登录 | | | | agy 无可靠会话映射，只列出、不能接管（见 Session-Takeover） |
+| Default sign-in | | | | agy has no reliable session mapping: listed only, cannot be taken over (see Session-Takeover) |
 
-## 记录方法
+## How to record
 
-每测一格，填：工具版本（`claude --version` 等）、日期、通过/不通过、不通过的现象。测完把结论同步到 [Competitive-Roadmap](Competitive-Roadmap) 0.2.0 第 12 项。
+For each cell tested, fill in the tool version (`claude --version` and so on), date, pass/fail, and the symptom if it failed. Then copy the conclusion to item 12 of 0.2.0 in [Competitive-Roadmap](Competitive-Roadmap).

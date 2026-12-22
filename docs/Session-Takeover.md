@@ -1,188 +1,188 @@
-# 会话接管：本机与手机共用同一个 CLI 会话
+# Session takeover: one CLI session shared by the computer and the phone
 
-状态（2026-12-13）：**M1（方案 B）、M2（claude）、M3（codebuddy、codex、agy 的发现）已实现；本机桌面界面、控制台界面与手机 App 都有“其他终端里的工具”列表与接管；手机 App 的界面代码完成（0.3.0 #14），真机未验收**。目标：本机正在用的 claude / codex / codebuddy / agy，手机可以接着控制。
+Status (2026-12-13): **M1 (option B), M2 (claude) and M3 (discovery for codebuddy, codex, agy) implemented; the local desktop UI, console UI and phone app all have a "tools in other terminals" list with takeover; the phone app UI code is complete (0.3.0 #14), not accepted on a device**. Goal: the claude / codex / codebuddy / agy in use on the computer can be continued from the phone.
 
-| 里程碑 | 状态 |
+| Milestone | Status |
 |---|---|
-| M1 方案 B：本机经 host 启动与挂接 | ✅ 代码在 `crates/rd-host/src/local.rs`、`local_client.rs`；集成测试 `tests/local.rs`（9 项）、客户端单元测试 6 项；真实二进制在伪终端里端到端 11 项通过 |
-| M2 方案 A：claude 的发现与接管 | ✅ 协议升到 4；代码在 `crates/rd-host/src/external.rs`；单元测试 16 项，全链路端到端 1 项（真实 `ps`、真实伪终端里的进程、真实 SIGTERM、完整 Noise 链路）；7 项变异检查全部被抓住。**未用真实 claude 完成一次接管**，见 §4.5 |
-| M3 方案 A：codex、codebuddy、agy | ✅ 2026-12-13 在真实进程上实测并实现：codebuddy 经 pid 文件**确认**；codex 按目录与启动时间**推测**（接管需确认）；agy 没有可靠映射，**只列出、不能接管**。代码在 `external.rs`，`rd-host external` 可打印本机的发现结果；单元测试覆盖解释器启动的命令行、pid 文件校验、codex 会话匹配的各种情形 |
-| M4 界面 | 本机桌面界面（右栏“本机其他终端里的 AI 工具”）与控制台界面（`E` 键）✅；手机 App 🟡 代码与单元测试完成（0.3.0 #14：会话页入口、确认对话框、busy 提示），**未在真机对真实 claude 走通**；M1 不需要改 App，手机的会话列表本来就能看到本机启动的会话 |
+| M1 option B: start and attach locally through the host | ✅ code in `crates/rd-host/src/local.rs`, `local_client.rs`; integration tests `tests/local.rs` (9), client unit tests 6; 11 end-to-end checks with real binaries in a pseudo terminal pass |
+| M2 option A: discovery and takeover of claude | ✅ protocol raised to 4; code in `crates/rd-host/src/external.rs`; 16 unit tests, 1 full-chain end to end (real `ps`, real process in a real pseudo terminal, real SIGTERM, full Noise link); all 7 mutation checks caught. **A takeover has not been completed with real claude**, see §4.5 |
+| M3 option A: codex, codebuddy, agy | ✅ measured on real processes and implemented 2026-12-13: codebuddy **confirmed** via pid file; codex **guessed** from directory and start time (takeover needs confirmation); agy has no reliable mapping, **listed only, cannot be taken over**. Code in `external.rs`, `rd-host external` prints the local discovery result; unit tests cover interpreter-launched command lines, pid file validation and the codex session matching cases |
+| M4 UI | Local desktop UI (right column "AI tools in other terminals on this computer") and console UI (`E` key) ✅; phone app 🟡 code and unit tests done (0.3.0 #14: entry on the session page, confirmation dialog, busy hint), **not walked through against real claude on a device**; M1 needs no app change, the phone session list already shows locally started sessions |
 
-## 1. 结论
+## 1. Conclusion
 
-| 场景 | 能否做到 | 方案 |
+| Scenario | Possible | Option |
 |---|---|---|
-| 以后启动的 CLI，本机和手机随时来回切 | ✅ 完整延续屏幕与进程 | **B：经 host 启动**（本机终端也挂接 host 的 PTY） |
-| 已在 Terminal / iTerm 里跑的 CLI | ⚠️ 只能延续对话，不能延续屏幕与进程 | **A：发现 + resume 接管**（结束原进程，在 host PTY 里 resume） |
-| 直接把运行中的进程夺过来 | ❌ | 原 PTY 主端属于终端模拟器；macOS 无 `reptyr`，Linux 需 ptrace 权限且全屏 TUI 常错乱 |
+| CLIs started from now on, switching between computer and phone at any time | ✅ screen and process fully continue | **B: start through the host** (the local terminal also attaches to the host PTY) |
+| A CLI already running in Terminal / iTerm | ⚠️ only the conversation continues, not screen or process | **A: discover + resume takeover** (end the original process, resume in a host PTY) |
+| Seize the running process directly | ❌ | The original PTY master belongs to the terminal emulator; macOS has no `reptyr`, Linux needs ptrace permission and full-screen TUIs often garble |
 
-主方案 B，兜底方案 A。
+Primary option B, fallback option A.
 
-## 2. 架构
+## 2. Architecture
 
 ```mermaid
 flowchart LR
-    subgraph 宿主机
-        T[本机终端<br/>rd-host attach] -- Unix socket 0600 --> H
+    subgraph Host machine
+        T[Local terminal<br/>rd-host attach] -- Unix socket 0600 --> H
         H[rd-host<br/>Session = PTY + vt100] --- C[claude / codex / ...]
     end
-    P[手机 App] -- 现有 L3 协议 --> H
+    P[Phone app] -- existing L3 protocol --> H
 ```
 
-`Session` 已支持多个订阅者（`session.rs` 的 `subs`），本机终端只是又一个挂接者，**PTY 层与手机协议都不用改**。手机的 `ListSessions` 自动能看到本机启动的会话。
+`Session` already supports multiple subscribers (`subs` in `session.rs`); the local terminal is just one more attacher, **neither the PTY layer nor the phone protocol changes**. The phone's `ListSessions` automatically sees locally started sessions.
 
-## 3. 方案 B：经 host 启动
+## 3. Option B: start through the host
 
-### 3.1 命令（`rd-host` 子命令，不新增二进制）
+### 3.1 Commands (`rd-host` subcommands, no new binary)
 
-| 命令 | 行为 |
+| Command | Behavior |
 |---|---|
-| `rd-host run <tool> [--cwd DIR]` | 向本机 host 请求新建会话并挂接，本机终端进入 raw 模式 |
-| `rd-host attach <id>` | 挂接已有会话（包括手机上创建的） |
-| `rd-host ls` | 列出会话：id、工具、目录、运行状态、挂接数 |
-| 分离键 `Ctrl-]` 然后 `d` | 摘除本机终端，会话继续运行；连按两次 `Ctrl-]` 发送一个真正的 `Ctrl-]` |
+| `rd-host run <tool> [--cwd DIR]` | Ask the local host for a new session and attach; the local terminal enters raw mode |
+| `rd-host attach <id>` | Attach to an existing session (including phone-created ones) |
+| `rd-host ls` | List sessions: id, tool, directory, running state, attach count |
+| Detach keys `Ctrl-]` then `d` | Detach the local terminal, session keeps running; press `Ctrl-]` twice to send a real `Ctrl-]` |
 
-### 3.2 本地通道
+### 3.2 Local channel
 
-| 项 | 规则 |
+| Item | Rule |
 |---|---|
-| 通道 | Unix domain socket `~/.rustdev/host.sock`，目录 0700、socket 0600；Windows 阶段用命名管道（见 [Windows 宿主机](Windows-Host)） |
-| 认证 | 靠文件权限：只有同一系统用户能连；不走 Noise。与「能连上 host 的设备本来就能执行任意命令」的现有权限等价 |
-| 协议 | 复用 `ClientMsg` / `HostMsg` 的**消息类型**与版本握手，只处理会话子集（`ListSessions`、`ListTools`、`NewSession`、`Attach`、`Detach`、`Input`、`Resize`、`Kill`）；项目、文件、git 消息回 `not available on the local channel`。编码是 `u32 大端长度 \| postcard`，直接走 socket、不经 Noise（`MsgConn` 绑定在 Noise 连接上，所以另写了 `LocalConn`） |
-| 对端校验 | 除文件权限外，每次 `accept` 还核对对端 uid 等于 host 的 uid |
-| 工具白名单 | 同 `ToolRegistry`，本机也只能启动登记过的程序 |
-| 尺寸 | 沿用「最后一个挂接者为准」；本机终端 resize 时发 `Resize` |
+| Channel | Unix domain socket `~/.rustdev/host.sock`, directory 0700, socket 0600; named pipe on Windows (see [Windows host](Windows-Host)) |
+| Authentication | File permissions: only the same system user can connect; no Noise. Equivalent to the existing rule that any device able to connect to the host can run any command |
+| Protocol | Reuses the **message types** and version handshake of `ClientMsg` / `HostMsg`, handling only the session subset (`ListSessions`, `ListTools`, `NewSession`, `Attach`, `Detach`, `Input`, `Resize`, `Kill`); project, file and git messages answer `not available on the local channel`. Encoding is `u32 big-endian length \| postcard` straight over the socket without Noise (`MsgConn` is bound to a Noise connection, hence the separate `LocalConn`) |
+| Peer check | Besides file permissions, every `accept` verifies the peer uid equals the host uid |
+| Tool allowlist | The same `ToolRegistry`; locally only registered programs can be started too |
+| Size | "Last attacher wins" as before; the local terminal sends `Resize` when resized |
 
-### 3.3 已知代价
+### 3.3 Known costs
 
-| 代价 | 影响 | 应对 |
+| Cost | Impact | Mitigation |
 |---|---|---|
-| host 进程退出，本机经 host 启动的会话一起结束 | 比直接在终端里跑多一层依赖 | host 以 launchd / systemd 常驻（见 [宿主机部署](Host-Setup)）；`run` 在 host 未运行时直接报错，不静默降级为直接启动 |
-| 本机终端滚动历史 | 终端自带的 scrollback 只含挂接后的输出，快照只还原当前可见屏幕 | 沿用 CLI 自身的翻页；不在本期解决 |
-| 手机与本机同时输入 | 两端按键交错进同一个 PTY | 不加锁，与 tmux 多客户端行为一致；`ls` 显示挂接数 |
+| When the host process exits, sessions started through it end too | One more dependency than running directly in a terminal | Keep the host running with launchd / systemd (see [Host setup](Host-Setup)); `run` errors when the host is not running instead of silently starting directly |
+| Local terminal scrollback | The terminal's own scrollback only has output after attaching; the snapshot restores only the visible screen | Use the CLI's own paging; not solved in this phase |
+| Phone and computer typing at once | Keys interleave into one PTY | No lock, same as tmux with multiple clients; `ls` shows the attach count |
 
-### 3.4 验收
+### 3.4 Acceptance
 
-| # | 验收项 | 方式 | 结果 |
+| # | Item | Method | Result |
 |---|---|---|---|
-| B1 | 本机启动的会话，手机侧（`SessionManager`）可见并可挂接，各端看到同一屏，任一端输入各端可见 | `tests/local.rs::b1`；手机一侧用 host 内部同一个 `SessionManager` 模拟，**未用真机验证** | ✅ |
-| B2 | 本机关闭终端窗口，会话进程仍在，订阅被摘除，可重新挂接继续输入 | `tests/local.rs::b2` | ✅ |
-| B3 | 分离后再 `attach`，整屏还原一致 | `tests/local.rs::b3`；伪终端端到端（普通 shell）。**claude、codex、less 这类全屏程序的还原沿用 P0② 的验证，本通道上没有单独复测** | ⚠️ |
-| B4 | 目录非 0700、目录是符号链接、目标位置是普通文件时拒绝；已有 host 在监听时不顶掉；残留 socket 自动清理；新建的目录 0700、socket 0600 | `tests/local.rs::b4_*`、`bind_does_not_steal...` | ✅ |
-| B5 | 其他系统用户连不上 socket | 目录 0700 + 对端 uid 校验。**未测**：需要第二个系统用户，当前只有文件权限的测试，uid 校验分支没有测试覆盖 | ❌ 未验证 |
-| B6 | 未登记工具 → `unknown tool`；不存在的目录被拒；项目、文件、git 消息被拒且不创建会话 | `tests/local.rs::b6` | ✅ |
+| B1 | A locally started session is visible and attachable from the phone side (`SessionManager`), all ends see the same screen, input from either is seen by all | `tests/local.rs::b1`; the phone side is simulated with the same `SessionManager` inside the host, **not verified on a real device** | ✅ |
+| B2 | Closing the local terminal window keeps the session process, removes the subscription, and re-attach can continue typing | `tests/local.rs::b2` | ✅ |
+| B3 | After detach, `attach` again restores the same screen | `tests/local.rs::b3`; pseudo terminal end to end (ordinary shell). **Restore of full-screen programs like claude, codex, less relies on the P0② verification, not retested separately on this channel** | ⚠️ |
+| B4 | Refuse when the directory is not 0700, is a symlink, or the target is an ordinary file; do not displace a listening host; clean stale sockets; new directory 0700, socket 0600 | `tests/local.rs::b4_*`, `bind_does_not_steal...` | ✅ |
+| B5 | Other system users cannot connect to the socket | Directory 0700 + peer uid check. **Not tested**: needs a second system user; only file permissions are tested, the uid branch has no coverage | ❌ unverified |
+| B6 | Unregistered tool → `unknown tool`; nonexistent directory refused; project, file, git messages refused without creating a session | `tests/local.rs::b6` | ✅ |
 
-变异检查：故意破坏目录权限校验、已有 host 检测、socket 权限、断开摘除订阅、拒绝分支，各自对应的测试都会失败。
+Mutation checks: deliberately breaking the directory permission check, the existing host detection, the socket permissions, the unsubscribe on disconnect and the refusal branches each makes the corresponding test fail.
 
-## 4. 方案 A：发现并 resume 接管
+## 4. Option A: discover and resume takeover
 
-### 4.1 各 CLI 的 resume 用法（2026-12-11 在本机用 `--help` 核对）
+### 4.1 Resume usage of each CLI (checked with `--help` on this machine 2026-12-11)
 
-| 工具 | 版本 | resume 命令 | 会话 ID 来源（运行中进程 → 会话） | 核实情况 |
+| Tool | Version | Resume command | Session ID source (running process → session) | Verification |
 |---|---|---|---|---|
-| claude | 2.1.345 | `claude --resume <sessionId>` | `~/.claude/sessions/<pid>.json`：含 `sessionId`、`cwd`、`kind`、`status`（`busy` / `idle`） | ✅ 已在运行中的进程上核对字段 |
-| codex | 0.177 | `codex resume <uuid>` | **没有 pid 文件，进程也不持有会话文件。** 按进程的工作目录（`lsof -d cwd` 或 `/proc/<pid>/cwd`）与启动时间，在 `~/.codex/sessions/**/rollout-*-<uuid>.jsonl` 里找：文件在进程启动后仍有写入，首行 `session_meta` 的 `cwd` 相同，优先取 `timestamp` 紧挨着进程启动时间的（新开的会话，实测相差 6 秒），否则取最近写入的（接着旧会话聊） | ✅ 2026-12-13 在真实进程上核对；**推测**，`confirmed=false`，接管必须确认 |
-| codebuddy | 2.164.0 | `codebuddy --resume <sessionId>` | `~/.codebuddy/sessions/<pid>.json`：含 `pid`、`sessionId`、`cwd`、`startedAt`（毫秒）、`kind`；**没有状态字段**。命令行是 `node /opt/homebrew/bin/codebuddy …`，第一个词是 `node`，要看后面的脚本名 | ✅ 2026-12-13 在两个真实进程上核对；确认，但状态恒为未知，接管必须确认 |
-| agy | 1.5.30 | `agy --resume <conversationId>` | 运行中的进程**不持有**任何会话文件（`presence/<id>.lock`、`conversations/<id>.db` 都没打开），`history.jsonl` 只有 `workspace` 与时间、没有会话 ID；实测当前这个 agy 进程在磁盘上还没有会话。`--continue` 是“全局最近一次”，不能按目录区分 | ✅ 2026-12-13 核对：**没有可靠映射**，只列出、不能接管 |
+| claude | 2.1.345 | `claude --resume <sessionId>` | `~/.claude/sessions/<pid>.json`: has `sessionId`, `cwd`, `kind`, `status` (`busy` / `idle`) | ✅ fields checked on a running process |
+| codex | 0.177 | `codex resume <uuid>` | **No pid file, and the process does not hold the session file.** By the process working directory (`lsof -d cwd` or `/proc/<pid>/cwd`) and start time, look in `~/.codex/sessions/**/rollout-*-<uuid>.jsonl`: the file was written after the process started and `cwd` in the first `session_meta` line matches; prefer the one whose `timestamp` is right next to the process start (new session, measured 6 s apart), else the most recently written (continuing an old session) | ✅ checked on real processes 2026-12-13; a **guess**, `confirmed=false`, takeover requires confirmation |
+| codebuddy | 2.164.0 | `codebuddy --resume <sessionId>` | `~/.codebuddy/sessions/<pid>.json`: has `pid`, `sessionId`, `cwd`, `startedAt` (ms), `kind`; **no status field**. The command line is `node /opt/homebrew/bin/codebuddy …`, the first word is `node`, so look at the script name | ✅ checked on two real processes 2026-12-13; confirmed, but status always unknown, takeover requires confirmation |
+| agy | 1.5.30 | `agy --resume <conversationId>` | A running process **holds no** session file (`presence/<id>.lock`, `conversations/<id>.db` not open), `history.jsonl` has only `workspace` and time, no session ID; the current agy process had no session on disk at all. `--continue` means "globally latest" and cannot distinguish directories | ✅ checked 2026-12-13: **no reliable mapping**, listed only, cannot be taken over |
 
-四个都支持按 ID resume，所以 A 的可行性成立；差别只在「怎么知道运行中进程的会话 ID」。
+All four support resume by ID, so option A is feasible; the only difference is how to learn the session ID of a running process.
 
-### 4.2 发现规则（claude，已实现）
+### 4.2 Discovery rules (claude, implemented)
 
-| 步骤 | 规则 |
+| Step | Rule |
 |---|---|
-| 枚举 | `ps -axo pid=,uid=,tty=,lstart=,command=`（`LC_ALL=C`）。保留：当前用户、有控制终端、命令名（第一个词的文件名）在 `ToolRegistry` 里 |
-| 排除 | 无终端的后台进程（如 codex 的 `app-server`）、别的用户的进程 |
-| 会话信息 | 读 `<CLAUDE_CONFIG_DIR 或 ~/.claude>/sessions/<pid>.json`（≤ 64 KB，文件名由数字 pid 拼出，无路径穿越）：取 `sessionId`、`cwd`、`status` |
-| 文件可信度 | 文件里的 `pid` 必须等于进程 pid；`startedAt` 与 `ps` 的启动时间相差 ≤ 10 秒（排除同 pid 进程崩溃后残留的陈旧文件）；`kind` 必须是 `interactive`；`sessionId` 过 §4.3 的字符校验。任一不满足就不列出 |
-| 目录 | 用 pid 文件里的 `cwd`，不用 `lsof`：claude 按启动目录归档会话，resume 必须在同一目录 |
-| 状态 | 文件里是 `idle` → `Idle`，`busy` → `Busy`，其他任何值 → `Unknown` |
-| 只读 | 不读对话内容；只读 pid 文件 |
-| 由解释器启动的工具 | 第一个词是 `node`、`bun`、`deno`、`python`、`ruby` 时，取后面第一个不以 `-` 开头的词的文件名当作工具名（`node /opt/homebrew/bin/codebuddy` → codebuddy） |
-| 不是交互用法 | codex 的 `app-server`、`exec`、`mcp-server`、`login` 等子命令不是用户在终端里交互使用的，不列出 |
-| 排除宿主机自己的会话 | 宿主机在 PTY 里开的会话（含手机、本机界面开的）占用的终端名从 `ps` 的结果里排除，发现和接管都排除；否则接管它们等于杀掉自己的会话 |
-| 没有映射 | agy 列出但 `session_id` 为空；codex 找不到会话时同样为空。两者接管都被拒绝（`no session id`），**即使带了 force 也不会结束原进程** |
-| 接管后的启动参数 | 原进程的启动参数（例如 `--dangerously-skip-permissions`）**不会带过来**：按工具注册表里的参数加上 resume 参数启动。这是有意的：不把“跳过权限确认”这类开关悄悄传给新进程 |
+| Enumerate | `ps -axo pid=,uid=,tty=,lstart=,command=` (`LC_ALL=C`). Keep: current user, has a controlling terminal, command name (basename of the first word) in `ToolRegistry` |
+| Exclude | Background processes without a terminal (such as codex `app-server`), other users' processes |
+| Session info | Read `<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/<pid>.json` (≤ 64 KB, file name built from the numeric pid, no path traversal): `sessionId`, `cwd`, `status` |
+| File trust | `pid` in the file must equal the process pid; `startedAt` within 10 s of the `ps` start time (excludes stale files left by a crashed process with the same pid); `kind` must be `interactive`; `sessionId` passes the character check of §4.3. Otherwise not listed |
+| Directory | Use `cwd` from the pid file, not `lsof`: claude archives sessions by start directory and resume must be in the same directory |
+| Status | `idle` in the file → `Idle`, `busy` → `Busy`, anything else → `Unknown` |
+| Read only | Conversation content is not read; only the pid file |
+| Tools started by an interpreter | If the first word is `node`, `bun`, `deno`, `python`, `ruby`, the basename of the next word not starting with `-` is the tool name (`node /opt/homebrew/bin/codebuddy` → codebuddy) |
+| Non-interactive usage | codex subcommands such as `app-server`, `exec`, `mcp-server`, `login` are not interactive terminal use and are not listed |
+| Excluding the host's own sessions | Terminal names used by sessions the host opened in PTYs (including phone and local UI ones) are excluded from the `ps` result, for both discovery and takeover; otherwise taking them over would kill your own session |
+| No mapping | agy is listed with empty `session_id`; codex likewise when no session is found. Takeover of both is refused (`no session id`), **the original process is not ended even with force** |
+| Launch flags after takeover | Original launch flags (such as `--dangerously-skip-permissions`) are **not carried over**: it starts with the tool registry arguments plus the resume arguments. Intentional: switches like "skip permission prompts" are not silently passed to the new process |
 
-### 4.3 接管流程
+### 4.3 Takeover flow
 
 ```mermaid
 sequenceDiagram
-    participant P as 手机
+    participant P as Phone
     participant H as rd-host
-    participant O as 原进程
+    participant O as Original process
     P->>H: ListExternal
     H-->>P: External[pid, started, tool, cwd, session_id, confirmed, status, tty]
     P->>H: Takeover{pid, started, force}
-    H->>H: 重新发现并核对 pid + started（不信任客户端传来的会话 ID）
-    alt 进程已变 / 状态非 Idle 且无 force / 目录不存在 / 会话数已满
-        H-->>P: Error（原进程未被触碰）
+    H->>H: Rediscover and verify pid + started (client-provided session ID not trusted)
+    alt process changed / status not Idle without force / directory missing / session limit reached
+        H-->>P: Error (original process untouched)
     else
-        H->>O: 再次核对启动时间后发 SIGTERM
-        O-->>H: 退出（轮询确认进程已消失，最多等 10 秒）
-        H->>H: 在 PTY 中用 resume 参数启动，cwd 沿用原目录
+        H->>O: SIGTERM after checking start time again
+        O-->>H: exit (poll until the process is gone, at most 10 s)
+        H->>H: Start with resume arguments in a PTY, same cwd
         H-->>P: Attached + Snapshot
     end
 ```
 
-与设计稿的差异：不发 SIGINT（交互式 claude 收到第一次 Ctrl-C 只会取消当前轮次，不会退出），只发 SIGTERM；超时**不升级成强杀**。
+Difference from the design draft: no SIGINT (interactive claude only cancels the current turn on the first Ctrl-C, it does not exit), only SIGTERM; timeout does **not escalate to a kill**.
 
-| 安全规则 | 实现 |
+| Safety rule | Implementation |
 |---|---|
-| 必须确认原进程已退出再启动 resume | 每 100 ms 查一次进程表；超时返回 `timeout:` 错误，不启动 resume，也不强杀 |
-| 非 `Idle` 默认拒绝，需 `force` | `Busy` 和 `Unknown` 都拒绝（只有明确报告 `idle` 才放行）；错误以 `busy:` 开头 |
-| 推测的会话需确认 | `confirmed=false` 且无 `force` 时拒绝（`unconfirmed:`）；claude 恒为 `confirmed=true`，这条为 M3 预留 |
-| pid 复用校验 | 客户端带 `pid + started`；host 重新发现后精确匹配；发信号前再查一次 `ps`，启动时间变了就不发 |
-| 不提供任意 pid 的杀进程能力 | 只有发现阶段列出的、属于登记工具的进程才能被结束；`pid ≤ 1` 或 `> i32::MAX` 一律拒绝（否则 `kill` 会变成杀进程组） |
-| 先预检再动手 | 先确认工具已登记、运行中会话未满、原目录存在，再去结束原进程；否则建不出会话，用户就白丢了进程 |
-| 结束后仍启动失败 | 错误信息写明「原进程已结束」以及可在宿主机手动执行的 `claude --resume <id>` |
-| 会话 ID 校验 | `^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}$`：ID 来自磁盘文件，拼进命令行前防参数注入，不得以 `-` 开头 |
-| resume 参数固定模板 | 由代码生成（`claude` → `--resume <id>`），追加在工具注册表的参数之后；客户端不能传参 |
-| 不继承原进程的启动参数 | 接管后用的是 host 工具注册表里 `claude` 的参数，原进程用过的 `--model` 等不会带过来 |
+| Start resume only after confirming the original process exited | Check the process table every 100 ms; on timeout return a `timeout:` error, do not start resume and do not force kill |
+| Non-`Idle` refused by default, needs `force` | `Busy` and `Unknown` refused (only an explicit `idle` passes); error starts with `busy:` |
+| Guessed sessions need confirmation | Refused when `confirmed=false` without `force` (`unconfirmed:`); claude is always `confirmed=true`, this rule is for M3 |
+| pid reuse check | The client sends `pid + started`; the host rediscovers and matches exactly; checks `ps` again before signalling and does not send if the start time changed |
+| No ability to kill arbitrary pids | Only processes listed by discovery and belonging to registered tools can be ended; `pid ≤ 1` or `> i32::MAX` always refused (otherwise `kill` would target a process group) |
+| Pre-check before acting | Confirm the tool is registered, running sessions not full and the original directory exists before ending the process; otherwise no session could be created and the user would have lost the process for nothing |
+| Start still fails after ending | The error states "the original process has ended" and the `claude --resume <id>` that can be run manually on the host |
+| Session ID validation | `^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}$`: the ID comes from a disk file, prevents argument injection on the command line; must not start with `-` |
+| Fixed resume argument template | Generated by code (`claude` → `--resume <id>`), appended after the registry arguments; the client cannot pass arguments |
+| Original launch flags not inherited | After takeover the arguments of `claude` in the host tool registry apply; `--model` etc. used by the original process are not carried over |
 
-### 4.4 协议变更
+### 4.4 Protocol changes
 
-协议版本 3 → 4，变体只在枚举末尾追加（规则见 [设计与协议](Design) §4.7）。**新 host 与旧 App 互相不通**（`expected Hello with version 4`），需要同时升级。App 侧从 0.3.0 #14 起把 `External` 转给 Dart（`HostEvent.externals`）。
+Protocol version 3 → 4, variants only appended at the end of enums (rule in [Design](Design) §4.7). **A new host and an old app cannot talk** (`expected Hello with version 4`), upgrade both. The app forwards `External` to Dart since 0.3.0 #14 (`HostEvent.externals`).
 
-| 方向 | 新增 | 含义 |
+| Direction | Added | Meaning |
 |---|---|---|
-| 客户端 → 宿主机 | `ListExternal` | 查询可接管的本机进程 |
-| 客户端 → 宿主机 | `Takeover{pid: u32, started: i64, force: bool, rows, cols}` | 按 4.3 接管并自动挂接；成功回 `Attached` + `Snapshot`，失败回 `Error` |
-| 客户端 → 宿主机 | `TakeoverChecked{pid, started, force, rows, cols, tool, cwd, session_id}`（协议 6） | 同 `Takeover`，另核对用户确认时看到的恢复对象：宿主机重新发现后工具、目录、会话 ID 任一项不同，在结束原进程之前以 `changed:` 拒绝（`force` 不授权换对象）。桌面端和 TUI 一律使用它 |
-| 宿主机 → 客户端 | `External(Vec<ExternalInfo>)` | `ExternalInfo{pid, started（Unix 秒）, tool, cwd, session_id: Option<String>, confirmed, status: ExternalStatus, tty}`；`ExternalStatus` 为 `Idle` / `Busy` / `Unknown` |
+| Client → host | `ListExternal` | Query local processes that can be taken over |
+| Client → host | `Takeover{pid: u32, started: i64, force: bool, rows, cols}` | Take over per 4.3 and attach; success returns `Attached` + `Snapshot`, failure `Error` |
+| Client → host | `TakeoverChecked{pid, started, force, rows, cols, tool, cwd, session_id}` (protocol 6) | Like `Takeover`, also verifies the resume target the user saw when confirming: if after rediscovery tool, directory or session ID differ, refuse with `changed:` before ending the original process (`force` does not authorize a different target). Desktop and TUI always use it |
+| Host → client | `External(Vec<ExternalInfo>)` | `ExternalInfo{pid, started (Unix seconds), tool, cwd, session_id: Option<String>, confirmed, status: ExternalStatus, tty}`; `ExternalStatus` is `Idle` / `Busy` / `Unknown` |
 
-`Error` 字符串的前缀可供界面分流：`not found`、`busy:`、`unconfirmed:`、`cwd missing`、`unsupported:`、`timeout:`、`too many running sessions`。本机通道（§3）不开放这两条消息。
+`Error` string prefixes let the UI branch: `not found`, `busy:`, `unconfirmed:`, `cwd missing`, `unsupported:`, `timeout:`, `too many running sessions`. The local channel (§3) does not offer these two messages.
 
-### 4.5 验收
+### 4.5 Acceptance
 
-| # | 验收项 | 方式 | 结果 |
+| # | Item | Method | Result |
 |---|---|---|---|
-| A1 | 本机的 claude 能在 `ListExternal` 里看到，目录、会话 ID、状态与实际一致 | 用真实发现逻辑只读探测了本机正在运行的这个 claude：pid、tty、目录、会话 ID 前缀、`busy` 状态都对；启动时间与 pid 文件相差 1 秒。另有全链路测试 `takeover_a_real_process_over_the_full_stack`（启动时间与墙上时钟独立比对） | ✅ |
-| A2 | `Idle` 时接管成功：原进程退出，host 里以 `--resume <id>` 在原目录启动，手机挂接 | 全链路测试用假 claude（`exec -a claude sleep`）与假 resume 程序验证：参数、目录、原进程被结束、已接管进程不再列出、重复接管被拒。**没有用真实 claude 做完整接管**：不能动正在使用的会话，也没有消耗 API 额度另起一个有对话历史的会话。另起了一个空闲的真实 claude，SIGTERM 后 0.26 秒退出（退出码 143）；该实例停在启动对话框、没有写 pid 文件，所以**空闲提示符与忙碌时对 SIGTERM 的反应、resume 后对话历史是否完整，都未验证** | ⚠️ |
-| A3 | `Busy` / `Unknown` 不带 `force` 被拒且原进程未被触碰；带 `force` 才执行 | `external::tests::a3_*` | ✅ |
-| A4 | pid 被复用（启动时间不符）时拒绝，原进程不受影响；`pid ≤ 1`、超过 `i32::MAX` 拒绝 | `a4_*`、`terminate_refuses_dangerous_pids`、全链路测试 | ✅ |
-| A5 | 会话 ID 含 `-x`、空格、`;`、换行、`/`、`$` 等时不列出、不接管 | `session_id_validation`、`a5_*`、`a6_*` | ✅ |
-| A6 | 非登记工具、无终端、别的用户、陈旧或畸形的 pid 文件、非交互式会话，`ListExternal` 不返回，`Takeover` 拒绝 | `a6_*`、`parses_a_ps_line_*` | ✅ |
-| A7 | 原进程 10 秒内不退出 → 返回 `timeout:`，不启动 resume，不强杀 | `a7_*`（宽限期缩短到 300 ms 测试） | ✅ |
-| A8 | codex / codebuddy / agy 的映射 | M3 | ⏳ |
+| A1 | The local claude appears in `ListExternal` with matching directory, session ID and status | Read-only probe of the running claude on this machine with the real discovery logic: pid, tty, directory, session ID prefix, `busy` status all correct; start time 1 s from the pid file. Also a full-chain test `takeover_a_real_process_over_the_full_stack` (start time compared independently with the wall clock) | ✅ |
+| A2 | Takeover of an `Idle` process succeeds: original exits, the host starts `--resume <id>` in the original directory, phone attaches | The full-chain test uses a fake claude (`exec -a claude sleep`) and fake resume program to verify arguments, directory, original process ended, taken-over process no longer listed, repeat takeover refused. **No complete takeover with real claude**: the session in use must not be touched, and no API quota was spent creating another one with history. Another idle real claude was started and exited 0.26 s after SIGTERM (exit code 143); it was stopped at a startup dialog without writing a pid file, so **reaction to SIGTERM at the idle prompt and while busy, and whether history is complete after resume, are unverified** | ⚠️ |
+| A3 | `Busy` / `Unknown` refused without `force` with the process untouched; executed with `force` | `external::tests::a3_*` | ✅ |
+| A4 | Refused when the pid was reused (start time differs), process unaffected; `pid ≤ 1` and above `i32::MAX` refused | `a4_*`, `terminate_refuses_dangerous_pids`, full-chain test | ✅ |
+| A5 | Session IDs containing `-x`, space, `;`, newline, `/`, `$` etc. are not listed or taken over | `session_id_validation`, `a5_*`, `a6_*` | ✅ |
+| A6 | Unregistered tools, no terminal, other users, stale or malformed pid files, non-interactive sessions are not returned by `ListExternal` and `Takeover` refuses | `a6_*`, `parses_a_ps_line_*` | ✅ |
+| A7 | Original does not exit within 10 s → `timeout:`, no resume, no force kill | `a7_*` (tested with grace shortened to 300 ms) | ✅ |
+| A8 | Mapping for codex / codebuddy / agy | M3 | ⏳ |
 
-变异检查（全部被对应测试抓住）：忙碌也放行、不核对启动时间、不识别陈旧 pid 文件、不预检就结束原进程、会话 ID 不校验、超时仍继续、非交互式也接管。
+Mutation checks (all caught by the corresponding tests): allowing busy, not checking start time, not detecting stale pid files, ending the original without pre-check, not validating session IDs, continuing after timeout, taking over non-interactive processes.
 
-## 5. 里程碑
+## 5. Milestones
 
-| 阶段 | 内容 | 依赖 | 完成标准 |
+| Stage | Content | Depends on | Done when |
 |---|---|---|---|
-| M1 | B：本地 socket、`run` / `attach` / `ls`、分离键 | 无 | B1–B6 |
-| M2 | A：发现与接管，先做 claude | M1 不依赖，可并行；协议升 4 | A1–A7（仅 claude）✅，A2 的真实 claude 部分 ⚠️ |
-| M3 | A：codex、codebuddy、agy 的会话 ID 映射 | 需要各开一个交互进程实测 | A8 |
-| M4 | App：「本机运行中的 CLI」入口、接管确认对话框、busy 提示 | M2 | 平板真机走通 A2 |
+| M1 | B: local socket, `run` / `attach` / `ls`, detach keys | None | B1–B6 |
+| M2 | A: discovery and takeover, claude first | Independent of M1, parallel; protocol 4 | A1–A7 (claude only) ✅, real claude part of A2 ⚠️ |
+| M3 | A: session ID mapping for codex, codebuddy, agy | Needs an interactive process of each to measure | A8 |
+| M4 | App: "CLIs running on this computer" entry, takeover confirmation dialog, busy hint | M2 | A2 walked through on a tablet |
 
-## 6. 风险
+## 6. Risks
 
-| 风险 | 影响 | 对策 |
+| Risk | Impact | Countermeasure |
 |---|---|---|
-| codex / codebuddy / agy 无 pid 映射，只能推测会话 | 接管到错误会话 | `confirmed=false` 时手机强制二次确认；确认框显示最后修改时间与目录 |
-| 各 CLI 升级后改会话存储路径或字段 | 发现失效 | 发现失败时返回空列表而非报错；按版本号记录已核对的版本（上表） |
-| 结束原进程丢失未保存的输入 | 用户损失 | 默认 `idle` 才允许；确认框明示「将结束本机上的该进程」 |
-| 用户习惯仍直接开终端，B 不被使用 | B 的价值落空 | 提供 shell 别名示例（`alias claude='rd-host run claude'`）写入 [宿主机部署](Host-Setup) |
+| codex / codebuddy / agy have no pid mapping, sessions can only be guessed | Taking over the wrong session | With `confirmed=false` the phone forces a second confirmation; the dialog shows last modified time and directory |
+| CLI upgrades change session storage path or fields | Discovery breaks | Return an empty list instead of an error; record verified versions (table above) |
+| Ending the original process loses unsent input | User loss | Only `idle` by default; the dialog states "this will end the process on this computer" |
+| Users keep opening the terminal directly, B unused | B's value lost | Shell alias example (`alias claude='rd-host run claude'`) in [Host setup](Host-Setup) |

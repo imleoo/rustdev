@@ -1,92 +1,92 @@
-# 使用指南
+# User guide
 
-三部分：**server**（公网中转，已部署）、**rd-host**（跑在你的开发机上）、**App**（手机或平板）。
+There are three parts: the **server** (public relay, deployed), **rd-host** (runs on your development machine) and the **app** (phone or tablet).
 
 ```
-手机 App ──wss──▶ VPS 上的 rd-server ◀──出站── 开发机上的 rd-host ──▶ claude / codex / shell
-          └──────── 端到端加密，server 看不到内容 ────────┘
+Phone app ──wss──▶ rd-server on a VPS ◀──outbound── rd-host on your dev machine ──▶ claude / codex / shell
+          └──────── end-to-end encrypted; the server cannot see content ────────┘
 ```
 
-## 0. 安装包
+## 0. Packages
 
-| 组件 | 文件 | 说明 |
+| Component | File | Notes |
 |---|---|---|
-| App | `dist/android/rustdev-arm64.apk` | 仅 arm64 设备；用调试密钥签名，只适合自己侧载；`adb install -r` 或拷到手机安装 |
-| host | Windows：`dist/x86_64-windows/RustDev-Host-setup.exe`（向导安装，无需管理员）或 `rd-host-windows-x86_64.zip`（解压后运行 `install.ps1` 或直接用） | 需 Inno Setup 6 才能构建 setup.exe；二进制未签名，SmartScreen 可能提示 |
-| host | macOS：`dist/aarch64-darwin/RustDev Host.app`（带界面）、`rd-host`（命令行）；Ubuntu / RK3588：`dist/aarch64-linux/rd-host` | 见 [宿主机部署](Host-Setup) §0、§3 |
-| server | `dist/x86_64-linux/rd-server` | 已部署在 VPS，见 [VPS 部署](Deployment) |
+| App | `dist/android/rustdev-arm64.apk` | arm64 only; signed with the debug key, for your own sideloading; `adb install -r`, or copy to the phone and install |
+| host | Windows: `dist/x86_64-windows/RustDev-Host-setup.exe` (installer, no admin rights) or `rd-host-windows-x86_64.zip` (unzip and run `install.ps1`, or use directly) | Building setup.exe needs Inno Setup 6; binaries are unsigned, so SmartScreen may warn |
+| host | macOS: `dist/aarch64-darwin/RustDev Host.app` (with UI), `rd-host` (command line); Ubuntu / RK3588: `dist/aarch64-linux/rd-host` | See [Host setup](Host-Setup) §0 and §3 |
+| server | `dist/x86_64-linux/rd-server` | Deployed on a VPS, see [VPS deployment](Deployment) |
 
-每个目录下的 `SHA256SUMS` 用于核对；重新构建见 `scripts/`。`dist/` 不进 git。
+`SHA256SUMS` in each directory is for verification; see `scripts/` to rebuild. `dist/` is not in git.
 
-## 1. 首次使用（约 5 分钟）
+## 1. First use (about 5 minutes)
 
-| # | 在哪 | 操作 |
+| # | Where | Action |
 |---|---|---|
-| 1 | 手机 | 安装 App，用**邮箱**收验证码登录；第一次登录自动创建账号 |
-| 2 | 开发机 | 有显示器的电脑打开 `RustDev Host.app`（macOS，双击）或运行 `rd-host-ui`，窗口里直接显示 8 位数字**设备码**；无界面的服务器运行 `rd-host`，设备码打印在日志里（详见 [宿主机部署](Host-Setup) §3）。10 分钟有效，过期自动换新 |
-| 3 | 手机 | “我的宿主机”页点右下角“添加宿主机”，输入设备码（数字键盘，自动分成 4 位一组）。几秒后宿主机出现并显示“在线” |
-| 4 | 手机 | 点宿主机进入会话页；点右上角文件夹图标看项目；点右下角“新建会话”选工具 |
+| 1 | Phone | Install the app and sign in with a code sent to your **email**; the first sign-in creates the account |
+| 2 | Dev machine | On a computer with a display, open `RustDev Host.app` (macOS, double-click) or run `rd-host-ui`; the window shows an 8-digit **device code**. On a headless server run `rd-host`; the code is printed in the log (see [Host setup](Host-Setup) §3). It is valid for 10 minutes and is replaced automatically when it expires |
+| 3 | Phone | On "My hosts", tap "Add host" at the bottom right and enter the code (numeric keypad, grouped in fours). After a few seconds the host appears as "online" |
+| 4 | Phone | Tap the host to open its sessions; tap the folder icon at the top right for projects; tap "New session" at the bottom right to choose a tool |
 
-之后在同一账号下增加手机或宿主机都不需要再接触公钥或令牌。
+Adding more phones or hosts to the same account never requires handling public keys or tokens.
 
-## 2. 日常使用
+## 2. Daily use
 
-| 想做的事 | 操作 |
+| To do this | Action |
 |---|---|
-| 启动 AI 编程会话 | 项目页 → 选项目 → "在此启动" → 选 claude / codex 等 |
-| 看项目文件 | 在终端右上角点文件夹，或进入项目页的“文件”标签。点目录下钻，点文件打开；返回时终端保持连接 |
-| 从终端跳到源码 | 轻点输出里的文件路径，例如 `src/main.rs`、`src/main.rs:42:7` 或 `README.md#L8`。带行号时会在只读源码中定位并高亮，普通 Markdown 链接仍打开预览和编辑器 |
-| 选择文件所属项目 | 从“在此启动”进入终端时沿用该项目；从会话列表进入时，首次打开文件需选择项目。终端右上角“⋮”可切换浏览项目或调整字号。切换浏览项目不会改变终端工作目录 |
-| 审查 AI 的改动 | 项目页 → "改动"标签，看 `git status` 与带颜色的 diff；下拉刷新 |
-| 阅读与修改 Markdown | 文件页点 `.md` 文件，用“预览 / 源码”两个标签切换，横屏时左右并排；改完点右上角“保存”。只能改已有的 `.md` 文件，不能新建或删除；超过 1 MB 或不是 UTF-8 的只能看。保存时如果宿主机上的文件在你打开之后被改过，会让你选“载入新版本”或“覆盖保存”。预览不加载图片，链接只显示地址、不会打开 |
-| 看宿主机的状态 | 宿主机窗口（`RustDev Host.app`）里能看到连接状态、已加入的账号、已连设备的指纹和最近活动；也可以在那里“退出账号”或“换一个新码” |
-| 回答 CLI 的确认提示 | 终端底部快捷键栏：`y`、`n`、`Enter`、`Esc`、方向键 |
-| Ctrl 组合键 | 点 `Ctrl`（变蓝），再按一个字母；`^C`、`^D` 有单独按钮 |
-| 离开但保留会话 | 直接返回即可，会话在宿主机上继续运行；下次进入会话列表点它，屏幕会完整还原 |
-| 软键盘占屏太大 | 终端页右上角键盘按钮收起或唤出 |
-| 结束会话 | 会话列表里点 ✕ |
+| Start an AI coding session | Projects page → pick a project → "Start here" → choose claude / codex and so on |
+| Browse project files | Tap the folder at the top right of the terminal, or the "Files" tab on the project page. Tap folders to drill down and files to open them; the terminal stays connected when you go back |
+| Jump from the terminal to source | Tap a file path in the output, such as `src/main.rs`, `src/main.rs:42:7` or `README.md#L8`. With a line number it opens read-only source and highlights the line; an ordinary Markdown link still opens preview and editor |
+| Choose a file's project | A terminal opened through "Start here" keeps that project; from the session list, you pick a project the first time you open a file. The "⋮" menu at the top right of the terminal switches the browsed project or changes font size. Switching the browsed project does not change the terminal's working directory |
+| Review the AI's changes | Project page → "Changes" tab shows `git status` and a colored diff; pull to refresh |
+| Read and edit Markdown | Tap a `.md` file, switch between the "Preview" and "Source" tabs (side by side in landscape), then "Save" at the top right. Only existing `.md` files can be edited, not created or deleted; files over 1 MB or not UTF-8 are read-only. If the file on the host changed after you opened it, saving asks you to "Load new version" or "Overwrite". The preview does not load images, and links show their address without opening |
+| See host status | The host window (`RustDev Host.app`) shows connection state, the joined account, fingerprints of connected devices and recent activity; you can also "Sign out" or "Get a new code" there |
+| Answer a CLI confirmation prompt | Shortcut bar under the terminal: `y`, `n`, `Enter`, `Esc`, arrow keys |
+| Ctrl combinations | Tap `Ctrl` (it turns blue), then a letter; `^C` and `^D` have their own buttons |
+| Leave but keep the session | Just go back; the session keeps running on the host. Tap it in the session list later and the screen is fully restored |
+| Keyboard takes too much screen | The keyboard button at the top right of the terminal hides or shows it |
+| End a session | Tap ✕ in the session list |
 
-终端中的相对路径按会话所属项目目录解析，不跟随 `cd`。绝对路径和 `file:///` 链接需能匹配项目目录，且只会读取所选项目内的文件。
+Relative paths in the terminal resolve against the session's project directory and do not follow `cd`. Absolute paths and `file:///` links must match a project directory, and only files inside the selected project are read.
 
-## 3. 断线与恢复
+## 3. Disconnects and recovery
 
-| 情况 | 表现 |
+| Situation | Behavior |
 |---|---|
-| 网络中断、切换网络 | App 状态灯变橙色"重连中"，自动重连并回到原会话，屏幕由宿主机快照还原 |
-| 锁屏 | 设备充电时实测：锁屏、解锁后连接与会话保持不断，可直接继续输入。**未充电、进入系统深度休眠时**连接可能被系统切断，解锁后会自动重连；这一情形尚未实测 |
-| server 重启 | 同上，几秒到几十秒内恢复 |
-| **host 重启** | **会话丢失**（进程随之结束），App 重连后会话列表为空 |
+| Network drops or changes | The app's status light turns orange ("Reconnecting"); it reconnects and returns to the session, with the screen restored from a host snapshot |
+| Lock screen | Measured while charging: locking and unlocking keeps the connection and session, and you can keep typing. **When not charging, in deep sleep**, the system may cut the connection; it reconnects after unlock. This case is not yet measured |
+| Server restart | As above; recovers within seconds to tens of seconds |
+| **Host restart** | **Sessions are lost** (the processes end with it); after reconnecting the session list is empty |
 
-### 后台提醒（Android）
+### Background alerts (Android)
 
-连着宿主机时，通知栏有一条常驻通知，claude 会话从忙变闲时弹“会话在等你”。
+While connected to a host, a persistent notification is shown, and "a session is waiting for you" pops up when a claude session goes from busy to idle.
 
-| 手机状态 | 能否收到 |
+| Phone state | Alerts arrive? |
 |---|---|
-| App 在后台、锁屏、从最近任务划掉 | 能（已在 OnePlus 9 Pro / Android 14 上用 USB 连接验证，其他机型未测） |
-| 点了通知上的“停止后台连接” | 不保证，系统随时可能回收 |
-| 系统设置里“强行停止”、进程被系统杀掉 | 不能 |
+| App in background, screen locked, swiped away from recents | Yes (verified on a OnePlus 9 Pro / Android 14 connected over USB; other models untested) |
+| You tapped "Stop background connection" on the notification | Not guaranteed; the system may reclaim the app at any time |
+| "Force stop" in system settings, or the process was killed | No |
 
-## 4. 安全须知
+## 4. Safety notes
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| 内容不经 server 明文 | 终端与文件内容端到端加密，server 只转发密文 |
-| 账号内设备有完整权限 | 同一账号下的手机能在宿主机上开终端，等于能执行任何命令。移除设备见 [宿主机部署](Host-Setup) §6 |
-| 账号模式的信任边界 | 哪些设备属于同一账号由 server 的账号目录决定。App“账号与设备”页和宿主机日志都显示设备指纹，在意的话可以核对 |
-| 手机丢失 | 在另一台已登录的设备上“账号与设备”里移除它，或请运营者在后台移除；宿主机上的会话不受影响 |
-| 能改什么文件 | 手机能写的只有项目里已存在的 `.md` / `.markdown` 文件（日常使用 §2）；别的文件只能读。但同一账号的手机本来就能在宿主机上开终端，终端里能做的事不受这条限制 |
-| 项目可见范围 | 宿主机显式打开的目录（桌面左侧栏“打开目录…”或 `--project`），加上手机端自动发现根目录下的 git 项目（默认家目录，可在宿主机设置调整）；手机上可直接查看并启动这些项目，不受宿主机打开列表限制。`.env`、密钥、`.git` 目录等不会显示也无法读取 |
-| 设备码 | 8 位数字、10 分钟有效、单次有效；别截图发出去，别人在有效期内输入就能把你的宿主机加进他的账号 |
+| The server never sees plaintext | Terminal and file content is end-to-end encrypted; the server only forwards ciphertext |
+| Devices in the account have full power | A phone on the same account can open a terminal on the host, which means it can run any command. To remove devices see [Host setup](Host-Setup) §6 |
+| Trust boundary of account mode | The server's account directory decides which devices belong to the same account. The app's "Account and devices" page and the host log both show device fingerprints, so you can compare them |
+| Lost phone | Remove it under "Account and devices" on another signed-in device, or ask the operator to remove it in the console; sessions on the host are unaffected |
+| Which files can be changed | The phone can write only existing `.md` / `.markdown` files in a project (§2); other files are read-only. A phone on the same account can still open a terminal, and what it does there is not limited by this |
+| Which projects are visible | Directories opened explicitly on the host ("Open folder…" in the desktop sidebar, or `--project`), plus git projects discovered automatically under the discovery root (home directory by default, adjustable in host settings). The phone can view and start these regardless of the host's open list. `.env`, keys and `.git` directories are never shown or readable |
+| Device code | 8 digits, valid 10 minutes, single use. Do not send screenshots of it: anyone who enters it in time can add your host to their account |
 
-## 5. 常见问题
+## 5. Troubleshooting
 
-| 现象 | 原因与办法 |
+| Symptom | Cause and fix |
 |---|---|
-| 添加宿主机提示设备码无效 | 码 10 分钟有效且只能用一次，宿主机窗口里的码过期会自动换新，按最新的输；输错多次会冷却 10 分钟（每账号 5 次、每 IP 20 次），冷却期内正确的码也不受理 |
-| 手机提示协议版本不匹配（`expected Hello with version 4`） | App 与宿主机版本差太多，两边升到同一版 |
-| 手机列表里宿主机一直离线 | 宿主机没在运行或没连上 server：打开宿主机窗口看状态；关了窗口宿主机就停了，要常驻请用命令行服务（[宿主机部署](Host-Setup) §4） |
-| 项目页是空的 | 宿主机既没有打开项目，也没有可发现的 git 项目：在宿主机设置里开启家目录/添加可发现目录，或在左侧栏打开项目目录后刷新 |
-| 新建会话里没有 claude 或 codex | 宿主机找不到这两个程序；窗口里“可用工具”一行能看到实际登记的工具，排查见 [宿主机部署](Host-Setup) §7 |
-| Markdown 保存报“conflict” | 文件在你打开之后被改过，按提示选“载入新版本”（丢掉你的修改）或“覆盖保存” |
-| 想让手机充电时不息屏 | 手机系统设置 → 开发者选项 → “保持唤醒状态”；这是手机自己的设置，App 不能代改 |
+| Adding a host says the device code is invalid | A code lasts 10 minutes and works once; the host window replaces expired codes, so enter the latest one. Repeated wrong entries trigger a 10-minute cooldown (5 per account, 20 per IP), during which even the correct code is refused |
+| Phone reports a protocol version mismatch (`expected Hello with version 4`) | App and host versions are too far apart; upgrade both to the same version |
+| A host stays offline in the phone list | The host is not running or not connected to the server: check the status in the host window. Closing the window stops the host; for an always-on host use the command-line service ([Host setup](Host-Setup) §4) |
+| The projects page is empty | The host has neither opened projects nor discoverable git projects: enable the home directory or add discovery directories in host settings, or open a project directory in the sidebar, then refresh |
+| claude or codex missing under "New session" | The host cannot find those programs; the "Available tools" line in the window shows what was registered. See [Host setup](Host-Setup) §7 |
+| Saving Markdown reports "conflict" | The file changed after you opened it; choose "Load new version" (discards your edit) or "Overwrite" |
+| Keep the screen on while charging | Phone system settings → Developer options → "Stay awake". This is a phone setting the app cannot change |

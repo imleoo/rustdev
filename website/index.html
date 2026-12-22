@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RustDev：用手机继续电脑上的 AI 编程会话</title>
-<meta name="description" content="RustDev 是开源工具：手机经中继服务器端到端加密地接管宿主机上的 claude、codex 等 CLI AI 编程会话，并浏览项目、查看 Git 改动、编辑 Markdown。Rust 核心，Flutter 手机端。">
+<title>RustDev: continue your AI coding session from your phone</title>
+<meta name="description" content="RustDev is open source. Your phone takes over CLI AI coding sessions (claude, codex, ...) running on your computer, end-to-end encrypted through a relay. Browse projects, review Git changes, edit Markdown. Rust core, Flutter mobile app.">
 <link rel="icon" href="assets/icon.png">
-<link rel="alternate" hreflang="en" href="en/">
+<link rel="alternate" hreflang="zh-CN" href="zh/">
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -14,13 +14,13 @@
   <div class="wrap">
     <a class="brand" href="./"><img src="assets/icon.png" alt="">RustDev</a>
     <nav class="main">
-      <a href="#features">功能</a>
-      <a href="#shots">截图</a>
-      <a href="#how">原理</a>
-      <a href="#compare">对比</a>
-      <a href="#download">下载</a>
-      <a href="#start">开始使用</a>
-      <a href="en/">English</a>
+      <a href="#features">Features</a>
+      <a href="#shots">Screenshots</a>
+      <a href="#how">How it works</a>
+      <a href="#compare">Compare</a>
+      <a href="#download">Download</a>
+      <a href="#start">Get started</a>
+      <a href="zh/">中文</a>
       <a class="btn" href="https://github.com/imleoo/rustdev">GitHub</a>
     </nav>
   </div>
@@ -30,15 +30,15 @@
 <section class="hero">
   <div class="wrap">
     <div>
-      <span class="tag">开源预览版 · MIT OR Apache-2.0</span>
-      <h1>离开电脑，<br>AI 编程会话还在继续</h1>
-      <p class="lead">手机经中继服务器，端到端加密地接管电脑上正在跑的 claude、codex、codebuddy、agy 等命令行 AI 工具。在手机上看进度、回复一句、检查改动，回到电脑前接着干。服务器只转发密文。</p>
+      <span class="tag">Open source preview · MIT OR Apache-2.0</span>
+      <h1>Step away from the desk.<br>Your AI session keeps going.</h1>
+      <p class="lead">Your phone takes over the command-line AI tools running on your computer (claude, codex, codebuddy, agy), end-to-end encrypted through a relay server. Check progress, reply once, review the diff, then pick it up again at your desk. The server only forwards ciphertext.</p>
       <div class="cta">
-        <a class="btn primary" href="#download">下载</a>
-        <a class="btn" href="#start">开始使用</a>
-        <a class="btn" href="https://github.com/imleoo/rustdev">查看源码</a>
+        <a class="btn primary" href="#download">Download</a>
+        <a class="btn" href="#start">Get started</a>
+        <a class="btn" href="https://github.com/imleoo/rustdev">View source</a>
       </div>
-      <p class="meta">Rust 核心 · Flutter 手机端 · 宿主机桌面与终端两种界面 · 可自建中继</p>
+      <p class="meta">Rust core · Flutter mobile app · desktop and terminal host UIs · self-hostable relay</p>
     </div>
     <div class="phones" aria-hidden="true">
       <div class="phone p1"><img src="assets/img/phone-hosts.webp" alt="" width="560" height="1212"></div>
@@ -49,63 +49,63 @@
 
 <section id="features">
   <div class="wrap">
-    <h2>手机和电脑共用同一个会话</h2>
-    <p class="sub">不是远程桌面，也不是把 AI 搬到手机上。宿主机上的会话照常运行，手机只是另一个窗口。</p>
+    <h2>One session, shared by phone and computer</h2>
+    <p class="sub">Not a remote desktop, and not an AI app on your phone. The session keeps running on the host; the phone is just another window onto it.</p>
     <div class="grid">
-      <div class="card"><h3>端到端加密</h3><p>手机与宿主机之间用 Noise 协议握手加密，中继服务器看不到终端内容。App 与宿主机还会钉扎服务器公钥，换了服务器会拒绝连接。</p></div>
-      <div class="card"><h3>接管同一个会话</h3><p>电脑上启动的会话，手机的会话列表里能看到并挂接，两边同时操作；窗口大小以宿主机为准，手机连上或离开时自动适配。</p></div>
-      <div class="card"><h3>浏览项目与 Git 改动</h3><p>手机上查看项目文件树、已修改和未跟踪的文件、逐文件的差异，不必为看一眼改动而回到电脑前。</p></div>
-      <div class="card"><h3>编辑 Markdown</h3><p>预览与源码双视图，保存时带版本号做冲突检测：宿主机上的文件被别处改过，会让你选择载入新版本还是覆盖。</p></div>
-      <div class="card"><h3>宿主机两种界面</h3><p>桌面界面（macOS、Windows、Linux）和终端界面（SSH 里也能用）。两者共用同一套逻辑，都显示设备码、项目、Git 改动和 AI 会话。</p></div>
-      <div class="card"><h3>可自建，带运营后台</h3><p>中继服务器是一个 Rust 二进制：邮箱验证码登录、按邮箱与 IP 限流、每日发信上限、审计日志，以及只监听本机的运营后台。</p></div>
+      <div class="card"><h3>End-to-end encrypted</h3><p>Phone and host handshake with the Noise protocol, so the relay cannot read terminal content. Clients also pin the server public key and refuse a different server.</p></div>
+      <div class="card"><h3>Take over the same session</h3><p>Sessions started on the computer show up in the phone's list and can be attached to. Both sides can type; the host window decides the terminal size.</p></div>
+      <div class="card"><h3>Projects and Git changes</h3><p>Browse the file tree, see modified and untracked files, and read per-file diffs from the phone.</p></div>
+      <div class="card"><h3>Markdown editing</h3><p>Preview and source views. Saves carry a revision, so if the file changed on the host you choose between loading the new version and overwriting.</p></div>
+      <div class="card"><h3>Two host UIs</h3><p>A desktop UI (macOS, Windows, Linux) and a terminal UI that works over SSH. Both share one logic layer: device code, projects, Git changes, AI sessions.</p></div>
+      <div class="card"><h3>Self-hostable, with an ops console</h3><p>The relay is a single Rust binary: email-code login, per-email and per-IP rate limits, daily send caps, audit log, and an admin console bound to localhost.</p></div>
     </div>
   </div>
 </section>
 
 <section id="shots" class="alt">
   <div class="wrap">
-    <h2>各端界面</h2>
-    <p class="sub">下面的画面都使用演示数据：账号是 example.com，项目是示例仓库，不含任何真实路径或设备码。</p>
+    <h2>Screenshots</h2>
+    <p class="sub">All screens use demo data: example.com accounts and a sample repository. No real paths or device codes.</p>
 
-    <h3 class="group">手机 App（Android）</h3>
+    <h3 class="group">Mobile app (Android)</h3>
     <div class="shotrow">
-      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-hosts.webp" alt="我的宿主机列表" width="560" height="1212"></div><figcaption><b>我的宿主机</b><br>在线状态与指纹，设备码添加</figcaption></figure>
-      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-sessions.webp" alt="会话列表" width="560" height="1212"></div><figcaption><b>会话列表</b><br>挂接电脑上已有的会话</figcaption></figure>
-      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-terminal.webp" alt="终端" width="560" height="1212"></div><figcaption><b>终端</b><br>快捷键栏：Esc、Tab、Ctrl、方向键</figcaption></figure>
-      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-changes.webp" alt="Git 改动" width="560" height="1212"></div><figcaption><b>Git 改动</b><br>状态与逐文件差异</figcaption></figure>
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-hosts.webp" alt="My hosts" width="560" height="1212"></div><figcaption><b>My hosts</b><br>Online state, fingerprints, add by code</figcaption></figure>
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-sessions.webp" alt="Sessions" width="560" height="1212"></div><figcaption><b>Sessions</b><br>Attach to sessions already running</figcaption></figure>
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-terminal.webp" alt="Terminal" width="560" height="1212"></div><figcaption><b>Terminal</b><br>Esc, Tab, Ctrl and arrow keys bar</figcaption></figure>
+      <figure class="shot ph"><div class="frame"><img loading="lazy" src="assets/img/phone-changes.webp" alt="Git changes" width="560" height="1212"></div><figcaption><b>Git changes</b><br>Status and per-file diff</figcaption></figure>
     </div>
-    <p class="note">手机端画面是 App 真实页面加演示数据渲染出的界面图，不是真机截屏；真机上的字体与系统栏会略有不同。</p>
+    <p class="note">Mobile images are the app's real pages rendered with demo data, not device screenshots; fonts and system bars differ slightly on a phone.</p>
 
-    <h3 class="group">宿主机：桌面界面</h3>
-    <figure class="shot wide"><div class="frame"><img loading="lazy" src="assets/img/host-desktop.webp" alt="桌面界面：文件与 Git、差异、AI 会话" width="1800" height="1125"></div><figcaption><b>桌面界面</b>：项目页签、文件与 Git 改动、差异视图，右侧是和手机共用的 AI 会话。这是 <code>rd-host-ui</code> 的 Linux 构建在虚拟显示里的真实运行画面，macOS 与 Windows 版布局相同。</figcaption></figure>
+    <h3 class="group">Host: desktop UI</h3>
+    <figure class="shot wide"><div class="frame"><img loading="lazy" src="assets/img/host-desktop.webp" alt="Desktop UI: files and Git, diff, AI session" width="1800" height="1125"></div><figcaption><b>Desktop UI</b>: project tabs, files and Git changes, a diff view, and the AI session on the right, shared with the phone. A real run of the Linux build of <code>rd-host-ui</code> on a virtual display; the macOS and Windows builds share the layout.</figcaption></figure>
 
-    <h3 class="group">宿主机：终端界面</h3>
-    <figure class="shot wide"><div class="frame"><img loading="lazy" src="assets/img/host-tui.webp" alt="终端界面：Git 改动、差异、AI 会话三栏" width="1800" height="786"></div><figcaption><b>三栏布局</b>：左侧文件与 Git，中间语法高亮的文件或差异，右侧 AI 会话。手机端的会话在这里同样可见。这是 <code>rd-host-tui</code> 的真实运行画面。</figcaption></figure>
+    <h3 class="group">Host: terminal UI</h3>
+    <figure class="shot wide"><div class="frame"><img loading="lazy" src="assets/img/host-tui.webp" alt="Terminal UI with Git changes, diff and AI session" width="1800" height="786"></div><figcaption><b>Three panes</b>: files and Git on the left, a syntax-highlighted file or diff in the middle, the AI session on the right. This is a real <code>rd-host-tui</code> run.</figcaption></figure>
 
-    <h3 class="group">自建中继：运营后台</h3>
+    <h3 class="group">Self-hosting: ops console</h3>
     <div class="two">
-      <figure class="shot"><div class="frame"><img loading="lazy" src="assets/img/admin-overview.webp" alt="运营后台概览" width="1500" height="352"></div><figcaption><b>概览</b>：账号、设备、在线数，以及邮件与短信的每日用量和上限</figcaption></figure>
-      <figure class="shot"><div class="frame"><img loading="lazy" src="assets/img/admin-users.webp" alt="运营后台用户列表" width="1500" height="586"></div><figcaption><b>用户</b>：登录标识脱敏显示，可停用、恢复、移除设备</figcaption></figure>
+      <figure class="shot"><div class="frame"><img loading="lazy" src="assets/img/admin-overview.webp" alt="Ops console overview" width="1500" height="352"></div><figcaption><b>Overview</b>: accounts, devices, online count, daily mail and SMS usage against caps</figcaption></figure>
+      <figure class="shot"><div class="frame"><img loading="lazy" src="assets/img/admin-users.webp" alt="Ops console users" width="1500" height="586"></div><figcaption><b>Users</b>: masked identifiers; suspend, restore, remove devices</figcaption></figure>
     </div>
-    <figure class="shot wide"><div class="frame"><img loading="lazy" src="assets/img/admin-audit.webp" alt="运营后台审计日志" width="1500" height="750"></div><figcaption><b>审计</b>：每次发码、登录、设备变更都有记录；开放注册时靠限流、每日上限和全站熔断防刷</figcaption></figure>
+    <figure class="shot wide"><div class="frame"><img loading="lazy" src="assets/img/admin-audit.webp" alt="Ops console audit log" width="1500" height="750"></div><figcaption><b>Audit</b>: every code send, login and device change is recorded</figcaption></figure>
   </div>
 </section>
 
 <section id="how">
   <div class="wrap">
-    <h2>工作原理</h2>
-    <p class="sub">宿主机与手机都主动连出到中继，不需要公网 IP、端口映射或 VPN。</p>
+    <h2>How it works</h2>
+    <p class="sub">Both the host and the phone connect out to the relay. No public IP, port forwarding or VPN needed.</p>
     <div class="flow">
-      <div class="node"><b>手机 App</b><span>Android，Flutter + Rust 核心</span></div>
-      <div class="arrow">Noise 加密<br>⇄ wss ⇄</div>
-      <div class="node mid"><b>中继服务器</b><span>只转发密文；账号、限流、审计</span></div>
-      <div class="arrow">Noise 加密<br>⇄ wss ⇄</div>
-      <div class="node"><b>宿主机</b><span>你的电脑；启动并管理 AI 会话</span></div>
+      <div class="node"><b>Phone app</b><span>Android, Flutter + Rust core</span></div>
+      <div class="arrow">Noise-encrypted<br>⇄ wss ⇄</div>
+      <div class="node mid"><b>Relay server</b><span>Forwards ciphertext; accounts, limits, audit</span></div>
+      <div class="arrow">Noise-encrypted<br>⇄ wss ⇄</div>
+      <div class="node"><b>Host</b><span>Your computer; runs and manages AI sessions</span></div>
     </div>
     <div class="steps">
-      <div class="card"><h3>启动宿主机</h3><p>在电脑上运行宿主机程序，它连上中继并显示一个 8 位数字设备码。</p></div>
-      <div class="card"><h3>手机登录</h3><p>在 App 里用邮箱和验证码登录。第一次登录会自动创建账号。</p></div>
-      <div class="card"><h3>认领宿主机</h3><p>在 App 里输入设备码。同一账号下的手机与宿主机才能互相路由，不再需要手工配对密钥。</p></div>
+      <div class="card"><h3>Start the host</h3><p>Run the host program. It connects to the relay and shows an 8-digit device code.</p></div>
+      <div class="card"><h3>Sign in on the phone</h3><p>Log in with an email and a code. The first login creates the account.</p></div>
+      <div class="card"><h3>Claim the host</h3><p>Enter the device code in the app. Only phones and hosts under the same account are routed to each other; no manual key pairing.</p></div>
     </div>
   </div>
 </section>
@@ -113,34 +113,34 @@
 <!-- compare:start -->
 <section id="compare" class="alt">
   <div class="wrap">
-    <h2>与其他手机端对比</h2>
-    <p class="sub">Orca，以及 Claude、Codex 的官方手机端。哪个适合你取决于你要什么。</p>
+    <h2>How it compares</h2>
+    <p class="sub">Orca, and the official Claude and Codex phone apps. Which fits depends on what you need.</p>
     <div class="dlwrap"><table class="cmp">
-      <thead><tr><th></th><th>RustDev</th><th>Orca</th><th>Claude（官方 Remote Control）</th><th>Codex（官方，ChatGPT 手机端）</th></tr></thead>
+      <thead><tr><th></th><th>RustDev</th><th>Orca</th><th>Claude (official Remote Control)</th><th>Codex (official, ChatGPT app)</th></tr></thead>
       <tbody>
-        <tr><th scope="row">定位</th><td data-label="RustDev">手机接管电脑上正在跑的 CLI AI 会话，中继可自建</td><td data-label="Orca">开源 Agent IDE：并行 worktree 里跑多个 agent，手机是配套应用</td><td data-label="Claude（官方 Remote Control）">Claude app / claude.ai/code 接管本机的 Claude Code 会话</td><td data-label="Codex（官方，ChatGPT 手机端）">ChatGPT 手机端连接 Mac / Windows 主机上的 Codex</td></tr>
-        <tr><th scope="row">支持的 AI 工具</th><td data-label="RustDev">claude、codex、codebuddy、agy，以及 shell</td><td data-label="Orca">Claude Code、Codex 及其他 CLI agent</td><td data-label="Claude（官方 Remote Control）">仅 Claude Code</td><td data-label="Codex（官方，ChatGPT 手机端）">Codex</td></tr>
-        <tr><th scope="row">并行多 agent、worktree</th><td data-label="RustDev">无。可以手动开多个会话，但没有编排和 worktree 管理</td><td data-label="Orca">有：并行跑多个 agent，每个在独立的 git worktree 里</td><td data-label="Claude（官方 Remote Control）">—</td><td data-label="Codex（官方，ChatGPT 手机端）">—</td></tr>
-        <tr><th scope="row">机器人（在 Slack、Linear、GitHub 里派活）</th><td data-label="RustDev">无</td><td data-label="Orca">有</td><td data-label="Claude（官方 Remote Control）">—</td><td data-label="Codex（官方，ChatGPT 手机端）">—</td></tr>
-        <tr><th scope="row">接管已在运行的会话</th><td data-label="RustDev">以后经宿主机启动的会话，本机与手机可随时来回切；已在别的终端里跑的 claude 等可发现并接管（结束原进程、用 resume 续上对话）。手机 App 上的接管界面还没做，目前在宿主机桌面端操作</td><td data-label="Orca">—</td><td data-label="Claude（官方 Remote Control）">接续本机已开启 Remote Control 的 Claude Code 会话</td><td data-label="Codex（官方，ChatGPT 手机端）">启动或继续主机上的工作</td></tr>
-        <tr><th scope="row">手机端呈现形式</th><td data-label="RustDev">原始终端</td><td data-label="Orca">聊天界面</td><td data-label="Claude（官方 Remote Control）">对话界面</td><td data-label="Codex（官方，ChatGPT 手机端）">对话界面</td></tr>
-        <tr><th scope="row">手机端能做什么</th><td data-label="RustDev">终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理，真机未验证）</td><td data-label="Orca">收到提醒、聊天回复、查看进度</td><td data-label="Claude（官方 Remote Control）">发消息、查看会话与子任务进展</td><td data-label="Codex（官方，ChatGPT 手机端）">启动或继续任务、查看进度</td></tr>
-        <tr><th scope="row">手机平台</th><td data-label="RustDev">Android（直接分发的 APK，不在应用商店）</td><td data-label="Orca">iOS、Android（App Store、Google Play、APK）</td><td data-label="Claude（官方 Remote Control）">iOS、Android（Claude app）</td><td data-label="Codex（官方，ChatGPT 手机端）">iOS、Android（ChatGPT app）</td></tr>
-        <tr><th scope="row">电脑端</th><td data-label="RustDev">macOS、Windows、Linux</td><td data-label="Orca">macOS、Windows、Linux</td><td data-label="Claude（官方 Remote Control）">运行 Claude Code 的机器，需保持运行</td><td data-label="Codex（官方，ChatGPT 手机端）">运行 ChatGPT 桌面应用的 macOS 或 Windows</td></tr>
-        <tr><th scope="row">手机端要登录什么</th><td data-label="RustDev">你自己中继的邮箱账号，不登录任何 AI 厂商</td><td data-label="Orca">与桌面端配对</td><td data-label="Claude（官方 Remote Control）">claude.ai 付费订阅账号</td><td data-label="Codex（官方，ChatGPT 手机端）">与主机相同的 ChatGPT 账号和工作区</td></tr>
-        <tr><th scope="row">对 AI 工具登录方式的限制</th><td data-label="RustDev">无。电脑上的 CLI 用 API key、网关还是订阅，由 CLI 自己决定，RustDev 不介入</td><td data-label="Orca">—</td><td data-label="Claude（官方 Remote Control）">不支持 API key；用 Bedrock、Vertex、Foundry，或把 ANTHROPIC_BASE_URL 指向网关或代理时不可用</td><td data-label="Codex（官方，ChatGPT 手机端）">账号和工作区须有 Codex 权限</td></tr>
-        <tr><th scope="row">传输与数据</th><td data-label="RustDev">端到端加密（Noise），中继只转发密文</td><td data-label="Orca">README 未说明加密方式</td><td data-label="Claude（官方 Remote Control）">经 Anthropic API 走 TLS；会话记录存放在 Anthropic 服务器</td><td data-label="Codex（官方，ChatGPT 手机端）">官方页面未说明传输路径与加密方式</td></tr>
-        <tr><th scope="row">能否自建服务器</th><td data-label="RustDev">可以，自建中继</td><td data-label="Orca">可连接自己运行的 Remote Orca Server</td><td data-label="Claude（官方 Remote Control）">否</td><td data-label="Codex（官方，ChatGPT 手机端）">否</td></tr>
-        <tr><th scope="row">费用</th><td data-label="RustDev">免费；自建需要一台服务器</td><td data-label="Orca">免费开源（MIT）；AI 订阅自备</td><td data-label="Claude（官方 Remote Control）">需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise）</td><td data-label="Codex（官方，ChatGPT 手机端）">需要有 Codex 权限的 ChatGPT 账号</td></tr>
-        <tr><th scope="row">手机端开源</th><td data-label="RustDev">是（MIT OR Apache-2.0）</td><td data-label="Orca">是（MIT）</td><td data-label="Claude（官方 Remote Control）">否</td><td data-label="Codex（官方，ChatGPT 手机端）">否</td></tr>
-        <tr><th scope="row">推送通知</th><td data-label="RustDev">暂无</td><td data-label="Orca">有（agent 需要你时提醒）</td><td data-label="Claude（官方 Remote Control）">有（任务完成、需要决策时推送）</td><td data-label="Codex（官方，ChatGPT 手机端）">—</td></tr>
-        <tr><th scope="row">成熟度</th><td data-label="RustDev">0.4.0 预览版；真机验证不完整；没有 iOS</td><td data-label="Orca">GitHub 约 20 万星标；手机端已上架商店</td><td data-label="Claude（官方 Remote Control）">官方功能</td><td data-label="Codex（官方，ChatGPT 手机端）">官方功能；Remote 于 2026-06-25 正式可用</td></tr>
+        <tr><th scope="row">What it is</th><td data-label="RustDev">Take over CLI AI sessions running on your computer from a phone; self-hostable relay</td><td data-label="Orca">Open-source agent IDE running many agents in parallel worktrees; the phone is a companion app</td><td data-label="Claude (official Remote Control)">Claude app / claude.ai/code attaches to a Claude Code session on your machine</td><td data-label="Codex (official, ChatGPT app)">ChatGPT mobile app connects to Codex on a Mac / Windows host</td></tr>
+        <tr><th scope="row">AI tools</th><td data-label="RustDev">claude, codex, codebuddy, agy, plus a shell</td><td data-label="Orca">Claude Code, Codex and other CLI agents</td><td data-label="Claude (official Remote Control)">Claude Code only</td><td data-label="Codex (official, ChatGPT app)">Codex</td></tr>
+        <tr><th scope="row">Parallel agents, worktrees</th><td data-label="RustDev">No. You can open several sessions by hand, but there is no orchestration or worktree management</td><td data-label="Orca">Yes: many agents in parallel, each in its own git worktree</td><td data-label="Claude (official Remote Control)">—</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
+        <tr><th scope="row">Bots (assign work from Slack, Linear, GitHub)</th><td data-label="RustDev">No</td><td data-label="Orca">Yes</td><td data-label="Claude (official Remote Control)">—</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
+        <tr><th scope="row">Taking over a running session</th><td data-label="RustDev">Sessions started through the host can move between the computer and the phone at any time; a claude already running in another terminal can be discovered and taken over (original process ended, conversation resumed). Works from the phone app and the host desktop; agy can be listed but not taken over; not yet verified on real devices</td><td data-label="Orca">—</td><td data-label="Claude (official Remote Control)">Continue a local Claude Code session that has Remote Control on</td><td data-label="Codex (official, ChatGPT app)">Start or continue work on the host</td></tr>
+        <tr><th scope="row">What the phone shows</th><td data-label="RustDev">Raw terminal</td><td data-label="Orca">Chat view</td><td data-label="Claude (official Remote Control)">Conversation view</td><td data-label="Codex (official, ChatGPT app)">Conversation view</td></tr>
+        <tr><th scope="row">What you can do on the phone</th><td data-label="RustDev">Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling (not verified on a real device)</td><td data-label="Orca">Get pinged, reply in chat, follow progress</td><td data-label="Claude (official Remote Control)">Send messages, follow the session and subagent progress</td><td data-label="Codex (official, ChatGPT app)">Start or continue tasks, follow progress</td></tr>
+        <tr><th scope="row">Phone platforms</th><td data-label="RustDev">Android (APK, not in a store)</td><td data-label="Orca">iOS, Android (App Store, Google Play, APK)</td><td data-label="Claude (official Remote Control)">iOS, Android (Claude app)</td><td data-label="Codex (official, ChatGPT app)">iOS, Android (ChatGPT app)</td></tr>
+        <tr><th scope="row">Computer side</th><td data-label="RustDev">macOS, Windows, Linux</td><td data-label="Orca">macOS, Windows, Linux</td><td data-label="Claude (official Remote Control)">The machine running Claude Code, kept running</td><td data-label="Codex (official, ChatGPT app)">macOS or Windows running the ChatGPT desktop app</td></tr>
+        <tr><th scope="row">Phone-side sign-in</th><td data-label="RustDev">An email account on your own relay; no AI vendor sign-in</td><td data-label="Orca">Pair with the desktop app</td><td data-label="Claude (official Remote Control)">A paid claude.ai subscription account</td><td data-label="Codex (official, ChatGPT app)">The same ChatGPT account and workspace as the host</td></tr>
+        <tr><th scope="row">Limits on how the AI tool signs in</th><td data-label="RustDev">None. Whether the CLI uses an API key, a gateway or a subscription is up to the CLI; RustDev stays out of it</td><td data-label="Orca">—</td><td data-label="Claude (official Remote Control)">API keys unsupported; unavailable with Bedrock, Vertex, Foundry, or when ANTHROPIC_BASE_URL points at a gateway or proxy</td><td data-label="Codex (official, ChatGPT app)">Account and workspace must have Codex access</td></tr>
+        <tr><th scope="row">Transport and data</th><td data-label="RustDev">End-to-end encrypted (Noise); the relay forwards ciphertext only</td><td data-label="Orca">README does not describe encryption</td><td data-label="Claude (official Remote Control)">TLS via the Anthropic API; the session transcript is stored on Anthropic servers</td><td data-label="Codex (official, ChatGPT app)">The official page does not describe the transport path or encryption</td></tr>
+        <tr><th scope="row">Self-hosting</th><td data-label="RustDev">Yes, run your own relay</td><td data-label="Orca">Can connect to a Remote Orca Server you run</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
+        <tr><th scope="row">Cost</th><td data-label="RustDev">Free; self-hosting needs a server</td><td data-label="Orca">Free and open source (MIT); bring your own AI subscription</td><td data-label="Claude (official Remote Control)">Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise)</td><td data-label="Codex (official, ChatGPT app)">Requires a ChatGPT account with Codex access</td></tr>
+        <tr><th scope="row">Phone app open source</th><td data-label="RustDev">Yes (MIT OR Apache-2.0)</td><td data-label="Orca">Yes (MIT)</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
+        <tr><th scope="row">Push notifications</th><td data-label="RustDev">Local notifications only, while the app stays connected; no server push</td><td data-label="Orca">Yes (pings you when an agent needs you)</td><td data-label="Claude (official Remote Control)">Yes (pushed when a task finishes or needs a decision)</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
+        <tr><th scope="row">Maturity</th><td data-label="RustDev">0.4.0 preview; real-device verification incomplete; no iOS</td><td data-label="Orca">About 200k GitHub stars; phone app is in the stores</td><td data-label="Claude (official Remote Control)">Official feature</td><td data-label="Codex (official, ChatGPT app)">Official feature; Remote reached general availability on 2026-06-25</td></tr>
       </tbody>
     </table></div>
-    <h3 class="group">怎么选</h3>
-    <ul class="pick"><li>想要<b>并行跑多个 agent、worktree 管理、推送通知、iOS</b>：选 Orca，它功能更全、更成熟。</li><li>只用官方的 Claude 或 Codex，账号与网络都没问题：官方手机端最省事。</li><li>想把<b>电脑上已经在跑的会话接到手机上</b>，并在手机上看 Git 改动和 diff：RustDev（接管的手机端界面还没做，目前要在宿主机桌面端操作）。</li><li>想要<b>自建中继、端到端加密</b>，或电脑上的 CLI 用 <b>API key、网关、第三方模型</b>，又不想让手机端依赖厂商账号：RustDev。</li></ul>
-    <p class="note">信息来自各产品的公开文档，核对于 2026-12-21，之后可能变化；“—”表示没有在一手文档里查到。本表由 RustDev 作者编写，可能带有倾向，请以各产品官方文档为准，发现错误欢迎提 Issue。</p>
-    <p class="note">来源：<a href="https://github.com/stablyai/orca">Orca</a> · <a href="https://code.claude.com/docs/en/remote-control">Claude Remote Control</a> · <a href="https://developers.openai.com/codex/remote-connections">Codex remote connections</a></p>
+    <h3 class="group">Which to pick</h3>
+    <ul class="pick"><li>You want <b>parallel agents, worktree management, server push, iOS</b>: pick Orca; it is more complete and more mature.</li><li>You only use official Claude or Codex and your account and network are fine: the official phone apps are the least effort.</li><li>You want to <b>move a session that is already running on your computer to your phone</b> and see Git changes and diffs there: RustDev.</li><li>You want a <b>self-hosted relay and end-to-end encryption</b>, or your CLI uses an <b>API key, a gateway or a non-vendor model</b>, and you do not want the phone to depend on a vendor account: RustDev.</li></ul>
+    <p class="note">Based on each product’s public documentation, checked on 2026-12-21; it may change. “—” means not found in first-party documentation. Written by the RustDev author and possibly biased; rely on each product’s own docs, and please open an issue if something is wrong.</p>
+    <p class="note">Sources：<a href="https://github.com/stablyai/orca">Orca</a> · <a href="https://code.claude.com/docs/en/remote-control">Claude Remote Control</a> · <a href="https://developers.openai.com/codex/remote-connections">Codex remote connections</a></p>
   </div>
 </section>
 <!-- compare:end -->
@@ -148,65 +148,65 @@
 <!-- downloads:start -->
 <section id="download">
   <div class="wrap">
-    <h2>下载 v0.4.0</h2>
-    <p class="sub">预览版，GitHub Release 托管；也可以在 <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.0">Release 页面</a>查看更新说明。</p>
-    <div class="warn">这些安装包<b>没有经过完整的真机验收，也没有代码签名或公证</b>，系统会弹出安全警告，请只从本页或 GitHub Release 下载，并核对下方 SHA-256。</div>
+    <h2>Download v0.4.0</h2>
+    <p class="sub">preview on GitHub Releases. See the <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.0">release page</a> for notes.</p>
+    <div class="warn">These packages are <b>not fully verified on real devices and are not code-signed or notarized</b>, so your OS will warn you. Download only from this page or GitHub Releases and compare the SHA-256 below.</div>
     <div class="dlwrap"><table class="dl">
-      <thead><tr><th>平台</th><th>文件</th><th>SHA-256</th></tr></thead>
+      <thead><tr><th>Platform</th><th>File</th><th>SHA-256</th></tr></thead>
       <tbody>
-        <tr><td>Android 手机</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Android-0.4.0.apk">RustDev-Android-0.4.0.apk</a><br><span class="note">21.4 MB · 仅 arm64 真机。允许“安装未知来源应用”后安装；<b>不是 Google Play 版本</b></span></td><td class="sum">56b04fc461dae2193e23712108cfe85843fc21f0d48be6e93998fd2b9f90a922<br><button data-copy="56b04fc461dae2193e23712108cfe85843fc21f0d48be6e93998fd2b9f90a922" data-done="已复制">复制</button></td></tr>
-        <tr><td>macOS（Apple 芯片）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Host-macos-arm64.zip">RustDev-Host-macos-arm64.zip</a><br><span class="note">13.4 MB · 解压得到 RustDev Host.app。仅 ad-hoc 签名、未公证：首次<b>右键 → 打开</b></span></td><td class="sum">a443845a8c0b0e5bdf3e088def9e7ed759cc9b813569a2e5efa6fc8785a639e1<br><button data-copy="a443845a8c0b0e5bdf3e088def9e7ed759cc9b813569a2e5efa6fc8785a639e1" data-done="已复制">复制</button></td></tr>
-        <tr><td>Windows 10/11 x64（安装向导）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Host-setup.exe">RustDev-Host-setup.exe</a><br><span class="note">16.8 MB · 未做 Authenticode 签名，SmartScreen 会提示“未知发布者”，选“更多信息 → 仍要运行”</span></td><td class="sum">c528b6b7b14f58550576543573c281512c2a122a63e0c98f365925f74b430844<br><button data-copy="c528b6b7b14f58550576543573c281512c2a122a63e0c98f365925f74b430844" data-done="已复制">复制</button></td></tr>
-        <tr><td>Windows x64（免安装 zip）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/rd-host-windows-x86_64.zip">rd-host-windows-x86_64.zip</a><br><span class="note">25.2 MB · 同上，解压即用</span></td><td class="sum">166da56e4920a88e88e6430e9f7b1a14011ca598b62fbc736c77c5a2292b5563<br><button data-copy="166da56e4920a88e88e6430e9f7b1a14011ca598b62fbc736c77c5a2292b5563" data-done="已复制">复制</button></td></tr>
-        <tr><td>Linux x86_64（deb）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/rustdev-host_0.4.0-1_amd64.deb">rustdev-host_0.4.0-1_amd64.deb</a><br><span class="note">18.0 MB · <b>Ubuntu 24.04 及以上</b>（libc6 ≥ 2.39）：<code>sudo apt install ./文件名</code></span></td><td class="sum">72e5c9cfef2efa06f9a9a1c30476d7f2099e8b9cec5947df2a47581e2e44ca47<br><button data-copy="72e5c9cfef2efa06f9a9a1c30476d7f2099e8b9cec5947df2a47581e2e44ca47" data-done="已复制">复制</button></td></tr>
-        <tr><td>Linux x86_64（tar.gz）</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Host-linux-x86_64.tar.gz">RustDev-Host-linux-x86_64.tar.gz</a><br><span class="note">28.4 MB · 含 rd-host、rd-host-ui、rd-host-tui、rd-cli</span></td><td class="sum">9b50d2cd801fa8f5af82d0222729d8bd78f8e4fc58ac4323463df723915754a0<br><button data-copy="9b50d2cd801fa8f5af82d0222729d8bd78f8e4fc58ac4323463df723915754a0" data-done="已复制">复制</button></td></tr>
+        <tr><td>Android phone</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Android-0.4.0.apk">RustDev-Android-0.4.0.apk</a><br><span class="note">21.4 MB · arm64 devices only. Allow “install unknown apps”. <b>Not a Google Play build</b></span></td><td class="sum">56b04fc461dae2193e23712108cfe85843fc21f0d48be6e93998fd2b9f90a922<br><button data-copy="56b04fc461dae2193e23712108cfe85843fc21f0d48be6e93998fd2b9f90a922" data-done="Copied">Copy</button></td></tr>
+        <tr><td>macOS (Apple silicon)</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Host-macos-arm64.zip">RustDev-Host-macos-arm64.zip</a><br><span class="note">13.4 MB · Unzip to RustDev Host.app. Ad-hoc signed, not notarized: first launch via <b>right-click → Open</b></span></td><td class="sum">a443845a8c0b0e5bdf3e088def9e7ed759cc9b813569a2e5efa6fc8785a639e1<br><button data-copy="a443845a8c0b0e5bdf3e088def9e7ed759cc9b813569a2e5efa6fc8785a639e1" data-done="Copied">Copy</button></td></tr>
+        <tr><td>Windows 10/11 x64 (installer)</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Host-setup.exe">RustDev-Host-setup.exe</a><br><span class="note">16.8 MB · Not Authenticode-signed; SmartScreen warns “unknown publisher”: More info → Run anyway</span></td><td class="sum">c528b6b7b14f58550576543573c281512c2a122a63e0c98f365925f74b430844<br><button data-copy="c528b6b7b14f58550576543573c281512c2a122a63e0c98f365925f74b430844" data-done="Copied">Copy</button></td></tr>
+        <tr><td>Windows x64 (portable zip)</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/rd-host-windows-x86_64.zip">rd-host-windows-x86_64.zip</a><br><span class="note">25.2 MB · Same warning; unzip and run</span></td><td class="sum">166da56e4920a88e88e6430e9f7b1a14011ca598b62fbc736c77c5a2292b5563<br><button data-copy="166da56e4920a88e88e6430e9f7b1a14011ca598b62fbc736c77c5a2292b5563" data-done="Copied">Copy</button></td></tr>
+        <tr><td>Linux x86_64 (deb)</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/rustdev-host_0.4.0-1_amd64.deb">rustdev-host_0.4.0-1_amd64.deb</a><br><span class="note">18.0 MB · <b>Ubuntu 24.04 or newer</b> (libc6 ≥ 2.39): <code>sudo apt install ./file</code></span></td><td class="sum">72e5c9cfef2efa06f9a9a1c30476d7f2099e8b9cec5947df2a47581e2e44ca47<br><button data-copy="72e5c9cfef2efa06f9a9a1c30476d7f2099e8b9cec5947df2a47581e2e44ca47" data-done="Copied">Copy</button></td></tr>
+        <tr><td>Linux x86_64 (tar.gz)</td><td><a href="https://github.com/imleoo/rustdev/releases/download/v0.4.0/RustDev-Host-linux-x86_64.tar.gz">RustDev-Host-linux-x86_64.tar.gz</a><br><span class="note">28.4 MB · Contains rd-host, rd-host-ui, rd-host-tui, rd-cli</span></td><td class="sum">9b50d2cd801fa8f5af82d0222729d8bd78f8e4fc58ac4323463df723915754a0<br><button data-copy="9b50d2cd801fa8f5af82d0222729d8bd78f8e4fc58ac4323463df723915754a0" data-done="Copied">Copy</button></td></tr>
       </tbody>
     </table></div>
-    <p class="note">校验：<code>shasum -a 256 文件名</code>（Linux 用 <code>sha256sum</code>，Windows 用 <code>Get-FileHash 文件名</code>），结果应与上表一致；也可以下载 Release 里的 <code>SHA256SUMS</code> 统一校验。</p>
-    <p class="note"><b>安装包默认连接维护者的预览中继 b517.com</b>：开放邮箱注册，不承诺可用性，数据可能被清除。它看不到终端内容，但会收到你的邮箱地址（发验证码用，库里只存哈希与掩码）、设备公钥和连接 IP。要长期使用请自建中继并自行打包，见下方“开始使用”。</p>
+    <p class="note">Verify: <code>shasum -a 256 file</code> (<code>sha256sum</code> on Linux, <code>Get-FileHash file</code> on Windows) and compare with the table; or use the <code>SHA256SUMS</code> asset on the release.</p>
+    <p class="note"><b>The packages connect to the maintainer’s preview relay b517.com by default</b>: open email sign-up, no availability guarantee, data may be wiped. It cannot read terminal content, but receives your email address (to send codes; only a hash and mask are stored), device public keys and connection IPs. For long-term use run your own relay and build your own packages; see Getting started below.</p>
   </div>
 </section>
 <!-- downloads:end -->
 
 <section id="start" class="alt">
   <div class="wrap">
-    <h2>开始使用</h2>
-    <div class="warn">目前是<b>预览版</b>。上方可以直接下载安装包；要连自己的中继，则需要从源码自行构建宿主机和 Android App。协议版本仍在演进，宿主机与 App 请使用同一个版本。</div>
+    <h2>Get started</h2>
+    <div class="warn">This is a <b>preview</b>. You can download packages above; to use your own relay you must build the host and the Android app from source yourself. The protocol is still evolving, so use the host and the app from the same version.</div>
 
-    <h3 class="group">1. 连接哪个中继</h3>
-    <p class="sub" style="margin-bottom:8px">推荐自建，见下方文档。也可以先用本站的预览中继：开放邮箱注册，验证码邮件全站每日限量，不提供可用性承诺。</p>
+    <h3 class="group">1. Pick a relay</h3>
+    <p class="sub" style="margin-bottom:8px">Self-hosting is recommended (docs below). You can also try this site's preview relay: open email sign-up, a global daily cap on verification emails, no availability guarantee.</p>
     <div class="kv">
-      <span class="k">服务地址</span><span class="v">wss://b517.com/rustdev/ws</span><button data-copy="wss://b517.com/rustdev/ws" data-done="已复制">复制</button>
-      <span class="k">服务器公钥</span><span class="v">230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66</span><button data-copy="230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66" data-done="已复制">复制</button>
+      <span class="k">Server URL</span><span class="v">wss://b517.com/rustdev/ws</span><button data-copy="wss://b517.com/rustdev/ws">Copy</button>
+      <span class="k">Server public key</span><span class="v">230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66</span><button data-copy="230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66">Copy</button>
     </div>
-    <p class="note">公钥用于钉扎：客户端只信任这把钥匙对应的服务器。App 登录页的「高级」里填写地址与公钥。</p>
+    <p class="note">The key is pinned: clients only trust the server holding it. In the app, enter both under "Advanced" on the login page.</p>
 
-    <h3 class="group">2. 构建并启动宿主机</h3>
+    <h3 class="group">2. Build and start the host</h3>
 <pre>git clone https://github.com/imleoo/rustdev.git &amp;&amp; cd rustdev
-# 需要 rustup；仓库里的 rust-toolchain.toml 会自动选用 Rust 1.95
-cargo build --release -p rd-host-tui        # 或 -p rd-host-ui（桌面界面）
+# needs rustup; rust-toolchain.toml selects Rust 1.95 automatically
+cargo build --release -p rd-host-tui        # or -p rd-host-ui for the desktop UI
 ./target/release/rd-host-tui \
   --server wss://b517.com/rustdev/ws \
   --pin 230271bb529585fbfd82dd92772a1e14f690726f1c2c46e0653218a4c438db66</pre>
-    <p class="note">界面顶部会显示设备码。宿主机只会启动它登记过的 AI 工具，不接受任意命令。</p>
+    <p class="note">The device code appears at the top. The host only starts AI tools it has registered; it never accepts arbitrary commands.</p>
 
-    <h3 class="group">3. 手机端与自建</h3>
-    <p class="sub" style="margin-bottom:0">Android App 的构建、中继服务器部署、宿主机配置和使用说明都在仓库文档里：
-      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Design.md">设计与构建</a> ·
-      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Deployment.md">自建中继</a> ·
-      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Host-Setup.md">宿主机设置</a> ·
-      <a href="https://github.com/imleoo/rustdev/blob/main/docs/User-Guide.md">使用指南</a></p>
+    <h3 class="group">3. Mobile app and self-hosting</h3>
+    <p class="sub" style="margin-bottom:0">Building the Android app, deploying the relay, host setup and the user guide live in the repository docs (currently in Chinese):
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Design.md">Design &amp; build</a> ·
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Deployment.md">Self-host the relay</a> ·
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/Host-Setup.md">Host setup</a> ·
+      <a href="https://github.com/imleoo/rustdev/blob/main/docs/User-Guide.md">User guide</a></p>
   </div>
 </section>
 
 <section>
   <div class="wrap">
-    <h2>当前状态</h2>
-    <p class="sub">说清楚哪些验证过、哪些还没有。</p>
+    <h2>Status</h2>
+    <p class="sub">What has been verified and what has not.</p>
     <div class="grid">
-      <div class="card"><h3>已验证</h3><p>Android 真机经公网：邮箱登录、设备码添加宿主机、新建会话、终端交互、浏览项目；macOS 宿主机；中继服务器的账号、限流与运营后台；全套自动化测试。</p></div>
-      <div class="card"><h3>验证中</h3><p>Windows 与 Linux 宿主机界面的真机验收；会话接管目前只覆盖 claude；手机端的 Markdown 编辑、横屏与冲突对话框尚未在真机上确认。</p></div>
-      <div class="card"><h3>已知限制</h3><p>没有 iOS 版；协议版本尚无向后兼容承诺；开放注册没有图形验证码，靠限流与每日上限防刷。</p></div>
+      <div class="card"><h3>Verified</h3><p>On a real Android device over the public internet: email login, adding a host by code, new sessions, terminal interaction, project browsing. macOS host. Relay accounts, rate limits and ops console. The full automated test suite.</p></div>
+      <div class="card"><h3>In progress</h3><p>Real-device acceptance of the Windows and Linux host UIs. Session takeover covers claude only. Markdown editing, landscape mode and the conflict dialog are not yet confirmed on a device.</p></div>
+      <div class="card"><h3>Known limits</h3><p>No iOS app. No backward-compatibility promise for the protocol yet. Open sign-up has no CAPTCHA; it relies on rate limits and daily caps.</p></div>
     </div>
   </div>
 </section>
@@ -214,13 +214,13 @@ cargo build --release -p rd-host-tui        # 或 -p rd-host-ui（桌面界面�
 
 <footer>
   <div class="wrap">
-    <div>RustDev · 源码以 <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-APACHE">Apache-2.0</a> 发布，任选其一</div>
+    <div>RustDev · source under <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-APACHE">Apache-2.0</a>, at your option</div>
     <div class="links">
       <a href="https://github.com/imleoo/rustdev">GitHub</a>
-      <a href="https://github.com/imleoo/rustdev/security/policy">安全问题上报</a>
-      <a href="https://github.com/imleoo/rustdev/blob/main/THIRD-PARTY-NOTICES.md">第三方声明</a>
-      <a href="tools/">B517 AI 工具收藏</a>
-      <a href="en/">English</a>
+      <a href="https://github.com/imleoo/rustdev/security/policy">Report a vulnerability</a>
+      <a href="https://github.com/imleoo/rustdev/blob/main/THIRD-PARTY-NOTICES.md">Third-party notices</a>
+      <a href="tools/">B517 AI tools</a>
+      <a href="zh/">中文</a>
     </div>
   </div>
 </footer>

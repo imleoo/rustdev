@@ -1,212 +1,212 @@
-# RustDev macOS 宿主机 UI 设计评审
+# RustDev macOS host UI design review
 
-2026-12-16 · 基线 `950a669`（含当前工作区未提交的 `rd-host-ui` 改动）· 评审方式为实机启动 `dist/aarch64-darwin/RustDev Host.app`（1280×832，macOS 浅色模式）界面走查，结合 `crates/rd-host-ui/src/` 全量源码审计。
+2026-12-16 · baseline `950a669` (including uncommitted `rd-host-ui` changes in the working tree) · method: walkthrough of `dist/aarch64-darwin/RustDev Host.app` launched on a real machine (1280×832, macOS light mode), plus an audit of all source under `crates/rd-host-ui/src/`.
 
-**总体评价：工作台骨架已经成型（左中右三栏、Chrome 式多项目标签、AI 额度状态栏、Markdown/HTML 预览与双终端独立管理），但在视觉层级、macOS 原生质感、浅色主题对比度以及若干交互闭环上存在明显短板。** 建议按「先修 P0 阻断缺陷与浅色可读性 → 再统一 Design Token 与信息层级 → 最后打磨 macOS 原生 Chrome 与图标体系」三步推进。
+**Overall: the workbench skeleton is in place (three columns, Chrome-style project tabs, AI quota status bar, Markdown/HTML preview and two independently managed terminals), but visual hierarchy, macOS native feel, light theme contrast and several interaction loops have clear shortcomings.** Proceed in three steps: "fix P0 blockers and light theme readability → unify design tokens and information hierarchy → polish macOS native chrome and icons".
 
-本文与 [桌面端体验优化方案](Host-Desktop-UX-Plan) 互补：前者定义产品交互合同与对照指标，本文聚焦当前已实现界面的**视觉审美提升**与**代码级 UI/UX 缺陷定位**。源码路径默认相对 `crates/rd-host-ui/src/`。
+This complements the [desktop experience plan](Host-Desktop-UX-Plan): that one defines the product interaction contract and comparison metrics; this one focuses on **visual improvement** of the implemented UI and **code-level UI/UX defects**. Source paths are relative to `crates/rd-host-ui/src/` unless noted.
 
 ---
 
-## 1. 实机视觉审美诊断
+## 1. Visual diagnosis on a real machine
 
-在 macOS 浅色模式默认窗口（1280×832）下实机运行，界面最直观的 6 个审美与层级问题如下：
+Running in the default window (1280×832) in macOS light mode, the 6 most obvious aesthetic and hierarchy problems are:
 
-### 1.1 顶部三层 Chrome 堆叠，垂直空间浪费且缺乏 macOS 原生感
+### 1.1 Three stacked chrome layers waste vertical space and lack macOS feel
 
-当前窗口顶部依次堆叠了 **系统默认标题栏 + 项目标签栏（36pt）+ 顶栏工具条（46pt）** 共三层，合计吃掉约 **108pt** 垂直空间，且三层呈现三种不同背景色（系统灰白 → 灰蓝 `#D4DBE8` → 纯白 `#FFFFFF`），显得头重脚轻：
+The top stacks **system title bar + project tab bar (36 pt) + toolbar (46 pt)**, about **108 pt** of vertical space in three different backgrounds (system off-white → gray blue `#D4DBE8` → pure white `#FFFFFF`), top heavy:
 
 ```text
-现状（3 层，~108pt）：
+Current (3 layers, ~108pt):
 ┌──────────────────────────────────────────────────────────┐
-│ ● ● ●  RustDev 宿主机                                    │  ← 系统原生标题栏
+│ ● ● ●  RustDev 宿主机                                    │  ← native title bar
 ├──────────────────────────────────────────────────────────┤
-│ [ video_2_text × ]  remote-console  AdMaster   +         │  ← Chrome 风格项目标签栏
+│ [ video_2_text × ]  remote-console  AdMaster   +         │  ← Chrome-style project tabs
 ├──────────────────────────────────────────────────────────┤
-│ [ 🔍 搜索文件或运行命令  ⌘P ]       侧栏 终端 AI | ● 设备 │  ← 顶栏工具条
+│ [ 🔍 Search files or run commands ⌘P ]  Side Term AI | ● │  ← toolbar
 └──────────────────────────────────────────────────────────┘
 
-建议方向（2 层，~72pt，macOS 原生融合）：
+Suggested (2 layers, ~72pt, native macOS):
 ┌──────────────────────────────────────────────────────────┐
-│ ● ● ●  [ video_2_text × ] remote-console +  侧栏 终端 AI ●设备 │  ← 标题栏与标签/控制融合
+│ ● ● ●  [ video_2_text × ] remote-console +  Side Term AI ●│  ← title bar merged with tabs/controls
 ├──────────────────────────────────────────────────────────┤
-│        [ 🔍 搜索文件或运行命令               ⌘P ]        │  ← 或将搜索收敛进顶栏/快捷键
+│        [ 🔍 Search files or run commands        ⌘P ]     │  ← or fold search into the bar/shortcut
 └──────────────────────────────────────────────────────────┘
 ```
 
-- **源码依据**：`main.rs:35-38` 使用默认 OS 标题栏，未配置 `with_fullsize_content_view(true)` / `with_titlebar_shown(false)`；`app.rs:2166-2180` 连续叠加 `project_tabs` 与 `top` 两个顶栏。
+- **Source**: `main.rs:35-38` uses the default OS title bar without `with_fullsize_content_view(true)` / `with_titlebar_shown(false)`; `app.rs:2166-2180` stacks the `project_tabs` and `top` bars.
 
-### 1.2 浅色模式下底部状态栏强行深蓝底，视觉割裂且信息过载
+### 1.2 Forced dark blue status bar in light mode splits the design and overloads it
 
-- **主题割裂**：整屏采用清新的浅灰白（`#F6F8FC` / `#FFFFFF`），但底部 22pt 状态栏硬编码为深海军蓝 `Color32::from_rgb(31, 44, 67)`（`app.rs:2189`），像从暗色主题剪贴过来的异物，把视觉重心强行拖向底部。
-- **信息过载**：实机中 4 个工具的额度组（`claude 5h/7d`、`codex 5h/7d`、`agy 5h/7d`、`codebuddy 24h/7d`）连同分支与改动数在 1280px 宽屏下已占去 **75%+** 宽度；一旦打开文件（右侧增加行列号、编码）或窗口缩窄，必然发生碰撞裁切。
-- **进度胶囊可读性弱**：`widgets.rs:295-305` 的半透明进度填充叠加在深蓝底上，标签文字跨过进度条边缘时明暗跳变，且 `codebuddy`（计数型，无进度条）与百分比型胶囊视觉同构，扫读成本高。
+- **Theme split**: the screen is light gray white (`#F6F8FC` / `#FFFFFF`) but the 22 pt status bar is hard-coded navy `Color32::from_rgb(31, 44, 67)` (`app.rs:2189`), like a piece pasted from a dark theme, pulling the eye down.
+- **Overload**: the quota groups of 4 tools (`claude 5h/7d`, `codex 5h/7d`, `agy 5h/7d`, `codebuddy 24h/7d`) with branch and change count take **75%+** of a 1280 px width; opening a file (adding position and encoding) or narrowing the window causes collisions and clipping.
+- **Weak progress capsules**: the translucent progress fill in `widgets.rs:295-305` over dark blue makes label text flip in brightness across the bar edge, and `codebuddy` (count, no bar) looks the same as percentage capsules, costly to scan.
 
-### 1.3 浅色模式下 Git 语义色对比度不达标（肉眼可见）
+### 1.3 Git semantic colors fail contrast in light mode (visible to the eye)
 
-在浅灰蓝侧栏（`#F6F8FC`）上，文件树与 SCM 列表直接沿用了面向暗色背景设计的浅色 RGB：
+On the light gray blue sidebar (`#F6F8FC`) the tree and SCM list reuse RGB values designed for dark backgrounds:
 
-| 语义 | 当前色值 | 源码位置 | 浅色底实测表现 |
+| Semantic | Current color | Source | On light background |
 |---|---|---|---|
-| Modified（修改） | `rgb(226, 192, 141)` `#E2C08D` | `panes.rs:107` | 对比度 **< 1.8:1**，`claudedocs` 文件名几乎融进背景 |
-| Added / Untracked | `rgb(115, 201, 144)` `#73C990` | `panes.rs:106` | 对比度约 **2.1:1**，发淡刺眼 |
-| Warning（警告） | `rgb(230, 180, 40)` `#E6B428` | `app.rs:408, 1929, 1981`、`terminal.rs:184` | 浅色弹窗与按钮上几乎不可读 |
-| Secondary（次要字） | `Color32::GRAY` `#808080` | `app.rs` 18+ 处、`panes.rs` 12+ 处 | 脱离主题 Token，深浅色明暗失衡 |
+| Modified | `rgb(226, 192, 141)` `#E2C08D` | `panes.rs:107` | contrast **< 1.8:1**, `claudedocs` almost disappears |
+| Added / Untracked | `rgb(115, 201, 144)` `#73C990` | `panes.rs:106` | about **2.1:1**, faint and glaring |
+| Warning | `rgb(230, 180, 40)` `#E6B428` | `app.rs:408, 1929, 1981`, `terminal.rs:184` | almost unreadable on light popups and buttons |
+| Secondary text | `Color32::GRAY` `#808080` | `app.rs` 18+ places, `panes.rs` 12+ | outside theme tokens, unbalanced in light and dark |
 
-### 1.4 Surface 层级反转与中栏「纯白空洞」
+### 1.4 Inverted surface hierarchy and a "white void" in the middle
 
-- **表面层级不清**：`top`（`app.rs:2169`）、`activity`（`app.rs:2214`）、`CentralPanel`（`app.rs:2268`）与设置浮窗 `host_window`（`app.rs:2015`）全部使用 `extreme_bg_color`（浅色模式为纯白 `#FFFFFF`），导致导航区、工具栏、编辑区与浮窗缺少纵深区分；`settings_panel`（`app.rs:619`）甚至被迫临时篡改 `extreme_bg_color` 才能让输入框显形。
-- **空状态单薄**：未打开文件时，中栏是一整块刺眼的纯白画布，中央仅有一行灰字提示，既无品牌/图标锚点，也无高频动作入口（如 `⌘P 快速打开`、`⌃\` 打开终端、最近打开的文件）。
+- **Unclear surfaces**: `top` (`app.rs:2169`), `activity` (`app.rs:2214`), `CentralPanel` (`app.rs:2268`) and the settings window `host_window` (`app.rs:2015`) all use `extreme_bg_color` (pure white in light mode), so navigation, toolbar, editor and windows lack depth; `settings_panel` (`app.rs:619`) even has to override `extreme_bg_color` temporarily so inputs show.
+- **Thin empty state**: with no file open the middle is a glaring white canvas with one gray line, no brand/icon anchor and no frequent actions (`⌘P quick open`, `⌃\` open terminal, recent files).
 
-### 1.5 图标与控件语言混搭，微操细节不够精致
+### 1.5 Mixed icon and control language
 
-- **矢量与裸字符混用**：活动栏与分支使用了手绘矢量图标（`widgets.rs:461-490`），但其余大量位置直接使用裸 Unicode 字符（`"⟳"`、全角 `"＋"`、半角 `"+"`、`"●"`、`"✓"`、`"✕"`、`"⚠"`）甚至原生 Emoji（`preview.rs:473` 的 `🎵`），导致线宽、视觉重心和垂直基线参差不齐。
-- **同行按钮高度/形态不齐**：
-  - 资源管理器标题栏中，`＋`（`menu_button`，`panes.rs:204`）与 `⟳`（`small_button`，`panes.rs:201`）并排却一高一低；
-  - 右侧 AI 栏顶栏里，`claude ▾`（带框下拉）、`+`（浅灰方块）、`接管 (5)`（纯文字按钮）三种控件形态混排；
-  - 编辑器顶栏同一行混用 `egui::Button`、`ui.button`、`ui.selectable_label`、`ui.small_button`（`panes.rs:736-771`）。
-- **文件树信息层次弱**：所有文件共用同一个「矩形+两横线」图标，仅按 4 组颜色粗分（`.md` 与 `.py` 同色）；`.claude`、`.venv`、`__pycache__` 等隐藏/缓存目录未做透明度降权，和业务源码同等抢眼。
-- **左侧活动栏过空**：48pt 宽的活动栏顶部只有 2 个图标、底部 1 个设置图标，中间大面积留白；Git 蓝色数字角标 `7` 紧贴图标右上角边缘。
+- **Vector and raw characters mixed**: the activity bar and branch use hand-drawn vector icons (`widgets.rs:461-490`), but elsewhere raw Unicode (`"⟳"`, full width `"＋"`, `"+"`, `"●"`, `"✓"`, `"✕"`, `"⚠"`) and even native emoji (`🎵` in `preview.rs:473`) give uneven stroke, weight and baseline.
+- **Uneven buttons in one row**:
+  - in the explorer header `＋` (`menu_button`, `panes.rs:204`) and `⟳` (`small_button`, `panes.rs:201`) sit at different heights;
+  - the right AI header mixes `claude ▾` (framed dropdown), `+` (light square), `Take over (5)` (text button);
+  - the editor header mixes `egui::Button`, `ui.button`, `ui.selectable_label`, `ui.small_button` in one row (`panes.rs:736-771`).
+- **Weak tree hierarchy**: all files share one "rectangle + two lines" icon, coarsely colored in 4 groups (`.md` same as `.py`); hidden/cache directories such as `.claude`, `.venv`, `__pycache__` are not dimmed and compete with source.
+- **Empty activity bar**: a 48 pt bar has 2 icons on top, 1 settings icon at the bottom and much blank space; the blue Git badge `7` hugs the icon corner.
 
-### 1.6 右侧 AI 栏空态错失核心转化入口
+### 1.6 The right AI column empty state misses the key entry
 
-实机画面中右上角明明已检测到 `接管 (5)` 个外部运行中的 AI 会话，但右侧大片空态区域仅展示一个「+ 新建会话」按钮和一行小字 `video_2_text`，未能顺势列出最近可接管的会话卡片或一键继续入口；同时四角星图形（`widgets.rs:53-67`）由硬边多边形拼接，与左侧圆润的线性图标风格割裂。
+The top right already shows `Take over (5)` external running AI sessions, but the large empty area shows only "+ New session" and `video_2_text`, without listing recent takeover cards or a one-click continue; the four-point star (`widgets.rs:53-67`) is built from hard polygons, unlike the rounded line icons on the left.
 
 ---
 
-## 2. 审美提升方案
+## 2. Aesthetic plan
 
-### 2.1 建立完整的明暗双主题 Design Token
+### 2.1 Complete light/dark design tokens
 
-建议在 `crates/rd-host-ui/src/` 新增独立的 `theme.rs`，集中管理 Surface、Border、Text、Semantic 四层 Token，彻底清理散落在 `app.rs` / `panes.rs` / `terminal.rs` / `preview.rs` 中的裸 `Color32`：
+Add a separate `theme.rs` in `crates/rd-host-ui/src/` for four layers of tokens (Surface, Border, Text, Semantic), removing raw `Color32` scattered in `app.rs` / `panes.rs` / `terminal.rs` / `preview.rs`:
 
-| Token 角色 | Light 模式建议值 | Dark 模式建议值 | 用途 |
+| Token role | Suggested light | Suggested dark | Use |
 |---|---|---|---|
-| `surface_canvas` | `#FFFFFF` | `#161B24` | 中栏代码编辑区（最突出） |
-| `surface_chrome` | `#F4F6FA` | `#1C222D` | 侧栏、活动栏、右侧 AI 栏、顶栏 |
-| `surface_strip` | `#E6EBF3` | `#131820` | 顶部项目标签槽底色 |
-| `surface_elevated` | `#FFFFFF` + `1px #DCE3EE` + 柔和阴影 | `#232B3A` + `1px #364156` | 浮窗、弹窗、命令面板 |
-| `surface_status` | `#EDF1F7`（文字 `#3B485E`） | `#1A2230`（文字 `#C5D0E3`） | 底部状态栏（不再浅色配深蓝） |
-| `border_subtle` | `#E2E8F0` | `#2E384B` | 面板分隔线、工具栏底线 |
-| `text_primary` | `#1E293B` | `#E2E8F0` | 主标题、正文、激活标签 |
-| `text_secondary` | `#64748B` | `#94A3B8` | 面包屑、辅助说明、次要按钮 |
-| `text_muted` | `#94A3B8` | `#64748B` | 占位符、行号、隐藏目录降权 |
-| `semantic_added` | `#15803D`（对比度 > 5.0:1） | `#4ADE80` | Git 新增 / 在线状态 |
-| `semantic_modified` | `#B45309`（对比度 > 5.0:1） | `#FBBF24` | Git 修改 / 警告提示 |
-| `semantic_danger` | `#DC2626`（对比度 > 4.6:1） | `#F87171` | Git 删除 / 报错 / 危险操作 |
-| `semantic_accent` | `#2563EB`（浅底 `#DBEAFE`） | `#60A5FA`（深底 `#1E3A5F`） | 主 CTA、焦点环、激活态 |
+| `surface_canvas` | `#FFFFFF` | `#161B24` | Middle code editor (most prominent) |
+| `surface_chrome` | `#F4F6FA` | `#1C222D` | Sidebar, activity bar, right AI column, top bar |
+| `surface_strip` | `#E6EBF3` | `#131820` | Project tab strip background |
+| `surface_elevated` | `#FFFFFF` + `1px #DCE3EE` + soft shadow | `#232B3A` + `1px #364156` | Windows, popups, command palette |
+| `surface_status` | `#EDF1F7` (text `#3B485E`) | `#1A2230` (text `#C5D0E3`) | Status bar (no dark blue on light) |
+| `border_subtle` | `#E2E8F0` | `#2E384B` | Panel separators, toolbar line |
+| `text_primary` | `#1E293B` | `#E2E8F0` | Titles, body, active tab |
+| `text_secondary` | `#64748B` | `#94A3B8` | Breadcrumbs, help, secondary buttons |
+| `text_muted` | `#94A3B8` | `#64748B` | Placeholders, line numbers, dimmed hidden dirs |
+| `semantic_added` | `#15803D` (contrast > 5.0:1) | `#4ADE80` | Git added / online |
+| `semantic_modified` | `#B45309` (contrast > 5.0:1) | `#FBBF24` | Git modified / warnings |
+| `semantic_danger` | `#DC2626` (contrast > 4.6:1) | `#F87171` | Git deleted / errors / dangerous actions |
+| `semantic_accent` | `#2563EB` (light fill `#DBEAFE`) | `#60A5FA` (dark fill `#1E3A5F`) | Primary CTA, focus ring, active |
 
-### 2.2 统一空间标尺、圆角与弹窗规范
+### 2.2 Unified spacing, radius and popup rules
 
-- **区域顶栏高度收敛**：子面板头部（资源管理器、编辑器标签条、AI 会话、底部终端）统一为 **34pt**；面板内标准图标按钮统一为 **24×24pt**（圆角 `6pt`），彻底消除同行按钮高低不齐。
-- **圆角阶梯**：小按钮/标签 `6pt`、输入框/卡片 `8pt`、模态弹窗与设置浮窗 `12pt`；取消混用的 `4/5/7/9/10/14pt`。
-- **模态弹窗统一框架**：所有弹窗（设置、接管、重命名、确认、Quick Open、全局搜索）统一增加半透明背景遮罩（Light `rgba(15,23,42,0.18)` / Dark `rgba(0,0,0,0.45)`）、统一 `Esc` 关闭、统一 macOS 按钮排布（取消在左，主操作在右）。
-- **聚焦态明确化**：当前获得键盘焦点的面板（编辑器 / 底部终端 / 右侧 AI）在顶部边界绘制 `2pt` 强调色指示条，替代目前仅靠标题文字变色的弱反馈。
+- **Converge header heights**: panel headers (explorer, editor tabs, AI sessions, bottom terminal) **34 pt**; standard icon buttons **24×24 pt** (radius `6pt`), ending uneven rows.
+- **Radius steps**: small buttons/tags `6pt`, inputs/cards `8pt`, modals and settings `12pt`; drop the mixed `4/5/7/9/10/14pt`.
+- **One modal frame**: all popups (settings, takeover, rename, confirm, Quick Open, global search) get a translucent backdrop (light `rgba(15,23,42,0.18)` / dark `rgba(0,0,0,0.45)`), `Esc` closes, macOS button order (cancel left, primary right).
+- **Clear focus**: draw a `2pt` accent bar on the top edge of the focused panel (editor / bottom terminal / right AI) instead of only recoloring title text.
 
-### 2.3 界面降噪与信息密度优化
+### 2.3 Less noise, better density
 
-1. **状态栏额度分级展示**：默认仅在状态栏展示当前最需关注的汇总（或按窗口宽度动态折叠，窄于 1100px 时合并为单个 `额度 59% ▾` 胶囊），点击或悬停弹出完整 4 工具明细浮卡；计数型工具（如 `codebuddy`）改用无底色纯数字或轻量标签，与百分比进度条拉开视觉区分。
-2. **文件树可读性升级**：对 `.` 开头的隐藏目录及 `node_modules` / `.venv` / `__pycache__` / `target` 施加 `0.62` 透明度降权；为高频文件后缀（`.rs`、`.py`、`.ts`、`.md`、`.json`、`.toml`）提供差异化微型矢量标识或首字母徽章。
-3. **空状态价值化**：
-   - 中栏空态：居中展示轻量快捷键引导卡片（`⌘P 快速打开文件`、`⇧⌘F 全局搜索`、`⌃\` 打开终端）及最近文件列表；
-   - 右侧 AI 空态：当存在外部可接管会话时，直接在「+ 新建会话」下方列出前 3 个可接管会话的快捷入口，减少右上角二次寻路。
+1. **Tiered quota display**: show only the most relevant summary by default (or fold by width, under 1100 px merge into one `Quota 59% ▾` capsule), click or hover for the full 4-tool card; count tools (such as `codebuddy`) use plain numbers or light tags to differ from percentage bars.
+2. **Tree readability**: dim `.` directories and `node_modules` / `.venv` / `__pycache__` / `target` to `0.62`; small vector marks or letter badges for common extensions (`.rs`, `.py`, `.ts`, `.md`, `.json`, `.toml`).
+3. **Useful empty states**:
+   - middle: centered shortcut card (`⌘P quick open`, `⇧⌘F search`, `⌃\` terminal) and recent files;
+   - right AI: when external sessions can be taken over, list the first 3 right under "+ New session".
 
 ---
 
-## 3. 设计与实现缺陷清单
+## 3. Design and implementation defects
 
-按影响严重度分为 **P0（阻断/破坏数据或功能）**、**P1（严重体验缺陷）**、**P2（细节与一致性问题）**。
+By severity: **P0 (blocking or data/function damage)**, **P1 (serious experience)**, **P2 (detail and consistency)**.
 
-### 3.1 P0 · 阻断级缺陷
+### 3.1 P0 · blocking
 
-| 编号 | 缺陷描述 | 源码定位 | 影响与修复建议 |
+| ID | Defect | Source | Impact and fix |
 |---|---|---|---|
-| **P0-1** | **Markdown/HTML 分栏视图坐标传参错误** | `panes.rs:899-900` | `avail.split_left_right_at_x(left_w)` 需传入绝对屏幕 X 坐标 `avail.left() + left_w`，当前传入相对宽度 `left_w`，导致左栏源码被截掉 `avail.left()` 像素，甚至折叠为 0 宽。 |
-| **P0-2** | **全局操作提示与报错被静默吞掉** | `app.rs:2051-2053` | 打开文件/目录失败、另存为报错、自动保存切换、WebView 初始化失败（`app.rs:2332`）均写入 `self.message`，但 `self.message` 仅在 `host_window` 打开时渲染。改为全局 Toast 浮层，3–5 秒自动消退并支持手动关闭。 |
-| **P0-3** | **终端多行粘贴确认窗被原生 WKWebView 遮挡** | `preview.rs:545-553`、`terminal.rs:166` | `overlay_intersects()` 仅检查 `Order::Foreground \| Order::Tooltip`，但确认弹窗位于 `Order::Middle` 且未计入 `has_dialog()`，打开预览时触发多行粘贴会被 WebView 盖住。应统一弹窗层级或将粘贴确认纳入 `has_modal` 并在 `sync()` 中隐藏 WebView。 |
-| **P0-4** | **文件内查找替换无法撤销（`⌘Z`）** | `panes.rs:857-861` | `do_replace_one` / `do_replace_all` 直接修改 `edit.text` 未调用 `edit.record(...)`，替换后无法撤销；全部替换亦无结果数量提示。替换前必须压入撤销栈，并提示「已替换 N 处」。 |
+| **P0-1** | **Wrong coordinate in Markdown/HTML split view** | `panes.rs:899-900` | `avail.split_left_right_at_x(left_w)` needs absolute screen X `avail.left() + left_w`; passing relative width cuts `avail.left()` pixels off the source, even to 0 width. |
+| **P0-2** | **Global messages and errors silently swallowed** | `app.rs:2051-2053` | Open failures, save-as errors, auto-save toggles, WebView init failure (`app.rs:2332`) write `self.message`, rendered only when `host_window` is open. Use a global toast, fading in 3–5 s with manual close. |
+| **P0-3** | **Multiline paste confirmation covered by the native WKWebView** | `preview.rs:545-553`, `terminal.rs:166` | `overlay_intersects()` checks only `Order::Foreground \| Order::Tooltip` while the dialog is in `Order::Middle` and not in `has_dialog()`, so with preview open a multiline paste is covered. Unify popup layers or include paste confirmation in `has_modal` and hide the WebView in `sync()`. |
+| **P0-4** | **Find and replace cannot be undone (`⌘Z`)** | `panes.rs:857-861` | `do_replace_one` / `do_replace_all` edit `edit.text` without `edit.record(...)`; no count shown. Push the undo stack before replacing and report "N replaced". |
 
-### 3.2 P1 · 严重体验缺陷
+### 3.2 P1 · serious
 
-| 编号 | 类别 | 缺陷描述 | 源码定位 | 修复建议 |
+| ID | Category | Defect | Source | Fix |
 |---|---|---|---|---|
-| **P1-1** | 视觉 | 浅色模式 Git 语义色与警告黄对比度严重不足（`< 1.8:1`） | `panes.rs:105-113`、`app.rs:408, 1929, 1981`、`terminal.rs:184` | 接入 §2.1 明暗双套语义色板 |
-| **P1-2** | 视觉 | 状态栏硬编码深蓝底色，且无窄窗折叠机制易撞车 | `app.rs:2189`、`panes.rs:558-559, 581-644` | 跟随明暗主题；按宽度优先级折叠额度胶囊 |
-| **P1-3** | 预览 | 任意 Tooltip 触碰预览区 1px 即隐藏整个 WebView，导致剧烈闪烁；`zoom_factor` 下定位错位 | `preview.rs:546-553, 753-756, 765-768, 822-828` | 避免工具栏 Tooltip 落入预览区，仅在真实模态/菜单相交时隐藏；坐标换算乘以缩放比；`init_error` 渲染可见回退提示 |
-| **P1-4** | 布局 | 分栏拖拽条右半侧被 WKWebView 遮挡，左半侧压住编辑器滚动条 | `panes.rs:913-914` | 在源码与预览之间留出独立 `6pt` 分隔槽，不侵入两侧内容矩形 |
-| **P1-5** | 布局 | 三栏拖拽总宽可突破中栏最小宽度 `480pt`（990px 窗口可把中栏压到 170px） | `app.rs:92, 96, 2226, 2244` | 动态约束 `max_left` / `max_right`，确保 `center >= CENTER_MIN_W` |
-| **P1-6** | 布局 | `688–780px` 宽度区间紧凑模式冲突，切焦点时侧栏突现/消失剧烈跳动 | `app.rs:113-118, 2171-2179, 2269-2278` | 统一紧凑模式与 `show_left` 判定，移除死字段 `explorer_tabs_inline` |
-| **P1-7** | 编辑器 | Diff 改动块导航 `↑`/`↓` 只改索引不滚动视图、不高亮当前块 | `panes.rs:764-771, 786-789, 970` | 点击 `↑`/`↓` 时滚动 `ScrollArea("view")` 至目标 hunk 并高亮边框 |
-| **P1-8** | 编辑器 | 关闭自动换行横向滚动时，行号槽随代码一起滚出左侧视野 | `panes.rs:1107-1189` | 将行号槽移出横向滚动区或按滚动偏移锁定绘制在左缘 |
-| **P1-9** | 键盘 | Quick Open 与项目搜索不支持上下方向键选择；每帧无条件 `request_focus()` 阻断 `Tab` 键；命令面板 `Enter` 无响应 | `app.rs:885, 1764-1908` | 仅在打开首帧聚焦输入框，补齐 `↑`/`↓` 选中态与 `Enter` 执行 |
-| **P1-10** | 模态 | `host_window` 与 `legacy_import_window` 未纳入 `has_modal`，`Esc` 无法关闭且底层快捷键仍穿透触发 | `app.rs:948, 1629, 2007` | 纳入统一模态栈，拦截底层快捷键，支持 `Esc` 与点击遮罩关闭 |
-| **P1-11** | 终端 | `⌘F` 打开终端查找栏未聚焦输入框导致按键丢失；光标与选区/搜索高亮叠加时变成「暗字配暗底」 | `terminal.rs:106-109, 118, 210, 459-470` | 打开首帧聚焦查找框；光标配色最后统一结算并保证前景/背景反转对比度 |
-| **P1-12** | 额度 | 额度刷新失败或数据陈旧时无视觉警示（外观与正常/已重置无异）；百分比取整与红黄阈值错位（`89.6%` 显示 `90%` 却仍为黄色） | `quota.rs:667-669, 687-688, 710-712` | 失败/过期状态用图标或虚线边框区分；先取整再判告警等级 |
+| **P1-1** | Visual | Light theme Git colors and warning yellow contrast far too low (`< 1.8:1`) | `panes.rs:105-113`, `app.rs:408, 1929, 1981`, `terminal.rs:184` | Use the §2.1 light/dark palette |
+| **P1-2** | Visual | Status bar hard-coded dark blue, no narrow-window folding, collisions | `app.rs:2189`, `panes.rs:558-559, 581-644` | Follow theme; fold quota capsules by width priority |
+| **P1-3** | Preview | Any tooltip touching the preview by 1 px hides the whole WebView (flicker); misplaced under `zoom_factor` | `preview.rs:546-553, 753-756, 765-768, 822-828` | Keep toolbar tooltips out of the preview, hide only for real modals/menus; multiply coordinates by zoom; show a fallback for `init_error` |
+| **P1-4** | Layout | Right half of the split handle covered by WKWebView, left half over the editor scrollbar | `panes.rs:913-914` | Reserve a separate `6pt` gutter between source and preview |
+| **P1-5** | Layout | Column dragging can break the middle minimum `480pt` (990 px window squeezes middle to 170 px) | `app.rs:92, 96, 2226, 2244` | Constrain `max_left` / `max_right` dynamically so `center >= CENTER_MIN_W` |
+| **P1-6** | Layout | Compact mode conflict at `688–780px`, sidebar jumps when focus changes | `app.rs:113-118, 2171-2179, 2269-2278` | Unify compact and `show_left` logic, remove dead field `explorer_tabs_inline` |
+| **P1-7** | Editor | Hunk navigation `↑`/`↓` changes the index without scrolling or highlighting | `panes.rs:764-771, 786-789, 970` | Scroll `ScrollArea("view")` to the hunk and highlight |
+| **P1-8** | Editor | With wrap off, horizontal scroll moves the line number gutter off screen | `panes.rs:1107-1189` | Move the gutter out of the horizontal scroll area or draw it pinned |
+| **P1-9** | Keyboard | Quick Open and project search have no arrow selection; unconditional `request_focus()` every frame blocks `Tab`; command palette ignores `Enter` | `app.rs:885, 1764-1908` | Focus only on the first frame, add `↑`/`↓` selection and `Enter` |
+| **P1-10** | Modal | `host_window` and `legacy_import_window` not in `has_modal`: `Esc` does not close and shortcuts leak through | `app.rs:948, 1629, 2007` | Put into a unified modal stack, block shortcuts, close by `Esc` and backdrop |
+| **P1-11** | Terminal | `⌘F` opens the find bar without focusing it so keys are lost; cursor over selection/search highlight becomes dark on dark | `terminal.rs:106-109, 118, 210, 459-470` | Focus the box on first frame; resolve cursor colors last with guaranteed contrast |
+| **P1-12** | Quota | No visual warning on refresh failure or stale data; rounding and red/yellow thresholds disagree (`89.6%` shows `90%` but yellow) | `quota.rs:667-669, 687-688, 710-712` | Mark failed/stale with icon or dashed border; round first then decide level |
 
-### 3.3 P2 · 细节与一致性缺陷
+### 3.3 P2 · detail and consistency
 
-| 编号 | 缺陷描述 | 源码定位 | 建议 |
+| ID | Defect | Source | Suggestion |
 |---|---|---|---|
-| **P2-1** | **两处终端会话管理交互割裂**：AI 栏用 `会话 (N)` 下拉菜单，底部 Shell 把重命名/分离/结束全藏在标签右键菜单里 | `app.rs:1125-1151, 1284-1303` | 底部 Shell 标签增加悬停 `×` 与 `⋯` 菜单，且底部终端应去掉 `CentralPanel` 外层 8pt 缩进、补齐双击分隔线复位 |
-| **P2-2** | **多处窄宽度固定像素溢出**：顶栏 `<550px` 挤压、AI 顶栏 `300px` 挤爆标题、查找替换条 `150+130px` 单行裁切、编辑器顶栏 7 按钮挤爆面包屑、SCM `columns(2)` 裁字、终端「回到最新」写死 `146×22` 盖住正文、退出条盖住最后两行、媒体预览 `.audio-card` 最小宽 `320px` | `app.rs:436-485, 1106-1159`、`panes.rs:427-433, 730-774, 839-853`、`terminal.rs:118, 283-287, 517`、`preview.rs:511, 517-522` | 改为自适应折行或溢出菜单；退出提示条放到终端下方独立区域而非覆盖最后两行 |
-| **P2-3** | **关键操作缺少反馈与保护**：`⌘S` 吞掉保存结果、`⌘W` 关脏标签无响应、复制设备码无「已复制」提示、`Confirm::CloseTab` 未指明文件名且缺「保存并关闭」、`PlanState::Loading` 无取消按钮、单击状态栏 `agy` 直接修改外部配置文件无确认 | `app.rs:443-445, 1023-1025, 1040-1046`、`panes.rs:612-621, 1237, 1330-1334`、`quota.rs:541-560` | 补齐 Toast 反馈与三按钮确认；`agy` 写入外部配置前弹确认窗说明修改路径 |
-| **P2-4** | **终端细节缺口**：无视觉滚动条、拖到边缘静止不持续重绘滚动、无右键菜单、忽略粗体/斜体属性、TUI 隐藏光标时无焦点指示、暗色终端配浅色浮层控件割裂 | `terminal.rs:9-10, 116-140, 283-287, 324-329, 450-489` | 终端内浮层强制暗色样式；补全滚动条、右键菜单、`request_repaint()` 与粗/斜体渲染 |
-| **P2-5** | **弹窗与滚动容器缺口**：`panes.rs` 弹窗无 `max_width`/`max_height` 且待推送列表无 `ScrollArea`；`host_window` 矮窗越界；SCM 嵌套垂直 `ScrollArea` 触发触控板滚动劫持 | `panes.rs:452, 461, 1237-1354`、`app.rs:2021, 2049` | 统一弹窗最大尺寸约束（视口 `85%`）；消除 SCM 嵌套滚动条 |
-| **P2-6** | **i18n 与术语不统一**：以是否找到 CJK 字体决定语言而非系统区域/设置；同一浮窗混称「设备 / 宿主机 / 宿主机与设备设置」；`terminal.rs` 整文件硬编码中文、`quota.rs` 报错硬编码中文、9 处英文提示拼接全角冒号 `：`、窗口标题未国际化 | `app.rs:246, 338-344, 419, 1817, 2016`、`terminal.rs`、`panes.rs:246, 369-371, 819, 1226`、`quota.rs:259-544`、`main.rs:36` | 提供显式语言设置（跟随系统 / 中文 / English），统一术语表并补全 `cjk` 分支 |
-| **P2-7** | **细微逻辑瑕疵**：`toggle_auto_save` 未同步 `self.draft.auto_save` 导致设置页误报未保存；右键折叠目录「新建文件」不展开目录而「新建文件夹」会展开；`<60s` 时间格式化显示 `0 分前`；预览 `content_hash` 漏 `cjk` 且跨项目同名文件共享滚动缓存 | `app.rs:1739-1745`、`panes.rs:305-317`、`quota.rs:173-181, 708`、`preview.rs:429-435, 727-735` | 逐项对齐状态同步、目录展开行为、`< 1 分`/`刚刚` 文案及按项目隔离的滚动键 |
-| **P2-8** | **快捷方式与可发现性不足**：顶栏 `侧栏`/`终端`/`AI` Tooltip 未标快捷键；编辑器与 Diff 行高不一致（`1.4x` vs `~1.15x`）；未选项目时侧栏空白无引导；宿主机未运行时终端区缺「启动宿主机」按钮 | `app.rs:425-427, 1057, 1388`、`panes.rs:138, 229-231, 966` | 补齐快捷键提示、统一行高 `1.45x`、为空态补齐直接 CTA |
+| **P2-1** | **Session management differs between the two terminals**: AI column uses a `Sessions (N)` dropdown, bottom Shell hides rename/detach/end in the tab context menu | `app.rs:1125-1151, 1284-1303` | Add hover `×` and `⋯` menu to Shell tabs; remove the bottom terminal's 8 pt `CentralPanel` inset and add double-click separator reset |
+| **P2-2** | **Fixed pixel overflows at narrow widths**: top bar squeezed at `<550px`, AI header at `300px` crushes the title, find bar `150+130px` clips, editor header 7 buttons crush breadcrumbs, SCM `columns(2)` clips text, terminal "Back to latest" fixed `146×22` covers text, exit bar covers last two lines, media `.audio-card` min width `320px` | `app.rs:436-485, 1106-1159`, `panes.rs:427-433, 730-774, 839-853`, `terminal.rs:118, 283-287, 517`, `preview.rs:511, 517-522` | Wrap or overflow menus; put the exit bar in its own area below the terminal |
+| **P2-3** | **Missing feedback and protection on key actions**: `⌘S` swallows the result, `⌘W` on dirty tab does nothing, no "copied" on device code, `Confirm::CloseTab` names no file and lacks "Save and close", `PlanState::Loading` has no cancel, one click on status `agy` edits an external config without confirmation | `app.rs:443-445, 1023-1025, 1040-1046`, `panes.rs:612-621, 1237, 1330-1334`, `quota.rs:541-560` | Add toasts and three-button confirm; confirm and show the path before writing `agy` config |
+| **P2-4** | **Terminal detail gaps**: no scrollbar, no redraw while holding at the edge, no context menu, bold/italic ignored, no focus mark when a TUI hides the cursor, dark terminal with light floating controls | `terminal.rs:9-10, 116-140, 283-287, 324-329, 450-489` | Force dark style for in-terminal overlays; add scrollbar, context menu, `request_repaint()`, bold/italic |
+| **P2-5** | **Popup and scroll container gaps**: popups in `panes.rs` lack `max_width`/`max_height` and the push list lacks `ScrollArea`; `host_window` overflows short windows; nested vertical `ScrollArea` in SCM hijacks trackpad scroll | `panes.rs:452, 461, 1237-1354`, `app.rs:2021, 2049` | Cap popups at `85%` of viewport; remove nested scroll |
+| **P2-6** | **Inconsistent i18n and terms**: language decided by whether a CJK font is found, not system region/setting; one window mixes "device / host / host and device settings"; `terminal.rs` hard-codes Chinese, `quota.rs` errors hard-coded Chinese, 9 English strings with full-width colon `：`, window title not localized | `app.rs:246, 338-344, 419, 1817, 2016`, `terminal.rs`, `panes.rs:246, 369-371, 819, 1226`, `quota.rs:259-544`, `main.rs:36` | Explicit language setting (system / Chinese / English), one glossary, complete the `cjk` branches |
+| **P2-7** | **Small logic flaws**: `toggle_auto_save` does not sync `self.draft.auto_save` so settings report unsaved; right-click "new file" in a folded directory does not expand it while "new folder" does; `<60s` shows `0 minutes ago`; preview `content_hash` misses `cjk` and same-named files across projects share scroll cache | `app.rs:1739-1745`, `panes.rs:305-317`, `quota.rs:173-181, 708`, `preview.rs:429-435, 727-735` | Fix state sync, expansion, "just now" wording and per-project scroll keys |
+| **P2-8** | **Discoverability**: top bar `Side`/`Terminal`/`AI` tooltips lack shortcuts; editor and diff line heights differ (`1.4x` vs `~1.15x`); blank sidebar without guidance when no project; no "Start host" button in the terminal when the host is not running | `app.rs:425-427, 1057, 1388`, `panes.rs:138, 229-231, 966` | Add shortcut hints, line height `1.45x`, CTAs in empty states |
 
 ---
 
-## 4. 整改路线图与验收标准
+## 4. Remediation roadmap and acceptance
 
-### 分阶段推进
+### Phases
 
-| 阶段 | 目标与范围 | 对应项 | 预期收益 |
+| Phase | Goal and scope | Items | Benefit |
 |---|---|---|---|
-| **Phase 1 · 止血与可读性（1–2 天）** | 修完全部 P0 阻断缺陷 + 浅色主题语义色与状态栏主题适配 | P0-1~P0-4、P1-1、P1-2（底色部分） | 分栏可用、提示不丢、弹窗不被遮、浅色模式文字清晰自然 |
-| **Phase 2 · 体验闭环（3–5 天）** | 落地 `theme.rs` Design Token、修复布局边界与键盘导航、补全 Diff 滚动/行号固定/终端查找与光标/额度告警 | P1-3~P1-12、P2-1、P2-3 | 视觉层级清晰，键盘流与多尺寸缩放无跳动，核心功能零卡点 |
-| **Phase 3 · 原生质感打磨（1 周）** | macOS 标题栏融合（3 层压 2 层）、统一矢量图标集、状态栏额度折叠、空态卡片与文件树降权、i18n 与细节收尾 | §1.1、§2.2–§2.3、P2-2、P2-4~P2-8 | 达到现代 macOS 开发工具（Zed / Cursor 级）的整洁度与审美完成度 |
+| **Phase 1 · stop the bleeding and readability (1–2 days)** | All P0 blockers + light semantic colors and status bar theming | P0-1~P0-4, P1-1, P1-2 (background) | Split works, messages not lost, popups visible, light text clear |
+| **Phase 2 · close the experience loop (3–5 days)** | `theme.rs` tokens, layout bounds and keyboard navigation, diff scroll/pinned line numbers/terminal find and cursor/quota warnings | P1-3~P1-12, P2-1, P2-3 | Clear hierarchy, no jumps across sizes and keyboard flows, no sticking points |
+| **Phase 3 · native polish (1 week)** | Merge macOS title bar (3 layers to 2), unified vector icons, quota folding, empty state cards and tree dimming, i18n and details | §1.1, §2.2–§2.3, P2-2, P2-4~P2-8 | Tidiness of a modern macOS developer tool (Zed / Cursor level) |
 
-### 验收检查表
+### Acceptance checklist
 
-- **视觉与主题**：Light / Dark 两套模式下，文件树 Git 状态字、警告/危险按钮、状态栏与终端浮层全部满足正文对比度 **≥ 4.5:1**；无浅色模式下深蓝状态栏或白底暗字残留。
-- **响应式布局**：在 `1280×800`、`990×700`、`720×600` 三档窗口尺寸下拖拽左右分隔线与切换焦点，中栏不低于 `480pt`（三栏模式）、无布局突跳、顶栏与状态栏无裁切重叠。
-- **分栏与预览**：打开 Markdown/HTML 分栏视图，左栏宽度准确且分隔条可平滑拖拽；悬停工具栏 Tooltip 不引起预览闪烁；在预览开启状态下触发终端多行粘贴，确认弹窗可见且可点击。
-- **键盘与反馈**：`⌘P` / `⇧⌘F` 支持 `↑`/`↓`/`Enter`/`Esc`；编辑器 `⌘F` 替换后 `⌘Z` 可完整撤销；`⌘S`、`⌘W`（脏文件）、复制设备码、打开失败均有清晰可见的反馈；所有弹窗均可通过 `Esc` 关闭且不穿透触发底层快捷键。
+- **Visual and theme**: in both light and dark, tree Git letters, warning/danger buttons, status bar and terminal overlays all reach body text contrast **≥ 4.5:1**; no dark blue status bar or dark-on-white leftovers in light mode.
+- **Responsive layout**: at `1280×800`, `990×700`, `720×600` dragging separators and switching focus keeps the middle ≥ `480pt` (three columns), no jumps, no clipped overlap in top or status bar.
+- **Split and preview**: Markdown/HTML split has correct left width and a smoothly draggable handle; hovering toolbar tooltips does not flicker the preview; multiline paste with preview open shows a visible, clickable dialog.
+- **Keyboard and feedback**: `⌘P` / `⇧⌘F` support `↑`/`↓`/`Enter`/`Esc`; `⌘Z` fully undoes `⌘F` replace; `⌘S`, `⌘W` (dirty), copy code and open failures all give visible feedback; every popup closes with `Esc` without leaking shortcuts.
 
 ---
 
-## 5. 修复状态（2026-12-16）
+## 5. Fix status (2026-12-16)
 
-逐条对照源码核实后修复。每项都有自动化测试，`cargo test -p rd-workbench -p rd-host-ui -p rd-host-tui` 全部通过。
+Fixed after checking each against source. Each has automated tests; `cargo test -p rd-workbench -p rd-host-ui -p rd-host-tui` all pass.
 
-### 5.1 已修复
+### 5.1 Fixed
 
-| 编号 | 核实结论 | 修复 | 测试 |
+| ID | Verification | Fix | Test |
 |---|---|---|---|
-| P0-1 分栏坐标 | 属实：`split_left_right_at_x` 要绝对 x | `panes.rs::split_view_rects` 传 `avail.left() + left_w` | `split_view_uses_an_absolute_x…` |
-| P0-2 提示被吞 | 属实：`message` 只在设备浮窗渲染 | `app.rs::show_toast` 全局 Toast（成功 3 秒、错误 7 秒，可点 ✕）；界面其他处通过 `UiState.notice` 递提示 | `messages_show_as_a_global_toast…` |
-| P0-3 弹窗被 WebView 遮挡 | 属实：`overlay_intersects` 不含 `Order::Middle` | `preview.rs::overlay_intersects` 加入 `Order::Middle`，所有 `egui::Window` 弹窗压到预览时 WebView 避让 | `dialog_windows_over_the_preview…` |
-| P0-4 替换不可撤销 | 属实：未调用 `record` | `EditState::replace` 先压撤销栈；替换后提示“已替换 N 处（⌘Z 可撤销）” | `find_replace_is_undoable…` |
-| P1-1 浅色语义色 | 属实 | Git 语义色、警告色、次要文字按明暗主题取色（浅色：#15803D / #B45309 / #C81E1E / #2563EB 等）；每帧设置主题标志 | `semantic_colors_are_readable_on_both_themes`（浅色 ≥ 4.5:1） |
-| P1-2 状态栏底色 | 底色部分属实 | 状态栏背景、文字、额度胶囊跟随明暗主题；浅色模式不再是深蓝底 | 同上（状态栏两套配色对比度） |
-| P1-5 中栏被压窄 | 属实 | `side_panel_max`：左右栏最大宽度扣除另一侧后保证中栏 ≥ 480 | `side_panels_never_squeeze_the_center…` |
-| P1-9 Quick Open 键盘 | 属实 | ↑↓ 选择、回车执行（命令面板也生效）、只在首帧聚焦输入框、输入变化回到第一项 | `quick_open_arrow_keys_select…`（测试中发现并修掉“再次打开不复位选中项”） |
-| P1-12 额度告警 | 属实 | 先取整再判黄/红等级；刷新失败时名字前显示警告点 | `alert_level_follows_the_rounded_number…` |
-| P2-3（部分）agy 无确认 | 属实 | 点状态栏 `agy 点击启用` 先弹确认窗，说明要改的文件路径与还原方式 | — |
-| P2-7（部分）`0 分前` | 属实 | `<60 秒` 显示“刚刚”，倒计时 `<1 分` 显示“不到 1 分” | 同 P1-12 的测试 |
+| P0-1 split coordinate | True: `split_left_right_at_x` needs absolute x | `panes.rs::split_view_rects` passes `avail.left() + left_w` | `split_view_uses_an_absolute_x…` |
+| P0-2 swallowed messages | True: `message` rendered only in the device window | `app.rs::show_toast` global toast (success 3 s, error 7 s, ✕ to close); other parts post via `UiState.notice` | `messages_show_as_a_global_toast…` |
+| P0-3 popup covered by WebView | True: `overlay_intersects` lacked `Order::Middle` | `preview.rs::overlay_intersects` includes `Order::Middle`; WebView yields to every `egui::Window` over the preview | `dialog_windows_over_the_preview…` |
+| P0-4 replace not undoable | True: `record` not called | `EditState::replace` pushes undo first; reports "N replaced (⌘Z to undo)" | `find_replace_is_undoable…` |
+| P1-1 light semantic colors | True | Git, warning and secondary colors per theme (light: #15803D / #B45309 / #C81E1E / #2563EB etc.); theme flag set each frame | `semantic_colors_are_readable_on_both_themes` (light ≥ 4.5:1) |
+| P1-2 status bar background | Background part true | Background, text and quota capsules follow theme; no dark blue in light mode | same (status bar contrast in both) |
+| P1-5 middle squeezed | True | `side_panel_max`: side maximum subtracts the other side, middle ≥ 480 | `side_panels_never_squeeze_the_center…` |
+| P1-9 Quick Open keyboard | True | ↑↓ select, Enter runs (command palette too), focus box only on first frame, selection resets on input | `quick_open_arrow_keys_select…` (found and fixed "selection not reset on reopen") |
+| P1-12 quota warning | True | Round before deciding yellow/red; warning dot before the name when refresh failed | `alert_level_follows_the_rounded_number…` |
+| P2-3 (part) agy without confirm | True | Clicking status `agy click to enable` shows a confirmation with the file path and how to restore | — |
+| P2-7 (part) `0 minutes ago` | True | `<60 s` shows "just now", countdown `<1 min` "less than 1 minute" | same test as P1-12 |
 
-### 5.2 未做（需要单独排期）
+### 5.2 Not done (schedule separately)
 
-| 范围 | 项 | 原因 |
+| Scope | Items | Reason |
 |---|---|---|
-| 大改动 | §1.1 标题栏与标签栏融合、§2.1 `theme.rs` 全量 Design Token、§2.3 状态栏额度窄窗折叠、文件树降权与矢量图标集、空状态卡片 | 影响面大，需要先定视觉方案 |
-| P1 | P1-3 WebView 闪烁与缩放坐标、P1-4 分栏拖拽条遮挡、P1-6 紧凑模式跳动、P1-7 Diff 块导航滚动、P1-8 行号随横向滚动、P1-10 设备浮窗纳入模态栈、P1-11 终端查找聚焦与光标对比度 | 各自独立，建议下一批按 P1 序号推进 |
-| P1-9 余项 | 项目搜索（⇧⌘F）的方向键选择 | 只改了 Quick Open / 命令面板 |
-| P2 | P2-1 底部 Shell 会话菜单、P2-2 窄宽度溢出、P2-4 终端细节、P2-5 弹窗尺寸约束、P2-6 i18n、P2-8 快捷键提示等；P2-3 其余（`⌘S` 反馈、`⌘W` 脏标签、复制设备码提示）；P2-7 其余 | 同上 |
+| Large changes | §1.1 merge title and tab bars, §2.1 full `theme.rs` tokens, §2.3 quota folding, tree dimming and vector icons, empty state cards | Broad impact, visual design first |
+| P1 | P1-3 WebView flicker and zoom coordinates, P1-4 split handle, P1-6 compact jumps, P1-7 hunk scroll, P1-8 gutter scroll, P1-10 device window modal stack, P1-11 terminal find focus and cursor contrast | Independent; next batch in P1 order |
+| P1-9 rest | Arrow selection in project search (⇧⌘F) | Only Quick Open / command palette changed |
+| P2 | P2-1 Shell session menu, P2-2 narrow overflow, P2-4 terminal details, P2-5 popup limits, P2-6 i18n, P2-8 hints etc.; rest of P2-3 (`⌘S` feedback, `⌘W` dirty tab, copy code notice); rest of P2-7 | Same |
 
-### 5.3 验收说明
+### 5.3 Acceptance notes
 
-- 视觉（浅色状态栏、Toast 外观）未在真机窗口截图确认，现有验证为布局与对比度测试。
-- 测试窗口曾被其他窗口遮挡导致截图空白，浅色主题下的整体观感请在替换新版后目视确认。
+- Visuals (light status bar, toast appearance) were not confirmed by screenshots of a real window; existing verification is layout and contrast tests.
+- The test window was covered by another, giving blank screenshots; please check the overall light theme by eye after replacing the build.

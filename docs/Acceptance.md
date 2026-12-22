@@ -1,97 +1,97 @@
-# 运营维度验收
+# Operational acceptance
 
-验收标准：一个陌生用户拿到 App，不接触公钥与配对令牌，就能注册、把自己的宿主机加进账号、远程管理 AI CLI；运营者能看见、限制、停用、恢复与审计。
+Acceptance criterion: a stranger with the app, without touching public keys or pairing tokens, can register, add their host to their account and remotely manage AI CLIs; the operator can see, limit, disable, restore and audit.
 
-状态：✅ 已验证（括号里是证据）　⚠️ 部分　❌ 未做　⏳ 需要用户提供
+Status: ✅ verified (evidence in parentheses)　⚠️ partial　❌ not done　⏳ needs information from the user
 
-最近一次核对：2026-12-07。全工作区自动化测试 141 个，全部通过：`rd-core` 13、`rd-host` 49（库 23、账号 5、协议 11、会话 10）、`rd-host-ui` 9、`rd-server` 70（库 16、账号 23、后台 18、加固 7、中继 6）；`clippy` 无警告。旧配对方式移除后，宿主机的 11 个端到端测试全部走真实的账号流程。Flutter 的集成测试需要真机且需人工把测试设备登记进宿主机的账号，未纳入这个数字。
+Last checked: 2026-12-07. 141 automated tests in the workspace, all passing: `rd-core` 13, `rd-host` 49 (library 23, account 5, protocol 11, session 10), `rd-host-ui` 9, `rd-server` 70 (library 16, account 23, console 18, hardening 7, relay 6); no `clippy` warnings. After removing the old pairing, all 11 end-to-end host tests use the real account flow. Flutter integration tests need a device and a manually registered test device in the host account, and are not included in this number.
 
-## 1. 用户旅程
+## 1. User journeys
 
-| # | 场景 | 状态 | 证据 / 缺口 |
+| # | Scenario | Status | Evidence / gap |
 |---|---|---|---|
-| U1 | 邮箱注册并登录（手机号 2026-12-20 下线） | ✅ | server 自动化测试（`tests/accounts.rs`）；平板真机曾用手机号登录成功（当时的验收，本机 server + adb reverse，开发发送器；该入口已下线）；**线上真实邮件：2026-12-07 运营者在一加 9 Pro 上用自己的邮箱收到验证码并登录成功**（经 Resend）。 |
-| U2 | 宿主机用设备码加入账号 | ✅ | 端到端测试（`rd-host/tests/account_e2e.rs`）；真机：宿主机日志打印设备码，App 输入后宿主机显示“已加入账号”，列表出现“我的 Mac 在线” |
-| U3 | 同账号手机无需配对连接宿主机、开会话、看项目 | ✅ | 真机：点宿主机进入会话页，新建 shell 会话并执行命令，宿主机日志记录“按账号成员放行”及指纹。2026-12-07 一加 9 Pro 经线上 server 走账号路径，截图看到项目列表（家目录下的 git 项目，含分支、改动与最近提交）；文件与改动页、在项目里开会话未在账号路径重测 |
-| U4 | 在手机上看到设备列表与指纹、撤销设备 | ⚠️ | 真机看到设备列表与指纹，且与宿主机日志里的指纹一致；重命名、移除的界面操作未在真机点过（server 侧已测） |
-| U5 | 用户自助注销账号 | ⚠️ | server 通过；App 有入口，真机未点 |
-| U6 | 宿主机界面（`rd-host-ui`）：启停、显示 8 位数字设备码、退出账号、改设置 | ⚠️ | 状态层有端到端测试（设备码与倒计时、加入、客户端连断、退出账号后换新码、手机上移除后 30 秒内换新码：`account_e2e.rs`）；设置读写与校验有单元测试（`settings.rs`）；桌面上真实启动、连上线上 server 并显示设备码，中文字体正常。`.app` 打包与 ad-hoc 签名通过 `codesign --verify`，打包后的程序实测连上线上 server 并拿到设备码；最简环境（模拟 Finder）下，补 PATH 前只登记 `shell`，补 PATH 后登记 `claude`、`codex`、`shell`。**未验证**：按钮点击、设置保存并重启、关窗口确认、Linux 上的显示、从 Finder 真实双击（无辅助功能权限，没法替用户点） |
-| U7 | 设备码纯数字与认领限流 | ⚠️ | server 测试：纯数字、带空格连字符可认领、按账号与按 IP 限流（变异检查：去掉 IP 判断，测试失败）；**已部署**，新身份的宿主机连线上 server 拿到 `1499 2831`；App 数字键盘输入框的装包已完成，真机输入未验证 |
-| U9 | 旧的公钥配对方式移除，只剩“同一账号”一种放行方式 | ⚠️ | 代码与测试：协议、服务器、宿主机、命令行、桥接、App 全部移除（见 [账号体系](Accounts) §8）；宿主机拒绝 server 没担保的设备（`a_host_refuses_devices_the_server_did_not_vouch_for`）、没有账号体系时任何设备之间都不放行（`without_accounts_no_device_can_route_to_another`）、8/9 号旧帧按未知类型处理；对宿主机放行、服务器路由授权做了变异检查（3 项全部被抓住）。已部署（[VPS 部署](Deployment) §9.7），新宿主机连上新服务器并仍在账号内。真机（一加 9 Pro）上新版 App（协议版本 3）与新宿主机连通：我的宿主机显示在线、会话页显示“已连接”、项目列表、文件列表与 Markdown 都能用。**未验证**：数字键盘的设备码输入框（没有新增宿主机）、新建会话 |
-| U8 | Markdown 阅读与编辑 | ⚠️ | 宿主机侧：5 个单元测试加 1 个端到端用例。**真机（一加 9 Pro，2026-12-07）已验证**：预览渲染（标题、粗体、带边框的表格、代码块、引用、链接、图片占位、任务清单复选框）、源码视图、编辑后出现未保存标记与可用的“保存”、宿主机上的文件被改动后点保存弹出冲突对话框且 Mac 上的文件未被改动、选“覆盖保存”后 Mac 上的文件被手机内容覆盖、横屏并排。**未验证**：“载入新版本”分支；真人用中文输入法在源码框里打字（用 adb 注入按键会被拼音输入法打乱，不能代表真实输入）；无冲突时的直接保存（Rust 端有测试，真机没单独点）
+| U1 | Register and sign in with email (phone numbers removed 2026-12-20) | ✅ | Server automated tests (`tests/accounts.rs`); a tablet once signed in by phone number (acceptance at the time, local server + adb reverse, development sender; that entry is removed); **real production email: on 2026-12-07 the operator received a code on their own address on a OnePlus 9 Pro and signed in** (via Resend). |
+| U2 | Host joins the account with a device code | ✅ | End-to-end test (`rd-host/tests/account_e2e.rs`); device: the host log printed the code, after entry in the app the host showed "joined", the list showed "My Mac online" |
+| U3 | A phone of the same account connects to the host, opens sessions and views projects without pairing | ✅ | Device: tapped the host, entered sessions, created a shell session and ran commands, host log recorded "admitted as account member" with fingerprint. On 2026-12-07 a OnePlus 9 Pro through the production server on the account path, screenshot showed the project list (git projects under home with branch, changes, last commit); files and changes page and opening a session in a project not retested on the account path |
+| U4 | See device list and fingerprints on the phone, revoke devices | ⚠️ | Device showed the list and fingerprints matching the host log; rename and remove not clicked on a device (server side tested) |
+| U5 | Self-service account deletion | ⚠️ | Server passes; the app has the entry, not tapped on a device |
+| U6 | Host UI (`rd-host-ui`): start/stop, 8-digit device code, sign out, settings | ⚠️ | State layer has end-to-end tests (code and countdown, joining, client connect/disconnect, new code after sign out, new code within 30 s after removal on the phone: `account_e2e.rs`); settings read/write and validation unit tested (`settings.rs`); really launched on desktop, connected to the production server and showed the code, Chinese fonts fine. `.app` packaging and ad-hoc signing pass `codesign --verify`, the packaged program connected to production and got a code; in a minimal environment (simulating Finder), before PATH completion only `shell` was registered, after it `claude`, `codex`, `shell`. **Unverified**: button clicks, save and restart of settings, close confirmation, display on Linux, real double-click from Finder (no accessibility permission to click for the user) |
+| U7 | Numeric device codes and claim rate limit | ⚠️ | Server tests: digits only, claimable with spaces or hyphens, limits per account and per IP (mutation check: removing the IP check fails the test); **deployed**, a new-identity host connected to production and got `1499 2831`; app numeric keypad field packaged and installed, input not verified on device |
+| U9 | Old public-key pairing removed, only "same account" admission remains | ⚠️ | Code and tests: protocol, server, host, CLI, bridge, app all removed (see [Accounts](Accounts) §8); hosts refuse devices the server did not vouch for (`a_host_refuses_devices_the_server_did_not_vouch_for`), without the account system no device can reach another (`without_accounts_no_device_can_route_to_another`), old frames 8/9 treated as unknown types; mutation checks on host admission and server route authorization (all 3 caught). Deployed ([VPS deployment](Deployment) §9.7), new host connected to the new server and stayed in the account. On a OnePlus 9 Pro the new app (protocol 3) connected to the new host: my hosts online, session page "connected", project list, file list and Markdown all work. **Unverified**: numeric keypad code input (no new host added), new session |
+| U8 | Markdown reading and editing | ⚠️ | Host side: 5 unit tests plus 1 end-to-end case. **Verified on device (OnePlus 9 Pro, 2026-12-07)**: preview rendering (headings, bold, bordered tables, code blocks, quotes, links, image placeholders, task list checkboxes), source view, unsaved mark and enabled "Save" after editing, conflict dialog on save after the file changed on the host with the Mac file untouched, "Overwrite" replaces the Mac file with phone content, side by side in landscape. **Unverified**: the "Load new version" branch; a human typing with a Chinese input method in the source box (keys injected by adb are scrambled by the pinyin input and do not represent real input); direct save without conflict (tested in Rust, not clicked separately on device)
 
-## 2. 安全与防滥用
+## 2. Security and abuse prevention
 
-| # | 项 | 状态 | 证据 / 缺口 |
+| # | Item | Status | Evidence / gap |
 |---|---|---|---|
-| S1 | 验证码单次、5 分钟、5 次尝试、与号码绑定 | ✅ | `code_is_single_use_limited_in_attempts_and_expires`、`a_code_for_one_target_cannot_log_in_another` |
-| S2 | 冷却、按号码与按 IP 限流、全站每日熔断，重启不清零 | ✅ | `send_limits_*`、`accounts_and_logins_survive_a_server_restart` |
-| S3 | 不泄露某号码是否已注册或是否在名单内 | ✅ | `allowlist_does_not_leak_who_may_register` |
-| S4 | 图形验证码 | ❌ | 开放注册上公网的前置条件 |
-| S5 | 库内无明文手机号与邮箱、验证码只存哈希 | ✅ | `the_database_does_not_contain_plain_phone_numbers_or_codes` |
-| S6 | 后台只监听环回、令牌、Host 白名单防重绑定、前端无注入面 | ✅ | `tests/admin.rs`：认证与非法 Host、放行域名只在配置时生效、前端用相对路径 |
-| S9 | 后台经 nginx 公网访问时的防护：令牌失败按来源 IP 限流、可选 IP 白名单 | ⚠️ | 限流与 Host 白名单有单元与集成测试和变异检查（3 项全部被抓住）；线上入口已开放并从公网验证（页面 200、无令牌 401、正确令牌 200，见 [VPS 部署](Deployment) §9.6）；公网上的锁定行为没有演练（会锁住运营者自己）；IP 白名单默认未启用 |
-| S7 | 账号撤销、停用、删除后立即断开已建立连接 | ✅ | `removing_a_device_*`、`suspending_*`、`deleting_*` |
-| S8 | 信任边界对用户可见（指纹展示与隐私说明） | ⚠️ | App 账号页展示指纹与一句信任说明；隐私政策 ⏳；数据清单见 [数据清单](Data-Inventory) |
+| S1 | Code single use, 5 minutes, 5 attempts, bound to the address | ✅ | `code_is_single_use_limited_in_attempts_and_expires`, `a_code_for_one_target_cannot_log_in_another` |
+| S2 | Cooldown, limits per address and IP, site-wide daily breaker, survive restart | ✅ | `send_limits_*`, `accounts_and_logins_survive_a_server_restart` |
+| S3 | Does not reveal whether an address is registered or allowlisted | ✅ | `allowlist_does_not_leak_who_may_register` |
+| S4 | Image captcha | ❌ | Precondition for open registration on the public internet |
+| S5 | No plaintext phone or email in the store, codes stored as hashes only | ✅ | `the_database_does_not_contain_plain_phone_numbers_or_codes` |
+| S6 | Console loopback only, token, Host allowlist against rebinding, no injection surface in front end | ✅ | `tests/admin.rs`: auth and illegal Host, allowed domain only effective when configured, front end uses relative paths |
+| S9 | Protection of the console exposed publicly through nginx: token failure limit per source IP, optional IP allowlist | ⚠️ | Limit and Host allowlist have unit and integration tests and mutation checks (all 3 caught); production entry opened and verified from the internet (page 200, no token 401, right token 200, see [VPS deployment](Deployment) §9.6); lockout behavior not rehearsed publicly (would lock the operator); IP allowlist off by default |
+| S7 | Established connections dropped immediately after revoke, disable or delete | ✅ | `removing_a_device_*`, `suspending_*`, `deleting_*` |
+| S8 | Trust boundary visible to users (fingerprints and privacy note) | ⚠️ | App account page shows fingerprints and a trust sentence; privacy policy ⏳; data inventory in [Data inventory](Data-Inventory) |
 
-## 3. 运营能力
+## 3. Operations
 
-| # | 项 | 状态 | 证据 / 缺口 |
+| # | Item | Status | Evidence / gap |
 |---|---|---|---|
-| O1 | 概览与 Prometheus 指标 | ✅ | `metrics_are_exposed_in_prometheus_format` |
-| O2 | 查用户、停用、恢复、删除、移除设备 | ✅ | API 测试；真实 Chrome 中验证了登录、搜索、详情、停用与恢复、移除设备、审计、设置保存与错误提示，恶意设备名按文本显示（不执行） |
-| O3 | 审计且不含明文联系方式、有保留期 | ✅ | `the_audit_log_*`、`old_audit_events_are_pruned_*` |
-| O4 | 运行中调整注册策略与上限并持久化 | ✅ | `settings_are_validated_*` |
-| O5 | 告警规则与值班流程 | ❌ | [运营后台与运维](Operations) §6 只给了建议阈值 |
-| O6 | 备份恢复 | ⚠️ | 每日自动备份、保留 7 份、立即备份接口；自动化测试用备份在新目录启动并验证账号与登录状态（`a_backup_restores_into_a_working_service`）。线上实机恢复演练与异地拷贝 ❌ |
+| O1 | Overview and Prometheus metrics | ✅ | `metrics_are_exposed_in_prometheus_format` |
+| O2 | Look up users, disable, restore, delete, remove devices | ✅ | API tests; verified in real Chrome: login, search, detail, disable and restore, remove device, audit, settings save and error messages; malicious device names shown as text (not executed) |
+| O3 | Audit without plaintext contacts, with retention | ✅ | `the_audit_log_*`, `old_audit_events_are_pruned_*` |
+| O4 | Change registration policy and caps at runtime, persisted | ✅ | `settings_are_validated_*` |
+| O5 | Alert rules and on-call process | ❌ | [Operations](Operations) §6 only gives suggested thresholds |
+| O6 | Backup and restore | ⚠️ | Daily automatic backup, 7 kept, backup-now endpoint; automated test starts from a backup in a new directory and verifies accounts and sign-in (`a_backup_restores_into_a_working_service`). Live restore drill and off-site copy ❌ |
 
-## 4. 部署与真实通道
+## 4. Deployment and real channels
 
-| # | 项 | 状态 | 证据 / 缺口 |
+| # | Item | Status | Evidence / gap |
 |---|---|---|---|
-| D1 | 带 TLS 客户端的 x86_64 server 构建（Docker） | ✅ | `scripts/build-server-vps.sh`，产物 glibc 动态链接，与 VPS 的 Ubuntu 24.04 同版本 |
-| D2 | systemd `EnvironmentFile`、数据目录权限 | ✅ | 已部署：`secrets.env` 0600、账号目录 0700、`pepper` 与令牌 0600，见 [VPS 部署](Deployment) §9 |
-| D3 | Resend 邮件真实发送 | ✅ | 线上服务器经 Resend 发出；运营者的真实邮箱（已加进名单）收到验证码并登录成功 |
-| D4 | ~~腾讯云短信真实发送~~ | 取消 | 手机号登录已下线，不再接入短信 |
-| D5 | 公网端到端（真机从注册到开终端） | ⚠️ | 线上：邮箱登录、宿主机用设备码加入账号、手机放行并看到项目列表均已验证；**线上开终端会话在一加 9 Pro 上未点过**（平板在本机 server 上验证过） |
-| D6 | 部署前后现有业务不受影响 | ✅ | 两次部署（账号版、数字设备码版）前后三个基线地址（首页、不存在的路径、一个现有业务接口）状态码都是 200 200 200，nginx 未改动 |
-| D7 | 数字设备码版本上线 | ✅ | 2026-12-07 `deploy-server.sh`：SHA-256 一致、服务重启、基线不变；原宿主机自动重连并仍在账号内 |
-| D8 | Windows 宿主机 | ⚠️ | 阶段 1 已做：PowerShell/cmd 工具登记、PATHEXT 与 `.cmd` 垫片、Windows 路径规则、`USERPROFILE`，Windows 目标 `cargo check` 通过（`scripts/check-windows.sh`）；**没有 Windows 真机验证**，见 [Windows 宿主机](Windows-Host) §0 |
+| D1 | x86_64 server build with TLS client (Docker) | ✅ | `scripts/build-server-vps.sh`, glibc dynamically linked, same version as Ubuntu 24.04 on the VPS |
+| D2 | systemd `EnvironmentFile`, data directory permissions | ✅ | Deployed: `secrets.env` 0600, account directory 0700, `pepper` and token 0600, see [VPS deployment](Deployment) §9 |
+| D3 | Real email through Resend | ✅ | Sent by the production server through Resend; the operator's real email (allowlisted) received the code and signed in |
+| D4 | ~~Real SMS through Tencent Cloud~~ | Cancelled | Phone sign-in removed, SMS no longer integrated |
+| D5 | Public end to end (device from registration to terminal) | ⚠️ | Production: email sign-in, host joining by code, phone admission and project list verified; **opening a terminal session in production not clicked on the OnePlus 9 Pro** (verified on the tablet against a local server) |
+| D6 | Existing business unaffected by deployment | ✅ | Two deployments (account version, numeric code version): three baseline URLs (home, nonexistent path, an existing business API) 200 200 200 before and after, nginx unchanged |
+| D7 | Numeric device code version live | ✅ | 2026-12-07 `deploy-server.sh`: SHA-256 match, service restarted, baseline unchanged; original host reconnected and stayed in the account |
+| D8 | Windows host | ⚠️ | Stage 1 done: PowerShell/cmd registration, PATHEXT and `.cmd` shims, Windows path rules, `USERPROFILE`, Windows target `cargo check` passes (`scripts/check-windows.sh`); **no verification on a Windows device**, see [Windows host](Windows-Host) §0 |
 
-## 5. 合规与支持
+## 5. Compliance and support
 
-| # | 项 | 状态 |
+| # | Item | Status |
 |---|---|---|
-| C1 | 隐私政策与用户协议 | ⏳ 需要你提供主体信息 |
-| C2 | 账号注销 | ✅ server 与 App 入口都有 |
-| P1 | 用户文档 | ✅ [使用指南](User-Guide) 已改为账号流程（2026-12-07 随代码更新） |
-| P2 | 运维手册 | ✅ [运营后台与运维](Operations)（演练 ❌） |
-| P3 | 数据清单 | ✅ [数据清单](Data-Inventory) |
+| C1 | Privacy policy and terms of use | ⏳ needs operator information from you |
+| C2 | Account deletion | ✅ entries in server and app |
+| P1 | User documentation | ✅ [User guide](User-Guide) updated to the account flow (with the code on 2026-12-07) |
+| P2 | Operations manual | ✅ [Operations](Operations) (drill ❌) |
+| P3 | Data inventory | ✅ [Data inventory](Data-Inventory) |
 
-## 6. 通过条件
+## 6. Pass conditions
 
-U1–U8、S4、S8、O2（浏览器）、D1–D2、D5–D7、C1、P1 全部转为 ✅，D4 已取消（只开邮箱）。
+U1–U8, S4, S8, O2 (browser), D1–D2, D5–D7, C1, P1 all turn ✅; D4 cancelled (email only).
 
-## 7. 本轮发现并已修复的缺陷
+## 7. Defects found and fixed in this round
 
-| 缺陷 | 发现方式 | 修复 |
+| Defect | How found | Fix |
 |---|---|---|
-| 撤销设备时被撤销方自己收不到 `Close` | 自动化测试 | 撤销与换号走 `revoke_conns_of`，两端都通知 |
-| serve 退出后后台任务仍持有账号库，无法重开 | 重启测试 | 后台任务随 serve 取消 |
-| 构建时写入的服务地址被旧版本遗留的设置覆盖，App 连到过期地址只提示 `link closed` | 真机 | 发布构建以写入的地址为准 |
-| 中文拼音输入法把设备码与邮箱的字母攒进候选条 | 真机 | 输入框关闭联想，设备码用 `visiblePassword` 键盘 |
-| 横屏弹出软键盘后“添加宿主机”对话框内容被压成零高度 | 真机截图 | 对话框改为可滚动并缩短说明 |
-| 同一设备密钥在 server 只保留一条连接：账号请求会顶掉终端会话连接 | 设计复核 | App 进入会话期间暂停账号请求；宿主机服务模式自动申请设备码，避免另开 `rd-host login` |
-| 设备码改成纯数字后，码空间缩小到 10⁸，按账号的失败限制拦不住多账号轮流猜 | 设计复核 | 增加按 IP 的失败限制（20 次，冷却 10 分钟），并有测试与变异检查 |
-| 上面那张按 IP 的失败记录只增不删，会无限增长 | 自查（写完即发现） | 改成带时间窗口的记录，过期即清 |
-| 从 Finder 启动的宿主机界面只有最简 PATH，找不到 `claude`、`codex` | 设计复核后实测 | 启动时向登录 shell 要完整 PATH 补上；最简环境下实测：补之前只登记 `shell`，补之后三个都在 |
-| 界面里两个测试同时改 `SHELL` 环境变量，会偶发失败 | 自查 | shell 路径改为函数参数，测试不碰环境变量 |
-| 项目列表一进来就显示“没有发现 git 项目”，其实是宿主机还在扫描（用户在真机上发现） | 用户反馈 | 增加“读取中”转圈、失败提示与重试；会话列表与工具列表有同样的问题，一并修复 |
-| 任务清单（`- [x]`）的复选框在深色背景上看不见 | 真机截图 | 复选框指定了与主题一致的颜色 |
-| 保存冲突时先弹对话框、`_saving` 还没复位，用户选“覆盖保存”后再保存会被开头的检查直接挡回去 | 读代码发现的潜在问题 | 改为 `finally` 复位之后再弹对话框。**注意**：我在真机上没有用修复前的 APK 复现过这个问题（当时是软键盘和屏幕旋转挡住了我的点击，我误以为是它），所以它是潜在缺陷，不是真机上观察到的故障 |
-| 打包脚本把文档里第一个 64 位十六进制串当成服务器公钥，取到的是旧二进制的 SHA-256，打出来的 `.app` 钉扎了错误指纹，连不上服务器 | 整理文档时发现（上次打包只确认了进程在运行，没验证真实连接） | 改为从 `server.yaml` 的 `server.pin` 读取（不再解析文档）；重新打包后直接运行 `.app` 里的程序，连上线上服务器并拿到设备码 |
-| 协议里 `File` 多了字段，新旧端混用会得到难懂的解码错误 | 设计复核 | `PROTO_VERSION` 升到 2，旧端得到明确的版本不匹配提示；新变体追加在枚举末尾 |
+| On revoking a device the revoked side got no `Close` | Automated test | Revoke and account switch go through `revoke_conns_of`, both ends notified |
+| Background tasks held the account store after serve exited, so it could not be reopened | Restart test | Background tasks cancelled with serve |
+| Server address written at build time was overridden by settings left by an old version, the app connected to a stale address showing only `link closed` | Device | Release builds use the written address |
+| Chinese pinyin input collected letters of device code and email into the candidate bar | Device | Suggestions off; code field uses the `visiblePassword` keyboard |
+| In landscape with the soft keyboard, "Add host" dialog content squeezed to zero height | Device screenshot | Dialog scrollable with shorter text |
+| One device key keeps one server connection: account requests kicked off the terminal session connection | Design review | App pauses account requests in a session; host service mode requests device codes itself, avoiding a separate `rd-host login` |
+| With numeric codes the space shrank to 10⁸ and per-account failure limits cannot stop many accounts guessing in turns | Design review | Added per-IP failure limit (20, cooldown 10 minutes), with tests and mutation check |
+| Those per-IP failure records were only added, never removed, growing without bound | Self review (found right after writing) | Records with a time window, expired ones cleared |
+| Host UI started from Finder had a minimal PATH and did not find `claude`, `codex` | Design review then measured | At start ask the login shell for the full PATH; in the minimal environment: before only `shell`, after all three |
+| Two UI tests changing the `SHELL` variable at once failed occasionally | Self review | Shell path passed as a parameter, tests leave the environment alone |
+| Project list immediately said "no git projects found" while the host was still scanning (found by the user on a device) | User feedback | Added a loading spinner, failure message and retry; same for session and tool lists |
+| Task list (`- [x]`) checkbox invisible on dark background | Device screenshot | Checkbox color set to match the theme |
+| On save conflict the dialog appeared before `_saving` was reset, so choosing "Overwrite" and saving again was blocked by the initial check | Potential problem found reading code | Show the dialog after reset in `finally`. **Note**: I did not reproduce this on a device with the unfixed APK (at the time the soft keyboard and rotation blocked my taps and I mistook it for this), so it is a potential defect, not an observed failure |
+| The packaging script took the first 64-hex string in the docs as the server public key, got the SHA-256 of an old binary, and the `.app` pinned a wrong fingerprint and could not connect | Found while organizing docs (the last packaging only checked the process ran, not a real connection) | Read from `server.pin` in `server.yaml` (no longer parsing docs); after repackaging, ran the program inside the `.app` directly, it connected to production and got a code |
+| `File` gained a field in the protocol; mixing old and new ends gives obscure decode errors | Design review | `PROTO_VERSION` to 2, old ends get a clear version mismatch; new variants appended at the end of enums |
 
-## 8. 变异检查
+## 8. Mutation checks
 
-对安全关键逻辑逐个破坏后重跑测试，14 个全部被抓住：验证码尝试次数不累加、停用账号仍可路由、不再带同账号标记、全站熔断多放行一条、可移除别的账号的设备、后台不校验令牌、名单外号码也发码、设备码认领不检查 IP 冷却（2026-12-07 新增）；后台公网入口新增的 Host 白名单、失败限流、令牌比较三项（2026-12-07）；旧配对方式移除后的宿主机放行、服务器路由授权、开放模式开关三项（2026-12-07）。
+Security-critical logic was broken one by one and tests rerun; all 14 were caught: attempt counter not incrementing, disabled accounts still routable, same-account flag not sent, site breaker letting one extra through, removing another account's device, console not checking token, codes sent to non-allowlisted numbers, device code claim not checking IP cooldown (added 2026-12-07); Host allowlist, failure limit and token comparison of the public console entry (2026-12-07); host admission, server route authorization and open mode switch after removing old pairing (2026-12-07).

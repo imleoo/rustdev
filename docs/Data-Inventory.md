@@ -1,52 +1,52 @@
-# 数据清单（编写隐私政策与应对合规询问的事实依据）
+# Data inventory (factual basis for a privacy policy and compliance questions)
 
-本文只陈述系统实际收集、保存、发送了什么。**它不是隐私政策**：运营主体、联系方式、适用法域、用户协议需要你提供并由你或法务确认。
+This document only states what the system actually collects, stores and sends. **It is not a privacy policy**: the operating entity, contact, jurisdiction and terms of service must be provided by you and confirmed by you or legal counsel.
 
-## 1. server 保存的数据
+## 1. Data stored by the server
 
-| 数据 | 位置 | 形式 | 保留 | 用途 |
+| Data | Where | Form | Retention | Purpose |
 |---|---|---|---|---|
-| 邮箱（及存量手机号） | 账号库 | 仅存 HMAC-SHA256 哈希（密钥 `pepper` 单独存放）与掩码（`a***@example.com`；存量手机号如 `138****8000`） | 到账号注销 | 登录时查账号；掩码用于界面显示。哈希不是匿名化：存量手机号的空间小，持有 `pepper` 的人可以穷举还原。2026-12-20 起不再收集新的手机号 |
-| 设备公钥、设备名、设备类型、登记时间 | 账号库 | 明文 | 到设备被移除或账号注销 | 决定哪些设备可以互相连接 |
-| 验证码 | 账号库 | 仅存 HMAC 哈希 | 5 分钟有效；用过、过期、尝试次数用尽即删除 | 登录校验 |
-| 发送记录（目标哈希、来源 IP、通道、时间） | 账号库 | 目标为哈希，IP 明文 | 滚动保留 2 天 | 限流与全站熔断 |
-| 审计事件（类型、掩码联系方式、来源 IP、说明） | 账号库 | 掩码，IP 明文 | 默认 30 天，超期自动清理 | 运营排查与滥用处理 |
-| 账号停用原因 | 账号库 | 运营者填写的文字 | 到恢复或注销 | 运营记录 |
-| 宿主机设备码与认领失败计数（按账号、按 IP） | 仅内存 | 设备码明文，IP 明文 | 设备码 10 分钟；失败计数最长 10 分钟窗口，重启清零 | 宿主机加入账号；限制猜码 |
-| 运行日志 | systemd 日志 | 设备公钥前 16 位、事件文字；验证码发送失败原因 | 取决于系统日志轮转 | 排障。`--email dev` 会把验证码写进日志，线上禁用 |
+| Email (and legacy phone numbers) | Account store | Only an HMAC-SHA256 hash (the `pepper` key is stored separately) and a mask (`a***@example.com`; legacy phone numbers like `138****8000`) | Until account deletion | Account lookup at sign-in; the mask is shown in the UI. Hashing is not anonymization: the space of legacy phone numbers is small, so whoever holds the `pepper` can brute-force them. No new phone numbers are collected since 2026-12-20 |
+| Device public key, name, type, registration time | Account store | Plaintext | Until the device is removed or the account deleted | Decides which devices may connect to each other |
+| Verification codes | Account store | HMAC hash only | Valid 5 minutes; deleted when used, expired or out of attempts | Sign-in check |
+| Send records (target hash, source IP, channel, time) | Account store | Target hashed, IP plaintext | Rolling 2 days | Rate limiting and site-wide circuit breaker |
+| Audit events (type, masked contact, source IP, note) | Account store | Masked; IP plaintext | 30 days by default, then purged automatically | Operator troubleshooting and abuse handling |
+| Account suspension reason | Account store | Text entered by the operator | Until restored or deleted | Operations record |
+| Host device codes and failed claim counters (per account, per IP) | Memory only | Device code and IP in plaintext | Code 10 minutes; failure counters use a window of at most 10 minutes and reset on restart | Host joining an account; limits guessing |
+| Runtime log | systemd journal | First 16 characters of device public keys, event text; reasons for failed code delivery | Depends on system log rotation | Troubleshooting. `--email dev` writes codes into the log and is forbidden in production |
 
-## 2. server **不**保存也看不到的数据
+## 2. Data the server does **not** store and cannot see
 
-终端输入输出、项目文件内容、git 差异、宿主机上的任何路径：这些都在设备之间端到端加密，server 只转发密文。
+Terminal input and output, project file contents, git diffs, and any path on the host: all are end-to-end encrypted between devices, and the server only forwards ciphertext.
 
-## 3. 发送给第三方的数据
+## 3. Data sent to third parties
 
-| 第三方 | 发送内容 | 触发 |
+| Third party | What is sent | Trigger |
 |---|---|---|
-| Resend（邮件） | 收件邮箱、验证码邮件正文 | 用户请求邮箱验证码 |
-| GitHub（api.github.com） | 请求本身：来源 IP、User-Agent（`rustdev-app/版本` 或 `rustdev-host/版本`）；不含账号、邮箱、设备信息 | 用户在 App 或宿主机界面点“检查新版本”时才请求，不会后台自动请求 |
-| ~~腾讯云短信~~ | 无（2026-12-20 起手机号登录已下线，没有任何数据发往该服务） | — |
+| Resend (email) | Recipient address, verification email body | A user requests an email code |
+| GitHub (api.github.com) | The request itself: source IP and User-Agent (`rustdev-app/version` or `rustdev-host/version`); no account, email or device information | Only when the user taps "Check for updates" in the app or host UI; never automatically in the background |
+| ~~Tencent Cloud SMS~~ | Nothing (phone sign-in was removed on 2026-12-20; no data is sent to this service) | — |
 
-## 4. 宿主机与手机本地保存的数据
+## 4. Data stored locally on host and phone
 
-| 数据 | 位置 | 内容 | 说明 |
+| Data | Where | Contents | Notes |
 |---|---|---|---|
-| 宿主机身份密钥 `host.key` | macOS `~/Library/Application Support/RustDev/`、Linux `~/.config/rustdev/`（命令行版由 `--key` 指定） | X25519 私钥与公钥 | 权限 0600（Unix）；丢失即换新身份，需要重新加入账号 |
-| 旧版本留下的 `host.devices` | 同上 | 已配对设备的公钥、时间、名称 | 旧配对方式已移除，不再读取也不再写入，可以删除 |
-| 界面设置 `host.toml` | 同上 | 服务器地址与指纹、设备名、已打开的项目（不透明 ID 与本地目录路径）、手机端自动发现根目录（家目录开关与额外目录）、是否自动启动 | 不含任何凭据；项目路径只留在宿主机 |
-| 宿主机日志 | 终端或系统日志 | 设备公钥前 16 位与指纹、连接与断开、设备码相关事件；Markdown 保存时记录项目的不透明 ID、相对路径和字节数 | **不记录**终端内容与文件内容 |
-| 宿主机界面的“最近活动” | 仅内存 | 最多 50 条事件，含设备指纹 | 关闭窗口即丢 |
-| 手机 App | 应用私有目录与安全存储 | 设备密钥（Android Keystore 保护的安全存储）、保存的设置；登录状态不在本地，是 server 上的设备登记 | 安全存储的实际读写未做真机验证 |
+| Host identity key `host.key` | macOS `~/Library/Application Support/RustDev/`, Linux `~/.config/rustdev/` (command-line version: `--key`) | X25519 private and public key | Mode 0600 (Unix); losing it means a new identity and rejoining the account |
+| `host.devices` left by old versions | Same | Public keys, times and names of paired devices | Old pairing was removed; no longer read or written; safe to delete |
+| UI settings `host.toml` | Same | Server address and fingerprint, device name, opened projects (opaque ID and local path), discovery roots for the phone (home directory switch and extra directories), autostart flag | Contains no credentials; project paths stay on the host |
+| Host log | Terminal or system log | First 16 characters and fingerprint of device public keys, connects and disconnects, device code events; on Markdown save, the project's opaque ID, relative path and byte count | Terminal and file contents are **not** logged |
+| "Recent activity" in the host UI | Memory only | Up to 50 events, including device fingerprints | Gone when the window closes |
+| Phone app | App-private storage and secure storage | Device key (secure storage protected by Android Keystore), saved settings. Sign-in state is not local; it is the device registration on the server | Actual secure storage reads and writes are not verified on a real device |
 
-## 5. 用户权利对应的操作
+## 5. How user rights are exercised
 
-| 诉求 | 做法 |
+| Request | How |
 |---|---|
-| 退出 | App“账号与设备”→退出登录（删除本设备登记）；宿主机在窗口里“退出账号” |
-| 注销并删除 | App“账号与设备”→注销账号；或运营后台删除账号。删除账号、全部设备登记、验证码；审计事件按保留期自然过期 |
-| 查看自己的设备 | App“账号与设备” |
-| 导出 | 暂无功能 |
+| Sign out | App "Account and devices" → sign out (removes this device's registration); on the host, "Sign out" in the window |
+| Delete account and data | App "Account and devices" → delete account, or delete it in the operations console. Removes the account, all device registrations and verification codes; audit events expire with their retention period |
+| See my devices | App "Account and devices" |
+| Export | Not available |
 
-## 6. 信任边界（必须向用户说明）
+## 6. Trust boundary (must be explained to users)
 
-账号模式下，哪些设备属于同一账号由 server 的账号目录决定。控制 server 的人理论上可以给某账号登记一台伪造设备并借此连接该账号的宿主机。缓解措施：App 与宿主机日志都显示设备公钥指纹，在意的用户可以人工核对；后续可以加“新设备首次连接需在宿主机确认”。另外宿主机设备码只有 8 位数字，靠失败限制与 10 分钟有效期兜底，极端情况下有被猜中的可能，细节见 [账号体系](Accounts) §5.3。
+In account mode, the server's account directory decides which devices belong to the same account. Whoever controls the server could in theory register a forged device on an account and use it to connect to that account's hosts. Mitigations: the app and host log both show device public key fingerprints, so users who care can compare them; "a new device must be confirmed on the host at first connection" can be added later. In addition, the host device code is only 8 digits, protected by failure limits and a 10-minute lifetime, so in extreme cases it could be guessed; see [Accounts](Accounts) §5.3.

@@ -1,1 +1,1 @@
-文档以代码与测试为准，最近一次核对：2026-12-13（协议版本 4、会话接管 M1 / M2 / M3、宿主机工作台界面与控制台界面、纯数字设备码、宿主机界面、Markdown 编辑、旧配对方式已移除）。源文件在仓库 `docs/`。
+Code and tests are authoritative over these docs. Last checked: 2026-12-13 (protocol version 4, session takeover M1 / M2 / M3, host workbench GUI and TUI, numeric device codes, host UI, Markdown editing, old pairing removed). Sources are in `docs/` in the repository.
