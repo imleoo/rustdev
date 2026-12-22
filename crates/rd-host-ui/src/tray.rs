@@ -35,10 +35,10 @@ pub fn install_handlers(repaint: impl Fn() + Send + Sync + 'static) {
         events().lock().unwrap().push(TrayEvent::Icon(ev));
         r1();
     }));
-    tray_icon::menu::MenuEvent::set_event_handler(Some(move |ev| {
+    tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(move |ev| {
         events().lock().unwrap().push(TrayEvent::Menu(ev));
         repaint();
-    }));
+    })));
 }
 
 pub fn take_events() -> Vec<TrayEvent> {
