@@ -1,6 +1,6 @@
 # Session takeover: one CLI session shared by the computer and the phone
 
-Status (2026-12-13): **M1 (option B), M2 (claude) and M3 (discovery for codebuddy, codex, agy) implemented; the local desktop UI, console UI and phone app all have an "tools in other terminals" list with takeover; the phone app UI code is complete (0.3.0 #14), not accepted on a device**. Goal: the claude / codex / codebuddy / agy in use on the computer can be continued from the phone.
+Status (2026-12-13): **M1 (option B), M2 (claude) and M3 (discovery for codebuddy, codex, agy) implemented; the local desktop UI, console UI and phone app all have a "tools in other terminals" list with takeover; the phone app UI code is complete (0.3.0 #14), not accepted on a device**. Goal: the claude / codex / codebuddy / agy in use on the computer can be continued from the phone.
 
 | Milestone | Status |
 |---|---|
