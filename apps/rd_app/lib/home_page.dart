@@ -51,6 +51,7 @@ class _HomePageState extends State<HomePage> {
     if (_loading) return;
     if (!quiet) setState(() => _loading = true);
     try {
+      await env.ensureDeviceKey();
       final s = await accountStatus(params: env.account);
       if (!s.loggedIn) {
         _toLogin();
@@ -87,6 +88,7 @@ class _HomePageState extends State<HomePage> {
         ..showSnackBar(const SnackBar(content: Text('宿主机不在线。请确认它上面的 rd-host 在运行。')));
       return;
     }
+    await env.ensureDeviceKey();
     final remote = RemoteTerminal(params: env.hostParams(h.idHex));
     setState(() => _inSession = true);
     try {

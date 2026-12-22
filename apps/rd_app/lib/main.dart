@@ -9,7 +9,6 @@ import 'login_page.dart';
 import 'notify.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/account.dart';
-import 'src/rust/api/client.dart';
 import 'src/rust/frb_generated.dart';
 
 Future<void> main() async {
@@ -80,7 +79,7 @@ class _BootPageState extends State<BootPage> {
       return;
     }
     try {
-      loadOrCreateIdentity(keyPath: env.keyPath);
+      await env.ensureDeviceKey();
       final s = await accountStatus(params: env.account);
       if (!mounted) return;
       Navigator.of(context).pushReplacement(MaterialPageRoute(

@@ -36,6 +36,7 @@ class _AccountPageState extends State<AccountPage> {
   Future<void> _load() async {
     setState(() => _busy = true);
     try {
+      await env.ensureDeviceKey();
       final s = await accountStatus(params: env.account);
       final d = s.loggedIn ? await accountDevices(params: env.account) : <AccountDevice>[];
       if (mounted) {

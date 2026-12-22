@@ -8,13 +8,26 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `decode_key`, `rt`, `run`, `send`, `to_event`
+// These functions are ignored because they are not marked as `pub`: `decode_key`, `load_identity_from_params`, `rt`, `run`, `send`, `to_event`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Cmd`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+
+/// 生成一把新的设备密钥，返回两行 hex（私钥、公钥）。不落盘：由 Dart 侧写进 Android Keystore 保护的安全存储。
+String generateDeviceKey() =>
+    RustLib.instance.api.crateApiClientGenerateDeviceKey();
 
 /// 读取本机身份，不存在则生成并保存；返回公钥（hex）。
 String loadOrCreateIdentity({required String keyPath}) =>
     RustLib.instance.api.crateApiClientLoadOrCreateIdentity(keyPath: keyPath);
+
+/// 供 Dart 侧调用：加载或创建身份，返回 `(public_hex, should_persist_to_secure_storage)`。
+(String, bool) loadIdentityFromKey({
+  required String keyPath,
+  String? deviceKeyHex,
+}) => RustLib.instance.api.crateApiClientLoadIdentityFromKey(
+  keyPath: keyPath,
+  deviceKeyHex: deviceKeyHex,
+);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RdClient>>
 abstract class RdClient implements RustOpaqueInterface {
@@ -116,14 +129,19 @@ class ConnectParams {
   /// 钉扎 server 公钥（64 位 hex），为空则不钉扎
   final String? serverPinHex;
 
-  /// 本机密钥文件路径
+  /// 本机密钥文件路径（迁移来源 / 降级存储）
   final String keyPath;
+
+  /// 安全存储里的设备密钥内容；由 Dart 侧从 Android Keystore 取出后传入。
+  /// 为空则从 [key_path] 明文文件读取并生成。
+  final String? deviceKeyHex;
 
   const ConnectParams({
     required this.serverUrl,
     required this.hostPublicHex,
     this.serverPinHex,
     required this.keyPath,
+    this.deviceKeyHex,
   });
 
   @override
@@ -131,7 +149,8 @@ class ConnectParams {
       serverUrl.hashCode ^
       hostPublicHex.hashCode ^
       serverPinHex.hashCode ^
-      keyPath.hashCode;
+      keyPath.hashCode ^
+      deviceKeyHex.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -141,7 +160,8 @@ class ConnectParams {
           serverUrl == other.serverUrl &&
           hostPublicHex == other.hostPublicHex &&
           serverPinHex == other.serverPinHex &&
-          keyPath == other.keyPath;
+          keyPath == other.keyPath &&
+          deviceKeyHex == other.deviceKeyHex;
 }
 
 class DirEntry {

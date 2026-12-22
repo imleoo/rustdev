@@ -38,7 +38,7 @@ void main() {
         serverPinHex: pin.isEmpty ? null : pin,
         keyPath: '${dir.path}/device-test.key',
       );
-      debugPrint('本机公钥: ${loadOrCreateIdentity(keyPath: params.keyPath)}');
+      debugPrint('本机公钥: ${loadIdentityFromKey(keyPath: params.keyPath).$1}');
 
       // 第一次连接：新建会话，执行命令
       final a = RemoteTerminal(params: params);

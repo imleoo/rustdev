@@ -3,14 +3,13 @@
 //! 每次调用都开一条短连接、发一条请求、立即关闭。注意：同一个设备密钥在 server 上同一时刻只保留一条连接，
 //! 新连接会顶掉旧连接——所以**正在使用终端会话时不要调用本模块**，否则会话连接会被断开（重连后会话仍在）。
 
-use super::client::rt;
+use super::client::{load_identity_from_params, rt};
 use anyhow::{anyhow, bail, Context, Result};
 use rd_core::{
     account::{ctl_call, describe_error, CtlError, CtlReply, CtlRequest, DeviceKind, DeviceView},
     link::Link,
-    noise::Identity,
 };
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 const T: Duration = Duration::from_secs(20);
 
@@ -19,6 +18,8 @@ pub struct AccountParams {
     /// 钉扎 server 公钥（64 位 hex），为空则不钉扎
     pub server_pin_hex: Option<String>,
     pub key_path: String,
+    /// 安全存储里的设备密钥内容；由 Dart 侧从 Android Keystore 取出后传入。
+    pub device_key_hex: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,7 +87,7 @@ async fn call(p: AccountParams, req: CtlRequest) -> Result<CtlReply> {
         }
         None => None,
     };
-    let id = Identity::load_or_create(Path::new(&p.key_path))?;
+    let (id, _) = load_identity_from_params(&p.key_path, p.device_key_hex.as_ref())?;
     let url = p.server_url;
     let reply = rt()
         .spawn(async move {
@@ -95,6 +96,7 @@ async fn call(p: AccountParams, req: CtlRequest) -> Result<CtlReply> {
         })
         .await
         .map_err(|e| anyhow!("account task failed: {e}"))??;
+
     match reply {
         CtlReply::Error {
             code,

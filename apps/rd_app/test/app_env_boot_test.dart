@@ -6,8 +6,21 @@ import 'package:rd_app/login_page.dart';
 import 'package:rd_app/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-AppEnv env(String server, {bool release = true}) =>
-    AppEnv(server: server, pin: '', keyPath: '/tmp/device.key', deviceName: 'phone', release: release);
+import 'fake_vault.dart';
+
+const _keyPath = '/tmp/rd-boot-test/device.key';
+final fakeKey = '${'a1' * 32}\n${'b2' * 32}\n';
+
+AppEnv env(String server, {bool release = true, MemoryVault? vault}) => AppEnv(
+    server: server,
+    pin: '',
+    keyPath: _keyPath,
+    deviceName: 'phone',
+    release: release,
+    // widget 测试跑在 fake-async 里，真实文件 IO 不会完成：预置安全存储，走“已有密钥”这条不碰文件的路径。
+    // 新装、迁移等文件相关的路径见 device_key_test.dart。
+    vault: vault ?? (MemoryVault()..data[_keyPath] = fakeKey),
+    generateKey: () => fakeKey);
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -28,6 +41,7 @@ void main() {
     test('发布版：保存、账号参数、宿主机连接参数都过同一道校验，改了登录页也绕不过去', () async {
       final bad = env('ws://host/ws');
       await expectLater(bad.save(), throwsA(contains('wss://')));
+      await bad.ensureDeviceKey();
       expect(() => bad.account, throwsA(contains('wss://')));
       expect(() => bad.hostParams('abcd'), throwsA(contains('wss://')));
       // 被拒绝的地址没有写进本机设置
@@ -37,6 +51,7 @@ void main() {
 
     test('发布版：改成 wss:// 之后可以保存并读出', () async {
       final e = env('ws://old/ws')..server = 'wss://new/ws';
+      await e.ensureDeviceKey();
       await e.save();
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('server'), 'wss://new/ws');
@@ -81,6 +96,36 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byType(LoginPage), findsOneWidget);
       expect(find.textContaining('发布版只允许'), findsNothing);
+    });
+  });
+
+  group('设备密钥：连接之前必须先取到，否则新装机每次调用都是另一个身份', () {
+    test('没取密钥就要连接参数：直接报错，不会悄悄用临时身份', () {
+      final e = env('wss://host/ws');
+      expect(() => e.account, throwsA(isA<StateError>()));
+      expect(() => e.hostParams('abcd'), throwsA(isA<StateError>()));
+    });
+
+    testWidgets('启动页：查账号之前先取密钥（旧代码不取，迁移过的老用户第二次启动就被登出）', (t) async {
+      final vault = MemoryVault()..data[_keyPath] = fakeKey;
+      final e = env('wss://host/ws', vault: vault);
+      await t.pumpWidget(MaterialApp(home: BootPage(env: e)));
+      await t.pumpAndSettle();
+      expect(vault.reads, greaterThan(0), reason: '启动页没有先 ensureDeviceKey');
+      expect(e.account.deviceKeyHex, fakeKey);
+    });
+
+    testWidgets('登录页：发验证码之前先取密钥（旧代码不取，登录用的是一次性的临时身份）', (t) async {
+      final vault = MemoryVault()..data[_keyPath] = fakeKey;
+      final e = env('wss://host/ws', vault: vault);
+      await t.pumpWidget(MaterialApp(home: LoginPage(env: e)));
+      await t.pumpAndSettle();
+      await t.enterText(find.widgetWithText(TextField, '邮箱'), 'a@example.com');
+      await t.pump();
+      await t.tap(find.text('获取验证码'));
+      await t.pumpAndSettle();
+      expect(vault.reads, greaterThan(0), reason: '登录页没有先 ensureDeviceKey');
+      expect(e.account.deviceKeyHex, fakeKey);
     });
   });
 
