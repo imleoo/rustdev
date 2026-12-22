@@ -1,103 +1,103 @@
-# 更新记录
+# Changelog
 
-格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。预览阶段不承诺协议兼容，升级时中继、宿主机、App 需用同一版本（协议版本见 `docs/Design.md`）。
+The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protocol compatibility is promised during preview; upgrade relay, host and app to the same version (protocol versions in `docs/Design.md`).
 
-## 0.4.0（预览版，2026-12-22）
+## 0.4.0 (preview, 2026-12-22)
 
-补 [Competitive-Roadmap](docs/Competitive-Roadmap) 里 0.3.0 范围的 #16②③、#17 与 0.2.0 #9 的前台服务。0.2.0 与 0.3.0 没有单独发布安装包，其内容随本版首次发布。验收结论见 [QC-0.4.0](docs/QC-0.4.0.md)。协议版本不变（7）。
+Adds #16②③ and #17 of the 0.3.0 scope and the foreground service of 0.2.0 #9 in [Competitive-Roadmap](docs/Competitive-Roadmap). 0.2.0 and 0.3.0 had no separate installers; their content ships for the first time in this version. Acceptance conclusions in [QC-0.4.0](docs/QC-0.4.0.md). Protocol version unchanged (7).
 
-### 新增
+### Added
 
-- **后台保持连接（Android 前台服务）**：连着宿主机时显示常驻通知，App 切后台、锁屏、从最近任务划掉后连接仍在，“会话在等你”照常提醒；通知上可“停止后台连接”。进程被系统杀掉或“强行停止”后收不到。
-- **Android 应用图标**：换掉 Flutter 默认图标，与桌面宿主机同一套 `>_`（含自适应图标、单色主题图标、通知小图标）。
-- **中继公钥显示**：“账号与设备”页显示中继公钥，并说明是否与固定值一致。
-- **中继密文验证**：`scripts/verify-relay-ciphertext.sh` 一条命令起真实中继、宿主机与客户端，证明中继收到的数据帧里没有明文。
-- **自建计时**：`scripts/measure-selfhost.sh --deploy-to <ssh_alias>` 给 README 三步计时。会部署到该服务器；干净 VPS 上的 3 次验收未做。
+- **Stay connected in the background (Android foreground service)**: a persistent notification is shown while connected to a host; the connection survives backgrounding the app, locking the screen and swiping it from recents, and "session is waiting for you" still alerts; the notification offers "Stop background connection". Nothing is received if the system kills the process or you force stop it.
+- **Android app icon**: replaces the default Flutter icon with the same `>_` as the desktop host (including adaptive icon, monochrome themed icon, small notification icon).
+- **Relay public key display**: the "Account and devices" page shows the relay public key and whether it matches the pinned value.
+- **Relay ciphertext verification**: `scripts/verify-relay-ciphertext.sh` starts a real relay, host and client with one command and proves the data frames the relay receives contain no plaintext.
+- **Self-hosting timer**: `scripts/measure-selfhost.sh --deploy-to <ssh_alias>` times the three README steps. It deploys to that server; the 3 runs on a clean VPS have not been done.
 
-### 修复
+### Fixed
 
-- 首次连接等电脑确认时手机没有任何提示，重复点击会另起连接。
-- 重连或重新挂接后，滚动历史顶部多出一整屏空行。
-- Windows PowerShell 5.1 下 `install.ps1` 因编码问题解析失败。
-- Android 发布包混入 `armeabi-v7a`、`x86_64` 的插件库，32 位与 x86_64 设备能装上但打不开；现在只含 `arm64-v8a`，这些设备会在安装时被拒绝。
+- While waiting for the computer to confirm a first connection the phone showed nothing, and tapping again started another connection.
+- After reconnect or re-attach, a whole screen of blank lines appeared above the scrollback.
+- `install.ps1` failed to parse under Windows PowerShell 5.1 because of encoding.
+- The Android release package contained `armeabi-v7a` and `x86_64` plugin libraries, so 32-bit and x86_64 devices could install it but not open it; it now contains only `arm64-v8a` and those devices are refused at install.
 
-### 变更
+### Changed
 
-- 工作区与 App 版本改为 `0.4.0`（App `0.4.0+3`）。
-- 手机端快捷键栏重新排序：`Esc` `Tab` 方向键 `Enter` `PgUp` `PgDn` 在前，`Ctrl` `^C` `^D` 与字符键在后。
-- 升级桌面端 GUI 依赖，修复 Dependabot 报告的漏洞。
+- Workspace and app version `0.4.0` (app `0.4.0+3`).
+- Phone shortcut bar reordered: `Esc` `Tab` arrows `Enter` `PgUp` `PgDn` first, `Ctrl` `^C` `^D` and character keys after.
+- Upgraded desktop GUI dependencies to fix vulnerabilities reported by Dependabot.
 
-## 0.3.0（开发中，2026-12-22）
+## 0.3.0 (in development, 2026-12-22)
 
-对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.3.0 范围。
+Against the 0.3.0 scope of [Competitive-Roadmap](docs/Competitive-Roadmap).
 
-### 新增
+### Added
 
-- **App 接管界面（M4）**：会话页加“本机其他终端里的 AI 工具”入口，列出本机正在运行、可以接管的 claude / codex / codebuddy / agy；点它弹确认对话框（工具、目录、会话 ID、状态、将结束原进程、busy 提示），确认后发 `TakeoverChecked`，宿主机结束原进程、在 PTY 里 resume 并自动挂接，App 进入终端页。拿不到会话 ID 的进程（如 agy）不能接管，列表里标注。
-- **设备私钥进 Android Keystore 保护的安全存储**：新装机生成的密钥直接存进安全存储（回读比对一致才算数），旧版的明文 `device.key` 在迁移成功后删除；读取失败时报错，不换新身份。启动页、登录页、首页、账号页连接之前都会先取密钥。真机未验证。威胁模型见 [E2E-Threat-Model](docs/E2E-Threat-Model.md)。
+- **App takeover UI (M4)**: the session page gained an "AI tools in other terminals on this computer" entry listing running claude / codex / codebuddy / agy that can be taken over; tapping shows a confirmation dialog (tool, directory, session ID, status, the original process will be ended, busy hint); on confirm it sends `TakeoverChecked`, the host ends the original process, resumes it in a PTY and attaches, and the app enters the terminal page. Processes without a session ID (such as agy) cannot be taken over and are marked in the list.
+- **Device private key in Android Keystore-backed secure storage**: keys generated on new installs go straight into secure storage (only counted after reading back and comparing), the old plaintext `device.key` is deleted after successful migration; a read failure reports an error and does not switch to a new identity. Splash, sign-in, home and account pages fetch the key before connecting. Not verified on a device. Threat model in [E2E-Threat-Model](docs/E2E-Threat-Model.md).
 
-## 0.2.0（开发中，2026-12-21）
+## 0.2.0 (in development, 2026-12-21)
 
-对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.2.0 范围。
+Against the 0.2.0 scope of [Competitive-Roadmap](docs/Competitive-Roadmap).
 
-### 新增
+### Added
 
-- **撰写栏**：终端页加原生文本框（多行、输入法、语音听写），发送时整段一次写入（bracketed paste 包裹）再回车；现有快捷按键栏原样保留。
-- **检查新版本**：App 与宿主机界面加“检查新版本”，读 GitHub Release 的最新 tag，只提示不自动安装。请求会暴露 IP 给 GitHub，提示里写明。
-- **本地通知（推送第 0 步）**：宿主机加常驻检测器，轮询 claude 的 `~/.claude/sessions/<pid>.json` 的 `status`，检测 busy→idle；协议升到 7，新增 `HostMsg::SessionWaiting`，推给所有在线 App 连接；App 收到后弹本地通知（flutter_local_notifications），点击通知打开 App。宿主机自己会话里的进程会带上会话号，App 在前台、正看着那个会话时不弹通知；外部终端里的进程没有会话号，照常弹。codebuddy/codex/agy 无可靠状态字段，暂走通用启发式或暂缓。
-- **滚动历史补取**：宿主机 `Session` 累积 PTY 输出到滚动历史缓冲（上限 2 MiB），挂接时在 Snapshot 之前补发给手机；手机的 xterm 先清掉本地旧内容、渲染历史进入滚动缓冲、再被快照重置成当前屏，用户可向上翻到断开期间的输出；桌面远程视图不用这份历史，直接丢弃。vt100 0.18 的 scrollback 只暴露行数取不了内容，所以自己存一份。
-- **宿主机确认加入**：新设备首次连宿主机时，宿主机不立即放行，而是在界面上弹出“设备 X 请求加入”，允许后才放行；拒绝或 60 秒超时自动拒绝。同一设备等待期间重连共用一个请求。桌面界面显示确认框（宿主机面板收起时自动展开），TUI 自动弹出确认框（y 允许，n / Esc 拒绝）；命令行 `rd-host` 在终端打印请求，无人值守的宿主机（如 RK3588）用 `--auto-confirm` 启动自动放行（默认关）。确认过的设备指纹存在密钥目录的 `host.key.confirmed`（每行一个），宿主机重启后不再重复确认；删掉该文件即让所有设备重新确认。
+- **Compose bar**: a native text box on the terminal page (multiline, input method, voice dictation); sending writes the whole text at once (wrapped in bracketed paste) followed by Enter; the existing shortcut bar is kept as is.
+- **Check for new version**: app and host UI gained "Check for new version", reading the latest GitHub Release tag, only informing, never installing. The request exposes your IP to GitHub, stated in the prompt.
+- **Local notifications (push step 0)**: the host gained a resident detector polling `status` in claude's `~/.claude/sessions/<pid>.json` for busy→idle; protocol raised to 7 with `HostMsg::SessionWaiting` pushed to all online app connections; the app shows a local notification (flutter_local_notifications) and opens on tap. Processes in the host's own sessions carry the session number, and no notification is shown while the app is in front watching that session; processes in external terminals have no session number and notify as usual. codebuddy/codex/agy have no reliable status field and use generic heuristics or are deferred.
+- **Scrollback retrieval**: the host `Session` accumulates PTY output into a scrollback buffer (2 MiB limit) and sends it to the phone before Snapshot on attach; the phone's xterm clears old local content, renders the history into its scroll buffer, then the snapshot resets the current screen, so the user can scroll up to output produced while disconnected; the desktop remote view does not use it and discards it. vt100 0.18 scrollback exposes only line counts, not content, so we keep our own.
+- **Host confirms joining**: when a new device first connects, the host does not admit it immediately but shows "device X asks to join" in the UI and admits only after you allow; refusing or 60 s timeout rejects. Reconnects of the same device while waiting share one request. The desktop UI shows a dialog (the host panel expands if collapsed), the TUI pops a dialog (y allow, n / Esc refuse); command-line `rd-host` prints the request in the terminal, unattended hosts (such as RK3588) start with `--auto-confirm` to admit automatically (off by default). Confirmed device fingerprints are stored in `host.key.confirmed` in the key directory (one per line) so restarts do not ask again; delete the file to make every device confirm again.
 
-## 0.1.1（预览版，2026-12-21）
+## 0.1.1 (preview, 2026-12-21)
 
-对照 [Competitive-Roadmap](docs/Competitive-Roadmap) 0.1.1 范围与 [Code-Review-0.1.1](docs/Code-Review-0.1.1) 评审意见的修订。
+Revisions against the 0.1.1 scope of [Competitive-Roadmap](docs/Competitive-Roadmap) and the review comments of [Code-Review-0.1.1](docs/Code-Review-0.1.1).
 
-### 变更
+### Changed
 
-- **Android 只允许 arm64 安装**：`build.gradle.kts` 设 `abiFilters` 只含 arm64-v8a。Rust 原生库只编了 arm64，其他 ABI 现在得到明确的“不支持”提示，而不是装上后闪退；下载页已写明“仅 arm64 真机”。
-- **项目列表先返回**：`ListProjects` 立刻返回骨架（只有 ID 与名字），git 信息（分支、dirty、最近提交）由后台补齐后再推一条完整的。210 个仓库逐个 `git status` 要十几秒，首屏不再等它。扫描放进阻塞线程池，不占 async worker；骨架与完整列表共用一次扫描；每连接只保留一个补全任务，新请求取消旧任务，连接结束也取消。
-- **App 不被骨架闪空**：项目列表的两段式到达时，App 合并新旧值——骨架的 git 字段为空不代表“干净”，不拿它覆盖已经显示出来的分支与改动标记。
-- **版本不兼容报错方向修正**：客户端收到宿主机的 `expected Hello with version 4..=6` 后，按 `PROTO_VERSION` 与范围两端比较——高于上限报“宿主机太旧”（最常见：新 App 连旧宿主机），低于下限报“请升级 App”，不再一律误导成“宿主机版本太旧”。
-- **对比表勘误**：Claude 官方 Remote Control 的推送格从“—”改为“有（任务完成、需要决策时推送）”，出处见其官方文档的 Mobile push notifications 章节。
-- 工作区、App 版本统一为 `0.1.1`（App `0.1.1+2`）。
+- **Android installs only on arm64**: `build.gradle.kts` sets `abiFilters` to arm64-v8a only. The Rust native library was built only for arm64; other ABIs now get a clear "not supported" instead of crashing after install; the download page says "arm64 devices only".
+- **Project list returns first**: `ListProjects` immediately returns a skeleton (IDs and names only), git information (branch, dirty, last commit) is filled in the background and a complete list is pushed. `git status` on 210 repositories takes over ten seconds and the first screen no longer waits. The scan runs on the blocking pool without occupying async workers; skeleton and complete list share one scan; each connection keeps one completion task, a new request cancels the old one and connection end cancels it.
+- **The app does not flash empty on the skeleton**: when the two-phase project list arrives the app merges old and new values; empty git fields in the skeleton do not mean "clean" and do not overwrite shown branches and change marks.
+- **Version mismatch error direction fixed**: on the host's `expected Hello with version 4..=6` the client compares `PROTO_VERSION` with both ends of the range: above the upper bound reports "host too old" (most common: new app, old host), below the lower bound "please upgrade the app", instead of always misleadingly "host version too old".
+- **Comparison table correction**: the push cell of Claude's official Remote Control changed from "—" to "yes (push on task completion or when a decision is needed)", source: the Mobile push notifications section of its official docs.
+- Workspace and app version unified as `0.1.1` (app `0.1.1+2`).
 
-## 0.1.0（预览版，2026-12-21）
+## 0.1.0 (preview, 2026-12-21)
 
-首个开源预览版：手机经自建中继，端到端加密地操控电脑上的 CLI AI 编程会话。
+First open-source preview: a phone operates CLI AI coding sessions on a computer through a self-hosted relay, end-to-end encrypted.
 
-### 新增
+### Added
 
-- **中继服务器 `rd-server`**：Noise 端到端加密，服务器只转发密文；邮箱验证码注册登录（Resend）、按账号路由、限流与熔断、账号停用与自助注销、审计、每日备份；运营后台（令牌认证、失败锁定），可部署到已有 nginx 的共享服务器。
-- **宿主机**：命令行 `rd-host`、桌面界面 `rd-host-ui`（macOS、Windows、Linux）、终端界面 `rd-host-tui`；8 位数字设备码加入账号，宿主机不接触公钥与令牌；会话在 PTY 中常驻，断线重连整屏还原；识别并启动 claude / codex / codebuddy / agy。
-- **会话接管**：发现本机已在运行的 claude 等会话并接管（范围见已知限制）。
-- **项目与文件**：打开目录并在多个项目间切换，文件树、Git 状态与 diff、Markdown 预览与编辑（含冲突处理）、终端输出里的路径可跳转到源码行列。
-- **桌面工作台**：多项目标签、编辑器撤销重做、文件新建/重命名/删除、快速打开、AI 额度状态栏。
-- **Android App**（Flutter + Rust 核心）：邮箱登录、我的宿主机、会话、终端、项目与改动、Markdown 阅读与编辑；账号页新增“开源许可”入口。
-- **多端共享终端**：以宿主机窗口为准，手机或其他端连上、离开时自动适配尺寸。
-- **打包**：macOS `.app`、Linux `.deb`、Windows zip 与 Inno Setup 向导安装包；Android release 使用正式签名（缺 keystore 时构建失败，不退回 debug 签名）。
-- **发布与协作**：CI（格式、clippy、测试、依赖审计、Flutter 分析与测试）；候选包手动构建；`CONTRIBUTING`、`CODE_OF_CONDUCT`、Issue/PR 模板、`SECURITY.md`。
+- **Relay server `rd-server`**: Noise end-to-end encryption, the server only forwards ciphertext; email code registration and sign-in (Resend), account routing, rate limits and circuit breaking, account disable and self-service deletion, audit, daily backup; operations console (token auth, lockout on failures), deployable to a shared server with existing nginx.
+- **Host**: command line `rd-host`, desktop UI `rd-host-ui` (macOS, Windows, Linux), terminal UI `rd-host-tui`; join accounts with an 8-digit device code, no public keys or tokens on the host; sessions persist in a PTY with full screen restore on reconnect; detects and starts claude / codex / codebuddy / agy.
+- **Session takeover**: discover claude and other sessions already running on the computer and take them over (scope in known limits).
+- **Projects and files**: open directories and switch between projects, file tree, Git status and diff, Markdown preview and editing (with conflict handling), paths in terminal output jump to source line and column.
+- **Desktop workbench**: multiple project tabs, editor undo/redo, file create/rename/delete, quick open, AI quota status bar.
+- **Android app** (Flutter + Rust core): email sign-in, my hosts, sessions, terminal, projects and changes, Markdown reading and editing; "Open source licenses" entry on the account page.
+- **Shared terminal across devices**: the host window is authoritative, size adapts when a phone or other end connects or leaves.
+- **Packaging**: macOS `.app`, Linux `.deb`, Windows zip and Inno Setup installer; Android release with production signing (build fails without a keystore, no fallback to debug signing).
+- **Release and collaboration**: CI (format, clippy, tests, dependency audit, Flutter analyze and tests); manual candidate builds; `CONTRIBUTING`, `CODE_OF_CONDUCT`, issue/PR templates, `SECURITY.md`.
 
-### 变更
+### Changed
 
-- 登录只保留邮箱，手机号与短信登录下线（代码保留，没有入口可达；存量手机号账号数据保留，不可再登录）。
-- 许可证：MIT OR Apache-2.0。
-- 工作区、App 版本统一为 `0.1.0`（App `0.1.0+1`）。
-- `postcard` 关闭默认特性，去掉未使用的 `heapless` 依赖路径；升级已被撤回（yanked）的 `serde`、`ecdsa`、`owned_ttf_parser` 到同级补丁版。线上编码格式不变。
+- Sign-in keeps email only; phone numbers and SMS removed (code kept, unreachable; existing phone account data kept but cannot sign in).
+- License: MIT OR Apache-2.0.
+- Workspace and app version `0.1.0` (app `0.1.0+1`).
+- `postcard` default features off, removing the unused `heapless` dependency path; yanked `serde`, `ecdsa`, `owned_ttf_parser` upgraded to patch releases of the same level. Wire format unchanged.
 
-### 修复
+### Fixed
 
-- 远程终端在宿主机把共享尺寸改回旧值后，永远停在错误行数且不会自愈（Linux 上稳定复现）。
-- 多端共享终端的旧尺寸覆盖与同步竞态。
-- 远程宿主机有多个项目时，首次连接未显示唯一运行中的会话；远程页签重连后文件一直转圈。
-- 运营后台刷新页面后退出登录。
-- 一批跨平台测试夹具与不稳定测试（PTY 就绪、全屏分页器、Windows 路径与文件名）。
+- After the host restored an old shared size, a remote terminal stayed at the wrong line count without healing (reproducible on Linux).
+- Old-size overwrite and synchronization races in shared terminals.
+- With multiple projects on a remote host the first connection did not show the only running session; after reconnecting a remote tab files spun forever.
+- The operations console logged out on page refresh.
+- A batch of cross-platform test fixtures and flaky tests (PTY readiness, full-screen pagers, Windows paths and file names).
 
-### 已知限制
+### Known limits
 
-- 安装包未经完整真机验收，也没有代码签名或公证（macOS 仅 ad-hoc，Windows 无 Authenticode），会触发系统警告；Android 为直接分发的 APK，不是 Google Play 版本。
-- 安装包内置维护者的预览中继 `b517.com`（开放注册、不承诺可用性）；要连自己的中继须自行打包。
-- 手机端真机验证不完整：Markdown 编辑、横屏、冲突对话框未验证；Linux 宿主机界面显示、Windows ConPTY 与托盘退出待真机。
-- 会话接管仅支持 claude；跨用户隔离与真实 claude 的完整接管未验证。
-- 开放注册没有图形验证码；邮件每日上限（默认 100）被占满时所有人收不到验证码，需运营者在后台调整策略。
-- 协议版本已到 6，没有兼容承诺。
-- 依赖审计有 9 条上游告警，处置记录见 `docs/Dependency-Advisories.md`。
+- Installers have not had full real-device acceptance and have no code signing or notarization (macOS ad-hoc only, Windows no Authenticode), so they trigger system warnings; Android is a directly distributed APK, not a Google Play release.
+- Installers embed the maintainer's preview relay `b517.com` (open registration, no availability promise); to use your own relay, build the packages yourself.
+- Phone verification on devices is incomplete: Markdown editing, landscape, conflict dialog unverified; Linux host UI display, Windows ConPTY and tray quit await real machines.
+- Session takeover supports only claude; cross-user isolation and a full takeover of real claude unverified.
+- Open registration has no image captcha; when the daily email cap (default 100) is exhausted nobody receives codes and the operator must adjust the policy in the console.
+- Protocol is at version 6 with no compatibility promise.
+- Dependency audit has 9 upstream warnings, handling recorded in `docs/Dependency-Advisories.md`.
