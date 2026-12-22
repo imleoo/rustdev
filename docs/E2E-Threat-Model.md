@@ -51,7 +51,7 @@ This document answers one question: **what exactly can the relay (rd-server) see
 
 ### 4.2 Phone app (further goal)
 
-In future the X25519 private key can be generated and kept inside Android Keystore (non-exportable), so it never exists in app-readable form. Today's "Keystore-wrapped encrypted storage" already blocks backup, transfer and ordinary reads, but is not hardware-level key protection; see [Competitive-Roadmap](Competitive-Roadmap.md) §1.2 #16.
+In future the X25519 private key can be generated and kept inside Android Keystore (non-exportable), so it never exists in app-readable form. Today's "Keystore-wrapped encrypted storage" already blocks backup, transfer and ordinary reads, but is not hardware-level key protection; see [Competitive-Roadmap](Competitive-Roadmap) §1.2 #16.
 
 ### 4.3 Host
 
