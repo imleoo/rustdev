@@ -2,9 +2,9 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。预览阶段不承诺协议兼容，升级时中继、宿主机、App 需用同一版本（协议版本见 `docs/Design.md`）。
 
-## 0.4.0（开发中，2026-12-22）
+## 0.4.0（预览版，2026-12-22）
 
-补 [Competitive-Roadmap](docs/Competitive-Roadmap) 里 0.3.0 范围的 #16②③、#17 与 0.2.0 #9 的前台服务。验收结论见 [QC-0.4.0](docs/QC-0.4.0.md)。协议版本不变（7）。
+补 [Competitive-Roadmap](docs/Competitive-Roadmap) 里 0.3.0 范围的 #16②③、#17 与 0.2.0 #9 的前台服务。0.2.0 与 0.3.0 没有单独发布安装包，其内容随本版首次发布。验收结论见 [QC-0.4.0](docs/QC-0.4.0.md)。协议版本不变（7）。
 
 ### 新增
 
@@ -18,10 +18,13 @@
 
 - 首次连接等电脑确认时手机没有任何提示，重复点击会另起连接。
 - 重连或重新挂接后，滚动历史顶部多出一整屏空行。
+- Windows PowerShell 5.1 下 `install.ps1` 因编码问题解析失败。
 
 ### 变更
 
 - 工作区与 App 版本改为 `0.4.0`（App `0.4.0+3`）。
+- 手机端快捷键栏重新排序：`Esc` `Tab` 方向键 `Enter` `PgUp` `PgDn` 在前，`Ctrl` `^C` `^D` 与字符键在后。
+- 升级桌面端 GUI 依赖，修复 Dependabot 报告的漏洞。
 
 ## 0.3.0（开发中，2026-12-22）
 
