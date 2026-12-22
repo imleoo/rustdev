@@ -295,7 +295,7 @@ sequenceDiagram
 |---|---|---|
 | UI | Flutter + xterm.dart：`Terminal.write` 喂输出，`onOutput` 回传输入，`onResize` 回传尺寸 | ✅ 真机 |
 | 核心 | 复用 `rd-core`，经 flutter_rust_bridge 暴露：`RdClient.connect()` 返回客户端，`events()` 返回 `Stream<HostEvent>`；发送类方法为同步且不阻塞（写入无界队列），保证按键延迟最低 | ✅ 真机验证 |
-| 输入 | 底部快捷键栏（Esc、Tab、粘滞 Ctrl、^C、^D、方向键、Enter、y、n、/、-、\|、~、PgUp、PgDn），特殊键经 xterm 的 `keyInput` 按当前终端模式编码；应用栏有收起 / 唤出软键盘按钮 | ✅ 真机截图验证；整行输入框未做 |
+| 输入 | 底部快捷键栏（Esc、Tab、方向键、Enter、PgUp、PgDn、粘滞 Ctrl、^C、^D、y、n、/、-、\|、~），特殊键经 xterm 的 `keyInput` 按当前终端模式编码；应用栏有收起 / 唤出软键盘按钮 | ✅ 真机截图验证；整行输入框未做 |
 | 页面 | 启动页（按登录状态分流）、登录页（邮箱 + 验证码）、我的宿主机（添加宿主机：数字键盘输入设备码）、账号与设备（指纹、重命名、移除、退出、注销）、会话列表、终端页、项目列表、项目详情（文件与改动两个标签、在此启动）、文件查看器、diff 着色、**Markdown 阅读器**（预览与源码，横屏并排，保存与冲突处理） | ✅ 真机截图验证；Markdown 阅读器、数字码输入框、账号页的重命名与移除未在真机点过 |
 | 密钥 | 目前是应用私有目录下的文件（`device.key`）；计划改为系统安全存储，可加生物识别 | ⏳ |
 | 交叉编译 | cargokit + NDK r28.2 编译到 `aarch64-linux-android`，含 TLS | ✅ |

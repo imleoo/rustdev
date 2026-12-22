@@ -361,7 +361,7 @@ class _Composer extends StatelessWidget {
   }
 }
 
-/// 手机软键盘没有的按键：Esc、Tab、Ctrl、方向键，以及 CLI 工具里最常用的确认键。
+/// 手机软键盘没有的按键。顺序：Esc、Tab、方向键、回车、翻页在前，CLI 工具相关的组合键与字符在后。
 class _ShortcutBar extends StatelessWidget {
   const _ShortcutBar({required this.remote});
   final RemoteTerminal remote;
@@ -396,22 +396,22 @@ class _ShortcutBar extends StatelessWidget {
           builder: (_, ctrl, _) => Row(children: [
             _btn('Esc', () => r.key(TerminalKey.escape)),
             _btn('Tab', () => r.key(TerminalKey.tab)),
-            _btn('Ctrl', r.toggleCtrl, active: ctrl),
-            _btn('^C', () => r.key(TerminalKey.keyC, ctrl: true)),
-            _btn('^D', () => r.key(TerminalKey.keyD, ctrl: true)),
             _btn('↑', () => r.key(TerminalKey.arrowUp)),
             _btn('↓', () => r.key(TerminalKey.arrowDown)),
             _btn('←', () => r.key(TerminalKey.arrowLeft)),
             _btn('→', () => r.key(TerminalKey.arrowRight)),
             _btn('Enter', () => r.key(TerminalKey.enter)),
+            _btn('PgUp', () => r.key(TerminalKey.pageUp)),
+            _btn('PgDn', () => r.key(TerminalKey.pageDown)),
+            _btn('Ctrl', r.toggleCtrl, active: ctrl),
+            _btn('^C', () => r.key(TerminalKey.keyC, ctrl: true)),
+            _btn('^D', () => r.key(TerminalKey.keyD, ctrl: true)),
             _btn('y', () => r.sendText('y')),
             _btn('n', () => r.sendText('n')),
             _btn('/', () => r.sendText('/')),
             _btn('-', () => r.sendText('-')),
             _btn('|', () => r.sendText('|')),
             _btn('~', () => r.sendText('~')),
-            _btn('PgUp', () => r.key(TerminalKey.pageUp)),
-            _btn('PgDn', () => r.key(TerminalKey.pageDown)),
           ]),
         ),
       ),
