@@ -1,34 +1,34 @@
-# 第三方声明
+# Third-party notices
 
-本文件随源码与安装包交付。RustDev 自身按 **MIT OR Apache-2.0** 授权（见 `LICENSE-MIT`、`LICENSE-APACHE`）；下面是随发布产物分发的第三方软件及其许可证。
+This file ships with the source and installers. RustDev itself is licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`); below are the third-party software distributed with release artifacts and their licenses.
 
-| 部分 | 范围 | 来源 |
+| Part | Scope | Source |
 |---|---|---|
-| Mermaid 及其依赖 | 宿主机桌面界面内置的图表预览脚本 | 下文第一节（含 1.1 依赖清单） |
-| Rust 依赖 | 服务器、宿主机、App 的 Rust 核心 | 下文第二节，由 `scripts/gen-third-party.sh`（`cargo about`）按发布平台生成 |
-| Flutter / Dart 依赖 | Android App | App 内“账号 → 开源许可”页，由 Flutter 自动汇总；Rust 部分也已并入该页 |
+| Mermaid and its dependencies | Diagram preview script built into the host desktop UI | Section 1 below (including dependency list 1.1) |
+| Rust dependencies | Rust core of server, host and app | Section 2 below, generated per release platform by `scripts/gen-third-party.sh` (`cargo about`) |
+| Flutter / Dart dependencies | Android app | "Account → Open source licenses" page in the app, collected by Flutter; the Rust part is merged into that page too |
 
-**更新方法**：依赖变化后运行 `./scripts/gen-third-party.sh`，提交生成结果。CI 不检查它是否最新，发版前必须重新生成。
+**How to update**: after dependencies change, run `./scripts/gen-third-party.sh` and commit the result. CI does not check it is current; it must be regenerated before a release.
 
-## 一、Mermaid
+## 1. Mermaid
 
-源码中的 `crates/rd-host-ui/assets/mermaid.min.js` 用于本地 Markdown 图表预览。上游项目：[mermaid-js/mermaid](https://github.com/mermaid-js/mermaid)，对应 [11.17.2 发布版本许可证](https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/LICENSE)。
+`crates/rd-host-ui/assets/mermaid.min.js` in the source is used for local Markdown diagram preview. Upstream: [mermaid-js/mermaid](https://github.com/mermaid-js/mermaid), corresponding to the [11.17.2 release license](https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/LICENSE).
 
-`mermaid.min.js` 是 esbuild 打包产物，里面还内嵌了其他 JavaScript 库。**产物里保留了版权横幅、因而能确认的**如下：
+`mermaid.min.js` is an esbuild bundle that also embeds other JavaScript libraries. **Those whose copyright banner survived in the bundle, and can therefore be confirmed**, are:
 
-| 库 | 版本 | 许可证（据产物内的横幅） | 版权 |
+| Library | Version | License (per banner in the bundle) | Copyright |
 |---|---|---|---|
-| DOMPurify | 3.4.12 | Apache-2.0 与 MPL-2.0（可任选，横幅写 “Apache license 2.0 and Mozilla Public License 2.0”） | Cure53 and other contributors |
+| DOMPurify | 3.4.12 | Apache-2.0 and MPL-2.0 (either may be chosen; the banner says “Apache license 2.0 and Mozilla Public License 2.0”) | Cure53 and other contributors |
 | lodash-es | 4.18.1 | MIT | OpenJS Foundation and other contributors |
-| Underscore.js（lodash 所基于） | 1.8.3 | MIT | Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors |
-| Cytoscape 内嵌的 Promises/A+ Thenable | 1.1.1 | MIT | 2013-2014 Ralf S. Engelschall |
-| Cytoscape 内嵌的事件对象（取自 jQuery） | — | MIT | jQuery 项目 |
-| Bezier 曲线生成器 | — | MIT | Gaetan Renaudeau |
-| Runge-Kutta 弹簧物理函数（改编自 Framer.js） | — | MIT | Koen Bok |
+| Underscore.js (which lodash is based on) | 1.8.3 | MIT | Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors |
+| Promises/A+ Thenable embedded in Cytoscape | 1.1.1 | MIT | 2013-2014 Ralf S. Engelschall |
+| Event object embedded in Cytoscape (taken from jQuery) | — | MIT | The jQuery project |
+| Bezier curve generator | — | MIT | Gaetan Renaudeau |
+| Runge-Kutta spring physics function (adapted from Framer.js) | — | MIT | Koen Bok |
 
-打包时其余模块的横幅被去掉了，无法从产物逐个确认实际打进去了哪些，所以下面 1.1 节按 `mermaid@11.17.2` 在 npm 上的**全部生产依赖**列出（含间接依赖，比实际打进去的多，宁多勿漏），许可证文本取自各包自带的文件。
+Banners of the other modules were stripped during bundling, so what was actually included cannot be confirmed one by one from the bundle. Section 1.1 below therefore lists **all production dependencies** of `mermaid@11.17.2` on npm (including transitive ones; more than is actually bundled, erring on the side of inclusion), with license texts taken from the files shipped in each package.
 
-以下是 Mermaid 本身的许可证；上表 MIT 条目的条款与它相同，版权人以上表为准。
+Below is the license of Mermaid itself; the MIT entries in the table above have the same terms, with the copyright holders listed in the table.
 
 The MIT License (MIT)
 
@@ -53,11 +53,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-### 1.1 Mermaid 11.17.2 的依赖
+### 1.1 Dependencies of Mermaid 11.17.2
 
-下表是 `mermaid@11.17.2` 在 npm 上的全部生产依赖（112 个包，含间接依赖）。`mermaid.min.js` 是打包产物，实际打进去的是其中的一部分；这里按全集列出，宁多勿漏。
+The table lists all production dependencies of `mermaid@11.17.2` on npm (112 packages, including transitive ones). `mermaid.min.js` is a bundle that includes only part of them; the full set is listed, erring on the side of inclusion.
 
-| 包 | 版本 | 许可证 | 上游 |
+| Package | Version | License | Upstream |
 |---|---|---|---|
 | @antfu/install-pkg | 2.1.0 | MIT | https://github.com/antfu-collective/install-pkg |
 | @braintree/sanitize-url | 7.1.2 | MIT | https://github.com/braintree/sanitize-url |
@@ -153,7 +153,7 @@ SOFTWARE.
 | internmap | 1.0.1 | ISC | https://github.com/mbostock/internmap |
 | internmap | 2.0.3 | ISC | https://github.com/mbostock/internmap |
 | katex | 0.16.47 | MIT | https://github.com/KaTeX/KaTeX |
-| khroma | 2.1.0 | （package.json 未声明，见许可证文件） | https://github.com/fabiospampinato/khroma |
+| khroma | 2.1.0 | (not declared in package.json, see license file) | https://github.com/fabiospampinato/khroma |
 | layout-base | 1.0.2 | MIT | https://github.com/iVis-at-Bilkent/layout-base |
 | layout-base | 2.0.1 | MIT | https://github.com/iVis-at-Bilkent/layout-base |
 | lodash-es | 4.18.1 | MIT | lodash/lodash |
@@ -172,7 +172,7 @@ SOFTWARE.
 | ts-dedent | 2.3.0 | MIT | https://github.com/tamino-martinius/node-ts-dedent |
 | uuid | 14.0.3 | MIT | https://github.com/uuidjs/uuid |
 
-各包的许可证文本如下（文本相同的合并，版权行不同的分开）：
+License texts of the packages (identical texts merged, different copyright lines kept apart):
 
 #### @antfu/install-pkg 2.1.0
 
@@ -1133,7 +1133,7 @@ SOFTWARE.
 #### fastdom 1.0.12、strictdom 1.0.1
 
 ````text
-（该包没有附带许可证文件；package.json 声明为 MIT，以下为标准 MIT 条款，版权人取自 package.json）
+(This package ships no license file; package.json declares MIT. Below are the standard MIT terms with the copyright holder taken from package.json.)
 
 Copyright (c) Wilson Page
 
@@ -1765,13 +1765,13 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-## 二、Rust 依赖
+## 2. Rust dependencies
 
-以下按许可证文本分组（同一许可证的版权行不同会分成多组）。
+Grouped by license text below (the same license with different copyright lines forms separate groups).
 
 ### Apache License 2.0
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 
@@ -2051,7 +2051,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Apache License 2.0
 
-使用它的 crate：moxcms 0.8.1、pxfm 0.1.30
+Used by: moxcms 0.8.1, pxfm 0.1.30
 
 ````text
                                  Apache License
@@ -2260,7 +2260,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Apache License 2.0
 
-使用它的 crate：allo-isolate 0.1.27、codespan-reporting 0.13.1、self_cell 1.3.0
+Used by: allo-isolate 0.1.27, codespan-reporting 0.13.1, self_cell 1.3.0
 
 ````text
                                  Apache License
@@ -2469,7 +2469,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Apache License 2.0
 
-使用它的 crate：unicode-general-category 1.1.0
+Used by: unicode-general-category 1.1.0
 
 ````text
                                  Apache License
@@ -2678,7 +2678,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Apache License 2.0
 
-使用它的 crate：gethostname 1.1.0、ring 0.17.14
+Used by: gethostname 1.1.0, ring 0.17.14
 
 ````text
                               Apache License
@@ -2887,7 +2887,7 @@ limitations under the License.
 
 ### Apache License 2.0
 
-使用它的 crate：glutin_wgl_sys 0.6.1
+Used by: glutin_wgl_sys 0.6.1
 
 ````text
 Apache License
@@ -3096,7 +3096,7 @@ Apache License
 
 ### Apache License 2.0
 
-使用它的 crate：dpi 0.1.2、winit 0.30.13
+Used by: dpi 0.1.2, winit 0.30.13
 
 ````text
 Apache License
@@ -3304,7 +3304,7 @@ Apache License
 
 ### Apache License 2.0
 
-使用它的 crate：ab_glyph 0.2.33、ab_glyph_rasterizer 0.1.10、accesskit_winit 0.34.3、aws-lc-sys 0.47.0、dunce 1.0.5、owned_ttf_parser 0.25.3、ryu 1.0.23、serial2 0.2.39、spirv 0.4.0+sdk-1.4.341.0、sync_wrapper 1.0.3
+Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.3, aws-lc-sys 0.47.0, dunce 1.0.5, owned_ttf_parser 0.25.3, ryu 1.0.23, serial2 0.2.39, spirv 0.4.0+sdk-1.4.341.0, sync_wrapper 1.0.3
 
 ````text
 Apache License
@@ -3385,7 +3385,7 @@ limitations under the License.
 
 ### BSD 2-Clause "Simplified" License
 
-使用它的 crate：arrayref 0.3.9
+Used by: arrayref 0.3.9
 
 ````text
 Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
@@ -3419,7 +3419,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### BSD 3-Clause "New" or "Revised" License
 
-使用它的 crate：matchit 0.8.4
+Used by: matchit 0.8.4
 
 ````text
 BSD 3-Clause License
@@ -3456,7 +3456,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### BSD 3-Clause "New" or "Revised" License
 
-使用它的 crate：tiny-skia-path 0.11.4、tiny-skia 0.11.4
+Used by: tiny-skia-path 0.11.4, tiny-skia 0.11.4
 
 ````text
 Copyright (c) 2011 Google Inc. All rights reserved.
@@ -3494,7 +3494,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### BSD 3-Clause "New" or "Revised" License
 
-使用它的 crate：subtle 2.6.1
+Used by: subtle 2.6.1
 
 ````text
 Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
@@ -3531,7 +3531,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### BSD 3-Clause "New" or "Revised" License
 
-使用它的 crate：curve25519-dalek 5.1.0
+Used by: curve25519-dalek 5.1.0
 
 ````text
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
@@ -3569,7 +3569,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### BSD 3-Clause "New" or "Revised" License
 
-使用它的 crate：aws-lc-sys 0.47.0
+Used by: aws-lc-sys 0.47.0
 
 ````text
 Copyright (c) <year> <owner>. 
@@ -3588,7 +3588,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ### Boost Software License 1.0
 
-使用它的 crate：error-code 3.4.0
+Used by: error-code 3.4.0
 
 ````text
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -3619,7 +3619,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Boost Software License 1.0
 
-使用它的 crate：clipboard-win 5.5.0
+Used by: clipboard-win 5.5.0
 
 ````text
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -3634,7 +3634,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### Community Data License Agreement Permissive 2.0
 
-使用它的 crate：webpki-roots 0.26.11、webpki-roots 1.0.12
+Used by: webpki-roots 0.26.11, webpki-roots 1.0.12
 
 ````text
 # Community Data License Agreement - Permissive - Version 2.0
@@ -3703,7 +3703,7 @@ insights.
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 /* Copyright (c) 2014, Intel Corporation.
@@ -3745,7 +3745,7 @@ typedef struct {
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2015-2016 Brian Smith.
@@ -3785,7 +3785,7 @@ pub fn eddsa_digest(signature_r: &[u8], public_key: &[u8], msg: &[u8]) -> digest
 
 ### ISC License
 
-使用它的 crate：untrusted 0.9.0
+Used by: untrusted 0.9.0
 
 ````text
 // Copyright 2015-2016 Brian Smith.
@@ -3806,7 +3806,7 @@ pub fn eddsa_digest(signature_r: &[u8], public_key: &[u8], msg: &[u8]) -> digest
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2015-2022 Brian Smith.
@@ -3851,7 +3851,7 @@ impl N0 {
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2015-2024 Brian Smith.
@@ -3886,7 +3886,7 @@ pub(crate) type LeakyWord = CompilerWord;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2015-2025 Brian Smith.
@@ -3916,7 +3916,7 @@ pub fn verify_slices_are_equal(a: &[u8], b: &[u8]) -> Result<(), error::Unspecif
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2016 Brian Smith.
@@ -3946,7 +3946,7 @@ mod scalar;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2016-2024 Brian Smith.
@@ -3987,7 +3987,7 @@ impl From<KeyRejected> for Unspecified {
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2018 Brian Smith.
@@ -4027,7 +4027,7 @@ pub fn shift_full_blocks<const BLOCK_LEN: usize>(
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2018 Brian Smith.
@@ -4066,7 +4066,7 @@ pub(crate) use self::writer::TooLongError;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2019-2024 Brian Smith.
@@ -4108,7 +4108,7 @@ mod sha2_64;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2022 Brian Smith.
@@ -4145,7 +4145,7 @@ where
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2024 Brian Smith.
@@ -4180,7 +4180,7 @@ pub const fn from_ref<T: ?Sized>(r: &T) -> *const T {
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2024 Brian Smith.
@@ -4205,7 +4205,7 @@ mod bits_tests;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2024 Brian Smith.
@@ -4236,7 +4236,7 @@ pub fn overwrite_at_start<T: Copy>(a: &mut [T], b: &[T]) {
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2024 Brian Smith.
@@ -4267,7 +4267,7 @@ mod partial_block;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2024 Brian Smith.
@@ -4305,7 +4305,7 @@ const _: () = assert!(size_of::<NotSend>() == 0);
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2025 Brian Smith.
@@ -4330,7 +4330,7 @@ pub(in super::super) mod mont;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2025 Brian Smith.
@@ -4355,7 +4355,7 @@ pub(in super::super::super) mod mont;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2025 Brian Smith.
@@ -4380,7 +4380,7 @@ pub(super) use self::storage::{AlignedStorage, LIMBS_PER_CHUNK};
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 // Copyright 2025 Brian Smith.
@@ -4404,7 +4404,7 @@ pub(super) mod x86_64;
 
 ### ISC License
 
-使用它的 crate：ring 0.17.14
+Used by: ring 0.17.14
 
 ````text
 Copyright 2015-2025 Brian Smith.
@@ -4425,7 +4425,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ### ISC License
 
-使用它的 crate：libloading 0.7.4、libloading 0.8.9
+Used by: libloading 0.8.9, libloading 0.9.1
 
 ````text
 Copyright © 2015, Simonas Kazlauskas
@@ -4445,7 +4445,7 @@ THIS SOFTWARE.
 
 ### ISC License
 
-使用它的 crate：rustls-webpki 0.103.17
+Used by: rustls-webpki 0.103.17
 
 ````text
 Except as otherwise noted, this project is licensed under the following
@@ -4472,7 +4472,7 @@ third-party/chromium/LICENSE.
 
 ### ISC License
 
-使用它的 crate：aws-lc-rs 1.19.0、aws-lc-sys 0.47.0
+Used by: aws-lc-rs 1.19.0, aws-lc-sys 0.47.0
 
 ````text
 ISC License
@@ -4487,7 +4487,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 
 ### MIT License
 
-使用它的 crate：uds_windows 1.2.1
+Used by: uds_windows 1.2.1
 
 ````text
     MIT License
@@ -4516,7 +4516,7 @@ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH RE
 
 ### MIT License
 
-使用它的 crate：instability 0.3.14
+Used by: instability 0.3.14
 
 ````text
 # MIT License
@@ -4546,7 +4546,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：atomic-waker 1.1.2、futures-lite 2.7.0
+Used by: atomic-waker 1.1.2, futures-lite 2.7.0
 
 ````text
 ===============================================================================
@@ -4599,7 +4599,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：md-5 0.10.6、sha1 0.10.7、sha2 0.10.9
+Used by: md-5 0.10.6, sha1 0.10.7
 
 ````text
 Copyright (c) 2006-2009 Graydon Hoare
@@ -4634,7 +4634,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：core-foundation-sys 0.8.7、core-foundation 0.9.4、core-graphics-types 0.1.3、core-graphics 0.23.2、euclid 0.22.14、string_cache 0.11.0、string_cache 0.8.9
+Used by: core-foundation-sys 0.8.7, core-foundation 0.9.4, core-graphics-types 0.1.3, core-graphics 0.23.2, euclid 0.22.14, string_cache 0.11.0
 
 ````text
 Copyright (c) 2012-2013 Mozilla Foundation
@@ -4667,7 +4667,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：hex 0.4.3
+Used by: hex 0.4.3
 
 ````text
 Copyright (c) 2013-2014 The Rust Project Developers.
@@ -4695,7 +4695,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：form_urlencoded 1.2.3
+Used by: form_urlencoded 1.2.3
 
 ````text
 Copyright (c) 2013-2016 The rust-url developers
@@ -4728,7 +4728,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：idna 1.1.0、percent-encoding 2.3.2、url 2.5.9
+Used by: idna 1.1.0, percent-encoding 2.3.2, url 2.5.9
 
 ````text
 Copyright (c) 2013-2025 The rust-url developers
@@ -4761,7 +4761,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：backtrace 0.3.77、cfg-if 1.0.5、rustc-demangle 0.1.28、scoped-tls 1.0.1、socket2 0.6.5、toml_datetime 0.6.3
+Used by: backtrace 0.3.77, cfg-if 1.0.5, rustc-demangle 0.1.28, scoped-tls 1.0.1, socket2 0.6.5
 
 ````text
 Copyright (c) 2014 Alex Crichton
@@ -4794,7 +4794,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：mio 1.2.5
+Used by: mio 1.2.5
 
 ````text
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -4821,7 +4821,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：errno 0.3.15
+Used by: errno 0.3.15
 
 ````text
 Copyright (c) 2014 Chris Wong
@@ -4854,7 +4854,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：mime 0.3.18
+Used by: mime 0.3.18
 
 ````text
 Copyright (c) 2014 Sean McArthur
@@ -4882,7 +4882,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：bitflags 1.3.2、bitflags 2.13.2、getopts 0.2.24、log 0.4.35、num-traits 0.2.19、regex-automata 0.4.18、regex-syntax 0.8.11、regex 1.13.1、threadpool 1.8.1
+Used by: bitflags 1.3.2, bitflags 2.13.2, getopts 0.2.24, log 0.4.35, num-traits 0.2.19, regex-automata 0.4.18, regex-syntax 0.8.11, regex 1.13.1, threadpool 1.8.1
 
 ````text
 Copyright (c) 2014 The Rust Project Developers
@@ -4915,7 +4915,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：uuid 1.29.3
+Used by: uuid 1.29.3
 
 ````text
 Copyright (c) 2014 The Rust Project Developers
@@ -4949,7 +4949,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：html5ever 0.29.1、html5ever 0.40.1、markup5ever 0.14.1、markup5ever 0.40.0、web_atoms 0.3.0
+Used by: html5ever 0.40.1, markup5ever 0.40.0, web_atoms 0.3.0
 
 ````text
 Copyright (c) 2014 The html5ever Project Developers
@@ -4982,40 +4982,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：matches 0.1.10
-
-````text
-Copyright (c) 2014-2016 Simon Sapin
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-````
-
-### MIT License
-
-使用它的 crate：nom 8.0.0
+Used by: nom 8.0.0
 
 ````text
 Copyright (c) 2014-2019 Geoffroy Couprie
@@ -5043,7 +5010,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：flate2 1.1.11
+Used by: flate2 1.1.11
 
 ````text
 Copyright (c) 2014-2026 Alex Crichton
@@ -5076,7 +5043,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：hyper 1.13.0
+Used by: hyper 1.13.0
 
 ````text
 Copyright (c) 2014-2026 Sean McArthur
@@ -5103,7 +5070,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：unicase 2.10.0
+Used by: unicase 2.10.0
 
 ````text
 Copyright (c) 2014-2026 Sean McArthur
@@ -5131,7 +5098,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：either 1.19.0、itertools 0.14.0、itertools 0.15.0、maplit 1.0.2、petgraph 0.8.3
+Used by: either 1.19.0, itertools 0.14.0, itertools 0.15.0, maplit 1.0.2, petgraph 0.8.3
 
 ````text
 Copyright (c) 2015
@@ -5164,7 +5131,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：wayland-backend 0.3.17、wayland-client 0.31.15、wayland-cursor 0.31.14、wayland-protocols-experimental 20250721.0.1、wayland-protocols-misc 0.3.12、wayland-protocols-plasma 0.3.12、wayland-protocols-wlr 0.3.12、wayland-protocols 0.32.13、wayland-scanner 0.31.11、wayland-sys 0.31.11
+Used by: wayland-backend 0.3.17, wayland-client 0.31.15, wayland-cursor 0.31.14, wayland-protocols-experimental 20250721.0.1, wayland-protocols-misc 0.3.12, wayland-protocols-plasma 0.3.12, wayland-protocols-wlr 0.3.12, wayland-protocols 0.32.13, wayland-scanner 0.31.11, wayland-sys 0.31.11
 
 ````text
 Copyright (c) 2015 Elinor Berger
@@ -5191,7 +5158,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：winreg 0.10.1
+Used by: winreg 0.10.1
 
 ````text
 Copyright (c) 2015 Igor Shaula
@@ -5218,7 +5185,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：new_debug_unreachable 1.0.6、ordered-float 5.5.1
+Used by: new_debug_unreachable 1.0.6, ordered-float 5.5.1
 
 ````text
 Copyright (c) 2015 Jonathan Reem
@@ -5251,7 +5218,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：futf 0.1.5、tendril 0.4.3、tendril 0.5.1
+Used by: tendril 0.5.1
 
 ````text
 Copyright (c) 2015 Keegan McAllister
@@ -5284,7 +5251,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tempfile 3.27.0
+Used by: tempfile 3.27.0
 
 ````text
 Copyright (c) 2015 Steven Allen
@@ -5317,7 +5284,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：object 0.40.0
+Used by: object 0.40.0
 
 ````text
 Copyright (c) 2015 The Gimli Developers
@@ -5350,7 +5317,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：gimli 0.34.0、heck 0.4.1、heck 0.5.0、unicode-properties 0.1.5、unicode-segmentation 1.13.3、unicode-width 0.2.3
+Used by: gimli 0.34.0, heck 0.5.0, unicode-properties 0.1.5, unicode-segmentation 1.13.3, unicode-width 0.2.3
 
 ````text
 Copyright (c) 2015 The Rust Project Developers
@@ -5383,7 +5350,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：cobs 0.3.0
+Used by: cobs 0.3.0
 
 ````text
 Copyright (c) 2015 The cobs.rs Developers
@@ -5410,7 +5377,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：quick-error 2.0.1
+Used by: quick-error 2.0.1
 
 ````text
 Copyright (c) 2015 The quick-error Developers
@@ -5437,7 +5404,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：jni-sys 0.3.1、jni-sys 0.4.1
+Used by: jni-sys 0.3.1, jni-sys 0.4.1
 
 ````text
 Copyright (c) 2015 The rust-jni-sys Developers
@@ -5464,7 +5431,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：dlib 0.5.3
+Used by: dlib 0.5.3
 
 ````text
 Copyright (c) 2015 Victor Berger
@@ -5490,7 +5457,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：png 0.18.1
+Used by: png 0.18.1
 
 ````text
 Copyright (c) 2015 nwin
@@ -5523,7 +5490,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：fixedbitset 0.5.9
+Used by: fixedbitset 0.5.9
 
 ````text
 Copyright (c) 2015-2017
@@ -5556,7 +5523,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：winapi 0.3.9
+Used by: winapi 0.3.9
 
 ````text
 Copyright (c) 2015-2018 The winapi-rs Developers
@@ -5583,7 +5550,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ammonia 4.2.6
+Used by: ammonia 4.2.6
 
 ````text
 Copyright (c) 2015-2022 The ammonia Developers
@@ -5610,7 +5577,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：httparse 1.10.1、num_cpus 1.17.0
+Used by: httparse 1.10.1, num_cpus 1.17.0
 
 ````text
 Copyright (c) 2015-2025 Sean McArthur
@@ -5638,7 +5605,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：poly1305 0.9.1
+Used by: poly1305 0.9.1
 
 ````text
 Copyright (c) 2015-2026 The RustCrypto Project Developers
@@ -5671,7 +5638,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ash 0.38.0+1.3.281
+Used by: ash 0.38.0+1.3.281
 
 ````text
 Copyright (c) 2016 ASH
@@ -5704,7 +5671,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：futures-channel 0.3.34、futures-core 0.3.34、futures-executor 0.3.34、futures-io 0.3.34、futures-macro 0.3.34、futures-sink 0.3.34、futures-task 0.3.34、futures-util 0.3.34、futures 0.3.34
+Used by: futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34, futures 0.3.34
 
 ````text
 Copyright (c) 2016 Alex Crichton
@@ -5738,7 +5705,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：hashbrown 0.14.5、hashbrown 0.15.5、hashbrown 0.16.1、hashbrown 0.17.2
+Used by: hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2
 
 ````text
 Copyright (c) 2016 Amanieu d'Antras
@@ -5771,7 +5738,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：serde_urlencoded 0.7.1
+Used by: serde_urlencoded 0.7.1
 
 ````text
 Copyright (c) 2016 Anthony Ramine
@@ -5804,7 +5771,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：webkit2gtk-sys 2.0.1
+Used by: webkit2gtk-sys 3.1.0
 
 ````text
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
@@ -5830,7 +5797,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：webkit2gtk 2.0.1
+Used by: webkit2gtk 3.1.0
 
 ````text
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
@@ -5858,7 +5825,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：vte 0.15.0
+Used by: vte 0.15.0
 
 ````text
 Copyright (c) 2016 Joe Wilm
@@ -5891,7 +5858,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：rustls 0.23.48
+Used by: rustls 0.23.48
 
 ````text
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -5924,7 +5891,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：httpdate 1.0.3
+Used by: httpdate 1.0.3
 
 ````text
 Copyright (c) 2016 Pyfisch
@@ -5951,7 +5918,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：atomic 0.5.3、lock_api 0.4.14、parking_lot 0.12.5、parking_lot_core 0.9.12、thread_local 1.1.10
+Used by: atomic 0.5.3, lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12, thread_local 1.1.10
 
 ````text
 Copyright (c) 2016 The Rust Project Developers
@@ -5984,7 +5951,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：android_log-sys 0.3.2
+Used by: android_log-sys 0.3.2
 
 ````text
 Copyright (c) 2016 The android_log_sys Developers
@@ -6011,7 +5978,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：android_logger 0.15.1
+Used by: android_logger 0.15.1
 
 ````text
 Copyright (c) 2016 The android_logger Developers
@@ -6038,7 +6005,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：shell-words 1.1.1
+Used by: shell-words 1.1.1
 
 ````text
 Copyright (c) 2016 Tomasz Miąsko
@@ -6071,7 +6038,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：indexmap 2.14.2
+Used by: indexmap 2.14.2
 
 ````text
 Copyright (c) 2016--2017
@@ -6104,7 +6071,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：equivalent 1.0.3
+Used by: equivalent 1.0.3
 
 ````text
 Copyright (c) 2016--2023
@@ -6137,7 +6104,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：addr2line 0.27.1
+Used by: addr2line 0.27.1
 
 ````text
 Copyright (c) 2016-2018 The gimli Developers
@@ -6170,7 +6137,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：scopeguard 1.2.0
+Used by: scopeguard 1.2.0
 
 ````text
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
@@ -6203,7 +6170,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：cipher 0.5.2
+Used by: cipher 0.5.2
 
 ````text
 Copyright (c) 2016-2025 RustCrypto Developers
@@ -6236,7 +6203,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：sha1 0.11.0、sha2 0.11.3
+Used by: sha1 0.11.0, sha2 0.11.3
 
 ````text
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -6272,7 +6239,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tungstenite 0.29.0、tungstenite 0.30.0
+Used by: tungstenite 0.29.0, tungstenite 0.30.0
 
 ````text
 Copyright (c) 2017 Alexey Galakhov
@@ -6300,7 +6267,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：digest 0.10.7、hmac 0.13.0
+Used by: digest 0.10.7, hmac 0.13.0
 
 ````text
 Copyright (c) 2017 Artyom Pavlov
@@ -6333,7 +6300,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：fnv 1.0.7
+Used by: fnv 1.0.7
 
 ````text
 Copyright (c) 2017 Contributors
@@ -6366,7 +6333,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tokio-tungstenite 0.29.0、tokio-tungstenite 0.30.0
+Used by: tokio-tungstenite 0.29.0, tokio-tungstenite 0.30.0
 
 ````text
 Copyright (c) 2017 Daniel Abramov
@@ -6394,7 +6361,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：memoffset 0.9.1
+Used by: memoffset 0.9.1
 
 ````text
 Copyright (c) 2017 Gilad Naaman
@@ -6420,7 +6387,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：enumflags2_derive 0.7.12
+Used by: enumflags2_derive 0.7.12
 
 ````text
 Copyright (c) 2017 Maik Klein
@@ -6453,7 +6420,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：shared_library 0.1.9
+Used by: shared_library 0.1.9
 
 ````text
 Copyright (c) 2017 Pierre Krieger
@@ -6485,7 +6452,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：keyboard-types 0.8.3
+Used by: keyboard-types 0.8.3
 
 ````text
 Copyright (c) 2017 Pyfisch
@@ -6511,7 +6478,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：stable_deref_trait 1.2.1
+Used by: stable_deref_trait 1.2.1
 
 ````text
 Copyright (c) 2017 Robert Grosse
@@ -6543,7 +6510,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：cookie 0.18.3
+Used by: cookie 0.18.3
 
 ````text
 Copyright (c) 2017 Sergio Benitez
@@ -6577,7 +6544,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：foreign-types-macros 0.2.4、foreign-types-shared 0.3.1、foreign-types 0.5.0
+Used by: foreign-types-macros 0.2.4, foreign-types-shared 0.3.1, foreign-types 0.5.0
 
 ````text
 Copyright (c) 2017 The foreign-types Developers
@@ -6604,7 +6571,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：arc-swap 1.9.5
+Used by: arc-swap 1.9.5
 
 ````text
 Copyright (c) 2017 arc-swap developers
@@ -6637,7 +6604,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：http 1.6.0
+Used by: http 1.6.0
 
 ````text
 Copyright (c) 2017 http-rs authors
@@ -6670,7 +6637,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tokio-rustls 0.26.6
+Used by: tokio-rustls 0.26.6
 
 ````text
 Copyright (c) 2017 quininer kel
@@ -6703,7 +6670,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：signal-hook-mio 0.2.5、signal-hook-registry 1.4.9、signal-hook 0.3.18
+Used by: signal-hook-mio 0.2.5, signal-hook-registry 1.4.9, signal-hook 0.3.18
 
 ````text
 Copyright (c) 2017 tokio-jsonrpc developers
@@ -6736,7 +6703,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：enumflags2 0.7.12
+Used by: enumflags2 0.7.12
 
 ````text
 Copyright (c) 2017-2023 Maik Klein, Maja Kądziołka
@@ -6769,7 +6736,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：digest 0.11.3
+Used by: digest 0.11.3
 
 ````text
 Copyright (c) 2017-2025 RustCrypto Developers
@@ -6803,7 +6770,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：blake2 0.11.0
+Used by: blake2 0.11.0
 
 ````text
 Copyright (c) 2017-2026 The RustCrypto Project Developers
@@ -6838,7 +6805,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：bytes 1.12.2
+Used by: bytes 1.12.2
 
 ````text
 Copyright (c) 2018 Carl Lerche
@@ -6871,40 +6838,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：proc-macro-hack 0.5.20+deprecated
-
-````text
-Copyright (c) 2018 David Tolnay
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-````
-
-### MIT License
-
-使用它的 crate：smithay-clipboard 0.7.3
+Used by: smithay-clipboard 0.7.3
 
 ````text
 Copyright (c) 2018 Lucas Timmins & Victor Berger
@@ -6931,7 +6865,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：fearless_simd 0.4.1、kurbo 0.13.1、peniko 0.6.1、polycool 0.4.0
+Used by: fearless_simd 0.4.1, kurbo 0.13.1, peniko 0.6.1, polycool 0.4.0
 
 ````text
 Copyright (c) 2018 Raph Levien
@@ -6964,7 +6898,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：smallvec 1.16.6
+Used by: smallvec 1.16.6
 
 ````text
 Copyright (c) 2018 The Servo Project Developers
@@ -6997,7 +6931,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ahash 0.8.16
+Used by: ahash 0.8.16
 
 ````text
 Copyright (c) 2018 Tom Kaitchuck
@@ -7030,7 +6964,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：smithay-client-toolkit 0.19.2、smithay-client-toolkit 0.20.0
+Used by: smithay-client-toolkit 0.19.2, smithay-client-toolkit 0.20.0
 
 ````text
 Copyright (c) 2018 Victor Berger
@@ -7056,7 +6990,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：calloop 0.13.0、calloop 0.14.5
+Used by: calloop 0.13.0, calloop 0.14.5
 
 ````text
 Copyright (c) 2018 Victor Berger
@@ -7083,7 +7017,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ttf-parser 0.25.1
+Used by: ttf-parser 0.25.1
 
 ````text
 Copyright (c) 2018 Yevhenii Reizner
@@ -7111,7 +7045,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：block-buffer 0.10.4
+Used by: block-buffer 0.10.4
 
 ````text
 Copyright (c) 2018-2019 The RustCrypto Project Developers
@@ -7144,7 +7078,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：dirs-sys 0.5.0、dirs 6.0.0、dirs 7.0.0
+Used by: dirs-sys 0.5.0, dirs 7.0.0
 
 ````text
 Copyright (c) 2018-2019 dirs-rs contributors
@@ -7171,7 +7105,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ctr 0.10.1
+Used by: ctr 0.10.1
 
 ````text
 Copyright (c) 2018-2022 RustCrypto Developers
@@ -7205,7 +7139,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：aes 0.9.4
+Used by: aes 0.9.4
 
 ````text
 Copyright (c) 2018-2024 The RustCrypto Project Developers
@@ -7239,7 +7173,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：getrandom 0.2.17
+Used by: getrandom 0.2.17
 
 ````text
 Copyright (c) 2018-2024 The rust-random Project Developers
@@ -7273,7 +7207,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：block-buffer 0.12.1
+Used by: block-buffer 0.12.1
 
 ````text
 Copyright (c) 2018-2025 The RustCrypto Project Developers
@@ -7306,7 +7240,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：getrandom 0.3.4
+Used by: getrandom 0.3.4
 
 ````text
 Copyright (c) 2018-2025 The rust-random Project Developers
@@ -7340,7 +7274,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：rand_core 0.10.1
+Used by: rand_core 0.10.1
 
 ````text
 Copyright (c) 2018-2026 The Rand Project Developers
@@ -7373,7 +7307,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：zeroize 1.9.2
+Used by: zeroize 1.9.2
 
 ````text
 Copyright (c) 2018-2026 The RustCrypto Project Developers
@@ -7406,7 +7340,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：getrandom 0.4.3
+Used by: getrandom 0.4.3
 
 ````text
 Copyright (c) 2018-2026 The rust-random Project Developers
@@ -7440,7 +7374,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：unicode-truncate 2.0.1
+Used by: unicode-truncate 2.0.1
 
 ````text
 Copyright (c) 2019 Aetf <aetf at unlimitedcodeworks dot xyz>
@@ -7473,7 +7407,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：postcard 1.2.0
+Used by: postcard 1.2.0
 
 ````text
 Copyright (c) 2019 Anthony James Munns
@@ -7506,7 +7440,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：slab 0.4.12
+Used by: slab 0.4.12
 
 ````text
 Copyright (c) 2019 Carl Lerche
@@ -7539,7 +7473,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：sharded-slab 0.1.7
+Used by: sharded-slab 0.1.7
 
 ````text
 Copyright (c) 2019 Eliza Weisman
@@ -7566,7 +7500,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：matchers 0.2.0
+Used by: matchers 0.2.0
 
 ````text
 Copyright (c) 2019 Eliza Weisman
@@ -7593,7 +7527,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：poll-promise 0.3.0、presser 0.3.1
+Used by: poll-promise 0.3.0, presser 0.3.1
 
 ````text
 Copyright (c) 2019 Embark Studios
@@ -7626,7 +7560,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：font-types 0.12.7、read-fonts 0.41.0、skrifa 0.44.0
+Used by: font-types 0.12.7, read-fonts 0.41.0, skrifa 0.44.0
 
 ````text
 Copyright (c) 2019 Fontations Developers
@@ -7659,7 +7593,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：wl-clipboard-rs 0.9.5
+Used by: wl-clipboard-rs 0.9.5
 
 ````text
 Copyright (c) 2019 Ivan Molodetskikh
@@ -7692,7 +7626,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ppv-lite86 0.2.21
+Used by: ppv-lite86 0.2.21
 
 ````text
 Copyright (c) 2019 The CryptoCorrosion Contributors
@@ -7725,7 +7659,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tracing-attributes 0.1.31、tracing-core 0.1.36、tracing-log 0.2.0、tracing-subscriber 0.3.23、tracing 0.1.44
+Used by: tracing-attributes 0.1.31, tracing-core 0.1.36, tracing-log 0.2.0, tracing-subscriber 0.3.23, tracing 0.1.44
 
 ````text
 Copyright (c) 2019 Tokio Contributors
@@ -7758,7 +7692,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tower-layer 0.3.3、tower-service 0.3.3、tower 0.5.3
+Used by: tower-layer 0.3.3, tower-service 0.3.3, tower 0.5.3
 
 ````text
 Copyright (c) 2019 Tower Contributors
@@ -7791,7 +7725,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：axum 0.8.9
+Used by: axum 0.8.9
 
 ````text
 Copyright (c) 2019 axum Contributors
@@ -7824,7 +7758,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：universal-hash 0.6.1
+Used by: universal-hash 0.6.1
 
 ````text
 Copyright (c) 2019-2025 RustCrypto Developers
@@ -7857,7 +7791,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：http-body-util 0.1.5、http-body 1.1.0
+Used by: http-body-util 0.1.5, http-body 1.1.0
 
 ````text
 Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
@@ -7890,7 +7824,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：aes-gcm 0.11.1、chacha20 0.10.2、chacha20poly1305 0.11.0、ghash 0.6.0、polyval 0.7.3
+Used by: aes-gcm 0.11.1, chacha20 0.10.2, chacha20poly1305 0.11.0, ghash 0.6.0, polyval 0.7.3
 
 ````text
 Copyright (c) 2019-2026 The RustCrypto Project Developers
@@ -7923,7 +7857,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：aead 0.6.1
+Used by: aead 0.6.1
 
 ````text
 Copyright (c) 2019-2026 The RustCrypto Project Developers
@@ -7957,7 +7891,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：downcast-rs 1.2.1
+Used by: downcast-rs 1.2.1
 
 ````text
 Copyright (c) 2020 Ashish Myles and contributors
@@ -7990,7 +7924,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：document-features 0.2.12
+Used by: document-features 0.2.12
 
 ````text
 Copyright (c) 2020 Olivier Goffart <ogoffart@sixtyfps.io>
@@ -8017,7 +7951,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：litrs 1.1.0
+Used by: litrs 1.1.0
 
 ````text
 Copyright (c) 2020 Project Developers
@@ -8050,7 +7984,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：delegate-attr 0.3.1
+Used by: delegate-attr 0.3.1
 
 ````text
 Copyright (c) 2020 Xidorn Quan
@@ -8083,7 +8017,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：memmap2 0.9.12
+Used by: memmap2 0.9.12
 
 ````text
 Copyright (c) 2020 Yevhenii Reizner
@@ -8117,7 +8051,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：pollster 1.0.3
+Used by: pollster 1.0.3
 
 ````text
 Copyright (c) 2020-2021 Joshua Barretto
@@ -8150,7 +8084,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：cpufeatures 0.2.17
+Used by: cpufeatures 0.2.17
 
 ````text
 Copyright (c) 2020-2025 The RustCrypto Project Developers
@@ -8183,7 +8117,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：const-oid 0.10.3、cpufeatures 0.3.1
+Used by: const-oid 0.10.3, cpufeatures 0.3.1
 
 ````text
 Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -8216,7 +8150,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：redb 5.0.1
+Used by: redb 5.0.1
 
 ````text
 Copyright (c) 2021 Christopher Berner
@@ -8242,7 +8176,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：crypto-common 0.1.7
+Used by: crypto-common 0.1.7
 
 ````text
 Copyright (c) 2021 RustCrypto Developers
@@ -8275,7 +8209,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：gpu-allocator 0.28.0
+Used by: gpu-allocator 0.28.0
 
 ````text
 Copyright (c) 2021 Traverse Research B.V.
@@ -8289,7 +8223,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### MIT License
 
-使用它的 crate：crypto-common 0.2.2
+Used by: crypto-common 0.2.2
 
 ````text
 Copyright (c) 2021-2026 RustCrypto Developers
@@ -8322,7 +8256,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：renderdoc-sys 1.1.0
+Used by: renderdoc-sys 1.1.0
 
 ````text
 Copyright (c) 2022 Eyal Kalderon
@@ -8355,7 +8289,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：atspi-common 0.13.0、atspi-proxies 0.13.0、atspi 0.29.0
+Used by: atspi-common 0.13.0, atspi-proxies 0.13.0, atspi 0.29.0
 
 ````text
 Copyright (c) 2022 Tait Hoyem <tait@tait.tech>
@@ -8382,7 +8316,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：strict-num 0.1.1
+Used by: strict-num 0.1.1
 
 ````text
 Copyright (c) 2022 Yevhenii Reizner
@@ -8409,7 +8343,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：xkeysym 0.2.1
+Used by: xkeysym 0.2.1
 
 ````text
 Copyright (c) 2022-2023 John Nunley
@@ -8436,7 +8370,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：inout 0.2.6
+Used by: inout 0.2.6
 
 ````text
 Copyright (c) 2022-2025 The RustCrypto Project Developers
@@ -8470,7 +8404,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：cmov 0.5.4、hybrid-array 0.4.15
+Used by: cmov 0.5.4, hybrid-array 0.4.15
 
 ````text
 Copyright (c) 2022-2026 The RustCrypto Project Developers
@@ -8503,7 +8437,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：rustls-pki-types 1.16.0
+Used by: rustls-pki-types 1.16.0
 
 ````text
 Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>
@@ -8536,7 +8470,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：powerfmt 0.2.1
+Used by: powerfmt 0.2.1
 
 ````text
 Copyright (c) 2023 Jacob Pratt et al.
@@ -8563,7 +8497,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：calloop-wayland-source 0.3.0、calloop-wayland-source 0.4.1
+Used by: calloop-wayland-source 0.3.0, calloop-wayland-source 0.4.1
 
 ````text
 Copyright (c) 2023 Kirill Chibisov
@@ -8589,7 +8523,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：cursor-icon 1.2.0、wayland-csd-frame 0.3.0
+Used by: cursor-icon 1.2.0, wayland-csd-frame 0.3.0
 
 ````text
 Copyright (c) 2023 Kirill Chibisov
@@ -8616,7 +8550,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：bit-set 0.8.0、bit-vec 0.8.0、bit-vec 0.9.1
+Used by: bit-set 0.11.1, bit-set 0.8.0, bit-vec 0.10.2, bit-vec 0.8.0, bit-vec 0.9.1
 
 ````text
 Copyright (c) 2023 The Rust Project Developers
@@ -8649,7 +8583,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：hyper-util 0.1.21
+Used by: hyper-util 0.1.21
 
 ````text
 Copyright (c) 2023-2025 Sean McArthur
@@ -8676,7 +8610,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：cpubits 0.1.1
+Used by: cpubits 0.1.1
 
 ````text
 Copyright (c) 2023-2026 The RustCrypto Project Developers
@@ -8709,7 +8643,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：deranged 0.5.9
+Used by: deranged 0.5.9
 
 ````text
 Copyright (c) 2024 Jacob Pratt et al.
@@ -8736,7 +8670,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：zbus 5.19.0、zbus_macros 5.19.0、zbus_names 4.3.5、zbus_xml 5.2.1、zvariant 5.15.1、zvariant_derive 5.15.1
+Used by: zbus 5.19.0, zbus_macros 5.19.0, zbus_names 4.3.5, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
 
 ````text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -8769,7 +8703,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ctutils 0.4.8
+Used by: ctutils 0.4.8
 
 ````text
 Copyright (c) 2025-2026 The RustCrypto Project Developers
@@ -8802,7 +8736,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：bit-set 0.10.0
+Used by: bit-set 0.10.0
 
 ````text
 Copyright (c) 2026 The Rust Project Developers
@@ -8835,7 +8769,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：zcheapstr 1.4.0
+Used by: zcheapstr 1.4.0
 
 ````text
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
@@ -8868,7 +8802,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：env_filter 0.1.4、serde_spanned 1.1.3、toml 1.2.3+spec-1.1.0、toml_datetime 1.1.3+spec-1.1.0、toml_edit 0.19.15、toml_edit 0.20.2、toml_edit 0.25.21+spec-1.1.0、toml_parser 1.1.7+spec-1.1.0、toml_writer 1.2.0+spec-1.1.0
+Used by: env_filter 0.1.4, serde_spanned 1.1.3, toml 1.2.3+spec-1.1.0, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.21+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_writer 1.2.0+spec-1.1.0
 
 ````text
 Copyright (c) Individual contributors
@@ -8895,7 +8829,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：num-conv 0.2.2
+Used by: num-conv 0.2.2
 
 ````text
 Copyright (c) Jacob Pratt
@@ -8922,7 +8856,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：time-core 0.1.9、time-macros 0.2.32、time 0.3.55
+Used by: time-core 0.1.9, time-macros 0.2.32, time 0.3.55
 
 ````text
 Copyright (c) Jacob Pratt et al.
@@ -8949,7 +8883,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：libc 0.2.191
+Used by: libc 0.2.191
 
 ````text
 Copyright (c) The Rust Project Developers
@@ -8982,7 +8916,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：idna_adapter 1.2.2
+Used by: idna_adapter 1.2.2
 
 ````text
 Copyright (c) The rust-url developers
@@ -9015,40 +8949,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：nodrop 0.1.14
-
-````text
-Copyright (c) Ulrik Sverdrup "bluss" 2015-2017
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-````
-
-### MIT License
-
-使用它的 crate：arrayvec 0.7.9
+Used by: arrayvec 0.7.9
 
 ````text
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
@@ -9081,7 +8982,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：synstructure 0.14.0
+Used by: synstructure 0.14.0
 
 ````text
 Copyright 2016 Nika Layzell
@@ -9096,7 +8997,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### MIT License
 
-使用它的 crate：rand 0.10.4、rand 0.8.8、rand 0.9.5、rand_chacha 0.3.1、rand_chacha 0.9.0、rand_core 0.6.4、rand_core 0.9.5
+Used by: rand 0.10.4, rand 0.9.5, rand_chacha 0.9.0, rand_core 0.9.5
 
 ````text
 Copyright 2018 Developers of the Rand project
@@ -9130,7 +9031,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：nohash-hasher 0.2.0
+Used by: nohash-hasher 0.2.0
 
 ````text
 Copyright 2018 Parity Technologies (UK) Ltd.
@@ -9156,7 +9057,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：as-raw-xcb-connection 1.0.1
+Used by: as-raw-xcb-connection 1.0.1
 
 ````text
 Copyright 2019 as-raw-xcb-connection Contributers
@@ -9189,7 +9090,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：x11rb-protocol 0.13.2、x11rb 0.13.2
+Used by: x11rb-protocol 0.13.2, x11rb 0.13.2
 
 ````text
 Copyright 2019 x11rb Contributers
@@ -9222,7 +9123,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：parlance 0.1.1
+Used by: parlance 0.1.1
 
 ````text
 Copyright 2020 the Parley Authors
@@ -9255,7 +9156,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：vello_common 0.2.0、vello_cpu 0.2.0
+Used by: vello_common 0.2.0, vello_cpu 0.2.0
 
 ````text
 Copyright 2020 the Vello Authors
@@ -9288,7 +9189,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ureq-proto 0.7.2
+Used by: ureq-proto 0.7.2
 
 ````text
 Copyright 2022 Martin Algesten
@@ -9303,7 +9204,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### MIT License
 
-使用它的 crate：zerocopy-derive 0.8.66、zerocopy 0.8.66
+Used by: zerocopy-derive 0.8.66, zerocopy 0.8.66
 
 ````text
 Copyright 2023 The Fuchsia Authors
@@ -9337,7 +9238,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：fontique 0.11.1
+Used by: fontique 0.11.1
 
 ````text
 Copyright 2024 the Parley Authors
@@ -9370,7 +9271,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：glifo 0.3.0
+Used by: glifo 0.3.0
 
 ````text
 Copyright 2025 the Vello Authors
@@ -9403,7 +9304,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：utf8_iter 1.1.0、utf_types 1.0.0
+Used by: utf8_iter 1.1.0, utf_types 1.0.0
 
 ````text
 Copyright Mozilla Foundation
@@ -9436,7 +9337,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：wayland-protocols 0.32.13
+Used by: wayland-protocols 0.32.13
 
 ````text
 Copyright © 2008-2013 Kristian Høgsberg
@@ -9477,7 +9378,7 @@ The above is the version of the MIT "Expat" License used by X.org:
 
 ### MIT License
 
-使用它的 crate：fax 0.2.7
+Used by: fax 0.2.7
 
 ````text
 Copyright © 2021 The pdf-rs contributers.
@@ -9492,7 +9393,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 ### MIT License
 
-使用它的 crate：epaint_default_fonts 0.37.0
+Used by: epaint_default_fonts 0.37.0
 
 ````text
 MIT License
@@ -9509,7 +9410,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### MIT License
 
-使用它的 crate：lru 0.18.5
+Used by: lru 0.18.5
 
 ````text
 MIT License
@@ -9537,7 +9438,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：field-offset 0.3.6
+Used by: field-offset 0.3.6
 
 ````text
 MIT License
@@ -9566,7 +9467,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tree_magic_mini 3.2.2
+Used by: tree_magic_mini 3.2.2
 
 ````text
 MIT License
@@ -9595,7 +9496,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：precomputed-hash 0.1.1
+Used by: precomputed-hash 0.1.1
 
 ````text
 MIT License
@@ -9624,7 +9525,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：static_assertions 1.1.0
+Used by: static_assertions 1.1.0
 
 ````text
 MIT License
@@ -9653,7 +9554,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：darling 0.24.1、darling_core 0.24.1、darling_macro 0.24.1
+Used by: darling 0.24.1, darling_core 0.24.1, darling_macro 0.24.1
 
 ````text
 MIT License
@@ -9682,7 +9583,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：syntect 5.3.0
+Used by: syntect 5.3.0
 
 ````text
 MIT License
@@ -9711,7 +9612,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：libappindicator 0.9.0
+Used by: libappindicator 0.10.0
 
 ````text
 MIT License
@@ -9741,7 +9642,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tiff 0.11.3
+Used by: tiff 0.11.3
 
 ````text
 MIT License
@@ -9770,7 +9671,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：crc32fast 1.5.6
+Used by: crc32fast 1.5.6
 
 ````text
 MIT License
@@ -9799,7 +9700,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：filedescriptor 0.8.3、portable-pty 0.9.0
+Used by: filedescriptor 0.8.3, portable-pty 0.9.0
 
 ````text
 MIT License
@@ -9828,7 +9729,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：dashmap 5.5.3
+Used by: dashmap 5.5.3
 
 ````text
 MIT License
@@ -9857,7 +9758,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：bytemuck 1.25.2、bytemuck_derive 1.12.1
+Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1
 
 ````text
 MIT License
@@ -9874,7 +9775,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### MIT License
 
-使用它的 crate：ureq 3.6.0
+Used by: ureq 3.6.0
 
 ````text
 MIT License
@@ -9903,7 +9804,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：raw-window-handle 0.6.2
+Used by: raw-window-handle 0.6.2
 
 ````text
 MIT License
@@ -9932,7 +9833,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：strum 0.28.0、strum_macros 0.28.0
+Used by: strum 0.28.0, strum_macros 0.28.0
 
 ````text
 MIT License
@@ -9961,7 +9862,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tokio-macros 2.7.2
+Used by: tokio-macros 2.7.2
 
 ````text
 MIT License
@@ -9991,36 +9892,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：proc-macro-error-attr 1.0.4、proc-macro-error 1.0.4
-
-````text
-MIT License
-
-Copyright (c) 2019-2020 CreepySkeleton
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-````
-
-### MIT License
-
-使用它的 crate：axum-core 0.5.6
+Used by: axum-core 0.5.6
 
 ````text
 MIT License
@@ -10054,7 +9926,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：rfd 0.18.0
+Used by: rfd 0.18.0
 
 ````text
 MIT License
@@ -10083,7 +9955,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：android-properties 0.2.2
+Used by: android-properties 0.2.2
 
 ````text
 MIT License
@@ -10112,7 +9984,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：xcursor 0.3.12
+Used by: xcursor 0.3.12
 
 ````text
 MIT License
@@ -10141,7 +10013,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：oslog 0.2.0
+Used by: oslog 0.2.0
 
 ````text
 MIT License
@@ -10170,7 +10042,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：wry 0.53.5
+Used by: wry 0.58.2
 
 ````text
 MIT License
@@ -10199,7 +10071,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：sys-locale 0.3.2
+Used by: sys-locale 0.3.2
 
 ````text
 MIT License
@@ -10228,7 +10100,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：snow 0.10.3
+Used by: snow 0.10.3
 
 ````text
 MIT License
@@ -10257,7 +10129,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：compact_str 0.9.1
+Used by: compact_str 0.9.1
 
 ````text
 MIT License
@@ -10286,7 +10158,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：castaway 0.2.4
+Used by: castaway 0.2.4
 
 ````text
 MIT License
@@ -10315,7 +10187,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tao-macros 0.1.4
+Used by: tao-macros 0.1.4
 
 ````text
 MIT License
@@ -10344,7 +10216,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：rfd 0.18.0、sctk-adwaita 0.10.1
+Used by: rfd 0.18.0, sctk-adwaita 0.10.1
 
 ````text
 MIT License
@@ -10373,7 +10245,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：matchit 0.8.4
+Used by: matchit 0.8.4
 
 ````text
 MIT License
@@ -10402,7 +10274,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：arboard 3.7.0
+Used by: arboard 3.7.0
 
 ````text
 MIT License
@@ -10431,7 +10303,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：muda 0.21.2、tray-icon 0.26.1
+Used by: muda 0.22.3, tray-icon 0.28.0
 
 ````text
 MIT License
@@ -10460,7 +10332,41 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：range-alloc 0.1.5
+Used by: dom_query 0.30.1
+
+````text
+MIT License
+
+Copyright (c) 2023 Mykola Humanov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+This project contains portions of code and architectural concepts originally 
+derived from the "nipper" project (https://github.com/importcjj/nipper), 
+developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
+````
+
+### MIT License
+
+Used by: range-alloc 0.1.5
 
 ````text
 MIT License
@@ -10489,7 +10395,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：web-time 1.1.0
+Used by: web-time 1.1.0
 
 ````text
 MIT License
@@ -10518,7 +10424,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：two-face 0.5.3+bat-0.27.0
+Used by: two-face 0.5.3+bat-0.27.0
 
 ````text
 MIT License
@@ -10547,7 +10453,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：line-clipping 0.3.8
+Used by: line-clipping 0.3.8
 
 ````text
 MIT License
@@ -10576,7 +10482,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：task-local 0.1.1
+Used by: task-local 0.1.1
 
 ````text
 MIT License
@@ -10605,7 +10511,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：naga-types 30.0.2、naga 30.0.2、wgpu-core-deps-apple 30.0.2、wgpu-core-deps-windows-linux-android 30.0.2、wgpu-core 30.0.2、wgpu-hal 30.0.2、wgpu-naga-bridge 30.0.2、wgpu-types 30.0.2、wgpu 30.0.2
+Used by: naga-types 30.0.2, naga 30.0.2, wgpu-core-deps-apple 30.0.2, wgpu-core-deps-windows-linux-android 30.0.2, wgpu-core 30.0.2, wgpu-hal 30.0.2, wgpu-naga-bridge 30.0.2, wgpu-types 30.0.2, wgpu 30.0.2
 
 ````text
 MIT License
@@ -10634,7 +10540,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：convert_case 0.10.0
+Used by: convert_case 0.10.0
 
 ````text
 MIT License
@@ -10662,7 +10568,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：rd_app_bridge 0.4.0、rd-cli 0.4.0、rd-core 0.4.0、rd-host 0.4.0、rd-host-tui 0.4.0、rd-host-ui 0.4.0、rd-server 0.4.0、rd-workbench 0.4.0、accesskit 0.25.2、accesskit_atspi_common 0.21.2、accesskit_consumer 0.39.3、accesskit_macos 0.27.3、accesskit_unix 0.24.2、accesskit_windows 0.35.3、block2 0.5.1、block2 0.6.2、cesu8 1.1.0、convert_case 0.4.0、dart-sys 4.1.5、dispatch2 0.3.1、dispatch 0.2.0、dpi 0.1.2、ecolor 0.37.0、eframe 0.37.0、egui-wgpu 0.37.0、egui-winit 0.37.0、egui 0.37.0、egui_system_font_provider 0.37.0、emath 0.37.0、epaint 0.37.0、flutter_rust_bridge 2.13.0、flutter_rust_bridge_macros 2.13.0、fxhash 0.2.1、jni-macros 0.22.4、jni-sys-macros 0.4.1、jni 0.22.4、libappindicator-sys 0.9.0、libm 0.2.16、mac 0.1.1、match_token 0.1.0、ndk-context 0.1.1、ndk-sys 0.6.0+11769913、ndk 0.9.0、objc-sys 0.3.5、objc2-app-kit 0.2.2、objc2-app-kit 0.3.2、objc2-core-foundation 0.3.2、objc2-core-graphics 0.3.2、objc2-core-text 0.3.2、objc2-encode 4.1.0、objc2-exception-helper 0.1.1、objc2-foundation 0.2.2、objc2-foundation 0.3.2、objc2-metal 0.3.2、objc2-quartz-core 0.3.2、objc2-uniform-type-identifiers 0.3.2、objc2-web-kit 0.3.2、objc2 0.5.3、objc2 0.6.5、phf 0.10.1、phf 0.8.0、phf_generator 0.10.0、phf_macros 0.10.0、phf_shared 0.10.0、phf_shared 0.8.0、profiling 1.0.18、siphasher 0.3.11、type-map 0.5.1、webview2-com-macros 0.8.1、webview2-com-sys 0.38.2、webview2-com 0.38.2、windows-collections 0.2.0、windows-collections 0.3.2、windows-core 0.61.2、windows-core 0.62.2、windows-future 0.2.1、windows-future 0.3.2、windows-implement 0.60.2、windows-interface 0.59.3、windows-link 0.1.3、windows-link 0.101.0、windows-link 0.2.1、windows-numerics 0.2.0、windows-numerics 0.3.1、windows-result 0.3.4、windows-result 0.4.1、windows-strings 0.4.2、windows-strings 0.5.1、windows-sys 0.101.0、windows-sys 0.45.0、windows-sys 0.52.0、windows-sys 0.59.0、windows-sys 0.61.2、windows-targets 0.42.2、windows-targets 0.52.6、windows-threading 0.1.0、windows-threading 0.2.1、windows-version 0.1.7、windows 0.61.3、windows 0.62.2、windows_x86_64_gnu 0.52.6、windows_x86_64_msvc 0.42.2、windows_x86_64_msvc 0.52.6
+Used by: rd_app_bridge 0.4.0, rd-cli 0.4.0, rd-core 0.4.0, rd-host 0.4.0, rd-host-tui 0.4.0, rd-host-ui 0.4.0, rd-server 0.4.0, rd-workbench 0.4.0, accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, cesu8 1.1.0, dart-sys 4.1.5, dispatch2 0.3.1, dispatch 0.2.0, dpi 0.1.2, ecolor 0.37.0, eframe 0.37.0, egui-wgpu 0.37.0, egui-winit 0.37.0, egui 0.37.0, egui_system_font_provider 0.37.0, emath 0.37.0, epaint 0.37.0, flutter_rust_bridge 2.13.0, flutter_rust_bridge_macros 2.13.0, jni-macros 0.22.4, jni-sys-macros 0.4.1, jni 0.22.4, libappindicator-sys 0.10.0, libm 0.2.16, ndk-context 0.1.1, ndk-sys 0.6.0+11769913, ndk 0.9.0, objc-sys 0.3.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-metal 0.3.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, objc2 0.5.3, objc2 0.6.5, profiling 1.0.18, type-map 0.5.1, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1, webview2-com 0.39.1, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.45.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.42.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows 0.62.2, windows_x86_64_gnu 0.52.6, windows_x86_64_msvc 0.42.2, windows_x86_64_msvc 0.52.6
 
 ````text
 MIT License
@@ -10688,7 +10594,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tokio 1.54.1
+Used by: tokio 1.54.1
 
 ````text
 MIT License
@@ -10717,7 +10623,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：simd-adler32 0.3.10
+Used by: simd-adler32 0.3.10
 
 ````text
 MIT License
@@ -10746,7 +10652,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：zune-core 0.5.4、zune-jpeg 0.5.15
+Used by: zune-core 0.5.4, zune-jpeg 0.5.15
 
 ````text
 MIT License
@@ -10775,7 +10681,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：miniz_oxide 0.8.9、miniz_oxide 0.9.1
+Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 
 ````text
 MIT License
@@ -10808,7 +10714,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：miniz_oxide 0.8.9、miniz_oxide 0.9.1
+Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 
 ````text
 MIT License
@@ -10840,7 +10746,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：fdeflate 0.3.7、image 0.25.10
+Used by: fdeflate 0.3.7, image 0.25.10
 
 ````text
 MIT License
@@ -10873,7 +10779,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：simdutf8 0.1.5
+Used by: simdutf8 0.1.5
 
 ````text
 MIT License
@@ -10899,7 +10805,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：android-activity 0.6.1、color 0.3.3、half 2.7.1、ident_case 1.0.1、linebender_resource_handle 0.1.1
+Used by: android-activity 0.6.1, color 0.3.3, half 2.7.1, ident_case 1.0.1, linebender_resource_handle 0.1.1
 
 ````text
 MIT License
@@ -10926,7 +10832,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：unicode-script 0.5.9
+Used by: unicode-script 0.5.9
 
 ````text
 MIT License
@@ -10961,7 +10867,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：crossterm 0.29.0、crossterm_winapi 0.9.1
+Used by: crossterm 0.29.0, crossterm_winapi 0.9.1
 
 ````text
 MIT License
@@ -10990,7 +10896,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：wayland-protocols-plasma 0.3.12
+Used by: wayland-protocols-plasma 0.3.12
 
 ````text
 MIT License Copyright (c) <year> <copyright holders>
@@ -11017,7 +10923,7 @@ OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：rustc-hash 2.1.4
+Used by: rustc-hash 2.1.4
 
 ````text
 Permission is hereby granted, free of charge, to any
@@ -11047,68 +10953,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：adler2 2.0.1、anyhow 1.0.105、async-channel 2.5.0、async-executor 1.14.1、async-io 2.6.0、async-lock 3.5.0、async-process 2.6.0、async-signal 0.2.15、async-task 4.8.0、async-trait 0.1.92、atomic-waker 1.1.2、blocking 1.7.0、concurrent-queue 2.5.0、curve25519-dalek-derive 0.1.1、displaydoc 0.2.7、dtoa 1.0.11、endi 1.1.1、event-listener-strategy 0.5.4、event-listener 5.4.2、fastrand 2.5.0、futures-lite 2.7.0、indoc 2.0.8、itoa 1.0.19、khronos-egl 6.0.0、kuchikiki 0.8.8-speedreader、lazy_static 1.5.1、linux-raw-sys 0.12.1、linux-raw-sys 0.4.15、num_enum 0.7.6、num_enum_derive 0.7.6、once_cell 1.21.4、ordered-stream 0.2.0、parking 2.2.1、pastey 0.2.3、pin-project-lite 0.2.19、piper 0.2.5、polling 3.12.0、portable-atomic 1.15.0、proc-macro-crate 1.3.1、proc-macro-crate 2.0.2、proc-macro-crate 3.5.0、proc-macro2 1.0.107、quote 1.0.47、rustc-hash 1.1.0、rustix 0.38.44、rustix 1.1.6、rustversion 1.0.23、serde 1.0.230、serde_core 1.0.230、serde_derive 1.0.230、serde_json 1.0.157、serde_path_to_error 0.1.20、serde_repr 0.1.21、servo_arc 0.2.0、simd_cesu8 1.2.0、smol_str 0.2.2、syn 1.0.109、syn 2.0.119、syn 3.0.10、thiserror-impl 1.0.69、thiserror-impl 2.0.21、thiserror 1.0.69、thiserror 2.0.21、unicode-ident 1.0.27、utf-8 0.7.6、utf8-zero 0.8.1、x11-dl 2.21.0、x11 2.21.0、zbus-lockstep-macros 0.5.2、zbus-lockstep 0.5.2、zmij 1.0.23、zvariant_utils 4.2.0
-
-````text
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-````
-
-### MIT License
-
-使用它的 crate：async-recursion 1.2.0、glow 0.17.0
-
-````text
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-````
-
-### MIT License
-
-使用它的 crate：allocator-api2 0.2.22
+Used by: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, concurrent-queue 2.5.0, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, dtoa 1.0.11, endi 1.1.1, event-listener-strategy 0.5.4, event-listener 5.4.2, fastrand 2.5.0, futures-lite 2.7.0, indoc 2.0.8, itoa 1.0.19, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, pastey 0.2.3, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, portable-atomic 1.15.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.6, rustversion 1.0.23, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21, servo_arc 0.5.0, simd_cesu8 1.2.0, smol_str 0.2.2, syn 2.0.119, syn 3.0.10, thiserror-impl 1.0.69, thiserror-impl 2.0.21, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.27, utf8-zero 0.8.1, x11-dl 2.21.0, x11 2.21.0, zbus-lockstep-macros 0.5.2, zbus-lockstep 0.5.2, zmij 1.0.23, zvariant_utils 4.2.0
 
 ````text
 Permission is hereby granted, free of charge, to any
@@ -11139,7 +10984,68 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：winnow 0.5.40、winnow 1.0.5
+Used by: async-recursion 1.2.0, glow 0.17.0
+
+````text
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+````
+
+### MIT License
+
+Used by: allocator-api2 0.2.22
+
+````text
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+````
+
+### MIT License
+
+Used by: winnow 1.0.5
 
 ````text
 Permission is hereby granted, free of charge, to any person obtaining
@@ -11165,7 +11071,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：raw-window-metal 1.1.0、siphasher 1.0.4
+Used by: raw-window-metal 1.1.0, siphasher 1.0.4
 
 ````text
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -11190,7 +11096,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：atk-sys 0.18.2、atk 0.18.2、cairo-rs 0.18.5、cairo-sys-rs 0.18.2、gdk-pixbuf-sys 0.18.0、gdk-pixbuf 0.18.5、gdk-sys 0.18.2、gdk 0.18.2、gdkx11-sys 0.18.2、gdkx11 0.18.2、gio-sys 0.18.1、gio 0.18.4、glib-macros 0.18.5、glib-sys 0.18.1、glib 0.18.5、gobject-sys 0.18.0、gtk-sys 0.18.2、gtk3-macros 0.18.2、gtk 0.18.2、pango-sys 0.18.0、pango 0.18.3
+Used by: atk-sys 0.19.0, atk 0.19.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, gdk-pixbuf-sys 0.22.9, gdk-pixbuf 0.22.11, gdk-sys 0.19.0, gdk 0.19.0, gdkx11-sys 0.19.0, gdkx11 0.19.0, gio-sys 0.22.11, gio 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, glib 0.22.11, gobject-sys 0.22.9, gtk-sys 0.19.0, gtk3-macros 0.19.0, gtk 0.19.0, pango-sys 0.22.11, pango 0.22.9
 
 ````text
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -11216,7 +11122,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：pulldown-cmark-escape 0.11.0、pulldown-cmark 0.13.6
+Used by: pulldown-cmark-escape 0.11.0, pulldown-cmark 0.13.6
 
 ````text
 The MIT License
@@ -11245,7 +11151,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：fancy-regex 0.16.2
+Used by: fancy-regex 0.16.2
 
 ````text
 The MIT License
@@ -11274,7 +11180,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：android_system_properties 0.1.7
+Used by: android_system_properties 0.1.7
 
 ````text
 The MIT License (MIT)
@@ -11302,7 +11208,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：javascriptcore-rs-sys 1.1.1、soup3-sys 0.5.0、soup3 0.5.0
+Used by: javascriptcore-rs-sys 2.1.0, soup3-sys 0.9.0, soup3 0.9.0
 
 ````text
 The MIT License (MIT)
@@ -11332,7 +11238,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：javascriptcore-rs 1.1.2
+Used by: javascriptcore-rs 2.1.0
 
 ````text
 The MIT License (MIT)
@@ -11363,7 +11269,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：tracing-core 0.1.36
+Used by: tracing-core 0.1.36
 
 ````text
 The MIT License (MIT)
@@ -11392,7 +11298,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：typenum 1.20.1
+Used by: typenum 1.20.1
 
 ````text
 The MIT License (MIT)
@@ -11421,7 +11327,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：phf 0.11.3、phf 0.14.0、phf_generator 0.14.0、phf_macros 0.14.0、phf_shared 0.11.3、phf_shared 0.14.0
+Used by: phf 0.14.0, phf_generator 0.14.0, phf_macros 0.14.0, phf_shared 0.14.0
 
 ````text
 The MIT License (MIT)
@@ -11449,7 +11355,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：base64 0.22.1
+Used by: base64 0.22.1
 
 ````text
 The MIT License (MIT)
@@ -11478,7 +11384,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：aho-corasick 1.1.5、byteorder-lite 0.1.0、byteorder 1.5.1、memchr 2.8.4、walkdir 2.5.1
+Used by: aho-corasick 1.1.5, byteorder-lite 0.1.0, byteorder 1.5.1, memchr 2.8.4, walkdir 2.5.1
 
 ````text
 The MIT License (MIT)
@@ -11507,7 +11413,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：nix 0.28.0
+Used by: nix 0.28.0
 
 ````text
 The MIT License (MIT)
@@ -11536,7 +11442,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：strsim 0.11.1
+Used by: strsim 0.11.1
 
 ````text
 The MIT License (MIT)
@@ -11567,7 +11473,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：combine 4.6.9
+Used by: combine 4.6.9
 
 ````text
 The MIT License (MIT)
@@ -11597,7 +11503,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：data-encoding 2.11.1
+Used by: data-encoding 2.11.1
 
 ````text
 The MIT License (MIT)
@@ -11627,7 +11533,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：aws-lc-sys 0.47.0
+Used by: aws-lc-sys 0.47.0
 
 ````text
 The MIT License (MIT)
@@ -11657,7 +11563,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：webbrowser 1.2.8
+Used by: webbrowser 1.2.8
 
 ````text
 The MIT License (MIT)
@@ -11692,7 +11598,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：kasuari 0.4.13
+Used by: kasuari 0.4.13
 
 ````text
 The MIT License (MIT)
@@ -11722,7 +11628,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：derive_more-impl 2.1.1、derive_more 0.99.20、derive_more 2.1.1
+Used by: derive_more-impl 2.1.1, derive_more 2.1.1
 
 ````text
 The MIT License (MIT)
@@ -11751,7 +11657,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：vt100 0.18.1
+Used by: vt100 0.18.1
 
 ````text
 The MIT License (MIT)
@@ -11780,7 +11686,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：jni 0.21.1
+Used by: jni 0.21.1
 
 ````text
 The MIT License (MIT)
@@ -11809,7 +11715,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：ratatui-core 0.1.2、ratatui-crossterm 0.1.2、ratatui-widgets 0.3.2、ratatui 0.30.2
+Used by: ratatui-core 0.1.2, ratatui-crossterm 0.1.2, ratatui-widgets 0.3.2, ratatui 0.30.2
 
 ````text
 The MIT License (MIT)
@@ -11839,7 +11745,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：same-file 1.0.6、winapi-util 0.1.11
+Used by: same-file 1.0.6, winapi-util 0.1.11
 
 ````text
 The MIT License (MIT)
@@ -11868,7 +11774,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：roxmltree 0.21.2
+Used by: roxmltree 0.21.2
 
 ````text
 The MIT License (MIT)
@@ -11897,7 +11803,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：guillotiere 0.7.0
+Used by: guillotiere 0.7.0
 
 ````text
 The MIT License (MIT)
@@ -11925,7 +11831,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：crossbeam-channel 0.5.17、crossbeam-queue 0.3.14、crossbeam-utils 0.8.23
+Used by: crossbeam-channel 0.5.17, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23
 
 ````text
 The MIT License (MIT)
@@ -11960,7 +11866,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：async-broadcast 0.7.2
+Used by: async-broadcast 0.7.2
 
 ````text
 The MIT License (MIT)
@@ -11989,7 +11895,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：xkbcommon-dl 0.4.2
+Used by: xkbcommon-dl 0.4.2
 
 ````text
 The MIT License (MIT)
@@ -12018,7 +11924,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：base64 0.23.1
+Used by: base64 0.23.1
 
 ````text
 The MIT License (MIT)
@@ -12047,7 +11953,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：harfrust 0.12.0
+Used by: harfrust 0.12.0
 
 ````text
 The MIT License (MIT)
@@ -12077,7 +11983,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：weezl 0.1.12
+Used by: weezl 0.1.12
 
 ````text
 The MIT License (MIT)
@@ -12107,7 +12013,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：yeslogic-fontconfig-sys 6.0.2
+Used by: yeslogic-fontconfig-sys 6.0.2
 
 ````text
 The MIT License (MIT)
@@ -12140,7 +12046,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：os_pipe 1.2.4
+Used by: os_pipe 1.2.4
 
 ````text
 The MIT License (MIT)
@@ -12167,7 +12073,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：nu-ansi-term 0.50.3
+Used by: nu-ansi-term 0.50.3
 
 ````text
 The MIT License (MIT)
@@ -12197,7 +12103,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：bincode 1.3.3
+Used by: bincode 1.3.3
 
 ````text
 The MIT License (MIT)
@@ -12226,7 +12132,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：generic-array 0.14.7
+Used by: generic-array 0.14.7
 
 ````text
 The MIT License (MIT)
@@ -12254,7 +12160,7 @@ SOFTWARE.
 
 ### MIT License
 
-使用它的 crate：quick-xml 0.41.0
+Used by: quick-xml 0.41.0
 
 ````text
 The MIT License (MIT)
@@ -12285,7 +12191,7 @@ THE SOFTWARE.
 
 ### Mozilla Public License 2.0
 
-使用它的 crate：dtoa-short 0.3.5
+Used by: dtoa-short 0.3.5
 
 ````text
 Mozilla Public License Version 2.0
@@ -12666,7 +12572,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ### Mozilla Public License 2.0
 
-使用它的 crate：cssparser-macros 0.6.1、cssparser 0.29.6、cssparser 0.38.0
+Used by: cssparser-macros 0.7.1, cssparser 0.38.0
 
 ````text
 Mozilla Public License Version 2.0
@@ -13047,7 +12953,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ### Mozilla Public License 2.0
 
-使用它的 crate：option-ext 0.2.0、selectors 0.24.0
+Used by: option-ext 0.2.0, selectors 0.41.0
 
 ````text
 Mozilla Public License Version 2.0
@@ -13428,7 +13334,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ### SIL Open Font License 1.1
 
-使用它的 crate：epaint_default_fonts 0.37.0
+Used by: epaint_default_fonts 0.37.0
 
 ````text
 This Font Software is licensed under the SIL Open Font License,
@@ -13528,7 +13434,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ### Ubuntu Font Licence v1.0
 
-使用它的 crate：epaint_default_fonts 0.37.0
+Used by: epaint_default_fonts 0.37.0
 
 ````text
 -------------------------------
@@ -13632,7 +13538,7 @@ DEALINGS IN THE FONT SOFTWARE.
 
 ### Unicode License v3
 
-使用它的 crate：unicode-ident 1.0.27
+Used by: unicode-ident 1.0.27
 
 ````text
 UNICODE LICENSE V3
@@ -13679,7 +13585,7 @@ authorization of the copyright holder.
 
 ### Unicode License v3
 
-使用它的 crate：unicode-properties 0.1.5
+Used by: unicode-properties 0.1.5
 
 ````text
 UNICODE LICENSE V3
@@ -13726,7 +13632,7 @@ authorization of the copyright holder.
 
 ### Unicode License v3
 
-使用它的 crate：icu_collections 2.4.0、icu_locale_core 2.4.0、icu_normalizer 2.4.0、icu_normalizer_data 2.4.0、icu_properties 2.4.0、icu_properties_data 2.4.0、icu_provider 2.4.0、litemap 0.8.3、potential_utf 0.1.6、tinystr 0.8.5、writeable 0.6.4、yoke-derive 0.8.4、yoke 0.8.4、zerofrom-derive 0.1.8、zerofrom 0.1.8、zerotrie 0.2.5、zerovec-derive 0.11.7、zerovec 0.11.9
+Used by: icu_collections 2.4.0, icu_locale_core 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke-derive 0.8.4, yoke 0.8.4, zerofrom-derive 0.1.8, zerofrom 0.1.8, zerotrie 0.2.5, zerovec-derive 0.11.7, zerovec 0.11.9
 
 ````text
 UNICODE LICENSE V3
@@ -13780,7 +13686,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 ### The Unlicense
 
-使用它的 crate：ksni 0.3.9
+Used by: ksni 0.3.9
 
 ````text
 This is free and unencumbered software released into the public domain.
@@ -13812,7 +13718,7 @@ For more information, please refer to <http://unlicense.org/>
 
 ### zlib License
 
-使用它的 crate：foldhash 0.1.5、foldhash 0.2.0
+Used by: foldhash 0.1.5, foldhash 0.2.0
 
 ````text
 Copyright (c) 2024 Orson Peters

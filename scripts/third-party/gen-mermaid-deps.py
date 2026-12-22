@@ -33,7 +33,7 @@ def spdx(d):
         l = l.get('type')
     if not l and d.get('licenses'):
         l = ' OR '.join(x.get('type', '?') for x in d['licenses'])
-    return l or '（package.json 未声明，见许可证文件）'
+    return l or '(not declared in package.json, see license file)'
 
 def repo(d):
     r = d.get('repository')
@@ -85,22 +85,22 @@ for (name, ver), (dp, d) in sorted(pkgs.items()):
 
 for name, ver, d in missing:
     a = d.get('author')
-    holder = a.get('name') if isinstance(a, dict) else (a or '作者见 package.json')
+    holder = a.get('name') if isinstance(a, dict) else (a or 'see package.json for author')
     if spdx(d) != 'MIT':
-        raise SystemExit(f'{name} 没有许可证文件且不是 MIT（{spdx(d)}），请人工处理')
+        raise SystemExit(f'{name} has no license file and is not MIT（{spdx(d)}), handle manually')
     # 声明为 MIT、但包里没有许可证文件：用标准 MIT 条款，版权人取自 package.json，并注明这一点
-    t = (f'（该包没有附带许可证文件；package.json 声明为 MIT，以下为标准 MIT 条款，版权人取自 package.json）\n\n'
+    t = (f'(This package ships no license file; package.json declares MIT. Below are the standard MIT terms with the copyright holder taken from package.json.)\n\n'
          f'Copyright (c) {holder}\n\n' + MIT_TERMS)
     groups[t].append(f'{name} {ver}')
 
 out = []
-out.append(f'### Mermaid {version} 的依赖\n')
-out.append(f'下表是 `mermaid@{version}` 在 npm 上的全部生产依赖（{len(rows)} 个包，含间接依赖）。`mermaid.min.js` 是打包产物，实际打进去的是其中的一部分；这里按全集列出，宁多勿漏。\n')
-out.append('| 包 | 版本 | 许可证 | 上游 |\n|---|---|---|---|')
+out.append(f'### Dependencies of Mermaid {version}\n')
+out.append(f'The table lists all production dependencies of `mermaid@{version}` on npm ({len(rows)} packages, including transitive ones). `mermaid.min.js` is a bundle that includes only part of them; the full set is listed, erring on the side of inclusion.\n')
+out.append('| Package | Version | License | Upstream |\n|---|---|---|---|')
 for n, v, l, r in rows:
     out.append(f'| {n} | {v} | {l} | {r} |')
 out.append('')
-out.append('各包的许可证文本如下（文本相同的合并，版权行不同的分开）：\n')
+out.append('License texts of the packages (identical texts merged, different copyright lines kept apart):\n')
 for t, names in sorted(groups.items(), key=lambda kv: kv[1][0]):
     out.append('#### ' + '、'.join(names) + '\n')
     out.append('````text\n' + t + '\n````\n')

@@ -1,8 +1,8 @@
-### Mermaid 11.17.2 的依赖
+### Dependencies of Mermaid 11.17.2
 
-下表是 `mermaid@11.17.2` 在 npm 上的全部生产依赖（112 个包，含间接依赖）。`mermaid.min.js` 是打包产物，实际打进去的是其中的一部分；这里按全集列出，宁多勿漏。
+The table lists all production dependencies of `mermaid@11.17.2` on npm (112 packages, including transitive ones). `mermaid.min.js` is a bundle that includes only part of them; the full set is listed, erring on the side of inclusion.
 
-| 包 | 版本 | 许可证 | 上游 |
+| Package | Version | License | Upstream |
 |---|---|---|---|
 | @antfu/install-pkg | 2.1.0 | MIT | https://github.com/antfu-collective/install-pkg |
 | @braintree/sanitize-url | 7.1.2 | MIT | https://github.com/braintree/sanitize-url |
@@ -98,7 +98,7 @@
 | internmap | 1.0.1 | ISC | https://github.com/mbostock/internmap |
 | internmap | 2.0.3 | ISC | https://github.com/mbostock/internmap |
 | katex | 0.16.47 | MIT | https://github.com/KaTeX/KaTeX |
-| khroma | 2.1.0 | （package.json 未声明，见许可证文件） | https://github.com/fabiospampinato/khroma |
+| khroma | 2.1.0 | (not declared in package.json, see license file) | https://github.com/fabiospampinato/khroma |
 | layout-base | 1.0.2 | MIT | https://github.com/iVis-at-Bilkent/layout-base |
 | layout-base | 2.0.1 | MIT | https://github.com/iVis-at-Bilkent/layout-base |
 | lodash-es | 4.18.1 | MIT | lodash/lodash |
@@ -117,7 +117,7 @@
 | ts-dedent | 2.3.0 | MIT | https://github.com/tamino-martinius/node-ts-dedent |
 | uuid | 14.0.3 | MIT | https://github.com/uuidjs/uuid |
 
-各包的许可证文本如下（文本相同的合并，版权行不同的分开）：
+License texts of the packages (identical texts merged, different copyright lines kept apart):
 
 #### @antfu/install-pkg 2.1.0
 
@@ -1078,7 +1078,7 @@ SOFTWARE.
 #### fastdom 1.0.12、strictdom 1.0.1
 
 ````text
-（该包没有附带许可证文件；package.json 声明为 MIT，以下为标准 MIT 条款，版权人取自 package.json）
+(This package ships no license file; package.json declares MIT. Below are the standard MIT terms with the copyright holder taken from package.json.)
 
 Copyright (c) Wilson Page
 

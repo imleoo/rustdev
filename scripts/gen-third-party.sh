@@ -14,9 +14,9 @@ cargo about generate --workspace -c about.toml scripts/third-party/rust.hbs -o "
   echo
   sed 's/^### /### 1.1 /' scripts/third-party/mermaid-deps.md
   echo
-  echo '## 二、Rust 依赖'
+  echo '## 2. Rust dependencies'
   echo
-  echo '以下按许可证文本分组（同一许可证的版权行不同会分成多组）。'
+  echo 'Grouped by license text below (the same license with different copyright lines forms separate groups).'
   echo
   cat "$TMP/rust.md"
 } > THIRD-PARTY-NOTICES.md

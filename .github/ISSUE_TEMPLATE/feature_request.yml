@@ -1,19 +1,19 @@
-name: 功能建议 / Feature request
-description: 希望增加或改进的能力
+name: Feature request / 功能建议
+description: A capability you would like added or improved
 labels: [enhancement]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: 要解决的问题 / The problem
-      description: 你在什么场景下遇到了什么困难？先说问题，再说方案。
+      label: The problem / 要解决的问题
+      description: In what situation did you hit what difficulty? Problem first, then solution.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: 期望的做法 / Proposed solution
+      label: Proposed solution / 期望的做法
   - type: textarea
     id: alternatives
     attributes:
-      label: 考虑过的其他办法 / Alternatives considered
+      label: Alternatives considered / 考虑过的其他办法
