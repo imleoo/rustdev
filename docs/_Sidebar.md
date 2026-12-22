@@ -22,6 +22,7 @@
 - [桌面连接远程宿主机](Host-UI-Remote-Hosts)
 - [Windows 宿主机](Windows-Host)
 - [Windows 开发指南](Windows-Dev)
+- [0.4.0 宿主机验收方案](Host-Verification-0.4.0)
 
 **验收与记录**
 - [运营维度验收](Acceptance)
