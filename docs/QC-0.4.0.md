@@ -1,100 +1,100 @@
-# 0.4.0 质控与路线图验收
+# 0.4.0 quality control and roadmap acceptance
 
-日期 2026-12-22；分支 `fix/0.4.0`（未提交）；对照 [Competitive-Roadmap](Competitive-Roadmap)。
+Date 2026-12-22; branch `fix/0.4.0` (uncommitted); measured against [Competitive-Roadmap](Competitive-Roadmap).
 
-## 1. 结论
+## 1. Conclusion
 
-| 项 | 结论 |
+| Item | Conclusion |
 |---|---|
-| 原 0.4.0 改动 | 不能发布：离线推送整条链路无效；验证脚本启动即失败；版本号未升 |
-| 修复后 | 阻断问题已修，自动检查全绿，单台真机主流程通过 |
-| 0.3.0 发布判据 | 未达标：缺 3 个品牌锁屏通知、真实接管、干净 VPS 计时 |
+| Original 0.4.0 changes | Not releasable: the whole offline push chain did not work; the verification script failed at start; version number not bumped |
+| After fixes | Blockers fixed, all automated checks green, main flow passed on one real device |
+| 0.3.0 release criteria | Not met: missing lock-screen notifications on 3 brands, real takeover, clean-VPS timing |
 
-## 2. 发现与处置
+## 2. Findings and disposition
 
-| 编号 | 级别 | 问题 | 处置 |
+| ID | Level | Problem | Disposition |
 |---|---|---|---|
-| Q-01 | P0 | 离线推送无效：中继解不开端到端密文；App 从未注册推送 | 整套移除，#15 记为未做（不引入 ntfy 依赖） |
-| Q-02 | P1 | 端内一次事件弹两次通知 | 随 Q-01 移除 |
-| Q-03 | P0 | `verify-relay-ciphertext.sh` 服务起不来，且不做检查就打印通过；威胁模型引用它作证据 | 重写为真实中继 + 宿主机 + 客户端的用例 |
-| Q-04 | P1 | `measure-selfhost.sh` 无确认直接部署生产机，且只计一步 | 强制 `--deploy-to <alias>`；计三步 |
-| Q-05 | P2 | #16③ 中继公钥返回后被 App 丢弃 | 账号页显示中继公钥 |
-| Q-06 | P2 | 版本号仍为 0.1.1；CHANGELOG 段落乱序 | 改 0.4.0 |
-| Q-07 | P2 | 版本报错测试靠兜底分支通过 | 范围改为相对 `PROTO_VERSION` |
-| Q-08 | P1 | #9 要求前台服务，代码里没有 | 新增 `KeepAliveService`（`connectedDevice` 类型）+ FlutterEngine 缓存 |
-| Q-09 | P1 | 真机：首次连接等确认时无提示，重复点击另起连接 | 显示“正在连接… 首次连接需要在电脑上点允许”，期间忽略点击 |
-| Q-10 | P2 | 真机：重连后历史顶部空一整屏 | `clear()` 后光标归位 |
-| Q-12 | P2 | Android 应用图标仍是 Flutter 默认图标 | 换为项目 `>_` 图标；`make-icon.py` 一并生成；真机应用详情页确认 |
-| Q-11 | P1 | 命令行 `rd-host` 只打印加入请求，没有放行方式，只能 `--auto-confirm` 全放行 | **未修**，见 §6 |
+| Q-01 | P0 | Offline push did not work: the relay cannot decrypt end-to-end ciphertext; the app never registered for push | Removed entirely; #15 recorded as not done (no ntfy dependency) |
+| Q-02 | P1 | One in-app event raised two notifications | Removed with Q-01 |
+| Q-03 | P0 | `verify-relay-ciphertext.sh` could not start the service and printed "passed" without checking; the threat model cited it as evidence | Rewritten as a test with a real relay, host and client |
+| Q-04 | P1 | `measure-selfhost.sh` deployed to production without confirmation and timed only one step | Requires `--deploy-to <alias>`; times all three steps |
+| Q-05 | P2 | #16③ the relay public key was returned but discarded by the app | Shown on the account page |
+| Q-06 | P2 | Version still 0.1.1; CHANGELOG sections out of order | Changed to 0.4.0 |
+| Q-07 | P2 | A version error test passed only through the fallback branch | Range made relative to `PROTO_VERSION` |
+| Q-08 | P1 | #9 requires a foreground service, which the code did not have | Added `KeepAliveService` (`connectedDevice` type) + FlutterEngine cache |
+| Q-09 | P1 | Device: no feedback while waiting for confirmation on first connect; tapping again opened another connection | Shows "Connecting… the first connection needs Allow on the computer" and ignores taps meanwhile |
+| Q-10 | P2 | Device: a blank screen above history after reconnect | Home the cursor after `clear()` |
+| Q-12 | P2 | Android app icon was still the Flutter default | Replaced with the project `>_` icon; `make-icon.py` generates it too; confirmed on the device's app info page |
+| Q-11 | P1 | Command-line `rd-host` only prints join requests with no way to allow them; only `--auto-confirm` allows everything | **Not fixed**, see §6 |
 
-Q-09、Q-10 各有一个在旧代码上失败的测试。
+Q-09 and Q-10 each have a test that fails on the old code.
 
-## 3. 自动检查
+## 3. Automated checks
 
-| 检查 | 结果 |
+| Check | Result |
 |---|---|
-| `cargo fmt --check`、`clippy -D warnings` | 通过 |
-| `cargo test --workspace` | 588 通过，0 失败 |
-| `flutter analyze`、`flutter test` | 无问题；106 通过 |
-| `flutter build apk --debug / --release`（arm64） | 成功 |
-| `cargo audit` | 与 `main` 相同的 9 条已放行告警 |
-| `verify-relay-ciphertext.sh` | 通过 |
+| `cargo fmt --check`, `clippy -D warnings` | Passed |
+| `cargo test --workspace` | 588 passed, 0 failed |
+| `flutter analyze`, `flutter test` | No issues; 106 passed |
+| `flutter build apk --debug / --release` (arm64) | Succeeded |
+| `cargo audit` | The same 9 accepted warnings as `main` |
+| `verify-relay-ciphertext.sh` | Passed |
 
-## 4. 真机验收
+## 4. Real-device acceptance
 
-环境：OnePlus 9 Pro（LE2125），Android 14；debug 包；中继与 TUI 宿主机在本机，经 `adb reverse`（USB，回环网络，手机在充电）。
+Environment: OnePlus 9 Pro (LE2125), Android 14; debug build; relay and TUI host on the local machine through `adb reverse` (USB, loopback network, phone charging).
 
-| 场景 | 结果 |
+| Scenario | Result |
 |---|---|
-| 邮箱登录、8 位设备码添加宿主机 | 通过 |
-| TUI 宿主机确认加入，允许后连上 | 通过 |
-| 等确认时的提示、重复点击 | 通过（修复后） |
-| 撰写栏粘贴 110 行一次发送 | 通过，逐行完整执行 |
-| 向上翻历史；中继重启后自动重连并补历史 | 通过（断开约 1 分钟，200 行） |
-| 前台服务与常驻通知；“停止后台连接” | 通过 |
-| busy→idle 通知：后台、划掉最近任务、锁屏 | 通过（模拟 claude 状态文件） |
-| 点通知 | 回到离开时的页面，并非按事件跳到对应会话 |
-| 划掉后重开 | 回到原会话页 |
-| 账号页中继公钥与服务端日志比对 | 一致 |
+| Email sign-in, add host with 8-digit code | Passed |
+| TUI host confirms joining; connected after Allow | Passed |
+| Hint while waiting for confirmation, repeated taps | Passed (after fix) |
+| Paste 110 lines in the compose box and send once | Passed, every line executed |
+| Scroll up through history; automatic reconnect and history catch-up after relay restart | Passed (about 1 minute disconnected, 200 lines) |
+| Foreground service and persistent notification; "Stop background connection" | Passed |
+| busy→idle notification: background, swiped from recents, locked | Passed (simulated claude status file) |
+| Tapping the notification | Returns to the page you left, not to the session named by the event |
+| Reopen after swiping away | Returns to the previous session page |
+| Relay public key on account page vs. server log | Match |
 
-未测：
+Not tested:
 
-| 项 | 原因 |
+| Item | Reason |
 |---|---|
-| 拼音输入、语音听写 | 需本人操作 |
-| Doze、蜂窝/Wi-Fi 下的后台保活、耗电 | USB 回环网络测不出 |
-| 其他品牌与 ROM | 只有一台 |
-| 真实 claude 通知与接管（#5、#14） | 接管会结束原进程并消耗 API 额度 |
-| release 包安装运行 | 手机上已有 1.0.0 正式版，未覆盖 |
+| Pinyin input, voice dictation | Needs a person |
+| Background keep-alive under Doze and cellular/Wi-Fi, power use | Cannot be measured over USB loopback |
+| Other brands and ROMs | Only one device |
+| Real claude notification and takeover (#5, #14) | Takeover ends the original process and consumes API quota |
+| Installing and running the release build | The phone already has a 1.0.0 release build, not overwritten |
 
-## 5. 路线图逐项验收
+## 5. Roadmap items
 
-✅ 验收标准已满足；🟡 代码完成、标准未满足；❌ 未做。“沿用”为本轮未复测。
+✅ acceptance criteria met; 🟡 code done, criteria not met; ❌ not done. "Carried over" means not retested in this round.
 
-| # | 项 | 判定 | 缺口 | 下一步（负责人） |
+| # | Item | Verdict | Gap | Next step (owner) |
 |---|---|---|---|---|
-| 1 | Android ABI 限制 | ✅ 沿用 | — | — |
-| 2 | 对比表勘误 | ✅ 沿用 | 线上页面未复核 | — |
-| 3 | 版本不兼容报错 | ✅ | — | — |
-| 4 | 项目列表先返回 | 🟡 | 无 210 仓库首屏 < 1 秒实测 | 计时（你） |
-| 5 | 真实 claude 接管 | ❌ | [Takeover-Validation](Takeover-Validation) 未执行 | 按指南走一次（你） |
-| 6 | 撰写栏 | 🟡 | 拼音、听写 | 真机各发一条（你） |
-| 7 | 真机验收冲刺 | ❌ | 弱网、旋转、小屏、Windows 等 | 真机 + Windows（你） |
-| 8 | 滚动历史 | 🟡 | 断开 5 分钟、500 行未测 | 真机（你） |
-| 9 | 本地通知 | 🟡 | 点击不跳到对应会话；仅一台 USB 真机 | 决定是否做跳转（你） |
-| 10 | 确认加入 | 🟡 | 命令行宿主机无法确认（Q-11） | §6 |
-| 11 | 运营加固 | ❌ | 无防刷、告警、恢复演练；官网 `/privacy.html` 返回 404 | 提供运营主体信息（你） |
-| 12 | 兼容性矩阵 | ❌ | 空模板 | 实测填表（你） |
-| 13 | 检查更新 | 🟡 | 只有手动按钮，无 24 小时内提示与开关 | 决定是否自动检查（你） |
-| 14 | 接管界面 | 🟡 | 只测到空列表 | 依赖 #5（你） |
-| 15 | 远程推送 | ❌ | 本轮决定不做 ntfy 方案 | — |
-| 16 | E2E 可验证化 | 🟡 | “第三方 30 分钟复现”未做 | 找一人照文档复现（你） |
-| 17 | 自建 15 分钟 | 🟡 | 干净 VPS 3 次计时 | 提供空白 VPS（你） |
-| 18 | 多会话监控 | ❌ | 排期“之后” | — |
+| 1 | Android ABI limit | ✅ carried over | — | — |
+| 2 | Comparison table corrections | ✅ carried over | Live page not rechecked | — |
+| 3 | Version mismatch error | ✅ | — | — |
+| 4 | Project list returns first | 🟡 | No measurement of first screen < 1 s with 210 repositories | Time it (you) |
+| 5 | Real claude takeover | ❌ | [Takeover-Validation](Takeover-Validation) not executed | Run it once following the guide (you) |
+| 6 | Compose box | 🟡 | Pinyin, dictation | Send one of each on a device (you) |
+| 7 | Real-device acceptance sprint | ❌ | Weak network, rotation, small screen, Windows and more | Device + Windows (you) |
+| 8 | Scrollback | 🟡 | 5-minute disconnect and 500 lines not tested | Device (you) |
+| 9 | Local notifications | 🟡 | Tap does not jump to the session; only one USB device | Decide whether to add the jump (you) |
+| 10 | Confirm joining | 🟡 | Command-line host cannot confirm (Q-11) | §6 |
+| 11 | Operations hardening | ❌ | No anti-abuse, alerting or restore drill; website `/privacy.html` returns 404 | Provide operator details (you) |
+| 12 | Compatibility matrix | ❌ | Empty template | Test and fill in (you) |
+| 13 | Check for updates | 🟡 | Manual button only; no 24-hour prompt or switch | Decide on automatic checking (you) |
+| 14 | Takeover UI | 🟡 | Only the empty list tested | Depends on #5 (you) |
+| 15 | Remote push | ❌ | Decided not to do the ntfy approach this round | — |
+| 16 | Verifiable E2E | 🟡 | "Third party reproduces in 30 minutes" not done | Have someone follow the doc (you) |
+| 17 | Self-host in 15 minutes | 🟡 | 3 timed runs on a clean VPS | Provide an empty VPS (you) |
+| 18 | Multi-session monitoring | ❌ | Scheduled "later" | — |
 
-## 6. 待决定
+## 6. Open decisions
 
-| 事项 | 选项 | 建议 |
+| Matter | Options | Recommendation |
 |---|---|---|
-| Q-11 命令行宿主机确认 | ① 终端内输入 `y/n`（须处理后台运行时读 tty 被挂起）② 加 `rd-host confirm <指纹>` 子命令走本地 IPC ③ 维持现状 | ② |
-| #9 点通知跳到对应会话 | ① 做 ② 改验收原文 | ② |
+| Q-11 confirmation on the command-line host | ① `y/n` in the terminal (must handle tty reads suspending a background process) ② add `rd-host confirm <fingerprint>` over local IPC ③ keep as is | ② |
+| #9 tapping a notification jumps to the session | ① implement ② change the acceptance wording | ② |

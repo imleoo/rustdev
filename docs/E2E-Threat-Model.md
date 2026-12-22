@@ -1,88 +1,88 @@
-# RustDev 端到端加密威胁模型
+# RustDev end-to-end encryption threat model
 
-本文回答一个问题：**中继（rd-server）到底能看到什么、看不到什么，以及设备私钥放在哪里。**
+This document answers one question: **what exactly can the relay (rd-server) see and not see, and where are device private keys kept.**
 
-## 1. 系统角色与信任边界
+## 1. Roles and trust boundaries
 
 ```
 ┌─────────────┐      Noise_XX      ┌─────────────┐      Noise_XX      ┌─────────────┐
-│  手机 App    │ ◄────────────────► │  rd-server  │ ◄────────────────► │  电脑宿主机  │
-│  (rd_app)   │   E2E 加密通道      │  (仅转发)    │   E2E 加密通道      │  (rd-host)  │
+│  Phone app  │ ◄────────────────► │  rd-server  │ ◄────────────────► │    Host     │
+│  (rd_app)   │   E2E channel      │ (forwards)  │   E2E channel      │  (rd-host)  │
 └─────────────┘                    └─────────────┘                    └─────────────┘
 ```
 
-- **手机 App** 与 **电脑宿主机** 之间跑 Noise_XX（X25519 + ChaChaPoly + BLAKE2s），终端内容、文件内容、git 差异等敏感数据只在这两端解密。
-- **rd-server** 只负责：认证、路由、转发密文帧。它持有自己的长期 X25519 密钥对，并参与 Noise 握手，但**拿不到**两端之间的会话密钥。
-- **TLS/wss** 只保护手机到中继的一跳；中继到宿主机若为 wss 同样只保护一跳。内容由 Noise 端到端加密，所以即使中继被攻陷，终端内容也不泄露（前提：私钥未泄露）。
+- The **phone app** and the **host** run Noise_XX (X25519 + ChaChaPoly + BLAKE2s) between them; terminal content, file content, git diffs and other sensitive data are decrypted only at these two ends.
+- **rd-server** only authenticates, routes and forwards ciphertext frames. It holds its own long-term X25519 key pair and takes part in Noise handshakes, but **cannot obtain** the session keys between the two ends.
+- **TLS/wss** protects only the phone-to-relay hop; wss from relay to host likewise protects only one hop. Content is encrypted end to end with Noise, so even a compromised relay does not leak terminal content (provided private keys have not leaked).
 
-## 2. 中继能看到什么
+## 2. What the relay can see
 
-| 数据 | 说明 |
+| Data | Notes |
 |---|---|
-| 设备 ID / 公钥 | 认证阶段由 Noise 握手交换，中继可见。 |
-| 设备名、设备类型 | 账号控制消息里携带，中继可见。 |
-| 连接时间、断开时间 | 网络层可见。 |
-| 帧长度、帧类型 | Noise 密文长度和帧头可见；内容不可见。 |
-| 流量模式 | 何时开始传输、大致频率、包大小序列。 |
-| 账号关联 | 哪些设备属于同一账号（由 server 的账号目录决定）。 |
+| Device ID / public key | Exchanged by the Noise handshake during authentication; visible to the relay. |
+| Device name and type | Carried in account control messages; visible to the relay. |
+| Connect and disconnect times | Visible at the network layer. |
+| Frame length and type | Noise ciphertext length and frame headers are visible; content is not. |
+| Traffic patterns | When transfers start, rough frequency, packet size sequences. |
+| Account links | Which devices belong to the same account (decided by the server's account directory). |
 
-## 3. 中继看不到什么
+## 3. What the relay cannot see
 
-- 终端输入输出内容。
-- 项目文件内容、git 差异。
-- 宿主机上的具体路径、会话名称、命令历史。
-- 手机与电脑之间的实际交互内容。
+- Terminal input and output.
+- Project file contents and git diffs.
+- Actual paths, session names and command history on the host.
+- The actual interaction between phone and computer.
 
-## 4. 设备私钥存放方式
+## 4. Where device private keys are kept
 
-### 4.1 手机 App（当前实现）
+### 4.1 Phone app (current implementation)
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| 存放处 | `flutter_secure_storage`（插件 11.2.0，最低 Android 7.0 / API 24）。按该版本源码：Android Keystore 里的 RSA 密钥（OAEP、SHA-256、MGF1）包装一把 AES-GCM 密钥，设备私钥用它加密后存在应用私有存储里 |
-| 内容 | 两行 hex（私钥 32 字节、公钥 32 字节），与宿主机的密钥文件同一格式 |
-| 新装 | 生成后写进安全存储并**回读比对**，写不进去就报错，不使用没存下来的身份 |
-| 从旧版升级 | 旧版的明文 `device.key` 读入、写进安全存储、回读一致后才删文件；写不进或回读不一致则保留文件继续使用 |
-| 读取失败 | 直接报错，不生成新身份、不删文件（换新身份会让账号里多一台设备、宿主机要重新确认） |
-| 调用时机 | 启动页、登录页、首页、账号页在用到密钥的连接之前都会 `await AppEnv.ensureDeviceKey()`；没调就取连接参数会抛 `StateError` |
-| 备份 | `allowBackup=false` + `backup_rules.xml` / `data_extraction_rules.xml`，云备份与设备迁移不带走（插件文档指出，备份恢复后 Keystore 密钥缺失会让读取失败） |
-| 验证状态 | 迁移、新装、写入失败等路径有单元测试；**Android Keystore 的实际读写没有在真机上验证** |
-| 风险 | root 设备或调试环境仍可读取；应用沙箱是主要边界，不是硬件级保护 |
+| Storage | `flutter_secure_storage` (plugin 11.2.0, minimum Android 7.0 / API 24). Per that version's source: an RSA key in Android Keystore (OAEP, SHA-256, MGF1) wraps an AES-GCM key, which encrypts the device private key stored in app-private storage |
+| Content | Two hex lines (32-byte private key, 32-byte public key), the same format as the host key file |
+| New install | Generated, written to secure storage and **read back for comparison**; if it cannot be written an error is raised and the unsaved identity is not used |
+| Upgrade from old versions | The old plaintext `device.key` is read, written to secure storage, and deleted only after the read-back matches; otherwise the file is kept and still used |
+| Read failure | Raises an error; no new identity is generated and nothing is deleted (a new identity would add a device to the account and require re-confirmation on the host) |
+| When called | Start, sign-in, home and account pages `await AppEnv.ensureDeviceKey()` before any connection that uses the key; fetching connection parameters without it throws `StateError` |
+| Backup | `allowBackup=false` + `backup_rules.xml` / `data_extraction_rules.xml`, so cloud backup and device transfer do not carry it (the plugin docs note that a restore without the Keystore key makes reads fail) |
+| Verification | Migration, new install and write-failure paths have unit tests; **actual Android Keystore reads and writes are not verified on a real device** |
+| Risk | Still readable on rooted devices or in debugging environments; the app sandbox is the main boundary, not hardware protection |
 
-### 4.2 手机 App（进一步目标）
+### 4.2 Phone app (further goal)
 
-未来可把 X25519 私钥直接生成并存储在 Android Keystore 中（密钥不可导出），使私钥完全不以内嵌形式存在。当前是“Keystore 包装的加密存储”，已能挡住备份、迁移和普通读取，但尚未达到硬件级密钥保护，见 [Competitive-Roadmap](Competitive-Roadmap.md) §1.2 #16。
+In future the X25519 private key can be generated and kept inside Android Keystore (non-exportable), so it never exists in app-readable form. Today's "Keystore-wrapped encrypted storage" already blocks backup, transfer and ordinary reads, but is not hardware-level key protection; see [Competitive-Roadmap](Competitive-Roadmap.md) §1.2 #16.
 
-### 4.3 电脑宿主机
+### 4.3 Host
 
-- macOS：`~/Library/Application Support/RustDev/host.key`
-- Linux：`~/.config/rustdev/host.key`（命令行版由 `--key` 指定）
-- 权限：Unix 下 0600。
-- 丢失后果：换新身份，需要重新加入账号。
+- macOS: `~/Library/Application Support/RustDev/host.key`
+- Linux: `~/.config/rustdev/host.key` (command-line version: `--key`)
+- Permissions: 0600 on Unix.
+- If lost: a new identity is created and must rejoin the account.
 
-## 5. 已知攻击面与缓解
+## 5. Known attack surface and mitigations
 
-| 攻击面 | 影响 | 缓解 |
+| Attack | Impact | Mitigation |
 |---|---|---|
-| 中继被攻陷 | 可记录流量元数据、重放/篡改密文帧、冒充 server | 设备公钥指纹人工核对；wss/TLS；未来可做 pin 自动提示。 |
-| 设备私钥泄露 | 攻击者可冒充该设备 | 私钥只存私有目录；备份排除；未来进 Keystore。 |
-| 账号目录被篡改 | server 可为账号登记伪造设备 | 设备首次连接需在宿主机确认（0.2.0 已做）；指纹核对。 |
-| 中间人（无 pin） | 用户不填 server pin 时，Noise_XX 只认证中继，不认证中继背后的身份 | 发布版写死 `RD_SERVER`/`RD_PIN`；App 连接时比对 pin，并在“账号与设备”页显示中继公钥。 |
+| Relay compromised | Can record traffic metadata, replay or tamper with ciphertext frames, impersonate the server | Compare device public key fingerprints by hand; wss/TLS; automatic pin prompting could be added. |
+| Device private key leaked | Attacker can impersonate that device | Key kept only in private storage; excluded from backup; later moved into Keystore. |
+| Account directory tampered with | Server can register a forged device on an account | A device's first connection must be confirmed on the host (done in 0.2.0); fingerprint comparison. |
+| Man in the middle (no pin) | If the user enters no server pin, Noise_XX authenticates only the relay, not who is behind it | Release builds compile in `RD_SERVER`/`RD_PIN`; the app compares the pin on connect and shows the relay public key under "Account and devices". |
 
-## 6. 可验证性
+## 6. Verifiability
 
-| # | 要证明什么 | 做法 | 预期结果 |
+| # | What to prove | How | Expected result |
 |---|---|---|---|
-| 1 | 中继收到的终端流量里没有明文 | 仓库根目录运行 `./scripts/verify-relay-ciphertext.sh`（需要 cargo；macOS 或 Linux） | 打印中继收到的数据帧数与字节数，末行 `✓ 验证通过` |
-| 2 | 连的是预期的中继 | App“账号与设备”页的“中继公钥”与部署时打印的公钥比对 | 两者一致；登录页填了 pin 时不一致会直接连不上 |
-| 3 | 连的是预期的设备 | App 显示的设备指纹与宿主机日志里的指纹比对 | 两者一致 |
+| 1 | The relay receives no plaintext in terminal traffic | Run `./scripts/verify-relay-ciphertext.sh` at the repository root (needs cargo; macOS or Linux) | Prints the number and bytes of data frames received by the relay, ending with `✓ 验证通过` (verification passed) |
+| 2 | You are connected to the expected relay | Compare "Relay public key" on the app's "Account and devices" page with the key printed at deployment | They match; if a pin was entered at sign-in, a mismatch simply fails to connect |
+| 3 | You are connected to the expected device | Compare the device fingerprint shown in the app with the one in the host log | They match |
 
-第 1 项在本机起真实的中继、宿主机（真实 PTY）与客户端，检查中继收到的每个数据帧：键入的内容和命令算出的输出都不在其中；客户端屏幕能读到同样内容，作为对照。用例是 `crates/rd-host/tests/protocol_e2e.rs` 的 `relay_sees_no_plaintext_of_a_real_terminal_session`。它抓的是中继进程收到的载荷，不是网卡流量；要在自己的部署上复核，可另用 `tcpdump` 抓包（`wss://` 下只能看到 TLS 密文）。
+Item 1 starts a real relay, host (real PTY) and client locally and checks every data frame the relay receives: neither the typed input nor the output computed by the command appears in them, while the client screen shows the same content as a control. The test is `relay_sees_no_plaintext_of_a_real_terminal_session` in `crates/rd-host/tests/protocol_e2e.rs`. It inspects the payload received by the relay process, not NIC traffic; to recheck your own deployment, capture with `tcpdump` as well (with `wss://` only TLS ciphertext is visible).
 
-## 7. 未来工作
+## 7. Future work
 
-- [x] 私钥进 Android Keystore 保护的安全存储（0.3.0 #16 子项）：代码与单元测试完成，真机未验证。
-- [ ] 把 X25519 私钥直接生成在 Android Keystore 内，实现不可导出的硬件级密钥。
-- [x] App“账号与设备”页显示中继公钥，填了 pin 时说明一致。
-- [ ] App 首次连接时弹出中继公钥，用户确认后自动固定。
-- [ ] 宿主机侧对“新设备首次连接”做强制确认（0.2.0 已实现，需在威胁模型中注明中继仍能看到“何时确认”这一元数据）。
+- [x] Private key in secure storage protected by Android Keystore (part of 0.3.0 #16): code and unit tests done, not verified on a device.
+- [ ] Generate the X25519 private key inside Android Keystore for a non-exportable hardware-level key.
+- [x] The app's "Account and devices" page shows the relay public key and says whether it matches the entered pin.
+- [ ] On first connection the app shows the relay public key and pins it automatically after the user confirms.
+- [ ] Mandatory host-side confirmation of "first connection from a new device" (implemented in 0.2.0; the threat model should note that the relay still sees the metadata of when confirmation happens).
