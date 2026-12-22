@@ -1,13 +1,13 @@
 # 会话接管：本机与手机共用同一个 CLI 会话
 
-状态（2026-12-13）：**M1（方案 B）、M2（claude）、M3（codebuddy、codex、agy 的发现）已实现；本机桌面界面与控制台界面已有“其他终端里的工具”列表与接管；手机 App 的界面未做**。目标：本机正在用的 claude / codex / codebuddy / agy，手机可以接着控制。
+状态（2026-12-13）：**M1（方案 B）、M2（claude）、M3（codebuddy、codex、agy 的发现）已实现；本机桌面界面、控制台界面与手机 App 都有“其他终端里的工具”列表与接管；手机 App 的界面代码完成（0.3.0 #14），真机未验收**。目标：本机正在用的 claude / codex / codebuddy / agy，手机可以接着控制。
 
 | 里程碑 | 状态 |
 |---|---|
 | M1 方案 B：本机经 host 启动与挂接 | ✅ 代码在 `crates/rd-host/src/local.rs`、`local_client.rs`；集成测试 `tests/local.rs`（9 项）、客户端单元测试 6 项；真实二进制在伪终端里端到端 11 项通过 |
 | M2 方案 A：claude 的发现与接管 | ✅ 协议升到 4；代码在 `crates/rd-host/src/external.rs`；单元测试 16 项，全链路端到端 1 项（真实 `ps`、真实伪终端里的进程、真实 SIGTERM、完整 Noise 链路）；7 项变异检查全部被抓住。**未用真实 claude 完成一次接管**，见 §4.5 |
 | M3 方案 A：codex、codebuddy、agy | ✅ 2026-12-13 在真实进程上实测并实现：codebuddy 经 pid 文件**确认**；codex 按目录与启动时间**推测**（接管需确认）；agy 没有可靠映射，**只列出、不能接管**。代码在 `external.rs`，`rd-host external` 可打印本机的发现结果；单元测试覆盖解释器启动的命令行、pid 文件校验、codex 会话匹配的各种情形 |
-| M4 界面 | 本机桌面界面（右栏“本机其他终端里的 AI 工具”）与控制台界面（`E` 键）✅；手机 App ⏳ 未做：M1 不需要改 App，手机的会话列表本来就能看到本机启动的会话 |
+| M4 界面 | 本机桌面界面（右栏“本机其他终端里的 AI 工具”）与控制台界面（`E` 键）✅；手机 App 🟡 代码与单元测试完成（0.3.0 #14：会话页入口、确认对话框、busy 提示），**未在真机对真实 claude 走通**；M1 不需要改 App，手机的会话列表本来就能看到本机启动的会话 |
 
 ## 1. 结论
 
@@ -143,7 +143,7 @@ sequenceDiagram
 
 ### 4.4 协议变更
 
-协议版本 3 → 4，变体只在枚举末尾追加（规则见 [设计与协议](Design) §4.7）。**新 host 与旧 App 互相不通**（`expected Hello with version 4`），需要同时升级。App 侧目前收到 `External` 会丢弃（`rd-app-bridge` 未转给 Dart），界面在 M4。
+协议版本 3 → 4，变体只在枚举末尾追加（规则见 [设计与协议](Design) §4.7）。**新 host 与旧 App 互相不通**（`expected Hello with version 4`），需要同时升级。App 侧从 0.3.0 #14 起把 `External` 转给 Dart（`HostEvent.externals`）。
 
 | 方向 | 新增 | 含义 |
 |---|---|---|
