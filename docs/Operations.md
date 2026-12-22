@@ -1,118 +1,118 @@
-# 运营后台与运维手册
+# Operations console and maintenance manual
 
-面向服务运营者。后台本身只监听服务器的环回地址；可以经 nginx 的公网入口访问（`https://<域名>/rustdev-admin/`），也可以经 SSH 隧道访问。终端内容 server 看不到，后台自然也看不到。
+For service operators. The console listens only on the server's loopback address; it can be reached through a public nginx entry (`https://<domain>/rustdev-admin/`) or an SSH tunnel. The server cannot see terminal content, so neither can the console.
 
-## 1. 架构
+## 1. Architecture
 
 ```
-运营者浏览器 ──https──▶ nginx /rustdev-admin/ ──▶ 127.0.0.1:ADMIN_PORT（rd-server 内置后台，Bearer 令牌）
-             └──SSH 隧道──────────────────────────▶ 同一个端口（备用）
-用户 App / host ──wss──▶ nginx ──▶ 127.0.0.1:BIND_PORT（rd-server）──▶ accounts.redb + pepper
-                                                    └─▶ Resend（邮件验证码）
+Operator browser ──https──▶ nginx /rustdev-admin/ ──▶ 127.0.0.1:ADMIN_PORT (rd-server built-in console, Bearer token)
+             └──SSH tunnel─────────────────────────▶ same port (fallback)
+User app / host ──wss──▶ nginx ──▶ 127.0.0.1:BIND_PORT (rd-server) ──▶ accounts.redb + pepper
+                                                    └─▶ Resend (email codes)
 ```
 
-## 2. 启动参数与密钥
+## 2. Startup flags and secrets
 
-| 参数 | 含义 |
+| Flag | Meaning |
 |---|---|
-| `--accounts DIR` | 账号库目录：`accounts.redb`、`pepper`、`admin.token`、`backups/` |
-| `--registration open\|allowlist\|closed` | 仅首次启动的默认值；运营后台保存过设置后，以保存的为准 |
-| `--allow-contact V` | 名单内的邮箱，可重复（只在 `--registration allowlist` 时起作用） |
-| `--country-codes 86,1` | **已无效**：手机号登录已下线（2026-12-20），参数仅为兼容保留 |
-| `--email none\|dev\|resend` | 验证码通道；`dev` 会把验证码写进日志，**禁止用于线上**。`--sms` 同理**已无效**，不要配置 |
-| `--email-daily-cap` | 滚动 24 小时全站邮件上限（默认 100），到顶后一律拒发。`--sms-daily-cap` 已无效 |
-| `--admin-bind 127.0.0.1:PORT` | 启用后台；非环回地址会被拒绝 |
-| `--admin-token-file FILE` | 默认 `DIR/admin.token`，不存在则生成 256 位随机令牌（0600） |
-| `--admin-allow-host 域名` | 经 nginx 公网访问后台时，放行代理转来的 Host（站点域名），可重复；默认只认 `127.0.0.1`、`localhost`、`[::1]`，其他 Host 返回 403 |
-| `--dev-open-routing` | **仅本机开发**：不要求两台设备同一账号就放行路由（宿主机仍会拒绝）。启动时会打印警告，绝不要用在对外的服务器上 |
-| 没给 `--accounts` | 启动时警告：没有任何设备能路由到另一台设备（旧的配对方式已移除，账号是唯一的放行依据） |
+| `--accounts DIR` | Account store directory: `accounts.redb`, `pepper`, `admin.token`, `backups/` |
+| `--registration open\|allowlist\|closed` | Default for the first start only; once the console saves settings, those win |
+| `--allow-contact V` | Allowlisted email, repeatable (only with `--registration allowlist`) |
+| `--country-codes 86,1` | **Inactive**: phone sign-in was removed (2026-12-20); kept for compatibility only |
+| `--email none\|dev\|resend` | Code channel; `dev` writes codes to the log and is **forbidden in production**. `--sms` is likewise **inactive**; do not configure it |
+| `--email-daily-cap` | Site-wide email cap over a rolling 24 hours (default 100); beyond it everything is refused. `--sms-daily-cap` is inactive |
+| `--admin-bind 127.0.0.1:PORT` | Enables the console; non-loopback addresses are refused |
+| `--admin-token-file FILE` | Default `DIR/admin.token`; a 256-bit random token (0600) is generated if absent |
+| `--admin-allow-host domain` | When reaching the console through public nginx, accept the proxied Host (site domain), repeatable; by default only `127.0.0.1`, `localhost`, `[::1]` are accepted and others get 403 |
+| `--dev-open-routing` | **Local development only**: routes without requiring the same account (hosts still refuse). Prints a warning at start; never use on a public server |
+| No `--accounts` | Warns at start: no device can route to another (old pairing removed; the account is the only basis for admission) |
 
-密钥只走环境变量（systemd `EnvironmentFile`，权限 0600，不进仓库、不进日志）：
+Secrets come only from environment variables (systemd `EnvironmentFile`, mode 0600, never in the repository or logs):
 
-| 变量 | 说明 |
+| Variable | Notes |
 |---|---|
-| `RESEND_API_KEY`、`RESEND_FROM` | 发信域名必须已在 Resend 验证；`RESEND_FROM` 形如 `RustDev <login@你的域名>` |
-| `TENCENT_*` | **已无效**：短信通道没有入口可达，不需要配置，也不要把腾讯云密钥放进服务器 |
+| `RESEND_API_KEY`, `RESEND_FROM` | The sending domain must be verified in Resend; `RESEND_FROM` looks like `RustDev <login@your-domain>` |
+| `TENCENT_*` | **Inactive**: no entry point reaches the SMS channel; do not configure it or put Tencent Cloud keys on the server |
 
-## 3. 后台功能
+## 3. Console features
 
-| 页面 | 能做什么 | 对应接口 |
+| Page | What you can do | API |
 |---|---|---|
-| 概览 | 账号数、设备数、在线数、24 小时邮件用量及上限（短信一栏恒为 0，界面仍显示）、等待认领的宿主机 | `GET /api/overview` |
-| 用户 | 按邮箱、编号、掩码片段查（存量手机号账号也能按掩码查到）；看设备与指纹；停用、恢复、删除账号；移除设备 | `GET /api/users`、`/api/users/{id}`、`POST …/suspend`、`POST …/unsuspend`、`DELETE /api/users/{id}?confirm={id}`、`DELETE /api/devices/{hex}` |
-| 审计 | 最近事件：发码、登录失败、注册、设备增删、停用、设置变更 | `GET /api/audit` |
-| 设置 | 注册策略、名单、邮件上限、单 IP 上限；保存即生效并持久化（界面里的短信上限与国家码已无效） | `GET/PUT /api/settings` |
-| 指标 | Prometheus 文本 | `GET /metrics` |
+| Overview | Account, device and online counts, email usage in 24 h and its cap (the SMS column is always 0 but still shown), hosts waiting to be claimed | `GET /api/overview` |
+| Users | Search by email, ID or mask fragment (legacy phone accounts are findable by mask); view devices and fingerprints; suspend, unsuspend, delete accounts; remove devices | `GET /api/users`, `/api/users/{id}`, `POST …/suspend`, `POST …/unsuspend`, `DELETE /api/users/{id}?confirm={id}`, `DELETE /api/devices/{hex}` |
+| Audit | Recent events: code sends, sign-in failures, registrations, device changes, suspensions, setting changes | `GET /api/audit` |
+| Settings | Registration policy, allowlist, email cap, per-IP cap; saved values take effect and persist (the SMS cap and country codes in the UI are inactive) | `GET/PUT /api/settings` |
+| Metrics | Prometheus text | `GET /metrics` |
 
-停用立即切断该账号全部连接并禁止登录与路由，数据保留；删除不可恢复，接口要求重复账号编号确认。
+Suspension immediately cuts all of the account's connections and forbids sign-in and routing, keeping data. Deletion is irreversible, and the API requires repeating the account ID to confirm.
 
-## 4. 访问方式
+## 4. Access
 
-### 4.1 公网入口（日常用这个）
+### 4.1 Public entry (for daily use)
 
-浏览器打开 **`https://<域名>/rustdev-admin/`**（末尾的斜杠不能少，没有会自动补），输入令牌。
+Open **`https://<domain>/rustdev-admin/`** in a browser (the trailing slash matters and is added if missing) and enter the token.
 
 ```bash
-ssh <服务器> 'cat ~/rustdev/accounts/admin.token' | pbcopy    # 令牌放进剪贴板（macOS），引号不能省
+ssh <server> 'cat ~/rustdev/accounts/admin.token' | pbcopy    # copy the token to the clipboard (macOS); keep the quotes
 ```
 
-| 防护 | 说明 |
+| Protection | Notes |
 |---|---|
-| 令牌 | 256 位随机，只在服务器上（权限 0600），浏览器只存在标签页的 sessionStorage。页面本身不含数据，没有令牌什么也看不到 |
-| 失败限流 | 同一来源 IP 在 10 分钟内令牌错误 8 次，锁定 15 分钟；锁定期间连正确的令牌也不受理（返回 429，不是 401）。来源取自 nginx 写入的 `X-Real-IP`，只在连接来自环回时才信任 |
-| Host 白名单 | 后台只认环回名和启动参数 `--admin-allow-host` 指定的域名，其他 Host 一律 403 |
-| IP 白名单（可选） | `server.yaml` 里填 `server.admin_allow_ips: [你的出口 IP]` 后重新运行 `scripts/deploy-admin-nginx.sh`，nginx 只放行这些 IP，其余返回 403。**建议填**：这是令牌之外的第二道门，出口 IP 经常变的话就别填 |
-| 传输 | 走站点已有的 HTTPS 证书 |
+| Token | 256-bit random, only on the server (0600); the browser keeps it only in the tab's sessionStorage. The page itself contains no data; without the token you see nothing |
+| Failure limit | 8 wrong tokens from one source IP within 10 minutes locks it for 15 minutes; while locked even the correct token is refused (429, not 401). The source is the `X-Real-IP` set by nginx, trusted only for loopback connections |
+| Host allowlist | The console accepts loopback names and the domains given by `--admin-allow-host`; other Hosts get 403 |
+| IP allowlist (optional) | Set `server.admin_allow_ips: [your egress IP]` in `server.yaml` and rerun `scripts/deploy-admin-nginx.sh`; nginx then admits only those IPs and returns 403 to others. **Recommended**: a second door beyond the token; skip it if your egress IP changes often |
+| Transport | The site's existing HTTPS certificate |
 
-开放与关闭入口：
+Opening and closing the entry:
 
-| 操作 | 命令 |
+| Action | Command |
 |---|---|
-| 开放（或更新白名单） | `./scripts/deploy-admin-nginx.sh`：基线对比、`nginx -t` 通过才平滑重载、验证页面 200 与无令牌接口 401，不通过自动撤销 |
-| 关闭 | `./scripts/deploy-admin-nginx.sh --remove`，之后只能用 4.2 的隧道 |
+| Open (or update allowlist) | `./scripts/deploy-admin-nginx.sh`: baseline comparison, graceful reload only if `nginx -t` passes, checks page 200 and tokenless API 401, reverts automatically on failure |
+| Close | `./scripts/deploy-admin-nginx.sh --remove`; afterwards only the tunnel in 4.2 works |
 
-### 4.2 SSH 隧道（备用，入口关闭或不可用时）
+### 4.2 SSH tunnel (fallback when the entry is closed or unavailable)
 
 ```bash
-ssh -N -L 18444:127.0.0.1:18444 <服务器>      # 本机开隧道，保持这个终端不关
-open http://127.0.0.1:18444/                  # 浏览器输入令牌，令牌取法同上
+ssh -N -L 18444:127.0.0.1:18444 <server>      # open the tunnel; keep this terminal open
+open http://127.0.0.1:18444/                  # enter the token in the browser, obtained as above
 ```
 
-隧道方式下后台直接收到环回连接，没有 `X-Real-IP`，来源按 `127.0.0.1` 计，和公网入口的来源互不影响。
+Through a tunnel the console receives a loopback connection without `X-Real-IP`, so the source counts as `127.0.0.1`, independent of sources on the public entry.
 
-## 5. 日常运维
+## 5. Routine operations
 
-| 事项 | 做法 | 验收 |
+| Task | How | Acceptance |
 |---|---|---|
-| 备份 | **自动**：服务每天一次把一致的快照连同 `pepper` 写到 `账号目录/backups/<时间戳>/`，保留最近 7 份；后台“设置”页有“立即备份”（`POST /api/backup`）。**这些备份在同一台机器上，不防整机故障**：定期把 `backups/` 拷到别处（`scp` 或对象存储） | 自动化测试里用备份在全新目录启动，账号、设备、号码映射都在 |
-| 恢复 | 停服务；把某份备份里的 `accounts.redb` 与 `pepper` 复制成账号目录里的同名文件（旧文件先改名保留）；启动 | 后台用户数与备份时刻一致，老用户无需重新登录 |
-| 丢失 `pepper` | 所有邮箱（及存量手机号）哈希失效，**所有人无法登录**，只能清库重来；备份已包含它，权限 0600 | — |
-| 轮换后台令牌 | 删除 `admin.token` 并重启 | 旧令牌返回 401 |
-| 被刷邮件 | 后台设置里把注册策略改成“仅名单”或“关闭”，或调低上限，立即生效 | 概览里用量不再增长 |
-| 滥用账号 | 后台“停用”并填原因 | 该账号设备被断开，审计有 `admin_suspend` |
-| 用户要求注销 | 用户可在 App 里自助注销；也可后台删除 | 审计有 `account_deleted`，同一邮箱再登录是新账号 |
-| 升级 server | `scripts/build-server-vps.sh` 构建、`scripts/deploy-server.sh` 部署（基线对比、SHA-256 校验、保留 3 份旧版、状态码变化或起不来就自动回滚，见 [VPS 部署](Deployment) §9）。账号数据保留，在线连接断开后客户端自动重连，**宿主机上的会话不受影响**，host 重启才会丢会话 | 概览在线数恢复 |
-| 把人加进注册名单 | 后台“设置”页改名单并保存，立即生效，不用重启 | 审计里有设置变更 |
+| Backup | **Automatic**: once a day the service writes a consistent snapshot with the `pepper` to `accounts-dir/backups/<timestamp>/`, keeping 7; "Back up now" on the Settings page (`POST /api/backup`). **These backups are on the same machine and do not protect against losing it**: copy `backups/` elsewhere regularly (`scp` or object storage) | An automated test starts from a backup in a fresh directory and accounts, devices and number mappings are there |
+| Restore | Stop the service; copy `accounts.redb` and `pepper` from a backup into the account directory under the same names (rename the old ones first); start | User count matches the backup; existing users need not sign in again |
+| `pepper` lost | All email (and legacy phone) hashes become invalid and **nobody can sign in**; the only option is a fresh store. Backups include it, mode 0600 | — |
+| Rotate the console token | Delete `admin.token` and restart | Old token returns 401 |
+| Email abuse | In console settings switch registration to "allowlist" or "closed", or lower the cap; immediate | Usage on the overview stops growing |
+| Abusive account | "Suspend" in the console with a reason | Its devices disconnect; audit has `admin_suspend` |
+| Deletion request | Users can delete in the app; or delete in the console | Audit has `account_deleted`; signing in with the same email creates a new account |
+| Upgrade the server | Build with `scripts/build-server-vps.sh`, deploy with `scripts/deploy-server.sh` (baseline comparison, SHA-256 check, keeps 3 old versions, rolls back automatically if status codes change or it fails to start, see [VPS deployment](Deployment) §9). Account data is kept; online connections drop and clients reconnect automatically; **sessions on hosts are unaffected**, only a host restart loses sessions | Online count recovers |
+| Add someone to the allowlist | Edit and save on the console "Settings" page; immediate, no restart | Audit records the settings change |
 
-## 6. 告警建议（用 `/metrics`）
+## 6. Suggested alerts (from `/metrics`)
 
-| 指标 | 建议阈值 | 含义 |
+| Metric | Suggested threshold | Meaning |
 |---|---|---|
-| `rustdev_codes_sent_24h / rustdev_codes_daily_cap` | ≥ 0.8 | 接近熔断，可能被刷或真实增长 |
-| `rustdev_ctl_rate_limited_total` 增速 | 持续上升 | 有客户端在高频请求 |
-| `rustdev_routes_total{result="denied"}` 增速 | 持续上升 | 有设备在尝试未授权访问 |
-| `rustdev_online_devices_now` | 骤降为 0 | server 重启或网络故障 |
-| 审计里 `claim_failed` 事件（没有对应指标，要在后台“审计”页看） | 短时间内大量出现 | 有人在猜宿主机设备码（8 位数字）。限制是每账号失败 5 次、每 IP 失败 20 次后冷却 10 分钟；持续出现时把注册策略改成“仅名单”或“关闭”，并停用相关账号 |
+| `rustdev_codes_sent_24h / rustdev_codes_daily_cap` | ≥ 0.8 | Near the breaker: abuse or real growth |
+| Growth rate of `rustdev_ctl_rate_limited_total` | Rising steadily | A client is making high-frequency requests |
+| Growth rate of `rustdev_routes_total{result="denied"}` | Rising steadily | A device is attempting unauthorized access |
+| `rustdev_online_devices_now` | Sudden drop to 0 | Server restart or network failure |
+| `claim_failed` audit events (no metric; see the console "Audit" page) | Many in a short time | Someone is guessing host device codes (8 digits). Limits are a 10-minute cooldown after 5 failures per account or 20 per IP; if it persists, switch registration to "allowlist" or "closed" and suspend the accounts involved |
 
-## 7. 已知边界
+## 7. Known boundaries
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| 单机单实例 | 账号库是嵌入式 redb，只能一个进程打开；没有高可用 |
-| 信任模型 | 账号模式下 server 在信任链里（见 [账号体系](Accounts) §3），公开服务必须在隐私说明里写明 |
-| 邮箱别名 | `a+1@x.com` 与 `a@x.com` 被视为不同邮箱，开放注册时可以用别名批量注册；靠单 IP 与全站上限约束 |
-| 图形验证码 | 尚未实现，开放注册到公网前必须补，否则只靠限流与熔断 |
-| 后台公网入口只靠令牌 | 令牌泄露（剪贴板、截图、浏览器历史里没有，但可能在终端滚动记录里）就等于后台全部权限：能停用与删除账号、改注册策略。泄露后立刻删除 `admin.token` 并重启服务换新令牌；有固定出口 IP 就填 `admin_allow_ips` |
-| 失败限流的记录 | 只在内存里，重启清零；同时最多跟踪 1 万个来源，满了清空 |
-| 设备码认领的失败计数 | 按账号和按 IP 的计数都只在内存里，重启清零；冷却时长与阈值目前是代码里的默认值（5 次、20 次、10 分钟），后台没有开关 |
-| 设备码的强度 | 8 位纯数字（10⁸ 种），靠失败限制与 10 分钟有效期兜底；残余风险与更强的做法见 [账号体系](Accounts) §5.3 |
+| Single machine, single instance | The account store is embedded redb, openable by one process only; no high availability |
+| Trust model | In account mode the server is in the trust chain (see [Accounts](Accounts) §3); a public service must say so in its privacy notice |
+| Email aliases | `a+1@x.com` and `a@x.com` count as different emails, so aliases allow bulk sign-up under open registration; bounded by the per-IP and site-wide caps |
+| Image captcha | Not implemented; needed before opening registration to the public internet, otherwise only rate limits and the breaker protect |
+| Public console entry relies on the token | A leaked token (not in clipboard history, screenshots or browser history, but possibly in terminal scrollback) means full console rights: suspend and delete accounts, change registration policy. After a leak delete `admin.token` and restart immediately; set `admin_allow_ips` if you have a fixed egress IP |
+| Failure limit records | Memory only, reset on restart; at most 10,000 sources tracked, cleared when full |
+| Device code claim counters | Per-account and per-IP counters are memory only and reset on restart; cooldown and thresholds are code defaults (5, 20, 10 minutes) with no console switch |
+| Device code strength | 8 digits (10⁸), backed by failure limits and a 10-minute lifetime; residual risk and stronger approaches in [Accounts](Accounts) §5.3 |
