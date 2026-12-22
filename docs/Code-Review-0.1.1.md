@@ -1,115 +1,115 @@
-# 0.1.1 代码评审
+# 0.1.1 code review
 
-- 范围：工作区未提交改动相对 `v0.1.0`（基线 `1483d28`），10 个文件，+172 / −64。0.1.1 尚未提交、未打 tag。
-- 验证：`cargo test -p rd-core --lib client`、`cargo test -p rd-host --lib projects` 均通过；e2e 与 Flutter 测试未跑。
-- 对照：[Competitive-Roadmap](Competitive-Roadmap) 第 1-4 项（0.1.1 范围）。
+- Scope: uncommitted working tree changes relative to `v0.1.0` (baseline `1483d28`), 10 files, +172 / −64. 0.1.1 not yet committed or tagged.
+- Verification: `cargo test -p rd-core --lib client` and `cargo test -p rd-host --lib projects` pass; e2e and Flutter tests not run.
+- Measured against: items 1–4 of [Competitive-Roadmap](Competitive-Roadmap) (the 0.1.1 scope).
 
-## 1. 结论
+## 1. Conclusion
 
-| 路线图项 | 改动 | 结论 |
+| Roadmap item | Change | Verdict |
 |---|---|---|
-| 1 Android `abiFilters` | `build.gradle.kts` 只允许 arm64-v8a | 通过 |
-| 2 对比表勘误 | 改 Claude 推送格（README、网站中英文、`gen-compare.py`） | 待确认：无出处 |
-| 3 版本不兼容报错 | `client.rs` 按版本范围判断升级哪一端 | **不通过**：方向反了（P0） |
-| 4 项目列表先返回 | `ListProjects` 先发骨架，后台补 git 信息 | **不通过**：阻塞 + 无限流（P0/P1） |
+| 1 Android `abiFilters` | `build.gradle.kts` allows arm64-v8a only | Pass |
+| 2 Comparison table correction | Changed the Claude push cell (README, both website languages, `gen-compare.py`) | To confirm: no source |
+| 3 Version mismatch error | `client.rs` decides which side to upgrade from the version range | **Fail**: direction reversed (P0) |
+| 4 Project list returns first | `ListProjects` sends a skeleton first, fills git info in the background | **Fail**: blocking + unbounded (P0/P1) |
 
-## 2. 问题清单
+## 2. Findings
 
-| # | 级别 | 位置 | 问题 | 修法 | 验收 |
+| # | Level | Location | Problem | Fix | Acceptance |
 |---|---|---|---|---|---|
-| 1 | P0 | `crates/rd-core/src/client.rs` `version_mismatch_error` | 文案方向反了，且单测固化了错误 | 见 §3.1 | 两个方向各一例，断言具体升级哪一端；旧代码须失败 |
-| 2 | P0 | `crates/rd-host/src/handler.rs` `ListProjects` 分支；`projects.rs` `collect` | 同步 `scan()` 跑在 async 上下文 | 见 §3.2 | 慢目录下终端输出不被卡住；一次请求只扫一次 |
-| 3 | P1 | `handler.rs` `ListProjects` 分支 | 后台补全每次请求都 `tokio::spawn`，无限流、无去重、断线不取消 | 每连接同时只保留一个补全任务，新请求取消旧任务；连接断开时取消 | 连发 20 次 `ListProjects`，同时运行的补全任务不超过 1 个 |
-| 4 | P1 | `projects.rs` `list_skeleton`；`apps/rd_app/lib/remote_terminal.dart:249` | 骨架里 `dirty: false` 等于"干净"，App 收到第一条就清掉加载圈并整体覆盖列表，刷新时分支与改动标记闪空 | 收到第二条之前，不用骨架的 git 字段覆盖已有值 | 下拉刷新时已显示的分支不消失 |
-| 5 | P1 | `crates/rd-host/tests/protocol_e2e.rs` | 核心行为无测试 | 补三条：第一条消息 git 字段为空；第一条先于第二条到；慢仓库不阻塞第一条 | 三条在旧实现上失败 |
-| 6 | P2 | `Cargo.toml`、`apps/rd_app/pubspec.yaml`、`CHANGELOG.md`、README/网站成熟度格 | 版本号仍是 0.1.0，CHANGELOG 无 0.1.1 条目 | 发布前统一升到 0.1.1 并写条目 | `grep` 不再出现 0.1.0 的版本引用（下载链接除外） |
-| 7 | P2 | README、`website/index.html`、`website/en/index.html`、`scripts/gen-compare.py` | Claude 推送格"有（任务完成、需要决策时推送）"仓库内无出处 | 对照官方文档确认并在提交信息里记录来源；路线图本就标"需你确认再发布" | 有可引用的出处 |
-| 8 | P2 | `build.gradle.kts` | x86_64 模拟器装不上；将来用 `--split-per-abi` 会与 `abiFilters` 冲突 | 不改；在 Known-Limits 记一句 | — |
-| 9 | P2 | `crates/rd-host/src/local.rs:281` | 本机通道的拒绝文案是单数字格式，客户端解析不了，退回中性提示 | 不改；行为可接受 | — |
+| 1 | P0 | `version_mismatch_error` in `crates/rd-core/src/client.rs` | Message direction reversed, and a unit test locks in the error | See §3.1 | One case per direction asserting which side to upgrade; must fail on the old code |
+| 2 | P0 | `ListProjects` branch in `crates/rd-host/src/handler.rs`; `collect` in `projects.rs` | Synchronous `scan()` runs in async context | See §3.2 | Terminal output not stalled with a slow directory; one scan per request |
+| 3 | P1 | `ListProjects` branch in `handler.rs` | Background fill is `tokio::spawn`ed on every request with no limit, no dedup, no cancel on disconnect | Keep at most one fill task per connection, a new request cancels the old; cancel on disconnect | 20 rapid `ListProjects` leave at most 1 fill running |
+| 4 | P1 | `list_skeleton` in `projects.rs`; `apps/rd_app/lib/remote_terminal.dart:249` | Skeleton has `dirty: false`, meaning "clean"; the app drops the spinner on the first message and replaces the whole list, so branch and change markers blink off on refresh | Until the second message arrives, do not overwrite existing values with skeleton git fields | Shown branches do not vanish on pull to refresh |
+| 5 | P1 | `crates/rd-host/tests/protocol_e2e.rs` | Core behavior untested | Add three: first message has empty git fields; first arrives before second; a slow repository does not block the first | All three fail on the old implementation |
+| 6 | P2 | `Cargo.toml`, `apps/rd_app/pubspec.yaml`, `CHANGELOG.md`, README/website maturity cells | Version still 0.1.0, no 0.1.1 CHANGELOG entry | Bump to 0.1.1 and write the entry before release | `grep` finds no 0.1.0 references (download links excepted) |
+| 7 | P2 | README, `website/index.html`, `website/en/index.html`, `scripts/gen-compare.py` | The Claude push cell "Yes (pushed when a task finishes or needs a decision)" has no source in the repository | Confirm against official docs and record the source in the commit message; the roadmap already says "needs your confirmation before publishing" | A citable source |
+| 8 | P2 | `build.gradle.kts` | Cannot install on x86_64 emulators; `--split-per-abi` later would conflict with `abiFilters` | No change; note in Known-Limits | — |
+| 9 | P2 | `crates/rd-host/src/local.rs:281` | The local channel's refusal text uses a single-number format the client cannot parse, so it falls back to a neutral message | No change; acceptable | — |
 
-## 3. 关键问题详解
+## 3. Key problems
 
-### 3.1 版本不兼容文案（#1）
+### 3.1 Version mismatch message (#1)
 
-宿主机只在客户端版本落在 `MIN_PROTO_VERSION..=PROTO_VERSION` 之外时才拒绝（`handler.rs:44`），所以客户端走到该函数时必然在范围外，"范围内却被拒"一支不可达。
+The host refuses only when the client version is outside `MIN_PROTO_VERSION..=PROTO_VERSION` (`handler.rs:44`), so a client reaching this function is necessarily outside the range and the "inside the range but refused" branch is unreachable.
 
-| 情况 | 应提示 | 现在输出 |
+| Case | Should say | Currently says |
 |---|---|---|
-| 客户端版本 > 上限（宿主机太旧，最常见） | 升级宿主机 | "App 版本太新……请升级 App" |
-| 客户端版本 < 下限（App 太旧） | 升级 App | "App 版本太新……请升级 App" |
-| 范围包含客户端版本 | 不可能发生 | "宿主机版本太旧" |
+| Client version > upper bound (host too old, most common) | Upgrade the host | "App version too new… please upgrade the app" |
+| Client version < lower bound (app too old) | Upgrade the app | "App version too new… please upgrade the app" |
+| Range contains client version | Cannot happen | "Host version too old" |
 
-- v0.1.0 对最常见情形说得对（"宿主机版本太旧"），本次改动让它变错。
-- 单测第二个用例用 `1..=2` 对 `PROTO_VERSION=6`，即宿主机太旧，却断言"请升级 App"。
-- 修法：`PROTO_VERSION > hi` → 升级宿主机；`PROTO_VERSION < lo` → 升级 App；解析失败 → 中性提示（保留）。
+- v0.1.0 was right for the most common case ("host version too old"); this change broke it.
+- The second unit test uses `1..=2` against `PROTO_VERSION=6`, i.e. host too old, yet asserts "please upgrade the app".
+- Fix: `PROTO_VERSION > hi` → upgrade the host; `PROTO_VERSION < lo` → upgrade the app; parse failure → neutral message (kept).
 
-### 3.2 阻塞扫描（#2）
+### 3.2 Blocking scan (#2)
 
-- 原实现把 `scan()` 放进 `spawn_blocking`。现在 `list_skeleton` 在连接处理循环里直接调 `collect`，`list_full` 在 `tokio::spawn` 的任务里也直接调。
-- `scan` 最多访问 20000 个目录（`MAX_VISITED`），网络盘或冷缓存下会卡住该连接的终端输出，并占住一个 runtime worker。
-- 骨架和完整列表各扫一遍，共两遍。
-- 修法：`collect` 整体放进 `spawn_blocking`；骨架与完整列表共用一次扫描结果。
+- The old implementation ran `scan()` in `spawn_blocking`. Now `list_skeleton` calls `collect` directly in the connection loop, and `list_full` calls it directly inside a `tokio::spawn` task.
+- `scan` visits up to 20000 directories (`MAX_VISITED`); on network drives or cold caches it stalls that connection's terminal output and occupies a runtime worker.
+- Skeleton and full list each scan once, two scans in total.
+- Fix: run `collect` entirely in `spawn_blocking`; share one scan result between skeleton and full list.
 
-## 4. 通过项
+## 4. Passed
 
-- `abiFilters` 与 `docs/Design.md` 的 `--target-platform android-arm64` 构建一致；下载页与 README 已写"仅 arm64"。
-- `OpenProject`、`CloseProject` 仍返回完整列表，行为不变。
-- 测试夹具 `ask_projects_full` 在旧实现上会因收不到第二条而超时失败，不是空测试。
-- `remote_e2e.rs` 补了"等 git 信息补齐"，与两段式一致。
-- 解析失败时退回中性提示，不误导用户。
+- `abiFilters` agrees with the `--target-platform android-arm64` build in `docs/Design.md`; the download page and README already say "arm64 only".
+- `OpenProject` and `CloseProject` still return the full list, unchanged.
+- The test fixture `ask_projects_full` would time out on the old implementation waiting for the second message, so it is not an empty test.
+- `remote_e2e.rs` now waits for git info to fill in, matching the two-stage behavior.
+- Parse failure falls back to a neutral message and does not mislead.
 
-## 5. 发布前清单
+## 5. Pre-release checklist
 
-| 步骤 | 验收 |
+| Step | Acceptance |
 |---|---|
-| 修 #1、#2，补 #5 的测试 | `cargo test --workspace` 通过，新增测试在旧实现上失败 |
-| 修 #3、#4 | 手测：200+ 仓库宿主机上，列表首屏 < 1 秒，分支与改动标记渐进出现且刷新不闪空 |
-| 确认 #7 出处 | 提交信息写明来源 |
-| #6 统一版本号并写 CHANGELOG | 构建产物版本号为 0.1.1 |
+| Fix #1 and #2, add the tests of #5 | `cargo test --workspace` passes; new tests fail on the old implementation |
+| Fix #3 and #4 | Manual: on a host with 200+ repositories, first screen < 1 s, branch and change markers appear progressively and do not blink on refresh |
+| Confirm the source for #7 | Commit message records it |
+| #6 unify versions and write CHANGELOG | Build artifacts report 0.1.1 |
 
-## 6. 复查（修复后）
+## 6. Re-review (after fixes)
 
-验证：`cargo fmt --check`、`clippy -D warnings`（rd-core、rd-host、rd-workbench）通过；`cargo test -p rd-core -p rd-host` 与 `rd-workbench` 的 `remote_e2e` 全部通过，含新增的 `project_list_arrives_as_skeleton_then_filled`。Flutter 测试未跑。
+Verification: `cargo fmt --check` and `clippy -D warnings` (rd-core, rd-host, rd-workbench) pass; `cargo test -p rd-core -p rd-host` and `remote_e2e` in `rd-workbench` all pass, including the new `project_list_arrives_as_skeleton_then_filled`. Flutter tests not run.
 
-### 6.1 原问题关闭情况
+### 6.1 Status of the original findings
 
-| # | 状态 | 说明 |
+| # | Status | Notes |
 |---|---|---|
-| 1 | 已关闭 | 按 `PROTO_VERSION` 与 `lo`、`hi` 比较，两个方向各有一例单测 |
-| 2 | 部分 | 扫描已进 `spawn_blocking`，骨架与完整列表共用一次扫描；遗留见 N1 |
-| 3 | 部分 | 每连接一个补全任务，新请求取消旧任务，连接结束取消；遗留见 N2，且无测试 |
-| 4 | 部分 | App 端合并旧值已做；遗留见 N3、N4 |
-| 5 | 部分 | 补了"先骨架后完整"；"慢仓库不阻塞第一条"、取消与去重仍无测试 |
-| 6 | 部分 | 工作区、App、`Cargo.lock`、CHANGELOG 已升；遗留见 N5、N6 |
-| 7 | 已关闭 | CHANGELOG 写了出处（官方文档 Mobile push notifications 章节）；本次未核对该出处 |
-| 8 | 已关闭 | 已写入 `Remote-Dev-Known-Limits.md` |
+| 1 | Closed | Compares `PROTO_VERSION` with `lo` and `hi`, one unit test per direction |
+| 2 | Partial | Scan moved into `spawn_blocking`, one scan shared by skeleton and full list; remainder in N1 |
+| 3 | Partial | One fill task per connection, new request cancels the old, cancel on connection end; remainder in N2, and no test |
+| 4 | Partial | App merges old values; remainder in N3, N4 |
+| 5 | Partial | Added "skeleton before full"; "slow repository does not block the first", cancel and dedup still untested |
+| 6 | Partial | Workspace, app, `Cargo.lock` and CHANGELOG bumped; remainder in N5, N6 |
+| 7 | Closed | CHANGELOG records the source (official docs, Mobile push notifications section); not checked in this round |
+| 8 | Closed | Written into `Remote-Dev-Known-Limits.md` |
 
-### 6.2 新发现的遗漏
+### 6.2 Newly found gaps
 
-| # | 级别 | 位置 | 问题 | 修法 | 验收 |
+| # | Level | Location | Problem | Fix | Acceptance |
 |---|---|---|---|---|---|
-| N1 | P1 | `handler.rs` `loop_messages` 的 `ListProjects` 分支 | `collect_blocking(...).await` 在 `select!` 的 recv 分支里内联等待：不占线程，但扫描期间这条连接的循环停转，终端输出和其他请求排队（回复通道容量 32） | 把 `collect_blocking`、发骨架、`list_full` 都放进 fill 任务，经 `notices` 按序发送；取消即同时覆盖扫描 | 扫描卡住时同连接的终端输出不延迟 |
-| N2 | P1 | `handler.rs` `handle_slow` 的 `OpenProject`、`CloseProject` | 它们各自 `list_full`，与 fill 任务互不协调：旧 fill 在 `CloseProject` 之后才到，会把已关闭的项目重新推给手机 | 打开、关闭项目时先取消 fill；或让 fill 统一承担这两处的列表推送 | 测试：补全进行中关闭项目，最后一条 `Projects` 不含该项目 |
-| N3 | P1 | `remote_terminal.dart` `_mergeProjects` | 新增合并逻辑没有 Dart 测试 | 在 `remote_terminal_test.dart` 补：骨架不覆盖已有分支与改动标记；完整列表正常覆盖；已关闭项目不残留 | 三条用例，去掉合并逻辑后第一条失败 |
-| N4 | P2 | `crates/rd-workbench/src/remote.rs:940` | 桌面工作台收到 `Projects` 仍整体替换，刷新时分支与改动标记同样闪空 | 同样沿用旧值；或评估是否接受 | 桌面端刷新不闪空 |
-| N5 | **P0（发布流程）** | `scripts/gen-site-downloads.py:28,39` | 文件名写死 `RustDev-Android-0.1.0.apk`、`rustdev-host_0.1.0-1_amd64.deb`；对 `v0.1.1` 运行会报"Release 里缺这些附件"并退出，网站下载区块无法更新 | 文件名按 tag 去掉 `v` 后拼接版本号 | 对 v0.1.1 的 Release 能生成下载区块 |
-| N6 | P2 | `THIRD-PARTY-NOTICES.md:10665`、`apps/rd_app/assets/licenses/rust-third-party.txt:3109` | 自家 crate 仍列 0.1.0（App 内"开源许可"页会显示） | 发布前用 cargo-about 重新生成 | 两处不再出现自家 crate 的 0.1.0 |
-| N7 | P2 | `README.md:16,128`；两个网站页成熟度格 | README 状态行仍写"预览版 0.1.0"，对比表成熟度格已是 0.1.1；下载链接在发布前仍指向 v0.1.0 | 发布 v0.1.1 时一并改状态行和下载区块 | 全文版本口径一致 |
-| N8 | P3 | `scripts/windows/installer.iss:9` | 缺省版本 `0.1.0`；打包脚本会传入覆盖，仅单独运行时受影响 | 改为 `0.1.1` | — |
-| N9 | P3 | `docs/Competitive-Roadmap.md` | 0.1.1 四项未标完成 | 发布时标注 | — |
+| N1 | P1 | `ListProjects` branch of `loop_messages` in `handler.rs` | `collect_blocking(...).await` is awaited inline in the recv branch of `select!`: no thread is held, but the connection's loop stops during the scan, queuing terminal output and other requests (reply channel capacity 32) | Put `collect_blocking`, sending the skeleton and `list_full` into the fill task and send in order through `notices`; cancel then covers the scan too | Terminal output on the same connection is not delayed while a scan is stuck |
+| N2 | P1 | `OpenProject`, `CloseProject` in `handle_slow` of `handler.rs` | Each runs its own `list_full` uncoordinated with the fill task: an old fill arriving after `CloseProject` pushes the closed project back to the phone | Cancel the fill on open/close, or let fill own these list pushes | Test: close a project during fill; the last `Projects` does not contain it |
+| N3 | P1 | `_mergeProjects` in `remote_terminal.dart` | New merge logic has no Dart test | Add to `remote_terminal_test.dart`: skeleton does not overwrite existing branch and change markers; full list overwrites normally; closed projects do not linger | Three cases; the first fails without the merge |
+| N4 | P2 | `crates/rd-workbench/src/remote.rs:940` | Desktop workbench still replaces wholesale on `Projects`, so markers blink on refresh too | Keep old values likewise, or decide it is acceptable | No blink on desktop refresh |
+| N5 | **P0 (release process)** | `scripts/gen-site-downloads.py:28,39` | File names hard-coded as `RustDev-Android-0.1.0.apk` and `rustdev-host_0.1.0-1_amd64.deb`; running for `v0.1.1` reports missing assets and exits, so the website download section cannot be updated | Build file names from the tag without `v` | Download section generates for a v0.1.1 release |
+| N6 | P2 | `THIRD-PARTY-NOTICES.md:10665`, `apps/rd_app/assets/licenses/rust-third-party.txt:3109` | Our own crates still listed as 0.1.0 (shown on the app's license page) | Regenerate with cargo-about before release | Neither lists our crates as 0.1.0 |
+| N7 | P2 | `README.md:16,128`; maturity cells on both website pages | README status line still says "preview 0.1.0" while the comparison cell says 0.1.1; download links still point at v0.1.0 before release | Update the status line and download section when releasing v0.1.1 | Consistent version everywhere |
+| N8 | P3 | `scripts/windows/installer.iss:9` | Default version `0.1.0`; the packaging script overrides it, only standalone runs are affected | Change to `0.1.1` | — |
+| N9 | P3 | `docs/Competitive-Roadmap.md` | The four 0.1.1 items not marked done | Mark at release | — |
 
-### 6.3 修复结果
+### 6.3 Fix results
 
-| # | 状态 | 做法与验证 |
+| # | Status | What was done and verified |
 |---|---|---|
-| N1 | 已修 | 扫描、发骨架、`list_full` 全部放进 fill 任务经 `notices` 按序发送，连接处理循环不再等扫描。**没有确定性测试**：要让扫描变慢只能造 2 万个目录，耗时不稳，已接受 |
-| N2 | 已修 | `OpenProject`、`CloseProject` 先取消 fill。`handler.rs` 的 `fill_tests::opening_or_closing_a_project_cancels_the_running_fill` 直接测 `handle_slow`；分别去掉两处取消，该测试都失败。e2e 的 `closing_a_project_during_fill_does_not_resurrect_it` 改走真实 `CloseProject`，但补全与关闭谁先结束不确定，去掉取消它仍通过，只作集成冒烟 |
-| N3 | 已修 | `remote_terminal_test.dart` 三条用例；去掉合并后失败 |
-| N4 | 已修 | `rd-workbench` 的 `merge_projects` 与两条单测；去掉合并后两条都失败 |
-| 补测 | 已做 | `repeated_list_projects_keeps_only_one_fill_running`：连发 40 次 `ListProjects`，去掉取消后收到 40 份完整列表而失败 |
-| N5 | 已修 | `gen-site-downloads.py` 文件名按 tag 填版本号 |
-| N6 | 已修 | 两处第三方声明中自家 crate 改为 0.1.1 |
-| N8、N9 | 已修 | `installer.iss` 缺省版本改 0.1.1；路线图 0.1.1 四项标 ✅ |
-| N7 | 保留 | README 与网站的下载链接、文件名仍指向 v0.1.0，这是对的：v0.1.1 的 Release 发布后再用 `gen-site-downloads.sh v0.1.1` 更新 |
+| N1 | Fixed | Scan, skeleton and `list_full` all moved into the fill task, sent in order through `notices`; the connection loop no longer waits for the scan. **No deterministic test**: slowing the scan requires creating 20,000 directories with unstable timing; accepted |
+| N2 | Fixed | `OpenProject`, `CloseProject` cancel the fill first. `fill_tests::opening_or_closing_a_project_cancels_the_running_fill` in `handler.rs` tests `handle_slow` directly; removing either cancel makes it fail. The e2e `closing_a_project_during_fill_does_not_resurrect_it` now uses a real `CloseProject`, but which of fill and close finishes first is nondeterministic and it still passes without the cancel, so it is only an integration smoke test |
+| N3 | Fixed | Three cases in `remote_terminal_test.dart`; fail without the merge |
+| N4 | Fixed | `merge_projects` in `rd-workbench` with two unit tests; both fail without the merge |
+| Extra test | Done | `repeated_list_projects_keeps_only_one_fill_running`: 40 rapid `ListProjects`; without the cancel it receives 40 full lists and fails |
+| N5 | Fixed | `gen-site-downloads.py` fills the version from the tag |
+| N6 | Fixed | Our crates changed to 0.1.1 in both notice files |
+| N8, N9 | Fixed | `installer.iss` default is 0.1.1; the four 0.1.1 roadmap items marked ✅ |
+| N7 | Kept | README and website download links and file names still point at v0.1.0, which is correct: update with `gen-site-downloads.sh v0.1.1` after the v0.1.1 release is published |
 
-验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets -D warnings`、`cargo test --workspace`（全部通过）；`flutter analyze` 无问题、`flutter test` 全部通过。
+Verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` (all pass); `flutter analyze` clean, `flutter test` all pass.
