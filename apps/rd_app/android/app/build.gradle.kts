@@ -68,6 +68,15 @@ android {
     }
 }
 
+// Flutter 的 Gradle 插件会追加自己的 abiFilters，上面的过滤因此挡不住插件自带的 armeabi-v7a / x86_64 小库：
+// 包里只有这些小库、没有应用本体时，对应设备能装上但打开即崩。发布版直接把它们排除。
+// debug 不排除，x86_64 模拟器仍可开发。
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.excludes.addAll("**/armeabi-v7a/**", "**/x86_64/**")
+    }
+}
+
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
