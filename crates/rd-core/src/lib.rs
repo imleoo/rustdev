@@ -2,6 +2,7 @@ pub mod account;
 pub mod client;
 pub mod e2e;
 pub mod link;
+pub mod msg;
 pub mod noise;
 pub mod proto;
 pub mod wire;

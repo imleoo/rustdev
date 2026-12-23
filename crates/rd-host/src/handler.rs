@@ -283,7 +283,11 @@ pub(crate) fn report_kill_outcome(
             if let Some(why) = s.termination_failure() {
                 // 错误之后紧跟一份最新的会话列表：客户端可能已经在首进程退出时刷新过列表（那时还没有失败，显示“已结束”、
                 // 没有结束按钮），不一起发的话，这个过期的状态会一直留到用户手动刷新
-                let msg = HostMsg::Error(format!("会话 #{} 没能结束：{why}。它仍显示为运行中，可以再次结束；若提示无法再按进程组结束，要在系统里手动处理", rd_core::proto::short_session_id(s.id)));
+                let msg = HostMsg::Error(rd_core::msg!(
+                    SessionKillFailedHint,
+                    rd_core::proto::short_session_id(s.id),
+                    why
+                ));
                 let list =
                     HostMsg::Sessions(mgr.list_for_clients().into_iter().map(to_wire).collect());
                 let _ = notices.send(vec![msg, list]).await;

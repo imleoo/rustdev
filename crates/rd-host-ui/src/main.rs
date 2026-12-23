@@ -67,7 +67,7 @@ fn main() -> eframe::Result {
         .init();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("RustDev 宿主机")
+            .with_title("RustDev")
             .with_app_id("rustdev-host-ui")
             .with_icon(tray::app_icon())
             .with_inner_size([1280.0, 800.0])

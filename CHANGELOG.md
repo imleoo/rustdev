@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 ### Added
 
 - **Remote hosts in the desktop UI now work like local projects**: copy paths, gray ignored entries, new / rename / delete, edit any text file, stage / commit / push, the bottom shell panel, ⌘/Ctrl+click on a terminal path to open the file, and in-app Open and Save As dialogs that browse the host (Save As never overwrites). The desktop UI draws remote projects with the same code as local ones, so they also get multiple file tabs, Markdown / HTML / image preview, find and replace, quick open, project search and auto save.
+- **Interface language setting** (中文 / English) in the desktop host; it applies immediately, without restarting the host. Messages from the host service follow the language of the device showing them (the phone app is Chinese-only for now).
+- The desktop window, tray and app name read “RustDev” instead of “RustDev 宿主机”.
 - **Copy Path / Copy Relative Path** in the desktop file tree's context menu.
 - **Git-ignored files and folders are grayed out** in the desktop file tree.
 - **Several projects of a remote host side by side**: in the desktop UI each remote project now has its own tab, like local projects, with its own open file, edit and AI session. Choosing or opening another project no longer replaces the current one; tabs of the same host share one connection.
@@ -24,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Changed
 
+- **Breaking: protocol 10.** The host sends message codes and arguments instead of Chinese text, and each client renders them; host, desktop and phone app must be upgraded together.
 - **Breaking: protocol 9, no compatibility with earlier versions.** Upgrade host, desktop and phone app together; 0.4.0 hosts and apps cannot connect to this version. The server does not need an upgrade.
 - **Desktop and terminal hosts no longer ask before admitting a new device**: any device signed in to the same account connects directly. Anyone who can sign in to the account can open a terminal on the host. The `rd-host` command line is unchanged (`--auto-confirm` opts in).
 

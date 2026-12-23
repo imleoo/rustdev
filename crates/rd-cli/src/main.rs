@@ -118,7 +118,9 @@ async fn smoke(a: &Args, id: &Identity) -> Result<()> {
                     break;
                 }
             }
-            HostMsg::Error(e) | HostMsg::SwitchFailed(e) => bail!("host: {e}"),
+            HostMsg::Error(e) | HostMsg::SwitchFailed(e) => {
+                bail!("host: {}", rd_core::msg::render(&e, true))
+            }
             HostMsg::Exited { code, .. } => bail!("session exited early ({code:?})"),
             _ => {}
         }

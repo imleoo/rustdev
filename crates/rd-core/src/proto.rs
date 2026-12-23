@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// 协议版本。项目还在早期，不做新旧兼容：两端版本必须完全相同，改了任何消息就加一。
-pub const PROTO_VERSION: u16 = 9;
+pub const PROTO_VERSION: u16 = 10;
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
 pub const MAX_MSG: usize = 4 * 1024 * 1024;
 
@@ -517,6 +517,29 @@ pub enum HostMsg {
         id: u64,
         result: ProjectResult,
     },
+}
+
+impl HostMsg {
+    /// 把宿主机给出的提示换成指定语言（见 [`crate::msg`]），客户端收到后显示前调用。
+    pub fn localize(self, zh: bool) -> Self {
+        let render = |s: String| crate::msg::render(&s, zh);
+        match self {
+            HostMsg::Error(e) => HostMsg::Error(render(e)),
+            HostMsg::SwitchFailed(e) => HostMsg::SwitchFailed(render(e)),
+            HostMsg::ProjectReply { id, result } => HostMsg::ProjectReply {
+                id,
+                result: match result {
+                    ProjectResult::Failed(e) => ProjectResult::Failed(render(e)),
+                    ProjectResult::GitOp { ok, output } => ProjectResult::GitOp {
+                        ok,
+                        output: render(output),
+                    },
+                    other => other,
+                },
+            },
+            other => other,
+        }
+    }
 }
 
 /// 一个目录的内容。`path` 是规范化后的绝对路径，客户端只把它原样回传。

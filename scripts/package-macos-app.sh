@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/dist/aarch64-darwin"
 APP="$OUT/RustDev Host.app"
-NAME_ZH="RustDev 宿主机"
+DISPLAY_NAME="RustDev"
 VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || { echo "此脚本仅打包 macOS arm64" >&2; exit 1; }
 
@@ -41,8 +41,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>RustDev Host</string>
-  <key>CFBundleDisplayName</key><string>$NAME_ZH</string>
+  <key>CFBundleName</key><string>$DISPLAY_NAME</string>
+  <key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
   <key>CFBundleIdentifier</key><string>dev.rustdev.host</string>
   <key>CFBundleExecutable</key><string>rd-host-ui</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

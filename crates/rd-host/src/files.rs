@@ -623,7 +623,7 @@ pub fn entry_identity(project_dir: &Path, rel: &str) -> Result<EntryId> {
 /// 同 [`delete_entry`]，但先核对这个条目还是确认时看到的那一个，不是就拒绝，什么都不动。
 pub fn delete_entry_expecting(project_dir: &Path, rel: &str, expect: &EntryId) -> Result<()> {
     if &entry_identity(project_dir, rel)? != expect {
-        bail!("{rel} 在你确认之后被换成了另一个对象，没有删除；请重新确认");
+        bail!("{}", rd_core::msg!(EntryReplaced, rel));
     }
     delete_entry(project_dir, rel)
 }

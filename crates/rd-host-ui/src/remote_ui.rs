@@ -208,10 +208,10 @@ fn caveat_text(c: Caveat, e: &ExternalInfo) -> String {
         .take(8)
         .collect();
     match c {
-        Caveat::Busy => "原进程正在工作，现在结束会丢掉进行中的内容。".into(),
-        Caveat::StatusUnknown => "无法判断原进程是否空闲，结束它可能丢掉进行中的内容。".into(),
+        Caveat::Busy => rd_workbench::lang::t("原进程正在工作，现在结束会丢掉进行中的内容。", "The original process is working; ending it now loses work in progress.").into(),
+        Caveat::StatusUnknown => rd_workbench::lang::t("无法判断原进程是否空闲，结束它可能丢掉进行中的内容。", "Cannot tell whether the original process is idle; ending it may lose work in progress.").into(),
         Caveat::Inferred => {
-            format!("会话是按目录和启动时间推测的（{id8}…），可能不是正在用的那个。")
+            rd_workbench::tf!("会话是按目录和启动时间推测的（{id8}…），可能不是正在用的那个。", "The session was guessed from the folder and start time ({id8}…); it may not be the one in use.")
         }
     }
 }
@@ -414,8 +414,12 @@ impl RemoteUi {
             .map(|(i, t)| StripTab {
                 title: t.title.clone().unwrap_or_else(|| t.entry.name.clone()),
                 tooltip: match &t.title {
-                    Some(p) => format!("远程宿主机 · {} · {p}", t.entry.name),
-                    None => format!("远程宿主机 · {}", t.entry.name),
+                    Some(p) => rd_workbench::tf!(
+                        "远程宿主机 · {} · {p}",
+                        "Remote host · {} · {p}",
+                        t.entry.name
+                    ),
+                    None => rd_workbench::tf!("远程宿主机 · {}", "Remote host · {}", t.entry.name),
                 },
                 active: self.active == Some(i),
                 dirty: t.wb.has_unsaved(),
@@ -435,7 +439,11 @@ impl RemoteUi {
                 .filter(|c| c.server.starts_with("ws://") || c.server.starts_with("wss://"))
             else {
                 self.notices.push((
-                    "还没有配置服务器地址：先在「设备 → 设置」里填写".into(),
+                    rd_workbench::lang::t(
+                        "还没有配置服务器地址：先在「设备 → 设置」里填写",
+                        "No server URL configured: fill it in under Devices → Settings",
+                    )
+                    .into(),
                     true,
                 ));
                 return false;
@@ -497,8 +505,14 @@ impl RemoteUi {
             return;
         }
         if self.tabs[i].wb.has_unsaved() {
-            self.notices
-                .push(("这个标签里有未保存的修改：先保存或放弃".into(), true));
+            self.notices.push((
+                rd_workbench::lang::t(
+                    "这个标签里有未保存的修改：先保存或放弃",
+                    "This tab has unsaved edits: save or discard them first",
+                )
+                .into(),
+                true,
+            ));
             return;
         }
         let tab = self.tabs.remove(i);
@@ -708,214 +722,284 @@ impl RemoteUi {
         let mut send_code = false;
         let mut verify = false;
         let dlg = self.dialog.as_mut().unwrap();
-        widgets::dialog(ctx, "remote_connect", "连接远程宿主机", 460.0, |ui| {
-            if let Some(b) = view.busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(b).color(panes::weak_color()));
-                });
-            }
-            if let Some(e) = &dlg.error {
-                ui.label(RichText::new(e).color(red()));
-            }
-            match &view.login {
-                Login::Unknown => {
-                    if view.busy.is_none() {
-                        widgets::dialog_hint(ui, "还没有查询账号状态。");
-                        widgets::dialog_actions(ui, |ui| {
-                            if widgets::primary_button(ui, "查询").clicked() {
-                                refresh = true;
-                            }
-                            if widgets::secondary_button(ui, "关闭").clicked() {
-                                close = true;
-                            }
-                        });
-                    } else {
-                        widgets::dialog_actions(ui, |ui| {
-                            if widgets::secondary_button(ui, "关闭").clicked() {
-                                close = true;
-                            }
-                        });
-                    }
-                }
-                Login::LoggedOut => {
-                    widgets::dialog_hint(
-                        ui,
-                        "用和手机端相同的邮箱或手机号登录，登录后可以连接这个账号下的所有宿主机。",
-                    );
-                    let target_box = ui.add(
-                        egui::TextEdit::singleline(&mut dlg.target)
-                            .hint_text("邮箱或手机号")
-                            .desired_width(f32::INFINITY)
-                            .margin(egui::Margin::symmetric(10, 7)),
-                    );
-                    // 模态对话框开着时键盘输入只给对话框里有焦点的控件：没有别的控件有焦点就让第一个输入框拿着，打开就能直接打字
-                    if ui.memory(|m| m.focused().is_none()) {
-                        target_box.request_focus();
-                    }
-                    let wait = view
-                        .code_sent
-                        .as_ref()
-                        .and_then(|(_, at)| at.checked_duration_since(Instant::now()))
-                        .map(|d| d.as_secs() + 1);
+        widgets::dialog(
+            ctx,
+            "remote_connect",
+            rd_workbench::lang::t("连接远程宿主机", "Connect to a remote host"),
+            460.0,
+            |ui| {
+                if let Some(b) = view.busy {
                     ui.horizontal(|ui| {
-                        let label = match wait {
-                            Some(s) => format!("{s} 秒后可重发"),
-                            None => "发送验证码".into(),
-                        };
-                        let can_send =
-                            wait.is_none() && view.busy.is_none() && !dlg.target.trim().is_empty();
-                        let code_w =
-                            (ui.available_width() - 130.0 - ui.spacing().item_spacing.x).max(100.0);
-                        let r = ui.add_enabled(
-                            view.code_sent.is_some(),
-                            egui::TextEdit::singleline(&mut dlg.code)
-                                .hint_text("验证码")
-                                .desired_width(code_w)
+                        ui.spinner();
+                        ui.label(RichText::new(b).color(panes::weak_color()));
+                    });
+                }
+                if let Some(e) = &dlg.error {
+                    ui.label(RichText::new(e).color(red()));
+                }
+                match &view.login {
+                    Login::Unknown => {
+                        if view.busy.is_none() {
+                            widgets::dialog_hint(
+                                ui,
+                                rd_workbench::lang::t(
+                                    "还没有查询账号状态。",
+                                    "Account status has not been checked.",
+                                ),
+                            );
+                            widgets::dialog_actions(ui, |ui| {
+                                if widgets::primary_button(
+                                    ui,
+                                    rd_workbench::lang::t("查询", "Check"),
+                                )
+                                .clicked()
+                                {
+                                    refresh = true;
+                                }
+                                if widgets::secondary_button(
+                                    ui,
+                                    rd_workbench::lang::t("关闭", "Close"),
+                                )
+                                .clicked()
+                                {
+                                    close = true;
+                                }
+                            });
+                        } else {
+                            widgets::dialog_actions(ui, |ui| {
+                                if widgets::secondary_button(
+                                    ui,
+                                    rd_workbench::lang::t("关闭", "Close"),
+                                )
+                                .clicked()
+                                {
+                                    close = true;
+                                }
+                            });
+                        }
+                    }
+                    Login::LoggedOut => {
+                        widgets::dialog_hint(
+                        ui,
+                        rd_workbench::lang::t("用和手机端相同的邮箱或手机号登录，登录后可以连接这个账号下的所有宿主机。", "Sign in with the same email or phone number as the phone app to reach every host on the account."),
+                    );
+                        let target_box = ui.add(
+                            egui::TextEdit::singleline(&mut dlg.target)
+                                .hint_text(rd_workbench::lang::t(
+                                    "邮箱或手机号",
+                                    "Email or phone number",
+                                ))
+                                .desired_width(f32::INFINITY)
                                 .margin(egui::Margin::symmetric(10, 7)),
                         );
-                        if r.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            && view.busy.is_none()
-                            && !dlg.code.trim().is_empty()
-                        {
-                            verify = true;
+                        // 模态对话框开着时键盘输入只给对话框里有焦点的控件：没有别的控件有焦点就让第一个输入框拿着，打开就能直接打字
+                        if ui.memory(|m| m.focused().is_none()) {
+                            target_box.request_focus();
                         }
-                        if ui
-                            .add_enabled(
-                                can_send,
-                                egui::Button::new(label).min_size(egui::vec2(130.0, 32.0)),
-                            )
-                            .clicked()
-                        {
-                            send_code = true;
-                        }
-                    });
-                    widgets::dialog_hint(
-                        ui,
-                        format!("本机将以「{device_name}」登记到账号，之后不用再登录。"),
-                    );
-                    widgets::dialog_actions(ui, |ui| {
-                        let ready = view.busy.is_none()
-                            && view.code_sent.is_some()
-                            && !dlg.code.trim().is_empty();
-                        if ui
-                            .add_enabled(
-                                ready,
-                                egui::Button::new(
-                                    RichText::new("登录").color(Color32::WHITE).strong(),
+                        let wait = view
+                            .code_sent
+                            .as_ref()
+                            .and_then(|(_, at)| at.checked_duration_since(Instant::now()))
+                            .map(|d| d.as_secs() + 1);
+                        ui.horizontal(|ui| {
+                            let label = match wait {
+                                Some(s) => rd_workbench::tf!("{s} 秒后可重发", "Resend in {s}s"),
+                                None => rd_workbench::lang::t("发送验证码", "Send code").into(),
+                            };
+                            let can_send = wait.is_none()
+                                && view.busy.is_none()
+                                && !dlg.target.trim().is_empty();
+                            let code_w =
+                                (ui.available_width() - 130.0 - ui.spacing().item_spacing.x)
+                                    .max(100.0);
+                            let r = ui.add_enabled(
+                                view.code_sent.is_some(),
+                                egui::TextEdit::singleline(&mut dlg.code)
+                                    .hint_text(rd_workbench::lang::t("验证码", "Code"))
+                                    .desired_width(code_w)
+                                    .margin(egui::Margin::symmetric(10, 7)),
+                            );
+                            if r.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                && view.busy.is_none()
+                                && !dlg.code.trim().is_empty()
+                            {
+                                verify = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    can_send,
+                                    egui::Button::new(label).min_size(egui::vec2(130.0, 32.0)),
                                 )
-                                .fill(widgets::ACCENT)
-                                .min_size(egui::vec2(84.0, 32.0)),
-                            )
-                            .clicked()
-                        {
-                            verify = true;
-                        }
-                        if widgets::secondary_button(ui, "关闭").clicked() {
-                            close = true;
-                        }
-                    });
-                }
-                Login::LoggedIn { contact } => {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("已登录 · {contact}"))
-                                .small()
-                                .color(panes::weak_color()),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.link(RichText::new("退出登录").small()).clicked() {
-                                logout = true;
+                                .clicked()
+                            {
+                                send_code = true;
                             }
                         });
-                    });
-                    if view.hosts.is_empty() && view.hosts_loaded && view.busy.is_none() {
-                        widgets::dialog_hint(ui, "账号下还没有别的宿主机。先在那台机器上装好宿主机程序，并用设备码加入这个账号。");
+                        widgets::dialog_hint(
+                        ui,
+                        rd_workbench::tf!("本机将以「{device_name}」登记到账号，之后不用再登录。", "This computer joins the account as “{device_name}”; no need to sign in again."),
+                    );
+                        widgets::dialog_actions(ui, |ui| {
+                            let ready = view.busy.is_none()
+                                && view.code_sent.is_some()
+                                && !dlg.code.trim().is_empty();
+                            if ui
+                                .add_enabled(
+                                    ready,
+                                    egui::Button::new(
+                                        RichText::new(rd_workbench::lang::t("登录", "Sign in"))
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                    )
+                                    .fill(widgets::ACCENT)
+                                    .min_size(egui::vec2(84.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                verify = true;
+                            }
+                            if widgets::secondary_button(ui, rd_workbench::lang::t("关闭", "Close"))
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        });
                     }
-                    for h in &view.hosts {
-                        egui::Frame::new()
-                            .fill(ui.visuals().faint_bg_color)
-                            .stroke(egui::Stroke::new(
-                                1.0,
-                                ui.visuals().widgets.noninteractive.bg_stroke.color,
-                            ))
-                            .corner_radius(10)
-                            .inner_margin(egui::Margin::symmetric(12, 9))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("●").color(if h.online {
-                                        green()
-                                    } else {
-                                        panes::weak_color()
-                                    }));
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 1.0;
-                                        ui.label(RichText::new(&h.name).strong());
-                                        ui.label(
-                                            RichText::new(if h.online {
-                                                format!("在线 · {}", h.fingerprint)
-                                            } else {
-                                                format!("离线 · {}", h.fingerprint)
-                                            })
-                                            .small()
-                                            .color(panes::weak_color()),
-                                        );
-                                    });
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let b = egui::Button::new(
-                                                RichText::new("连接")
+                    Login::LoggedIn { contact } => {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(rd_workbench::tf!(
+                                    "已登录 · {contact}",
+                                    "Signed in · {contact}"
+                                ))
+                                .small()
+                                .color(panes::weak_color()),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .link(
+                                            RichText::new(rd_workbench::lang::t(
+                                                "退出登录",
+                                                "Sign out",
+                                            ))
+                                            .small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        logout = true;
+                                    }
+                                },
+                            );
+                        });
+                        if view.hosts.is_empty() && view.hosts_loaded && view.busy.is_none() {
+                            widgets::dialog_hint(ui, rd_workbench::lang::t("账号下还没有别的宿主机。先在那台机器上装好宿主机程序，并用设备码加入这个账号。", "No other hosts on this account. Install the host on that machine and add it with its device code."));
+                        }
+                        for h in &view.hosts {
+                            egui::Frame::new()
+                                .fill(ui.visuals().faint_bg_color)
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    ui.visuals().widgets.noninteractive.bg_stroke.color,
+                                ))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::symmetric(12, 9))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("●").color(if h.online {
+                                            green()
+                                        } else {
+                                            panes::weak_color()
+                                        }));
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            ui.label(RichText::new(&h.name).strong());
+                                            ui.label(
+                                                RichText::new(if h.online {
+                                                    rd_workbench::tf!(
+                                                        "在线 · {}",
+                                                        "Online · {}",
+                                                        h.fingerprint
+                                                    )
+                                                } else {
+                                                    rd_workbench::tf!(
+                                                        "离线 · {}",
+                                                        "Offline · {}",
+                                                        h.fingerprint
+                                                    )
+                                                })
+                                                .small()
+                                                .color(panes::weak_color()),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let b = egui::Button::new(
+                                                    RichText::new(rd_workbench::lang::t(
+                                                        "连接", "Connect",
+                                                    ))
                                                     .color(if h.online {
                                                         Color32::WHITE
                                                     } else {
                                                         panes::weak_color()
                                                     })
                                                     .strong(),
-                                            )
-                                            .fill(if h.online {
-                                                widgets::ACCENT
-                                            } else {
-                                                ui.visuals().widgets.inactive.weak_bg_fill
-                                            })
-                                            .min_size(egui::vec2(72.0, 30.0));
-                                            if ui
-                                                .add_enabled(h.online, b)
-                                                .on_disabled_hover_text("这台宿主机当前不在线")
-                                                .clicked()
-                                            {
-                                                pick = Some(h.clone());
-                                            }
-                                        },
-                                    );
+                                                )
+                                                .fill(if h.online {
+                                                    widgets::ACCENT
+                                                } else {
+                                                    ui.visuals().widgets.inactive.weak_bg_fill
+                                                })
+                                                .min_size(egui::vec2(72.0, 30.0));
+                                                if ui
+                                                    .add_enabled(h.online, b)
+                                                    .on_disabled_hover_text(rd_workbench::lang::t(
+                                                        "这台宿主机当前不在线",
+                                                        "This host is offline",
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    pick = Some(h.clone());
+                                                }
+                                            },
+                                        );
+                                    });
                                 });
-                            });
+                        }
+                        widgets::dialog_actions(ui, |ui| {
+                            if widgets::secondary_button(ui, rd_workbench::lang::t("关闭", "Close"))
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            let tip = if connected {
+                                rd_workbench::lang::t("刷新列表会占用与 server 的连接，当前远程连接会断开，点连接后重新建立", "Refreshing uses the server connection: the current remote connection drops until you press Connect")
+                            } else {
+                                rd_workbench::lang::t(
+                                    "重新获取账号下的宿主机列表",
+                                    "Reload the account's host list",
+                                )
+                            };
+                            if ui
+                                .add_enabled(
+                                    view.busy.is_none(),
+                                    egui::Button::new(rd_workbench::lang::t("⟳ 刷新", "⟳ Refresh"))
+                                        .min_size(egui::vec2(84.0, 32.0)),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                refresh = true;
+                            }
+                        });
                     }
-                    widgets::dialog_actions(ui, |ui| {
-                        if widgets::secondary_button(ui, "关闭").clicked() {
-                            close = true;
-                        }
-                        let tip = if connected {
-                            "刷新列表会占用与 server 的连接，当前远程连接会断开，点连接后重新建立"
-                        } else {
-                            "重新获取账号下的宿主机列表"
-                        };
-                        if ui
-                            .add_enabled(
-                                view.busy.is_none(),
-                                egui::Button::new("⟳ 刷新").min_size(egui::vec2(84.0, 32.0)),
-                            )
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            refresh = true;
-                        }
-                    });
                 }
-            }
-        });
+            },
+        );
         if widgets::escape_pressed(ctx) {
             close = true;
         }
@@ -933,14 +1017,24 @@ impl RemoteUi {
             let dropped = self.host.take().is_some();
             remote.refresh();
             if dropped {
-                self.notices
-                    .push(("已断开当前远程连接，点「连接」重新建立".into(), false));
+                self.notices.push((
+                    rd_workbench::lang::t(
+                        "已断开当前远程连接，点「连接」重新建立",
+                        "The remote connection was closed; press Connect to reopen it",
+                    )
+                    .into(),
+                    false,
+                ));
             }
         }
         if logout && self.has_unsaved() {
             // 注销会清空全部远程标签：有未保存的 Markdown 时拒绝，先保存或放弃
             self.notices.push((
-                "有远程 Markdown 未保存：先保存或放弃再退出登录".into(),
+                rd_workbench::lang::t(
+                    "有远程 Markdown 未保存：先保存或放弃再退出登录",
+                    "A remote Markdown file is unsaved: save or discard it before signing out",
+                )
+                .into(),
                 true,
             ));
         } else if logout {
@@ -1072,15 +1166,15 @@ impl RemoteUi {
                     match &status {
                         Some(Status::Connecting) => {
                             ui.spinner();
-                            ui.label(format!("正在连接 {name}…"));
+                            ui.label(rd_workbench::tf!("正在连接 {name}…", "Connecting to {name}…"));
                         }
                         Some(Status::Closed(reason)) => {
-                            ui.label(RichText::new(format!("与 {name} 的连接已断开")).strong());
+                            ui.label(RichText::new(rd_workbench::tf!("与 {name} 的连接已断开", "Disconnected from {name}")).strong());
                             if !reason.is_empty() {
                                 ui.label(RichText::new(reason).small().color(red()));
                             }
                             ui.label(
-                                RichText::new("宿主机上的会话还在运行，重新连接后可以接着用。")
+                                RichText::new(rd_workbench::lang::t("宿主机上的会话还在运行，重新连接后可以接着用。", "Sessions keep running on the host; reconnect to continue."))
                                     .small()
                                     .color(panes::weak_color()),
                             );
@@ -1088,34 +1182,34 @@ impl RemoteUi {
                         Some(Status::Ready) if empty => {
                             widgets::spark(ui);
                             ui.add_space(8.0);
-                            ui.label(RichText::new("还没有项目").size(16.0).strong());
+                            ui.label(RichText::new(rd_workbench::lang::t("还没有项目", "No projects yet")).size(16.0).strong());
                             ui.label(
                                 RichText::new(
-                                    "在这台宿主机上选一个目录，或者新建一个文件夹作为项目。",
+                                    rd_workbench::lang::t("在这台宿主机上选一个目录，或者新建一个文件夹作为项目。", "Pick a folder on this host, or create one, to use as a project."),
                                 )
                                 .small()
                                 .color(panes::weak_color()),
                             );
                             ui.add_space(10.0);
-                            open = widgets::primary_button(ui, "打开目录…").clicked();
+                            open = widgets::primary_button(ui, rd_workbench::lang::t("打开目录…", "Open folder…")).clicked();
                         }
                         Some(Status::Ready) => {
                             ui.spinner();
-                            ui.label("正在读取项目…");
+                            ui.label(rd_workbench::lang::t("正在读取项目…", "Loading projects…"));
                         }
                         None => {
-                            ui.label(format!("尚未连接 {name}"));
+                            ui.label(rd_workbench::tf!("尚未连接 {name}", "Not connected to {name}"));
                         }
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add_space((ui.available_width() / 2.0 - 90.0).max(0.0));
                         if matches!(status, None | Some(Status::Closed(_)))
-                            && ui.button("重新连接").clicked()
+                            && ui.button(rd_workbench::lang::t("重新连接", "Reconnect")).clicked()
                         {
                             reconnect = true;
                         }
-                        if ui.button("返回本机").clicked() {
+                        if ui.button(rd_workbench::lang::t("返回本机", "Back to this computer")).clicked() {
                             leave = true;
                         }
                     });
@@ -1217,8 +1311,14 @@ impl RemoteUi {
         };
         let tab = &mut self.tabs[i];
         let Some(tool) = host.tools.iter().find(|t| is_shell_tool(t)).cloned() else {
-            self.notices
-                .push(("宿主机没有配置 Shell 工具".into(), true));
+            self.notices.push((
+                rd_workbench::lang::t(
+                    "宿主机没有配置 Shell 工具",
+                    "The host has no shell tool configured",
+                )
+                .into(),
+                true,
+            ));
             return;
         };
         let pid = tab.st.project.clone();
@@ -1285,7 +1385,7 @@ impl RemoteUi {
                 maximized,
                 can_create: host.tools.iter().any(|t| is_shell_tool(t)),
                 can_rename: false,
-                cjk: true,
+                cjk: rd_workbench::lang::zh(),
             },
         );
         out.focus = ev.focus;
@@ -1315,18 +1415,25 @@ impl RemoteUi {
         if let Some(id) = tab.st.shell_kill {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(rd_workbench::tf!(
                         "结束会话 #{}？正在运行的程序会被终止。",
+                        "End session #{}? Running programs will be terminated.",
                         rd_core::proto::short_session_id(id)
                     ))
                     .small()
                     .color(red()),
                 );
-                if ui.small_button("结束").clicked() {
+                if ui
+                    .small_button(rd_workbench::lang::t("结束", "End"))
+                    .clicked()
+                {
                     host.kill_session(id);
                     tab.st.shell_kill = None;
                 }
-                if ui.small_button("取消").clicked() {
+                if ui
+                    .small_button(rd_workbench::lang::t("取消", "Cancel"))
+                    .clicked()
+                {
                     tab.st.shell_kill = None;
                 }
             });
@@ -1434,14 +1541,20 @@ fn side_header(
         |ui| {
             if ui
                 .small_button("⏏")
-                .on_hover_text("断开并返回本机")
+                .on_hover_text(rd_workbench::lang::t(
+                    "断开并返回本机",
+                    "Disconnect and go back",
+                ))
                 .clicked()
             {
                 *leave = true;
             }
             if ui
                 .small_button("⟳")
-                .on_hover_text("刷新项目、文件与会话")
+                .on_hover_text(rd_workbench::lang::t(
+                    "刷新项目、文件与会话",
+                    "Refresh projects, files and sessions",
+                ))
                 .clicked()
             {
                 host.refresh_all();
@@ -1457,7 +1570,7 @@ fn side_header(
         .iter()
         .find(|p| Some(&p.id) == current.as_ref())
         .map(|p| p.name.clone())
-        .unwrap_or_else(|| "选择项目".into());
+        .unwrap_or_else(|| rd_workbench::lang::t("选择项目", "Choose a project").into());
     let mut close_project: Option<String> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1483,14 +1596,23 @@ fn side_header(
                     }
                 }
                 ui.separator();
-                if ui.button("＋ 打开其他目录…").clicked() {
+                if ui
+                    .button(rd_workbench::lang::t(
+                        "＋ 打开其他目录…",
+                        "＋ Open another folder…",
+                    ))
+                    .clicked()
+                {
                     open_picker(host, st, hs);
                     ui.close();
                 }
             });
         if ui
             .button("＋")
-            .on_hover_text("打开目录 / 新建项目")
+            .on_hover_text(rd_workbench::lang::t(
+                "打开目录 / 新建项目",
+                "Open folder / new project",
+            ))
             .clicked()
         {
             open_picker(host, st, hs);
@@ -1498,8 +1620,11 @@ fn side_header(
         ui.menu_button("⋯", |ui| {
             if let Some(id) = &current {
                 if ui
-                    .button("关闭此项目")
-                    .on_hover_text("只是不再列出，目录和文件都保留")
+                    .button(rd_workbench::lang::t("关闭此项目", "Close this project"))
+                    .on_hover_text(rd_workbench::lang::t(
+                        "只是不再列出，目录和文件都保留",
+                        "Only removes it from the list; folder and files are kept",
+                    ))
                     .clicked()
                 {
                     close_project = Some(id.clone());
@@ -1510,7 +1635,11 @@ fn side_header(
     });
     if tab.wb.has_unsaved() && close_project.is_some() {
         notices.push((
-            "当前文件有未保存的修改：先保存或放弃，再关闭项目".into(),
+            rd_workbench::lang::t(
+                "当前文件有未保存的修改：先保存或放弃，再关闭项目",
+                "The file has unsaved edits: save or discard them before closing the project",
+            )
+            .into(),
             true,
         ));
         close_project = None;
@@ -1519,7 +1648,11 @@ fn side_header(
         // 只发请求：宿主机可能拒绝（本机有未保存的修改），等它的项目列表不再含这个项目时再收起标签
         host.close_project(&id);
         notices.push((
-            "已请求关闭项目；宿主机确认后会收起（目录和文件都还在）".into(),
+            rd_workbench::lang::t(
+                "已请求关闭项目；宿主机确认后会收起（目录和文件都还在）",
+                "Close requested; it disappears once the host confirms (files are kept)",
+            )
+            .into(),
             false,
         ));
     }
@@ -1592,7 +1725,11 @@ fn picker_dialog(
     let pk = st.picker.as_mut().unwrap();
     if pk.expire_stuck(Instant::now()) {
         notices.push((
-            "宿主机没有回应这次打开 / 新建，已取消等待，可以重试".into(),
+            rd_workbench::lang::t(
+                "宿主机没有回应这次打开 / 新建，已取消等待，可以重试",
+                "The host did not answer the open / create request; you can retry",
+            )
+            .into(),
             true,
         ));
     }
@@ -1620,47 +1757,52 @@ fn picker_dialog(
     }
     let (mut open, mut close, mut create) = (false, false, false);
     let mut rebrowse = false;
-    widgets::dialog(ctx, "remote_picker", "打开远程目录", 540.0, |ui| {
-        widgets::dialog_hint(ui, format!("在「{host_name}」上选一个目录作为项目。找不到合适的目录，可以在当前位置新建文件夹。"));
-        // 路径栏：上一级、主目录、可编辑的路径
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let parent = listing.as_ref().and_then(|l| l.parent.clone());
-            if ui
-                .add_enabled(
-                    parent.is_some(),
-                    egui::Button::new("↑").min_size(egui::vec2(32.0, 30.0)),
-                )
-                .on_hover_text("上一级")
-                .clicked()
-            {
-                go = parent;
-            }
-            if ui
-                .add_enabled(
-                    listing.is_some(),
-                    egui::Button::new("⌂").min_size(egui::vec2(32.0, 30.0)),
-                )
-                .on_hover_text("主目录")
-                .clicked()
-            {
-                go = listing.as_ref().map(|l| l.home.clone());
-            }
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut pk.input)
-                    .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(8, 6))
-                    .hint_text("/绝对/路径"),
-            );
-            if ui.memory(|m| m.focused().is_none()) {
-                r.request_focus(); // 同上：打开就能直接输入路径
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                go = Some(pk.input.trim().to_string());
-            }
-        });
-        // 子目录列表：高度固定，翻页时对话框不跳
-        egui::Frame::new()
+    widgets::dialog(
+        ctx,
+        "remote_picker",
+        rd_workbench::lang::t("打开远程目录", "Open remote folder"),
+        540.0,
+        |ui| {
+            widgets::dialog_hint(ui, rd_workbench::tf!("在「{host_name}」上选一个目录作为项目。找不到合适的目录，可以在当前位置新建文件夹。", "Pick a folder on “{host_name}” as a project, or create a new folder here."));
+            // 路径栏：上一级、主目录、可编辑的路径
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let parent = listing.as_ref().and_then(|l| l.parent.clone());
+                if ui
+                    .add_enabled(
+                        parent.is_some(),
+                        egui::Button::new("↑").min_size(egui::vec2(32.0, 30.0)),
+                    )
+                    .on_hover_text(rd_workbench::lang::t("上一级", "Up"))
+                    .clicked()
+                {
+                    go = parent;
+                }
+                if ui
+                    .add_enabled(
+                        listing.is_some(),
+                        egui::Button::new("⌂").min_size(egui::vec2(32.0, 30.0)),
+                    )
+                    .on_hover_text(rd_workbench::lang::t("主目录", "Home"))
+                    .clicked()
+                {
+                    go = listing.as_ref().map(|l| l.home.clone());
+                }
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut pk.input)
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::Margin::symmetric(8, 6))
+                        .hint_text(rd_workbench::lang::t("/绝对/路径", "/absolute/path")),
+                );
+                if ui.memory(|m| m.focused().is_none()) {
+                    r.request_focus(); // 同上：打开就能直接输入路径
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go = Some(pk.input.trim().to_string());
+                }
+            });
+            // 子目录列表：高度固定，翻页时对话框不跳
+            egui::Frame::new()
             .stroke(egui::Stroke::new(
                 1.0,
                 ui.visuals().widgets.noninteractive.bg_stroke.color,
@@ -1688,7 +1830,7 @@ fn picker_dialog(
                                     ui.add_space(90.0);
                                     ui.vertical_centered(|ui| {
                                         ui.label(
-                                            RichText::new("这里没有子目录")
+                                            RichText::new(rd_workbench::lang::t("这里没有子目录", "No subfolders here"))
                                                 .color(panes::weak_color()),
                                         )
                                     });
@@ -1713,7 +1855,7 @@ fn picker_dialog(
                                 if l.truncated {
                                     ui.label(
                                         RichText::new(
-                                            "目录太多，只列出了前面一部分；可以直接在路径栏输入",
+                                            rd_workbench::lang::t("目录太多，只列出了前面一部分；可以直接在路径栏输入", "Too many folders, only some are listed; type a path instead"),
                                         )
                                         .small()
                                         .color(panes::weak_color()),
@@ -1723,72 +1865,87 @@ fn picker_dialog(
                     }
                 }
             });
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut pk.hidden, "显示隐藏目录").changed() {
-                rebrowse = true;
-            }
-        });
-        // 新建文件夹
-        ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut pk.new_name)
-                    .hint_text("新文件夹名称")
-                    .desired_width((ui.available_width() - 116.0).max(80.0))
-                    .margin(egui::Margin::symmetric(8, 6)),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui
-                .add_enabled(
-                    listing.is_some() && !pk.new_name.trim().is_empty(),
-                    egui::Button::new("＋ 新建文件夹").min_size(egui::vec2(108.0, 30.0)),
-                )
-                .clicked()
-                || enter)
-                && !pk.new_name.trim().is_empty()
-            {
-                create = true;
-            }
-        });
-        ui.separator();
-        // 当前选择
-        if let Some(l) = &listing {
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(RichText::new(&l.path).strong()).truncate());
-                if l.is_git {
-                    ui.label(
-                        RichText::new("git 仓库")
-                            .small()
-                            .color(panes::tone_color(Tone::Added)),
-                    );
+                if ui
+                    .checkbox(
+                        &mut pk.hidden,
+                        rd_workbench::lang::t("显示隐藏目录", "Show hidden folders"),
+                    )
+                    .changed()
+                {
+                    rebrowse = true;
                 }
             });
-            if !l.is_git {
-                ui.checkbox(&mut pk.init_git, "同时初始化 git 仓库（git init）");
+            // 新建文件夹
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut pk.new_name)
+                        .hint_text(rd_workbench::lang::t("新文件夹名称", "New folder name"))
+                        .desired_width((ui.available_width() - 116.0).max(80.0))
+                        .margin(egui::Margin::symmetric(8, 6)),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui
+                    .add_enabled(
+                        listing.is_some() && !pk.new_name.trim().is_empty(),
+                        egui::Button::new(rd_workbench::lang::t("＋ 新建文件夹", "＋ New folder"))
+                            .min_size(egui::vec2(108.0, 30.0)),
+                    )
+                    .clicked()
+                    || enter)
+                    && !pk.new_name.trim().is_empty()
+                {
+                    create = true;
+                }
+            });
+            ui.separator();
+            // 当前选择
+            if let Some(l) = &listing {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(&l.path).strong()).truncate());
+                    if l.is_git {
+                        ui.label(
+                            RichText::new(rd_workbench::lang::t("git 仓库", "git repo"))
+                                .small()
+                                .color(panes::tone_color(Tone::Added)),
+                        );
+                    }
+                });
+                if !l.is_git {
+                    ui.checkbox(
+                        &mut pk.init_git,
+                        rd_workbench::lang::t(
+                            "同时初始化 git 仓库（git init）",
+                            "Also initialize a git repository (git init)",
+                        ),
+                    );
+                }
             }
-        }
-        widgets::dialog_actions(ui, |ui| {
-            let ok = listing.is_some() && !pk.opening && !pk.busy_switching();
-            let label = if pk.opening {
-                "正在打开…"
-            } else {
-                "打开此目录"
-            };
-            if ui
-                .add_enabled(
-                    ok,
-                    egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
-                        .fill(widgets::ACCENT)
-                        .min_size(egui::vec2(104.0, 32.0)),
-                )
-                .clicked()
-            {
-                open = true;
-            }
-            if widgets::secondary_button(ui, "取消").clicked() {
-                close = true;
-            }
-        });
-    });
+            widgets::dialog_actions(ui, |ui| {
+                let ok = listing.is_some() && !pk.opening && !pk.busy_switching();
+                let label = if pk.opening {
+                    rd_workbench::lang::t("正在打开…", "Opening…")
+                } else {
+                    rd_workbench::lang::t("打开此目录", "Open this folder")
+                };
+                if ui
+                    .add_enabled(
+                        ok,
+                        egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
+                            .fill(widgets::ACCENT)
+                            .min_size(egui::vec2(104.0, 32.0)),
+                    )
+                    .clicked()
+                {
+                    open = true;
+                }
+                if widgets::secondary_button(ui, rd_workbench::lang::t("取消", "Cancel")).clicked()
+                {
+                    close = true;
+                }
+            });
+        },
+    );
     if widgets::escape_pressed(ctx) {
         close = true;
     }
@@ -1856,7 +2013,7 @@ fn ai_pane(
                 tooltip: if running {
                     s.name.clone()
                 } else {
-                    format!("{}（已结束）", s.name)
+                    rd_workbench::tf!("{}（已结束）", "{} (ended)", s.name)
                 },
                 running,
                 name: s.name.clone(),
@@ -1867,11 +2024,13 @@ fn ai_pane(
         .collect();
     let has_sessions = !tabs.is_empty();
     let externals = host.externals.clone();
-    let new_tip = format!(
+    let new_tip = rd_workbench::tf!(
         "在{}新建会话",
-        proj_name
-            .as_deref()
-            .map_or("宿主机默认目录", |_| "当前项目")
+        "New session in {}",
+        proj_name.as_deref().map_or(
+            rd_workbench::lang::t("宿主机默认目录", " the host's default folder"),
+            |_| rd_workbench::lang::t("当前项目", " the current project")
+        )
     );
     let header = ai_panel::AiHeader {
         tabs: &tabs,
@@ -1879,7 +2038,7 @@ fn ai_pane(
         tools: &tools,
         new_tip: &new_tip,
         id_salt: "remote_ai",
-        cjk: true,
+        cjk: rd_workbench::lang::zh(),
         local_actions: false,
     };
     let ev = ai_panel::header(ui, &header, &mut st.tool, |ui| {
@@ -1887,13 +2046,23 @@ fn ai_pane(
             return;
         }
         ui.menu_button(
-            RichText::new(format!("接管 {}", externals.len())).small(),
+            RichText::new(rd_workbench::tf!(
+                "接管 {}",
+                "Take over {}",
+                externals.len()
+            ))
+            .small(),
             |ui| {
                 for e in &externals {
                     let (status, color) = match e.status {
-                        ExternalStatus::Idle => ("空闲", green()),
-                        ExternalStatus::Busy => ("忙", panes::warn_color()),
-                        ExternalStatus::Unknown => ("状态未知", panes::weak_color()),
+                        ExternalStatus::Idle => (rd_workbench::lang::t("空闲", "idle"), green()),
+                        ExternalStatus::Busy => {
+                            (rd_workbench::lang::t("忙", "busy"), panes::warn_color())
+                        }
+                        ExternalStatus::Unknown => (
+                            rd_workbench::lang::t("状态未知", "status unknown"),
+                            panes::weak_color(),
+                        ),
                     };
                     let short = e
                         .cwd
@@ -1911,19 +2080,33 @@ fn ai_pane(
                             .on_hover_text(format!("pid {} · {} · {}", e.pid, e.tty, e.cwd));
                         match assess(e) {
                             Assess::Takeable { .. } => {
-                                if ui.small_button("接管…").clicked() {
+                                if ui
+                                    .small_button(rd_workbench::lang::t("接管…", "Take over…"))
+                                    .clicked()
+                                {
                                     st.takeover = Some(e.clone());
                                     ui.close();
                                 }
                             }
                             Assess::Unavailable { no_mapping } => {
                                 let why = if no_mapping {
-                                    "这个工具没有可靠的进程到会话映射"
+                                    rd_workbench::lang::t(
+                                        "这个工具没有可靠的进程到会话映射",
+                                        "This tool has no reliable process-to-session mapping",
+                                    )
                                 } else {
-                                    "还没有保存的会话（刚打开，还没说过话）"
+                                    rd_workbench::lang::t(
+                                        "还没有保存的会话（刚打开，还没说过话）",
+                                        "No saved conversation yet (just opened)",
+                                    )
                                 };
                                 ui.label(
-                                    RichText::new("无法接管").small().color(panes::weak_color()),
+                                    RichText::new(rd_workbench::lang::t(
+                                        "无法接管",
+                                        "Cannot take over",
+                                    ))
+                                    .small()
+                                    .color(panes::weak_color()),
                                 )
                                 .on_hover_text(why);
                             }
@@ -2037,18 +2220,25 @@ fn ai_pane(
     if let Some(id) = st.kill_confirm {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!(
+                RichText::new(rd_workbench::tf!(
                     "结束会话 #{}？正在运行的程序会被终止。",
+                    "End session #{}? Running programs will be terminated.",
                     rd_core::proto::short_session_id(id)
                 ))
                 .small()
                 .color(red()),
             );
-            if ui.small_button("结束").clicked() {
+            if ui
+                .small_button(rd_workbench::lang::t("结束", "End"))
+                .clicked()
+            {
                 host.kill_session(id);
                 st.kill_confirm = None;
             }
-            if ui.small_button("取消").clicked() {
+            if ui
+                .small_button(rd_workbench::lang::t("取消", "Cancel"))
+                .clicked()
+            {
                 st.kill_confirm = None;
             }
         });
@@ -2072,7 +2262,10 @@ fn ai_pane(
             }
         }
         None => {
-            let hint = has_sessions.then_some("或点上方标签切到已有的会话");
+            let hint = has_sessions.then_some(rd_workbench::lang::t(
+                "或点上方标签切到已有的会话",
+                "or pick an existing session in the tabs above",
+            ));
             if ai_panel::empty_state(
                 ui,
                 true,
@@ -2102,14 +2295,14 @@ fn takeover_dialog(ctx: &egui::Context, info: &ExternalInfo, decision: &mut Opti
     widgets::dialog(
         ctx,
         "remote_takeover",
-        &format!("接管 {}", info.tool),
+        &rd_workbench::tf!("接管 {}", "Take over {}", info.tool),
         460.0,
         |ui| {
             widgets::dialog_hint(
                 ui,
                 format!("pid {} · {} · {}", info.pid, info.tty, info.cwd),
             );
-            ui.label(format!("会结束那台宿主机上那个终端里的进程，并在它的后台用 `{cmd}` 继续同一个对话。只延续对话，不延续屏幕和进行中的工具调用。"));
+            ui.label(rd_workbench::tf!("会结束那台宿主机上那个终端里的进程，并在它的后台用 `{cmd}` 继续同一个对话。只延续对话，不延续屏幕和进行中的工具调用。", "Ends the process in that terminal on the host and continues the same conversation there with `{cmd}`. Only the conversation carries over, not the screen or running tool calls."));
             for c in &caveats {
                 ui.label(
                     RichText::new(format!("⚠ {}", caveat_text(*c, info)))
@@ -2117,7 +2310,10 @@ fn takeover_dialog(ctx: &egui::Context, info: &ExternalInfo, decision: &mut Opti
                 );
             }
             widgets::dialog_actions(ui, |ui| {
-                let label = "接管并结束原进程";
+                let label = rd_workbench::lang::t(
+                    "接管并结束原进程",
+                    "Take over and end the original process",
+                );
                 let clicked = if caveats.is_empty() {
                     widgets::primary_button(ui, label)
                 } else {
@@ -2127,7 +2323,8 @@ fn takeover_dialog(ctx: &egui::Context, info: &ExternalInfo, decision: &mut Opti
                 if clicked {
                     *decision = Some(true);
                 }
-                if widgets::secondary_button(ui, "取消").clicked() {
+                if widgets::secondary_button(ui, rd_workbench::lang::t("取消", "Cancel")).clicked()
+                {
                     *decision = Some(false);
                 }
             });

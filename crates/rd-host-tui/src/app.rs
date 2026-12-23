@@ -656,8 +656,9 @@ impl App {
             }
             Err(e) => {
                 self.message = Some(format!(
-                    "{}：{e:#}",
-                    self.t("无法打开目录", "Cannot open folder")
+                    "{}：{}",
+                    self.t("无法打开目录", "Cannot open folder"),
+                    rd_workbench::lang::error(&e)
                 ));
             }
         }
@@ -696,8 +697,9 @@ impl App {
             Ok(b) => self.popup = Some(Popup::BrowseProject(b)),
             Err(e) => {
                 self.message = Some(format!(
-                    "{}：{e}",
-                    self.t("无法读取目录", "Cannot read folder")
+                    "{}：{}",
+                    self.t("无法读取目录", "Cannot read folder"),
+                    rd_workbench::lang::render(&e.to_string())
                 ))
             }
         }
@@ -708,8 +710,9 @@ impl App {
             Ok(b) => self.popup = Some(Popup::BrowseProject(b)),
             Err(e) => {
                 self.message = Some(format!(
-                    "{}：{e}",
-                    self.t("无法读取目录", "Cannot read folder")
+                    "{}：{}",
+                    self.t("无法读取目录", "Cannot read folder"),
+                    rd_workbench::lang::render(&e.to_string())
                 ))
             }
         }
@@ -1184,7 +1187,7 @@ impl App {
                 self.editor = Some(buf);
                 self.message = None;
             }
-            Err(e) => self.message = Some(e),
+            Err(e) => self.message = Some(rd_workbench::lang::render(&e)),
         }
     }
 
@@ -1403,7 +1406,12 @@ impl App {
                                 self.tree.select(Some(0));
                             }
                         }
-                        Err(e) => self.message = Some(format!("接管成功，但打开项目目录失败：{e}")),
+                        Err(e) => {
+                            self.message = Some(format!(
+                                "接管成功，但打开项目目录失败：{}",
+                                rd_workbench::lang::render(&e.to_string())
+                            ))
+                        }
                     }
                 }
             }

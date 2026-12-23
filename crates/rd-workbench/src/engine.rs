@@ -28,7 +28,8 @@ impl Running {
         projects: Arc<ProjectRegistry>,
         on_change: impl Fn() + Send + 'static,
     ) -> Result<Self> {
-        std::fs::create_dir_all(dir).with_context(|| format!("创建 {} 失败", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| crate::tf!("创建 {} 失败", "failed to create {}", dir.display()))?;
         let (id, key_lock) = rd_host::load_host_identity(&settings::key_path(dir))?;
         let tools = Arc::new(ToolRegistry::builtin());
         let state = HostState::new(Arc::new(id), tools, projects)
@@ -41,7 +42,10 @@ impl Running {
             .enable_all()
             .thread_name("rd-host")
             .build()
-            .context("创建运行时失败")?;
+            .context(crate::lang::t(
+                "创建运行时失败",
+                "failed to create the runtime",
+            ))?;
         let mut rx = state.subscribe();
         rt.spawn(async move {
             // 状态一变就通知界面重绘

@@ -901,10 +901,10 @@ impl Workbench {
 
     pub(super) fn remote_save(&mut self, force: bool) -> SaveResult {
         let Some(tab) = self.tabs.get(self.active) else {
-            return SaveResult::Error("没有打开的文件".into());
+            return SaveResult::Error(crate::lang::t("没有打开的文件", "No open file").into());
         };
         let Some(edit) = tab.edit.as_ref() else {
-            return SaveResult::Error("没有在编辑".into());
+            return SaveResult::Error(crate::lang::t("没有在编辑", "Not editing").into());
         };
         let (rel, disk, dirty, base, edit_changed) = (
             tab.rel.clone(),
@@ -940,7 +940,7 @@ impl Workbench {
             .get(self.active)
             .and_then(|t| Some((t.rel.clone(), t.edit.as_ref()?.disk_text())))
         else {
-            return SaveResult::Error("没有在编辑".into());
+            return SaveResult::Error(crate::lang::t("没有在编辑", "Not editing").into());
         };
         // 远程另存为不覆盖已有文件
         if rel.is_empty()

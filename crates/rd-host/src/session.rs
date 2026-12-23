@@ -1497,15 +1497,16 @@ impl SessionManager {
                         return;
                     }
                     if let Some(why) = s.termination_failure() {
-                        on_failed(format!(
-                            "会话 #{} 没能结束：{why}",
-                            rd_core::proto::short_session_id(id)
+                        on_failed(rd_core::msg!(
+                            SessionKillFailed,
+                            rd_core::proto::short_session_id(id),
+                            why
                         ));
                         return;
                     }
                     if Instant::now() >= deadline {
-                        on_failed(format!(
-                            "会话 #{} 等了 {} 秒还没有结束",
+                        on_failed(rd_core::msg!(
+                            SessionKillSlow,
                             rd_core::proto::short_session_id(id),
                             REMOVE_WAIT.as_secs()
                         ));

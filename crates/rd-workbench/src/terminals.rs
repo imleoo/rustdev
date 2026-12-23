@@ -293,7 +293,7 @@ impl Terminals {
                 Some(id)
             }
             Err(e) => {
-                self.error = Some(e);
+                self.error = Some(crate::lang::render(&e));
                 None
             }
         }
@@ -320,7 +320,7 @@ impl Terminals {
                 }
                 TermSlot::Shell => self.shell_active = Some(t),
             },
-            Err(e) => self.error = Some(format!("{e:#}")),
+            Err(e) => self.error = Some(crate::lang::error(&e)),
         }
         slot
     }
@@ -361,7 +361,7 @@ impl Terminals {
         // 名称等元数据不在这里清：记录真正移除后由 `sync` 清理；发信号失败时记录保留，名称也得还在。
         if let Some(s) = host.mgr.get(id) {
             if let Err(e) = s.kill() {
-                return Some(format!("{e:#}"));
+                return Some(crate::lang::error(&e));
             }
         }
         let (failures, notify) = (self.failures.clone(), self.notify.clone());
@@ -390,7 +390,8 @@ impl Terminals {
     pub fn poll(&mut self, host: Option<&Arc<HostState>>, visible: bool) -> Option<String> {
         // 关闭会话时后台发现的失败：留着记录的同时让用户看到原因
         let failed: Vec<String> = std::mem::take(&mut *self.failures.lock().unwrap());
-        let newly = (!failed.is_empty()).then(|| failed.join("；"));
+        let newly = (!failed.is_empty())
+            .then(|| crate::lang::render(&failed.join(crate::lang::t("；", "; "))));
         if newly.is_some() {
             self.error = newly.clone();
         }
@@ -444,8 +445,9 @@ impl Terminals {
                             self.meta.entry(s.id).or_default().cwd = Some(PathBuf::from(&cwd));
                         }
                         self.taken_event = Some((s.id, cwd, false));
-                        self.error = Some(format!(
+                        self.error = Some(crate::tf!(
                             "接管完成：新会话 #{} 已在列表里，没有自动切换（你已经切到别的会话）",
+                            "Taken over: session #{} is in the list but was not switched to (you moved to another one)",
                             rd_core::proto::short_session_id(s.id)
                         ));
                     }
@@ -456,7 +458,7 @@ impl Terminals {
                         self.taken_event = Some((s.id, cwd, true));
                         self.attach(s.id, host);
                     }
-                    Err(e) => self.error = Some(e),
+                    Err(e) => self.error = Some(crate::lang::render(&e)),
                 }
                 self.take_started_on = None;
             }
@@ -492,7 +494,13 @@ impl Terminals {
         let (tx, rx) = channel();
         // 用户确认时看到的恢复对象：宿主机重新发现之后对不上就拒绝，不去恢复另一个会话
         let Some(expect) = rd_host::external::Expected::of(info) else {
-            self.error = Some("这个进程没有可恢复的会话，不能接管".into());
+            self.error = Some(
+                crate::lang::t(
+                    "这个进程没有可恢复的会话，不能接管",
+                    "This process has no resumable session",
+                )
+                .into(),
+            );
             return;
         };
         let (h, notify, (pid, started), (rows, cols)) = (

@@ -135,7 +135,9 @@ fn main() -> Result<()> {
         hook(info);
     }));
     // 读终端事件的线程：每个事件盖上采集时刻已经完整显示的帧数，确认框只认它画出来之后才采集到的按键
-    let app = App::new(dir, cfg, want_cjk(), notify.clone());
+    let cjk = want_cjk();
+    rd_workbench::lang::set_zh(cjk);
+    let app = App::new(dir, cfg, cjk, notify.clone());
     let frames = app.frames.clone();
     std::thread::spawn(move || {
         while let Ok(ev) = event::read() {

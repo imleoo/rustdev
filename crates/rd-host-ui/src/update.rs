@@ -55,21 +55,45 @@ pub fn check_latest() -> CheckResult {
     {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(403)) => {
-            return CheckResult::Failed("GitHub API 限流（未认证每小时 60 次），稍后再试".into())
+            return CheckResult::Failed(
+                rd_workbench::lang::t(
+                    "GitHub API 限流（未认证每小时 60 次），稍后再试",
+                    "GitHub API rate limit (60/hour unauthenticated); try again later",
+                )
+                .into(),
+            )
         }
         // 404 是仓库还没有任何正式 Release，不是网络问题
         Err(ureq::Error::StatusCode(code)) => {
-            return CheckResult::Failed(format!("GitHub 返回 {code}"))
+            return CheckResult::Failed(rd_workbench::tf!(
+                "GitHub 返回 {code}",
+                "GitHub returned {code}"
+            ))
         }
-        Err(e) => return CheckResult::Failed(format!("GitHub 不可达：{e}")),
+        Err(e) => {
+            return CheckResult::Failed(rd_workbench::tf!(
+                "GitHub 不可达：{e}",
+                "GitHub unreachable: {e}"
+            ))
+        }
     };
     let body = match resp.body_mut().read_to_string() {
         Ok(b) => b,
-        Err(_) => return CheckResult::Failed("读取 GitHub 返回失败".into()),
+        Err(_) => {
+            return CheckResult::Failed(
+                rd_workbench::lang::t("读取 GitHub 返回失败", "Failed to read the GitHub response")
+                    .into(),
+            )
+        }
     };
     let v: serde_json::Value = match serde_json::from_str(&body) {
         Ok(v) => v,
-        Err(e) => return CheckResult::Failed(format!("GitHub 返回无法解析：{e}")),
+        Err(e) => {
+            return CheckResult::Failed(rd_workbench::tf!(
+                "GitHub 返回无法解析：{e}",
+                "Cannot parse the GitHub response: {e}"
+            ))
+        }
     };
     let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
     let url = v
@@ -78,7 +102,13 @@ pub fn check_latest() -> CheckResult {
         .unwrap_or("https://github.com/imleoo/rustdev/releases")
         .to_string();
     if tag.is_empty() {
-        return CheckResult::Failed("GitHub 返回里没有 tag_name".into());
+        return CheckResult::Failed(
+            rd_workbench::lang::t(
+                "GitHub 返回里没有 tag_name",
+                "No tag_name in the GitHub response",
+            )
+            .into(),
+        );
     }
     let latest = strip_tag(tag);
     if compare_versions(latest, CURRENT_VERSION) == std::cmp::Ordering::Greater {

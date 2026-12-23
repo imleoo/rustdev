@@ -47,8 +47,8 @@ pub fn take_events() -> Vec<TrayEvent> {
 
 pub struct Tray {
     icon: TrayIcon,
-    #[cfg(target_os = "linux")]
     show_item: MenuItem,
+    quit_item: MenuItem,
     id_show: MenuId,
     id_quit: MenuId,
 }
@@ -57,15 +57,11 @@ pub fn build(tooltip: &str) -> Result<Tray> {
     let menu = Menu::new();
     let id_show = MenuId::new("show");
     let id_quit = MenuId::new("quit");
-    let show_item = MenuItem::with_id(id_show.clone(), "打开界面", true, None);
+    let show_item = MenuItem::with_id(id_show.clone(), show_label(), true, None);
     menu.append(&show_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
-    menu.append(&MenuItem::with_id(
-        id_quit.clone(),
-        "退出宿主机",
-        true,
-        None,
-    ))?;
+    let quit_item = MenuItem::with_id(id_quit.clone(), quit_label(), true, None);
+    menu.append(&quit_item)?;
     let icon_data = tray_icon_data()?;
     // 托盘后端初始化失败时降级为无托盘模式，不影响宿主机主流程
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<TrayIcon> {
@@ -82,22 +78,45 @@ pub fn build(tooltip: &str) -> Result<Tray> {
     let icon = match built {
         Ok(Ok(icon)) => icon,
         Ok(Err(e)) => return Err(e),
-        Err(_) => anyhow::bail!("托盘初始化失败（缺少桌面托盘支持）"),
+        Err(_) => anyhow::bail!(
+            "{}",
+            rd_workbench::lang::t(
+                "托盘初始化失败（缺少桌面托盘支持）",
+                "Tray init failed (no desktop tray support)"
+            )
+        ),
     };
     Ok(Tray {
         icon,
-        #[cfg(target_os = "linux")]
         show_item,
+        quit_item,
         id_show,
         id_quit,
     })
 }
 
+fn show_label() -> &'static str {
+    rd_workbench::lang::t("打开界面", "Show window")
+}
+
+fn quit_label() -> &'static str {
+    rd_workbench::lang::t("退出", "Quit")
+}
+
 impl Tray {
+    /// 语言切换后重写菜单文字；提示文字由每帧的状态刷新负责。
+    pub fn retitle(&self) {
+        self.show_item.set_text(show_label());
+        self.quit_item.set_text(quit_label());
+    }
+
     pub fn set_tooltip(&self, tip: &str) -> Result<()> {
         // Linux 的 tray-icon GTK 后端不实现 tooltip；把状态写进第一个菜单项，至少菜单里能看到
         #[cfg(target_os = "linux")]
-        self.show_item.set_text(format!("打开界面（{tip}）"));
+        self.show_item.set_text(rd_workbench::tf!(
+            "打开界面（{tip}）",
+            "Show window ({tip})"
+        ));
         self.icon.set_tooltip(Some(tip))?;
         Ok(())
     }
@@ -138,8 +157,15 @@ pub fn app_icon() -> eframe::egui::IconData {
 
 /// 64×64 托盘图标（由 `scripts/macos/make-icon.py` 生成，裁去四周多余留白）。
 fn tray_icon_data() -> Result<eframe::egui::IconData> {
-    eframe::icon_data::from_png_bytes(TRAY_ICON_PNG)
-        .map_err(|e| anyhow::anyhow!("解析托盘图标失败：{e}"))
+    eframe::icon_data::from_png_bytes(TRAY_ICON_PNG).map_err(|e| {
+        anyhow::anyhow!(
+            "{}",
+            rd_workbench::tf!(
+                "解析托盘图标失败：{e}",
+                "Failed to decode the tray icon: {e}"
+            )
+        )
+    })
 }
 
 #[cfg(test)]

@@ -70,7 +70,7 @@ mod imp {
         let out = cmd
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-            .context("运行 reg.exe")?;
+            .context(rd_workbench::lang::t("运行 reg.exe", "run reg.exe"))?;
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -81,9 +81,14 @@ mod imp {
 
     pub fn set(enabled: bool) -> Result<()> {
         if enabled {
-            let exe = std::env::current_exe().context("确定程序路径")?;
+            let exe = std::env::current_exe()
+                .context(rd_workbench::lang::t("确定程序路径", "locate the program"))?;
             let (ok, text) = run_reg(add_args(&exe), Some(DATA_INDEX))?;
-            anyhow::ensure!(ok, "reg add 失败：{text}");
+            anyhow::ensure!(
+                ok,
+                "{}",
+                rd_workbench::tf!("reg add 失败：{text}", "reg add failed: {text}")
+            );
             Ok(())
         } else {
             let _ = run_reg(delete_args(), None);
@@ -104,29 +109,38 @@ mod imp {
     use std::path::PathBuf;
 
     fn plist_path() -> Result<PathBuf> {
-        let home = rd_workbench::settings::home().context("找不到用户家目录")?;
+        let home = rd_workbench::settings::home().context(rd_workbench::lang::t(
+            "找不到用户家目录",
+            "home directory not found",
+        ))?;
         Ok(home.join("Library/LaunchAgents/com.rustdev.host.plist"))
     }
 
     pub fn set(enabled: bool) -> Result<()> {
         let path = plist_path()?;
         if enabled {
-            let exe = std::env::current_exe().context("确定程序路径")?;
+            let exe = std::env::current_exe()
+                .context(rd_workbench::lang::t("确定程序路径", "locate the program"))?;
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("创建 {} 失败", parent.display()))?;
+                std::fs::create_dir_all(parent).with_context(|| {
+                    rd_workbench::tf!("创建 {} 失败", "failed to create {}", parent.display())
+                })?;
             }
             let tmp = path.with_extension("plist.tmp");
-            std::fs::write(&tmp, macos_plist_contents(&exe))
-                .with_context(|| format!("写入 {} 失败", tmp.display()))?;
-            std::fs::rename(&tmp, &path)
-                .with_context(|| format!("替换 {} 失败", path.display()))?;
+            std::fs::write(&tmp, macos_plist_contents(&exe)).with_context(|| {
+                rd_workbench::tf!("写入 {} 失败", "failed to write {}", tmp.display())
+            })?;
+            std::fs::rename(&tmp, &path).with_context(|| {
+                rd_workbench::tf!("替换 {} 失败", "failed to replace {}", path.display())
+            })?;
             Ok(())
         } else {
             match std::fs::remove_file(&path) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e).with_context(|| format!("删除 {} 失败", path.display())),
+                Err(e) => Err(e).with_context(|| {
+                    rd_workbench::tf!("删除 {} 失败", "failed to delete {}", path.display())
+                }),
             }
         }
     }
@@ -152,7 +166,10 @@ mod imp {
     use std::path::PathBuf;
 
     fn desktop_path() -> Result<PathBuf> {
-        let home = rd_workbench::settings::home().context("找不到用户家目录")?;
+        let home = rd_workbench::settings::home().context(rd_workbench::lang::t(
+            "找不到用户家目录",
+            "home directory not found",
+        ))?;
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -163,22 +180,28 @@ mod imp {
     pub fn set(enabled: bool) -> Result<()> {
         let path = desktop_path()?;
         if enabled {
-            let exe = std::env::current_exe().context("确定程序路径")?;
+            let exe = std::env::current_exe()
+                .context(rd_workbench::lang::t("确定程序路径", "locate the program"))?;
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("创建 {} 失败", parent.display()))?;
+                std::fs::create_dir_all(parent).with_context(|| {
+                    rd_workbench::tf!("创建 {} 失败", "failed to create {}", parent.display())
+                })?;
             }
             let tmp = path.with_extension("desktop.tmp");
-            std::fs::write(&tmp, linux_desktop_contents(&exe))
-                .with_context(|| format!("写入 {} 失败", tmp.display()))?;
-            std::fs::rename(&tmp, &path)
-                .with_context(|| format!("替换 {} 失败", path.display()))?;
+            std::fs::write(&tmp, linux_desktop_contents(&exe)).with_context(|| {
+                rd_workbench::tf!("写入 {} 失败", "failed to write {}", tmp.display())
+            })?;
+            std::fs::rename(&tmp, &path).with_context(|| {
+                rd_workbench::tf!("替换 {} 失败", "failed to replace {}", path.display())
+            })?;
             Ok(())
         } else {
             match std::fs::remove_file(&path) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e).with_context(|| format!("删除 {} 失败", path.display())),
+                Err(e) => Err(e).with_context(|| {
+                    rd_workbench::tf!("删除 {} 失败", "failed to delete {}", path.display())
+                }),
             }
         }
     }

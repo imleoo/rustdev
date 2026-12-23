@@ -94,7 +94,7 @@ pub async fn ls(sock: Option<PathBuf>) -> Result<()> {
             print!("{}", format_sessions(&list));
             Ok(())
         }
-        HostMsg::Error(e) => bail!("{e}"),
+        HostMsg::Error(e) => bail!("{}", rd_core::msg::render(&e, true)),
         _ => bail!("host 返回了意料之外的消息"),
     }
 }
@@ -151,7 +151,7 @@ async fn handshake<C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     .await?;
     match conn.recv::<HostMsg>().await? {
         HostMsg::Hello { version } if version == PROTO_VERSION => Ok(conn),
-        HostMsg::Error(e) => bail!("host 拒绝连接：{e}"),
+        HostMsg::Error(e) => bail!("host 拒绝连接：{}", rd_core::msg::render(&e, true)),
         _ => bail!("host 返回了意料之外的握手"),
     }
 }
@@ -228,7 +228,7 @@ mod transport {
         conn.send(&first).await?;
         let id = match conn.recv::<HostMsg>().await? {
             HostMsg::Attached { session, .. } => session,
-            HostMsg::Error(e) => bail!("{e}"),
+            HostMsg::Error(e) => bail!("{}", rd_core::msg::render(&e, true)),
             _ => bail!("host 返回了意料之外的消息"),
         };
 
@@ -276,7 +276,7 @@ mod transport {
                             out.flush()?;
                         }
                         HostMsg::Exited { code, .. } => return Ok(Outcome::Exited(code)),
-                        HostMsg::Error(e) => return Ok(Outcome::Error(e)),
+                        HostMsg::Error(e) => return Ok(Outcome::Error(rd_core::msg::render(&e, true))),
                         _ => {}
                     },
                 }
@@ -444,7 +444,7 @@ mod transport {
         conn.send(&first).await?;
         let id = match conn.recv::<HostMsg>().await? {
             HostMsg::Attached { session, .. } => session,
-            HostMsg::Error(e) => bail!("{e}"),
+            HostMsg::Error(e) => bail!("{}", rd_core::msg::render(&e, true)),
             _ => bail!("host 返回了意料之外的消息"),
         };
 
@@ -525,7 +525,7 @@ mod transport {
                             out.flush()?;
                         }
                         HostMsg::Exited { code, .. } => return Ok(Outcome::Exited(code)),
-                        HostMsg::Error(e) => return Ok(Outcome::Error(e)),
+                        HostMsg::Error(e) => return Ok(Outcome::Error(rd_core::msg::render(&e, true))),
                         _ => {}
                     },
                 }

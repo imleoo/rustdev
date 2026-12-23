@@ -322,7 +322,10 @@ pub fn parse_codex_line(line: &str) -> Option<Reading> {
 fn fetch_codex_logs() -> Result<Reading, String> {
     let root = codex_sessions_dir()
         .filter(|p| p.is_dir())
-        .ok_or("没有找到 codex 会话日志")?;
+        .ok_or(rd_workbench::lang::t(
+            "没有找到 codex 会话日志",
+            "No codex session log found",
+        ))?;
     let mut best: Option<Reading> = None;
     for path in recent_rollouts(&root, 6) {
         let Some(text) = read_tail(&path, 2 * 1024 * 1024) else {
@@ -334,7 +337,13 @@ fn fetch_codex_logs() -> Result<Reading, String> {
             }
         }
     }
-    best.ok_or_else(|| "最近的 codex 会话里没有额度记录，用一次 codex 后会出现".to_string())
+    best.ok_or_else(|| {
+        rd_workbench::lang::t(
+            "最近的 codex 会话里没有额度记录，用一次 codex 后会出现",
+            "No quota record in recent codex sessions; use codex once",
+        )
+        .to_string()
+    })
 }
 
 /// 解析 `wham/usage` 的返回：`rate_limit` 里的主窗口（5 小时）和次窗口（每周）。
@@ -385,7 +394,10 @@ fn codex_login() -> Option<(String, String)> {
 }
 
 fn fetch_codex_live() -> Result<Reading, String> {
-    let (token, account) = codex_login().ok_or("没有找到 codex 的登录信息")?;
+    let (token, account) = codex_login().ok_or(rd_workbench::lang::t(
+        "没有找到 codex 的登录信息",
+        "No codex sign-in found",
+    ))?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
@@ -399,15 +411,28 @@ fn fetch_codex_live() -> Result<Reading, String> {
         .header("originator", "codex_cli_rs")
         .call()
         .map_err(|e| match e {
-            ureq::Error::StatusCode(code) => format!("codex 用量接口返回 {code}"),
-            other => format!("codex 用量接口不可达：{other}"),
+            ureq::Error::StatusCode(code) => rd_workbench::tf!(
+                "codex 用量接口返回 {code}",
+                "codex usage API returned {code}"
+            ),
+            other => rd_workbench::tf!(
+                "codex 用量接口不可达：{other}",
+                "codex usage API unreachable: {other}"
+            ),
         })?;
-    let body = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("读取 codex 用量失败：{e}"))?;
-    parse_wham_usage(&body, now_secs())
-        .ok_or_else(|| "codex 用量接口的返回格式无法识别".to_string())
+    let body = resp.body_mut().read_to_string().map_err(|e| {
+        rd_workbench::tf!(
+            "读取 codex 用量失败：{e}",
+            "Failed to read codex usage: {e}"
+        )
+    })?;
+    parse_wham_usage(&body, now_secs()).ok_or_else(|| {
+        rd_workbench::lang::t(
+            "codex 用量接口的返回格式无法识别",
+            "Unrecognized codex usage response",
+        )
+        .to_string()
+    })
 }
 
 /// 先问接口拿实时数据；不通时退回会话日志（数据停在最近一次用 codex 的时刻）。
@@ -517,10 +542,17 @@ pub fn parse_claude_usage(body: &str, plan: Option<String>, now: i64) -> Option<
 }
 
 fn fetch_claude() -> Result<Reading, String> {
-    let login = claude_login().ok_or("没有找到 Claude Code 的登录信息")?;
+    let login = claude_login().ok_or(rd_workbench::lang::t(
+        "没有找到 Claude Code 的登录信息",
+        "No Claude Code sign-in found",
+    ))?;
     let now = now_secs();
     if login.expires_at.is_some_and(|t| t <= now) {
-        return Err("Claude 登录令牌已过期，用一次 claude 后会自动恢复".into());
+        return Err(rd_workbench::lang::t(
+            "Claude 登录令牌已过期，用一次 claude 后会自动恢复",
+            "Claude token expired; use claude once to refresh it",
+        )
+        .into());
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
@@ -532,15 +564,28 @@ fn fetch_claude() -> Result<Reading, String> {
         .header("anthropic-beta", "oauth-2025-04-20")
         .call()
         .map_err(|e| match e {
-            ureq::Error::StatusCode(code) => format!("Claude 用量接口返回 {code}"),
-            other => format!("Claude 用量接口不可达：{other}"),
+            ureq::Error::StatusCode(code) => rd_workbench::tf!(
+                "Claude 用量接口返回 {code}",
+                "Claude usage API returned {code}"
+            ),
+            other => rd_workbench::tf!(
+                "Claude 用量接口不可达：{other}",
+                "Claude usage API unreachable: {other}"
+            ),
         })?;
-    let body = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("读取 Claude 用量失败：{e}"))?;
-    parse_claude_usage(&body, login.plan, now)
-        .ok_or_else(|| "Claude 用量接口的返回格式无法识别".to_string())
+    let body = resp.body_mut().read_to_string().map_err(|e| {
+        rd_workbench::tf!(
+            "读取 Claude 用量失败：{e}",
+            "Failed to read Claude usage: {e}"
+        )
+    })?;
+    parse_claude_usage(&body, login.plan, now).ok_or_else(|| {
+        rd_workbench::lang::t(
+            "Claude 用量接口的返回格式无法识别",
+            "Unrecognized Claude usage response",
+        )
+        .to_string()
+    })
 }
 
 // ───────────── agy ─────────────
@@ -644,14 +689,18 @@ fn fetch_agy(cfg_dir: &Path) -> Result<Option<Reading>, String> {
     let Ok(text) = std::fs::read_to_string(&path) else {
         // 没启用状态栏桥接就不显示；启用了但 agy 还没跑过则提示
         return if agy_bridge_state(&agy_settings_path(), &agy_script_path()) == AgyBridge::Enabled {
-            Err("还没有数据，打开一次 agy 会话后出现".into())
+            Err(rd_workbench::lang::t(
+                "还没有数据，打开一次 agy 会话后出现",
+                "No data yet; open an agy session once",
+            )
+            .into())
         } else {
             Ok(None)
         };
     };
-    parse_agy_cache(&text)
-        .map(Some)
-        .ok_or_else(|| "agy 额度文件无法识别".to_string())
+    parse_agy_cache(&text).map(Some).ok_or_else(|| {
+        rd_workbench::lang::t("agy 额度文件无法识别", "Unrecognized agy quota file").to_string()
+    })
 }
 
 // ───────────── agy 状态栏桥接（设置里的开关） ─────────────
@@ -726,17 +775,29 @@ fn read_agy_settings(settings: &Path) -> Result<serde_json::Map<String, Value>, 
     match std::fs::read_to_string(settings) {
         Ok(t) => match serde_json::from_str::<Value>(&t) {
             Ok(Value::Object(m)) => Ok(m),
-            _ => Err("agy 的 settings.json 不是合法的 JSON 对象，没有改动".into()),
+            _ => Err(rd_workbench::lang::t(
+                "agy 的 settings.json 不是合法的 JSON 对象，没有改动",
+                "agy's settings.json is not a valid JSON object; left unchanged",
+            )
+            .into()),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
-        Err(e) => Err(format!("读取 agy 设置失败：{e}")),
+        Err(e) => Err(rd_workbench::tf!(
+            "读取 agy 设置失败：{e}",
+            "Failed to read agy settings: {e}"
+        )),
     }
 }
 
 fn write_agy_settings(settings: &Path, m: serde_json::Map<String, Value>) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(&Value::Object(m)).map_err(|e| e.to_string())?;
     text.push('\n');
-    write_private(settings, text.as_bytes()).map_err(|e| format!("写入 agy 设置失败：{e}"))
+    write_private(settings, text.as_bytes()).map_err(|e| {
+        rd_workbench::tf!(
+            "写入 agy 设置失败：{e}",
+            "Failed to write agy settings: {e}"
+        )
+    })
 }
 
 pub fn agy_bridge_state(settings: &Path, script: &Path) -> AgyBridge {
@@ -773,8 +834,20 @@ pub fn agy_bridge_enable(
     backup: &Path,
 ) -> Result<(), String> {
     match agy_bridge_state(settings, script) {
-        AgyBridge::Unavailable => return Err("没有找到 agy，或当前系统不支持".into()),
-        AgyBridge::Custom => return Err("agy 里已经有自定义状态栏，为避免覆盖没有启用".into()),
+        AgyBridge::Unavailable => {
+            return Err(rd_workbench::lang::t(
+                "没有找到 agy，或当前系统不支持",
+                "agy not found, or unsupported on this system",
+            )
+            .into())
+        }
+        AgyBridge::Custom => {
+            return Err(rd_workbench::lang::t(
+                "agy 里已经有自定义状态栏，为避免覆盖没有启用",
+                "agy already has a custom status line; not enabled to avoid overwriting it",
+            )
+            .into())
+        }
         AgyBridge::Enabled => return Ok(()),
         AgyBridge::Disabled => {}
     }
@@ -786,10 +859,14 @@ pub fn agy_bridge_enable(
             .map_err(|e| e.to_string())?
             .as_bytes(),
     )
-    .map_err(|e| format!("保存备份失败：{e}"))?;
+    .map_err(|e| rd_workbench::tf!("保存备份失败：{e}", "Failed to save the backup: {e}"))?;
     let command = if cfg!(windows) {
         let Some(cmd) = windows_status_command() else {
-            return Err("无法确定当前程序路径".into());
+            return Err(rd_workbench::lang::t(
+                "无法确定当前程序路径",
+                "Cannot determine the program path",
+            )
+            .into());
         };
         cmd
     } else {
@@ -798,7 +875,7 @@ pub fn agy_bridge_enable(
             script,
             format!("#!/bin/sh\nexec '{exe_quoted}' --agy-statusline\n").as_bytes(),
         )
-        .map_err(|e| format!("写入脚本失败：{e}"))?;
+        .map_err(|e| rd_workbench::tf!("写入脚本失败：{e}", "Failed to write the script: {e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
