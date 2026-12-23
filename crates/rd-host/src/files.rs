@@ -236,39 +236,11 @@ pub fn read_file(path: &Path, max: usize) -> Result<FileData> {
     })
 }
 
-/// 允许从手机写回的文件类型。写入面越窄越好：目前只有 Markdown。
-pub fn is_writable_name(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown"))
-}
-
-/// 覆盖写入一个已存在的 Markdown 文件，返回（新大小，新 rev）。
+/// 覆盖写入一个已存在的文本文件（本机界面与协议的 `WriteText`），返回（新大小，新 rev）。
+/// **路径在这里校验**（项目根身份 + 相对路径 + 不跟随链接逃出项目，`.git`、密钥等敏感名称拒绝），调用方不传算好的路径。
 ///
 /// 只改已有文件，不新建、不改名、不删除；内容必须是 UTF-8 且不超过 [`MAX_READ`]；
-/// `base_rev` 必须等于文件当前内容的 rev，否则报 `conflict`。先写同目录的临时文件再 rename，
-/// 中途失败不会留下写了一半的文件；保留原文件的权限。
-/// 本进程内的写入互斥（校验 rev 与 rename 在同一把锁内）；进程外的编辑器没有这层保护，窗口是毫秒级，窗口内它的写入会被覆盖。
-fn write_text(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
-    if !is_writable_name(path) {
-        bail!("only .md / .markdown files can be written");
-    }
-    write_checked(path, data, base_rev)
-}
-
-/// 手机协议的写入入口：**路径在这里校验**（项目根身份 + 相对路径 + 不跟随链接逃出项目），再写 Markdown。
-/// 不接受调用方事先算好的路径：以前调用方要记得先 `safe_join`，忘了就是任意路径写入。
-pub fn save_markdown(
-    project_dir: &Path,
-    rel: &str,
-    data: &[u8],
-    base_rev: &str,
-) -> Result<(u64, String)> {
-    let real = safe_join(project_dir, rel)?;
-    write_text(&real, data, base_rev)
-}
-
-/// 本机界面的写入入口（不限扩展名）：同样在这里校验路径。**不能**接到手机协议上。
+/// `base_rev` 必须等于文件当前内容的 rev，否则报 `conflict`。
 pub fn save_local(
     project_dir: &Path,
     rel: &str,
@@ -277,12 +249,6 @@ pub fn save_local(
 ) -> Result<(u64, String)> {
     let real = safe_join(project_dir, rel)?;
     write_checked(&real, data, base_rev)
-}
-
-/// 本机界面保存任意文本文件：检查与 [`write_text`] 完全相同（已存在、UTF-8、不超限、rev 一致、原子替换），只是不限制扩展名。
-#[cfg(test)]
-fn write_local(path: &Path, data: &[u8], base_rev: &str) -> Result<(u64, String)> {
-    write_checked(path, data, base_rev)
 }
 
 // ---- 新建 / 重命名 / 删除（桌面端文件树用）----
@@ -614,6 +580,23 @@ pub struct EntryId {
     id: (u64, u64),
 }
 
+impl EntryId {
+    pub fn to_token(&self) -> rd_core::proto::EntryToken {
+        rd_core::proto::EntryToken {
+            kind: self.kind,
+            a: self.id.0,
+            b: self.id.1,
+        }
+    }
+
+    pub fn from_token(t: rd_core::proto::EntryToken) -> Self {
+        Self {
+            kind: t.kind,
+            id: (t.a, t.b),
+        }
+    }
+}
+
 /// 读一个目录项的身份（不跟随最后一级链接）。
 pub fn entry_identity(project_dir: &Path, rel: &str) -> Result<EntryId> {
     let path = entry_path(project_dir, rel)?;
@@ -792,7 +775,7 @@ mod tests {
                     let (md, base, gate) = (md.clone(), base.clone(), gate.clone());
                     std::thread::spawn(move || {
                         gate.wait();
-                        write_text(&md, format!("writer {i}\n").as_bytes(), &base).is_ok()
+                        write_checked(&md, format!("writer {i}\n").as_bytes(), &base).is_ok()
                     })
                 })
                 .collect();
@@ -806,39 +789,6 @@ mod tests {
                 "同一基础版本并发写入，只能有一个成功（第 {round} 轮）"
             );
         }
-    }
-
-    #[test]
-    fn phone_entry_still_only_writes_markdown_while_the_local_entry_writes_any_text_file() {
-        let (_t, p) = project();
-        let rs = p.join("src/main.rs");
-        let rev = read_file(&rs, MAX_READ).unwrap().rev;
-        assert!(
-            write_text(&rs, b"fn x() {}\n", &rev)
-                .unwrap_err()
-                .to_string()
-                .contains("only .md"),
-            "手机入口仍然拒绝 .rs"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&rs).unwrap(),
-            "fn main() {}\n",
-            "被拒绝时文件没有被动过"
-        );
-        let (_, new_rev) = write_local(&rs, b"fn x() {}\n", &rev).unwrap();
-        assert_eq!(std::fs::read_to_string(&rs).unwrap(), "fn x() {}\n");
-        assert_eq!(new_rev, rev_of(b"fn x() {}\n"));
-        assert!(
-            write_local(&rs, b"y", &rev)
-                .unwrap_err()
-                .to_string()
-                .contains("conflict"),
-            "旧 rev 仍然报冲突"
-        );
-        assert!(
-            write_local(&rs, b"a\0b", &new_rev).is_err(),
-            "拒绝二进制内容"
-        );
     }
 
     #[test]
@@ -960,7 +910,6 @@ mod tests {
                     .map(|d| rev_of(&d))
                     .unwrap_or_default()
             };
-            let _ = save_markdown(p, rel, b"PWNED\n", &rev(rel));
             let _ = save_local(p, rel, b"PWNED\n", &rev(rel));
             let _ = create_file(p, rel);
             let _ = create_dir(p, rel);
@@ -1259,7 +1208,7 @@ mod tests {
         let (_t, proj) = project();
         let f = proj.join("README.md");
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let (size, new_rev) = write_text(&f, "# 新标题\n正文\n".as_bytes(), &rev(&f)).unwrap();
+        let (size, new_rev) = write_checked(&f, "# 新标题\n正文\n".as_bytes(), &rev(&f)).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "# 新标题\n正文\n");
         assert_eq!(
             (size, new_rev.clone()),
@@ -1277,7 +1226,7 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "不应留下临时文件：{left:?}");
         // 用新 rev 可以连续保存
-        write_text(&f, b"again\n", &new_rev).unwrap();
+        write_checked(&f, b"again\n", &new_rev).unwrap();
     }
 
     #[test]
@@ -1286,41 +1235,39 @@ mod tests {
         let f = proj.join("README.md");
         let opened = rev(&f);
         std::fs::write(&f, "someone else edited\n").unwrap();
-        let e = write_text(&f, b"mine\n", &opened).unwrap_err().to_string();
+        let e = write_checked(&f, b"mine\n", &opened)
+            .unwrap_err()
+            .to_string();
         assert!(e.starts_with("conflict"), "{e}");
         assert_eq!(
             std::fs::read_to_string(&f).unwrap(),
             "someone else edited\n",
             "冲突时不得改动文件"
         );
-        assert!(write_text(&f, b"mine\n", "")
+        assert!(write_checked(&f, b"mine\n", "")
             .unwrap_err()
             .to_string()
             .starts_with("conflict"));
-        assert!(write_text(&f, b"mine\n", "deadbeef")
+        assert!(write_checked(&f, b"mine\n", "deadbeef")
             .unwrap_err()
             .to_string()
             .starts_with("conflict"));
     }
 
     #[test]
-    fn write_refuses_other_types_bad_content_and_oversize() {
+    fn write_refuses_bad_content_oversize_and_new_files() {
         let (_t, proj) = project();
         let md = proj.join("README.md");
         let r = rev(&md);
-        // 不是 Markdown：即使 rev 对也不行
-        let main = proj.join("src/main.rs");
-        assert!(write_text(&main, b"x", &rev(&main)).is_err());
-        assert!(write_text(&proj.join("README.md.sh"), b"x", "a").is_err());
         // 非 UTF-8、含 NUL、超过上限
-        assert!(write_text(&md, &[0xff, 0xfe, 0xfd], &r).is_err());
-        assert!(write_text(&md, b"a\0b", &r).is_err());
-        assert!(write_text(&md, &vec![b'a'; MAX_READ + 1], &r).is_err());
+        assert!(write_checked(&md, &[0xff, 0xfe, 0xfd], &r).is_err());
+        assert!(write_checked(&md, b"a\0b", &r).is_err());
+        assert!(write_checked(&md, &vec![b'a'; MAX_READ + 1], &r).is_err());
         assert_eq!(std::fs::read_to_string(&md).unwrap(), "hello\n");
         // 恰好等于上限可以
-        write_text(&md, &vec![b'a'; MAX_READ], &r).unwrap();
+        write_checked(&md, &vec![b'a'; MAX_READ], &r).unwrap();
         // 不新建文件
-        assert!(write_text(&proj.join("new.md"), b"x", "a").is_err());
+        assert!(write_checked(&proj.join("new.md"), b"x", "a").is_err());
         assert!(!proj.join("new.md").exists());
     }
 
@@ -1331,9 +1278,9 @@ mod tests {
         std::fs::write(&big, vec![b'a'; MAX_READ + 10]).unwrap();
         let opened = read_file(&big, MAX_READ).unwrap();
         assert!(opened.truncated && opened.rev.is_empty());
-        assert!(write_text(&big, b"short", &opened.rev).is_err());
+        assert!(write_checked(&big, b"short", &opened.rev).is_err());
         assert!(
-            write_text(&big, b"short", &rev_of(&opened.data)).is_err(),
+            write_checked(&big, b"short", &rev_of(&opened.data)).is_err(),
             "拿截断内容的 rev 也不行"
         );
         assert_eq!(std::fs::metadata(&big).unwrap().len(), MAX_READ as u64 + 10);

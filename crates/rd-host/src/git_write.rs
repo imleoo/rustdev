@@ -1,6 +1,6 @@
 //! 本机界面的 Git 写操作：暂存、取消暂存、提交、推送。
 //!
-//! **只给本机界面用**，不接到手机协议上（手机侧的 git 只读，见 `rd_host::git`）。
+//! **只给本机界面用**，不接到手机协议上（手机侧的 git 只读，见 `crate::git`）。
 //! 和只读那套相反：这里的 git 要按用户本来的配置运行，仓库里的钩子（pre-commit 等）会照常执行——
 //! 这是用户自己点的提交。不加 `--no-verify`，不支持强制推送，凭据只沿用本机已有的 SSH 密钥和凭据助手，
 //! 绝不弹出需要键盘输入的认证提示（会卡住界面）。
@@ -180,17 +180,7 @@ pub async fn commit(dir: &Path, message: &str) -> Result<Out> {
     run(dir, &["commit", "-F", "-"], Some(&format!("{msg}\n"))).await
 }
 
-/// 用户开始写提交说明时看到的仓库状态：提交只能作用在**这个**暂存内容、这个分支、这个 HEAD 上。
-/// 说明写到一半时，别处（另一个终端、IDE）改了暂存区或切了分支，提交就会带上用户从没看过的东西。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitBase {
-    /// 当前提交号；还没有任何提交的仓库为空串
-    pub head: String,
-    /// 当前分支；游离 HEAD 为空串
-    pub branch: String,
-    /// 暂存区的树对象号（`git write-tree`：同一份暂存内容得到同一个号）
-    pub tree: String,
-}
+pub use rd_core::proto::CommitBase;
 
 pub async fn commit_base(dir: &Path) -> Result<CommitBase> {
     let head = run(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).await?;
@@ -244,6 +234,23 @@ pub struct PushPlan {
     pub head: String,
     /// 实际推送地址的原文（含口令，不用于显示），推送前再取一次对比
     push_urls: Vec<String>,
+}
+
+impl PushPlan {
+    /// 远程宿主机发来的推送预览：只用于显示。真正的计划（含推送地址）留在宿主机上，这份本身推不出去。
+    pub fn preview_only(p: rd_core::proto::PushPreview) -> Self {
+        Self {
+            branch: p.branch,
+            remote: p.remote,
+            remote_branch: p.remote_branch,
+            new_upstream: p.new_upstream,
+            ahead: p.ahead as usize,
+            commits: p.commits,
+            url: p.url,
+            head: String::new(),
+            push_urls: Vec::new(),
+        }
+    }
 }
 
 /// `git remote get-url --push --all <remote>`：真正会推送到的地址列表。
@@ -457,7 +464,7 @@ mod tests {
 
     // Git for Windows needs a regular drive path rather than a verbatim path.
     fn local_remote_path(path: &Path) -> String {
-        let path = rd_host::simplified_path(path.to_path_buf());
+        let path = crate::simplified_path(path.to_path_buf());
         let path = path.to_str().unwrap();
         if cfg!(windows) {
             path.replace('\\', "/")

@@ -11,7 +11,7 @@
 
 use crate::{
     config::ToolRegistry,
-    handler::{create_session, next_event, to_wire, Current},
+    handler::{create_session, detach, next_event, to_wire, Attachments, Current},
     session::{Session, SessionEvent, SessionManager},
 };
 #[cfg(unix)]
@@ -270,25 +270,20 @@ async fn serve_conn<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     match conn.recv::<ClientMsg>().await? {
         ClientMsg::Hello { version } if version == PROTO_VERSION => {
-            conn.send(&HostMsg::Hello {
-                version: PROTO_VERSION,
-            })
-            .await?
+            conn.send(&HostMsg::Hello { version }).await?
         }
         _ => {
             let _ = conn
                 .send(&HostMsg::Error(format!(
-                    "expected Hello with version {PROTO_VERSION}"
+                    "协议版本不一致（需要 {PROTO_VERSION}），请重启宿主机程序"
                 )))
                 .await;
             bail!("bad hello");
         }
     }
-    let mut cur: Option<Current> = None;
-    let result = message_loop(&mut conn, &mgr, &tools, &mut cur).await;
-    if let Some(c) = cur.take() {
-        c.session.detach(c.sub_id); // 本机终端断开只摘除订阅，会话继续运行
-    }
+    let mut attached = Attachments::new();
+    let result = message_loop(&mut conn, &mgr, &tools, &mut attached).await;
+    detach(&mut attached, None); // 本机终端断开只摘除订阅，会话继续运行
     result
 }
 
@@ -296,19 +291,22 @@ async fn message_loop<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut LocalConn<S>,
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
 ) -> Result<()> {
+    let mut turn = 0;
     loop {
         tokio::select! {
-            msg = conn.recv::<ClientMsg>() => handle(conn, mgr, tools, cur, msg?).await?,
-            ev = next_event(cur) => match ev {
-                Some(SessionEvent::Output(b)) => conn.send(&HostMsg::Output(b)).await?,
+            msg = conn.recv::<ClientMsg>() => handle(conn, mgr, tools, attached, msg?).await?,
+            (session, ev) = next_event(attached, &mut turn) => match ev {
+                Some(SessionEvent::Output(data)) => {
+                    conn.send(&HostMsg::Output { session, data }).await?
+                }
                 Some(SessionEvent::Exited(code)) => {
-                    if let Some(c) = cur.take() {
-                        conn.send(&HostMsg::Exited { session: c.session.id, code }).await?;
+                    if attached.remove(&session).is_some() {
+                        conn.send(&HostMsg::Exited { session, code }).await?;
                     }
                 }
-                None => resync_or_finish(conn, cur).await?,
+                None => resync_or_finish(conn, attached, session).await?,
             }
         }
     }
@@ -317,62 +315,72 @@ async fn message_loop<S: AsyncRead + AsyncWrite + Unpin>(
 /// 订阅通道被关闭：本连接太慢被丢弃则重新挂接并下发快照；会话已结束则通知退出。
 async fn resync_or_finish<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut LocalConn<S>,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
+    session: u64,
 ) -> Result<()> {
-    let Some(c) = cur.take() else { return Ok(()) };
+    let Some(c) = attached.remove(&session) else {
+        return Ok(());
+    };
     let info = c.session.info();
     if !info.running {
         return conn
             .send(&HostMsg::Exited {
-                session: info.id,
+                session,
                 code: info.exit_code,
             })
             .await;
     }
     let att = c.session.attach(c.size.0, c.size.1)?;
-    conn.send(&HostMsg::Snapshot(att.snapshot)).await?;
-    *cur = Some(Current {
-        session: c.session,
-        sub_id: att.sub_id,
-        events: att.events,
-        size: att.size,
-    });
+    conn.send(&HostMsg::Snapshot {
+        session,
+        data: att.snapshot,
+    })
+    .await?;
+    attached.insert(
+        session,
+        Current {
+            session: c.session,
+            sub_id: att.sub_id,
+            events: att.events,
+            size: att.size,
+        },
+    );
     Ok(())
 }
 
 async fn attach_to<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut LocalConn<S>,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
     session: Arc<Session>,
     rows: u16,
     cols: u16,
 ) -> Result<()> {
-    if let Some(old) = cur.take() {
-        old.session.detach(old.sub_id);
-    }
+    let id = session.id;
+    detach(attached, Some(id));
     let att = session.attach(rows, cols)?;
     conn.send(&HostMsg::Attached {
-        session: session.id,
+        session: id,
         rows: att.size.0,
         cols: att.size.1,
     })
     .await?;
-    conn.send(&HostMsg::Snapshot(att.snapshot)).await?;
+    conn.send(&HostMsg::Snapshot {
+        session: id,
+        data: att.snapshot,
+    })
+    .await?;
     match att.exited {
-        Some(code) => {
-            conn.send(&HostMsg::Exited {
-                session: session.id,
-                code,
-            })
-            .await?
-        }
+        Some(code) => conn.send(&HostMsg::Exited { session: id, code }).await?,
         None => {
-            *cur = Some(Current {
-                session,
-                sub_id: att.sub_id,
-                events: att.events,
-                size: att.size,
-            })
+            attached.insert(
+                id,
+                Current {
+                    session,
+                    sub_id: att.sub_id,
+                    events: att.events,
+                    size: att.size,
+                },
+            );
         }
     }
     Ok(())
@@ -382,7 +390,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut LocalConn<S>,
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
     msg: ClientMsg,
 ) -> Result<()> {
     let err = |m: &str| HostMsg::Error(m.to_string());
@@ -409,7 +417,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
                 },
             };
             match create_session(mgr, tools, &tool, cwd, rows, cols) {
-                Ok(s) => attach_to(conn, cur, s, rows, cols).await?,
+                Ok(s) => attach_to(conn, attached, s, rows, cols).await?,
                 Err(e) => conn.send(&HostMsg::Error(e)).await?,
             }
         }
@@ -418,44 +426,26 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
             rows,
             cols,
         } => match mgr.get(session) {
-            Some(s) => attach_to(conn, cur, s, rows, cols).await?,
+            Some(s) => attach_to(conn, attached, s, rows, cols).await?,
             None => conn.send(&err("no such session")).await?,
         },
-        ClientMsg::Detach => {
-            if let Some(c) = cur.take() {
-                c.session.detach(c.sub_id);
-            }
+        ClientMsg::Detach { session } => {
+            detach(attached, session);
             conn.send(&HostMsg::Detached).await?;
         }
-        ClientMsg::Input(data) => match cur {
-            Some(c) => {
-                if let Err(e) = c.session.write_input(&data) {
-                    conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
-                }
-            }
-            None => conn.send(&err("not attached")).await?,
-        },
-        ClientMsg::InputTo { session, data } => {
-            if let Some(c) = cur.as_ref().filter(|c| c.session.id == session) {
+        ClientMsg::Input { session, data } => {
+            if let Some(c) = attached.get(&session) {
                 if let Err(e) = c.session.write_input(&data) {
                     conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
                 }
             }
         }
-        ClientMsg::ResizeTo {
+        ClientMsg::Resize {
             session,
             rows,
             cols,
         } => {
-            if let Some(c) = cur.as_mut().filter(|c| c.session.id == session) {
-                match c.session.resize(rows, cols) {
-                    Ok(()) => c.size = (rows.max(1), cols.max(1)),
-                    Err(e) => conn.send(&HostMsg::Error(format!("{e:#}"))).await?,
-                }
-            }
-        }
-        ClientMsg::Resize { rows, cols } => {
-            if let Some(c) = cur {
+            if let Some(c) = attached.get_mut(&session) {
                 match c.session.resize(rows, cols) {
                     Ok(()) => c.size = (rows.max(1), cols.max(1)),
                     Err(e) => conn.send(&HostMsg::Error(format!("{e:#}"))).await?,
@@ -472,16 +462,12 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         },
         // 项目、文件、git 只经远端通道提供，本机通道不开放
         ClientMsg::ListProjects
+        | ClientMsg::ProjectReq { .. }
         | ClientMsg::ListDir { .. }
         | ClientMsg::ReadFile { .. }
-        | ClientMsg::WriteFile { .. }
-        | ClientMsg::GitStatus { .. }
-        | ClientMsg::GitDiff { .. }
-        | ClientMsg::GitReq { .. }
         | ClientMsg::NewSessionInProject { .. }
         | ClientMsg::ListExternal
         | ClientMsg::Takeover { .. }
-        | ClientMsg::TakeoverChecked { .. }
         | ClientMsg::BrowseDir { .. }
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }

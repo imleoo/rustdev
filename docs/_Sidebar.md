@@ -20,6 +20,7 @@
 - [Desktop experience plan](Host-Desktop-UX-Plan)
 - [Host UI design review](Host-UI-Design-Review)
 - [Desktop to remote host](Host-UI-Remote-Hosts)
+- [Unifying local and remote views](Host-UI-Unify-Local-Remote)
 - [Windows host](Windows-Host)
 - [Windows development guide](Windows-Dev)
 - [0.4.0 host verification plan](Host-Verification-0.4.0)

@@ -2,7 +2,7 @@
 
 2026-12-13 · review baseline `e413bd0` · scope is `rd-host-ui` on macOS and Windows. The phone takes part in regression as the collaborating end of the same session; the Linux console keeps its current layout and key bindings.
 
-**The first version solves three daily actions: edit a file as soon as it is opened, return to the original terminal at any time, and locate and check changes from AI output.** Keep the existing Rust workbench and desktop framework and first deliver a version that can be compared side by side with VS Code on the same machine. For language services, debugging or extensions offer "Open in VS Code"; the first version does not build these.
+**The first version solves three daily actions: edit a file as soon as it is opened, return to the original terminal at any time, and locate and check changes from AI output.** Keep the existing Rust workbench and desktop framework and first deliver a version that can be compared side by side with VS Code on the same machine. Language services, debugging and extensions are not built in the first version.
 
 This is based on the working tree source, Rust language server and project docs; no side-by-side desktop measurement. Sizes below are layout estimates; times and success rates are acceptance targets. Existing uncommitted input method and cross-device size changes are listed separately as pending regression.
 
@@ -79,7 +79,6 @@ The desktop dispatches input centrally in the order input method composition →
 2. **Temporary and pinned tabs** share the editing experience. A single click reuses the temporary tab; the first input, paste or double click pins it, and unsaved files are never replaced. Binary, truncated, non-UTF-8 files and diffs stay read only with the reason. If the full text is not loaded yet show a loading state so the first character is not swallowed.
 3. **Basic editing** adds find and replace in file, undo/redo, indent and outdent selection, keep previous indentation. Undo survives switching away. When AI rewrites the disk file, clean tabs refresh keeping the visible line; dirty tabs keep local content and offer compare, reload and confirm overwrite.
 4. **Project restore** saves layout, tab order, active file, folded directories, cursor and scroll by canonical project path, relative path and tab type. Switching handles dirty files first, cancel stays. Reopening restores only still accessible files, skipping deleted ones with a note. Never persist terminal text, device codes or unsaved source.
-5. **External editing** offers "Open in VS Code" in tree, tabs and diff with project, file and line. Warn about unsaved differences first; allow copying the path if the program is not found. On return reuse disk change and conflict detection.
 
 #### Markdown and HTML preview in the middle column
 

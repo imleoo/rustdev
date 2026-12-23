@@ -153,21 +153,21 @@ Pattern `Noise_IK_25519_ChaChaPoly_BLAKE2s`. The initiator (app) already knows t
 
 ### 4.7 L3 terminal protocol
 
-Encoding: `u32 big-endian length | postcard body`, reassembled above Noise fragments, single message limit 4 MiB, larger is treated as a faulty peer. Handshake: the client sends `Hello{version}` first; the version must be within `MIN_PROTO_VERSION..=PROTO_VERSION` (currently **4..=7**) and the host answers with the client's version; outside the range it returns `Error` (`expected Hello with version 4..=7`) and disconnects. Variants are only appended to the end of enums, existing indices never change. Version 2 over 1: `File` gained `rev`; added `WriteFile`, `Written`. Version 3 over 2: removed `Pair`, `Paired` of the old pairing, shifting later variant indices, hence the bump. Version 4 over 3: appended `ListExternal`, `Takeover` and `External` to discover and take over CLIs running on the host, see [Session takeover](Session-Takeover) §4. Version 5 over 4: only appended `BrowseDir`, `OpenProject`, `CloseProject`, `CreateDir` and `Browse`, `Opened` for choosing directories and creating projects remotely (§4.8); being append-only, version 4 phones can still connect to newer hosts. Version 6 added input and resize carrying a target session number, and request correlation for the desktop among other things. Version 7 only appended `HostMsg::SessionWaiting` ("a session is waiting for you", pushed when the host detects claude going from busy to idle; not sent to old clients); in the same version, attaching sends a chunk of scrollback `Output` before Snapshot, which an old client renders as ordinary output and the snapshot then overwrites the screen. Upgrade order: host first, then clients; each feature follows the protocol version both sides support.
+Encoding: `u32 big-endian length | postcard body`, reassembled above Noise fragments, single message limit 4 MiB, larger is treated as a faulty peer. Handshake: the client sends `Hello{version}` first and the version must **equal** `PROTO_VERSION` (currently **9**); otherwise the host returns `Error` and disconnects. There is no compatibility between protocol versions during preview: upgrade host, desktop and phone app together. Version 9 removed the older duplicates of session, git and file messages, so every message about a session names it and one connection can attach several sessions.
 
 | Client → host | Meaning |
 |---|---|
 | `ListTools` / `ListSessions` | Query tools and sessions |
 | `NewSession{tool, cwd, rows, cols}` | Start by tool name and attach automatically; `tool` must be in the registry; `cwd` must be an existing directory; at most 16 running sessions |
-| `Attach{session, rows, cols}` / `Detach` | Attach (receive a full screen snapshot) and detach; detaching does not affect the session |
-| `Input(bytes)` / `Resize{rows, cols}` | Input and resize, applied to the attached session |
+| `Attach{session, rows, cols}` / `Detach{session?}` | Attach (receive a full screen snapshot); a connection may hold several. `rows` or `cols` 0 keeps the session size. `Detach` drops one session or all; sessions keep running |
+| `Input{session, data}` / `Resize{session, rows, cols}` | Input and resize for one attached session; ignored if not attached |
 | `Kill{session}` | Terminate a session |
-| `ListExternal` / `Takeover{pid, started, force, rows, cols}` | List and take over CLI processes running on the host (version 4+), see [Session takeover](Session-Takeover) §4 |
+| `ListExternal` / `Takeover{pid, started, force, rows, cols, tool, cwd, session_id}` | List and take over CLI processes running on the host, see [Session takeover](Session-Takeover) §4 |
 
 | Host → client | Meaning |
 |---|---|
-| `Attached{session, rows, cols}` + `Snapshot(bytes)` | Attach succeeded, followed by the full screen restore sequence which the client writes to its terminal |
-| `Output(bytes)` | Live output |
+| `Attached{session, rows, cols}` + `Snapshot{session, data}` | Attach succeeded, followed by the full screen restore sequence which the client writes to its terminal |
+| `Output{session, data}` | Live output |
 | `Exited{session, code}` | Session ended |
 | `External(Vec<ExternalInfo>)` | Reply to `ListExternal` |
 | `Sessions` / `Tools` / `Detached` / `Error(String)` | Other replies |
@@ -178,13 +178,12 @@ Encoding: `u32 big-endian length | postcard body`, reassembled above Noise fragm
 |---|---|
 | `ListProjects` | List project directories explicitly opened on the host, plus git repositories under the phone discovery roots (deduplicated by canonical path, explicit ones first); returns name, branch, dirty flag, last commit summary and time; directory additions and removals take effect immediately |
 | `ListDir{project, path}` / `ReadFile{project, path}` | List a directory / read a file. `path` is relative to the project root, empty string is the root |
-| `GitStatus{project}` / `GitDiff{project, path?}` | `git status --short --branch` / changes relative to HEAD |
+| `ProjectReq{id, req}` | Git, file changes and search, see §4.9 |
 | `NewSessionInProject{tool, project, rows, cols}` | Start a tool in the project directory and attach |
-| `WriteFile{project, path, data, base_rev}` | Overwrite-save an existing Markdown file (protocol version 2+, appended at the end of the enum) |
 
-Replies are `Projects`, `Dir`, `File`, `Written`, `GitStatus`, `GitDiff`; failures uniformly return `Error`.
+Replies are `Projects`, `Dir`, `File`, `ProjectReply`; failures of the first three return `Error`.
 
-**Choosing directories and creating projects** (protocol version 5+, `rd-host/src/browse.rs`, unit and end-to-end tested):
+**Choosing directories and creating projects** (`rd-host/src/browse.rs`, unit and end-to-end tested):
 
 | Client → host | Meaning | Reply |
 |---|---|---|
@@ -193,13 +192,13 @@ Replies are `Projects`, `Dir`, `File`, `Written`, `GitStatus`, `GitDiff`; failur
 | `OpenProject{path, init_git}` | Open a directory as a project (deduplicated by canonical path); with `init_git` and not yet a repository, `git init` first | `Opened{project}` + `Projects` |
 | `CloseProject{project}` | Remove from opened projects, deleting no files | `Projects` |
 
-Permission boundary: `BrowseDir` lets an admitted device see the name of any directory on the host, which is broader than the "project ID + relative path" file channel; but a device that can connect to the host can already `ls` and `mkdir` in a terminal, so no capability is added; reading and writing file content still goes only through the restricted channel. The desktop host writes remotely opened / closed projects back to `host.toml`; the headless `rd-host` does not persist them (valid only in the process, back to the `--project` list after restart).
+Permission boundary: `BrowseDir` lets an admitted device see the name of any directory on the host, which is broader than the "project ID + relative path" file channel; but a device that can connect to the host can already `ls` and `mkdir` in a terminal, so no capability is added; reading and writing file content goes only through the path-checked channels (§4.8, §4.9). The desktop host writes remotely opened / closed projects back to `host.toml`; the headless `rd-host` does not persist them (valid only in the process, back to the `--project` list after restart).
 
-**Markdown write rules** (`files::write_text`, unit and end-to-end tested):
+**Text write rules** (`files::save_local`, unit and end-to-end tested):
 
 | Rule | Implementation |
 |---|---|
-| Only `.md` / `.markdown`, only existing files | No create, rename or delete; paths still go through `safe_join`; outside the project, symlink escapes, `.env`, `.git` all refused |
+| Only existing files | Writing never creates, renames or deletes; paths go through `safe_join`; outside the project, symlink escapes, `.env`, `.git` all refused |
 | Content | UTF-8, no NUL, ≤ 1 MB; over the limit or invalid is rejected as a whole |
 | Conflict detection | `File.rev` is the SHA-256 of the full content; saving must carry the `base_rev` from reading; a mismatch returns an error starting with `conflict` and leaves the file alone. Files truncated or binary at read time have an empty `rev` and cannot be written back |
 | Atomicity | Temporary file in the same directory + `fsync` + `rename`, original permissions kept; temporary file cleaned on failure. No lock between rev check and rename, a window of milliseconds |
@@ -221,6 +220,24 @@ Permission boundary: `BrowseDir` lets an admitted device see the name of any dir
 Known limits: `git status` output includes the **names** (not content) of untracked files hidden by the sensitive list; all devices of one account have the same file read access, with no per-device authorization yet.
 
 Slow clients have two protections: on the host, a subscriber whose queue is full is dropped, then automatically re-attached and sent a new snapshot; on the server, a full forward queue closes the whole connection and the client reconnects and re-attaches, so dropped frames can never desynchronize Noise.
+
+### 4.9 Project requests
+
+`ProjectReq { id, req }` is answered by exactly one `ProjectReply { id, result }`.
+
+| Request | Effect | Host-side rule |
+|---|---|---|
+| `Meta` | Absolute root, ignored entries, branch, changes | Sensitive names removed from `ignored` and `changes` |
+| `CreateFile`, `CreateDir`, `Rename` | File tree operations | `files.rs` checks: inside the project, no sensitive name (`.git`, `.env`, keys) |
+| `Identify`, `Delete` | Delete the object the user confirmed | Refused if the path now holds another object |
+| `WriteText` | Overwrite an existing text file | Text write rules in §4.8 |
+| `Status`, `DiffHead` | `git status --short --branch`, changes relative to HEAD (phone app) | Sensitive paths refused |
+| `Diff` | One file, staged or unstaged | Sensitive paths refused |
+| `Stage`, `Unstage`, `StageAll`, `UnstageAll` | Index changes | `StageAll` stages only the visible changes |
+| `CommitBase`, `Commit` | Commit the index seen at click time | Refused if the index holds sensitive files or changed meanwhile |
+| `PushPlan`, `Push` | Confirm, then push | The plan and push URL stay on the host; never forced |
+
+Writes and pushes run in a separate queue per connection, so they do not block reads, and are not killed when the connection drops. A device admitted to the host can already run a shell there, so these add no capability. The phone app sends only `Status`, `DiffHead` and `WriteText`.
 
 ## 5. Identity and admission
 

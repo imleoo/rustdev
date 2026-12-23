@@ -4,6 +4,7 @@
 use super::*;
 use rd_workbench::{
     remote::Status,
+    terminals::TermSlot,
     testkit::{self, EMAIL, TMO},
 };
 use std::sync::atomic::Ordering;
@@ -109,18 +110,12 @@ fn exercise_remote_tab(multiple_projects: bool) {
         };
         h.status == Status::Ready
             && h.projects_loaded
-            && h.dirs
-                .values()
-                .any(|d| d.iter().any(|e| e.name == "README.md"))
+            && a.remote_ui
+                .tree_view_rows()
+                .iter()
+                .any(|r| r.rel == "README.md")
     });
-    let (pid, root) = {
-        let h = app.remote_ui.host_mut().unwrap();
-        (
-            h.projects[0].id.clone(),
-            h.dirs.keys().next().cloned().unwrap(),
-        )
-    };
-    assert_eq!(root, (pid.clone(), String::new()));
+    let pid = app.remote_ui.host_mut().unwrap().projects[0].id.clone();
 
     // 点文件树：文件夹在前（src），再是文件。展开 src，再点 README.md
     let rows = tree_rows(&ctx, &mut app);
@@ -128,10 +123,9 @@ fn exercise_remote_tab(multiple_projects: bool) {
     click(&ctx, &mut app, rows[0].center());
     frames_until(&ctx, &mut app, "src 目录列表", |a| {
         a.remote_ui
-            .host_mut()
-            .unwrap()
-            .dirs
-            .contains_key(&(pid.clone(), "src".into()))
+            .tree_view_rows()
+            .iter()
+            .any(|r| r.rel == "src/main.rs")
     });
     let rows = tree_rows(&ctx, &mut app);
     assert!(rows.len() >= 3, "展开 src 后多出 main.rs：{rows:?}");
@@ -141,46 +135,44 @@ fn exercise_remote_tab(multiple_projects: bool) {
         a.remote_ui
             .open_in_tab()
             .is_some_and(|(_, p)| p == "README.md")
-            && a.remote_ui
-                .host_mut()
-                .unwrap()
-                .files
-                .contains_key(&(pid.clone(), "README.md".into()))
+            && a.remote_ui.file_loaded("README.md")
     });
 
     // 会话：新建、终端适配到右栏大小、输入、收到输出
     app.remote_ui
         .host_mut()
         .unwrap()
-        .new_session("sh", Some(&pid), 24, 32);
+        .new_session("ai", Some(&pid), 24, 32);
     frames_until(&ctx, &mut app, "终端出现", |a| {
-        a.remote_ui.host_mut().unwrap().term.is_some()
+        a.remote_ui.host_mut().unwrap().term(TermSlot::Ai).is_some()
     });
     frames_until(&ctx, &mut app, "提示符", |a| {
         a.remote_ui
             .host_mut()
             .unwrap()
-            .term
-            .as_ref()
+            .term(TermSlot::Ai)
             .unwrap()
             .screen()
             .contents()
             .contains("RD>")
     });
-    let sid = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
+    let sid = app
+        .remote_ui
+        .host_mut()
+        .unwrap()
+        .attached_id(TermSlot::Ai)
+        .unwrap();
     app.remote_ui
         .host_mut()
         .unwrap()
-        .term
-        .as_mut()
+        .term_mut(TermSlot::Ai)
         .unwrap()
         .send(b"echo gui-$((6*7))\n");
     frames_until(&ctx, &mut app, "命令输出", |a| {
         a.remote_ui
             .host_mut()
             .unwrap()
-            .term
-            .as_ref()
+            .term(TermSlot::Ai)
             .unwrap()
             .screen()
             .contents()
@@ -192,8 +184,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
         .remote_ui
         .host_mut()
         .unwrap()
-        .term
-        .as_ref()
+        .term(TermSlot::Ai)
         .unwrap()
         .size();
     assert_ne!((rows_n, cols_n), (24, 32));
@@ -231,17 +222,19 @@ fn exercise_remote_tab(multiple_projects: bool) {
     frames_until(&ctx, &mut app, "新页签自动显示已有会话", |a| {
         let h = a.remote_ui.host_mut().unwrap();
         h.projects.len() == 1 + usize::from(multiple_projects)
-            && h.attached_id() == Some(sid)
-            && h.term
-                .as_ref()
+            && h.attached_id(TermSlot::Ai) == Some(sid)
+            && h.term(TermSlot::Ai)
                 .is_some_and(|t| t.screen().contents().contains("gui-42"))
-            && h.dirs.contains_key(&root)
+            && a.remote_ui
+                .tree_view_rows()
+                .iter()
+                .any(|r| r.rel == "README.md")
     });
     // 本机收到挂接数变化后会按自己的窗口重新设置 PTY，远程端仍要适配最终能显示的列数。
     frames_until(&ctx, &mut app, "右栏首次适配完成", |a| {
         let h = a.remote_ui.host_mut().unwrap();
         let info = session.info();
-        (info.rows, info.cols) == h.term.as_ref().unwrap().size() && info.attached == 2
+        (info.rows, info.cols) == h.term(TermSlot::Ai).unwrap().size() && info.attached == 2
     });
     local.pump();
     local.fit(38, shared_cols);
@@ -250,8 +243,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
         .remote_ui
         .host_mut()
         .unwrap()
-        .term
-        .as_ref()
+        .term(TermSlot::Ai)
         .unwrap()
         .last_fit()
         .unwrap();
@@ -269,7 +261,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
         "共享会话按右栏最终尺寸重绘",
         |a| {
             let info = session.info();
-            let t = a.remote_ui.host_mut().unwrap().term.as_ref().unwrap();
+            let t = a.remote_ui.host_mut().unwrap().term(TermSlot::Ai).unwrap();
             t.last_fit() == Some(grid) && (info.rows, info.cols) == grid
         },
     );
@@ -277,8 +269,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
     app.remote_ui
         .host_mut()
         .unwrap()
-        .term
-        .as_mut()
+        .term_mut(TermSlot::Ai)
         .unwrap()
         .send(b"printf '%*s\\n' $(stty size | cut -d' ' -f2) '' | tr ' ' '-'\n");
     frames_until(&ctx, &mut app, "完整的单行输入框边线", |a| {
@@ -286,8 +277,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
             .remote_ui
             .host_mut()
             .unwrap()
-            .term
-            .as_ref()
+            .term(TermSlot::Ai)
             .unwrap()
             .screen();
         (0..grid.0).any(|r| {
@@ -316,8 +306,7 @@ fn exercise_remote_tab(multiple_projects: bool) {
                     h.sessions
                         .iter()
                         .any(|s| s.id == sid && s.attached == viewers)
-                        && h.term
-                            .as_ref()
+                        && h.term(TermSlot::Ai)
                             .is_some_and(|t| t.size() == (rows, cols) && t.last_fit() == Some(grid))
                 },
             );
@@ -333,15 +322,20 @@ fn exercise_remote_tab(multiple_projects: bool) {
     app.remote_ui
         .host_mut()
         .unwrap()
-        .new_session("sh", Some(&pid), 24, 80);
+        .new_session("ai", Some(&pid), 24, 80);
     frames_until(&ctx, &mut app, "第二个会话挂上", |a| {
         a.remote_ui
             .host_mut()
             .unwrap()
-            .attached_id()
+            .attached_id(TermSlot::Ai)
             .is_some_and(|id| id != first)
     });
-    let second = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
+    let second = app
+        .remote_ui
+        .host_mut()
+        .unwrap()
+        .attached_id(TermSlot::Ai)
+        .unwrap();
     app.remote_ui
         .host_mut()
         .unwrap()
@@ -384,13 +378,13 @@ fn exercise_remote_tab(multiple_projects: bool) {
     let tab_of = |id: u64| tabs[order.iter().position(|x| *x == id).unwrap()];
     click(&ctx, &mut app, tab_of(first).center());
     frames_until(&ctx, &mut app, "点标签切回第一个会话", |a| {
-        a.remote_ui.host_mut().unwrap().attached_id() == Some(first)
+        a.remote_ui.host_mut().unwrap().attached_id(TermSlot::Ai) == Some(first)
     });
     let close_of = |r: egui::Rect| egui::pos2(r.right() - 14.0, r.center().y);
     click(&ctx, &mut app, close_of(tab_of(second)));
     assert_eq!(app.remote_ui.kill_confirm(), Some(second), "点 × 先弹确认");
     assert_eq!(
-        app.remote_ui.host_mut().unwrap().attached_id(),
+        app.remote_ui.host_mut().unwrap().attached_id(TermSlot::Ai),
         Some(first),
         "点别的标签的 × 不会顺带切过去"
     );
@@ -425,8 +419,8 @@ fn exercise_remote_tab(multiple_projects: bool) {
                 return false;
             };
             h.status == Status::Ready
-                && h.files.contains_key(&(pid.clone(), "README.md".into()))
-                && h.attached_id() == Some(first)
+                && h.attached_id(TermSlot::Ai) == Some(first)
+                && a.remote_ui.file_loaded("README.md")
         },
     );
 
@@ -435,10 +429,151 @@ fn exercise_remote_tab(multiple_projects: bool) {
     app.remote_ui.open_host(entry);
     frames_until(&ctx, &mut app, "重开后保留手动选择", |a| {
         let h = a.remote_ui.host_mut().unwrap();
-        h.attached_id() == Some(first) && h.term.is_some()
+        h.attached_id(TermSlot::Ai) == Some(first) && h.term(TermSlot::Ai).is_some()
     });
 
     assert!(w.dir.join("demo").exists());
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn projects_of_one_host_open_side_by_side_in_their_own_tabs() {
+    let w = testkit::world("tabs");
+    let other = w.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("note.md"), "note\n").unwrap();
+    w.host.projects.open(&other).unwrap();
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+
+    // 连上后只有一个标签，标题是项目名
+    frames_until(&ctx, &mut app, "项目列表", |a| {
+        a.remote_ui.active_project().is_some()
+            && a.remote_ui
+                .host_mut()
+                .is_some_and(|h| h.projects.len() == 2)
+    });
+    let projects = app.remote_ui.host_mut().unwrap().projects.clone();
+    let first = app.remote_ui.active_project().unwrap();
+    let a_info = projects.iter().find(|p| p.id == first).unwrap().clone();
+    let b_info = projects.iter().find(|p| p.id != first).unwrap().clone();
+    let (a_file, b_file) = if a_info.name == "other" {
+        ("note.md", "README.md")
+    } else {
+        ("README.md", "note.md")
+    };
+    assert_eq!(app.remote_ui.strip().len(), 1);
+    assert_eq!(app.remote_ui.strip()[0].title, a_info.name);
+
+    // 标签 A：打开文件、起会话
+    app.remote_ui.click_file(a_file);
+    frames_until(&ctx, &mut app, "A 的文件", |a| {
+        a.remote_ui.file_loaded(a_file)
+    });
+    app.remote_ui.new_session_in_tab("ai");
+    frames_until(&ctx, &mut app, "A 的会话", |a| {
+        a.remote_ui.host_mut().unwrap().term(TermSlot::Ai).is_some()
+    });
+    let a_session = app
+        .remote_ui
+        .host_mut()
+        .unwrap()
+        .attached_id(TermSlot::Ai)
+        .unwrap();
+
+    // 第二个项目开新标签：连接沿用，A 的文件和会话不带过来
+    app.remote_ui.show_project(&b_info.id);
+    assert_eq!(app.remote_ui.strip().len(), 2);
+    assert!(
+        app.remote_ui.host_mut().unwrap().projects_loaded,
+        "同一台宿主机切标签不重连"
+    );
+    assert_eq!(app.remote_ui.open_in_tab(), None);
+    frames_until(&ctx, &mut app, "B 不显示 A 的会话", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .attached_id(TermSlot::Ai)
+            .is_none()
+    });
+    app.remote_ui.click_file(b_file);
+    frames_until(&ctx, &mut app, "B 的文件", |a| {
+        a.remote_ui.file_loaded(b_file)
+    });
+    app.remote_ui.new_session_in_tab("ai");
+    frames_until(&ctx, &mut app, "B 的会话", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .attached_id(TermSlot::Ai)
+            .is_some_and(|id| id != a_session)
+            && a.remote_ui.host_mut().unwrap().term(TermSlot::Ai).is_some()
+    });
+    let b_session = app
+        .remote_ui
+        .host_mut()
+        .unwrap()
+        .attached_id(TermSlot::Ai)
+        .unwrap();
+
+    // 来回切：各自的文件和会话都在
+    for (i, pid, file, session) in [
+        (0, &first, a_file, a_session),
+        (1, &b_info.id, b_file, b_session),
+    ] {
+        app.remote_ui.activate(i);
+        assert_eq!(
+            app.remote_ui.open_in_tab(),
+            Some((pid.clone(), file.to_string()))
+        );
+        frames_until(&ctx, &mut app, "切标签后挂回自己的会话", |a| {
+            let h = a.remote_ui.host_mut().unwrap();
+            h.attached_id(TermSlot::Ai) == Some(session) && h.term(TermSlot::Ai).is_some()
+        });
+    }
+    // 已经开着的项目不重复开标签
+    app.remote_ui.show_project(&first);
+    assert_eq!(app.remote_ui.strip().len(), 2);
+    assert_eq!(app.remote_ui.active_project(), Some(first.clone()));
+
+    // 在 A 里保存后立刻切到 B：回执仍要记到 A 上
+    app.remote_ui.edit_and_save("changed\n");
+    assert!(app.remote_ui.strip()[0].dirty);
+    app.remote_ui.activate(1);
+    frames_until(&ctx, &mut app, "切走后保存回执仍生效", |a| {
+        !a.remote_ui.strip()[0].dirty
+    });
+
+    // 关掉当前标签：切到同一宿主机的另一个，连接不断
+    app.remote_ui.close_tab(1);
+    assert_eq!(app.remote_ui.strip().len(), 1);
+    assert_eq!(app.remote_ui.active_project(), Some(first.clone()));
+    assert!(app.remote_ui.host_mut().unwrap().projects_loaded);
+
+    // 宿主机上关闭了某个项目：它的标签收起
+    app.remote_ui.show_project(&b_info.id);
+    app.remote_ui.host_mut().unwrap().close_project(&b_info.id);
+    frames_until(&ctx, &mut app, "已关闭项目的标签收起", |a| {
+        a.remote_ui.strip().len() == 1
+    });
+    assert!(app.remote_ui.is_active());
+    assert_eq!(app.remote_ui.active_project(), Some(first));
     let _ = std::fs::remove_dir_all(&w.dir);
 }
 
@@ -491,5 +626,153 @@ fn the_connect_dialog_draws_while_logged_out_and_shows_a_wrong_code_error() {
         app.remote_ui.remote().unwrap().view().login,
         rd_workbench::remote::Login::LoggedOut
     );
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+/// 远程标签与本机界面共用的部分：忽略项进树、非 Markdown 文件可保存、删除要先过确认框。
+#[test]
+fn a_remote_tab_shows_ignored_entries_saves_code_and_confirms_deletes() {
+    let w = testkit::world("shared");
+    let demo = w.dir.join("demo");
+    std::fs::write(demo.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(demo.join("a.log"), "x").unwrap();
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+
+    frames_until(&ctx, &mut app, "忽略项进树", |a| {
+        a.remote_ui
+            .tree_view_rows()
+            .iter()
+            .any(|r| r.rel == "a.log" && r.ignored)
+    });
+    assert!(app
+        .remote_ui
+        .tree_view_rows()
+        .iter()
+        .any(|r| r.rel == "README.md" && !r.ignored));
+
+    app.remote_ui.click_file(".gitignore");
+    frames_until(&ctx, &mut app, "文件内容", |a| {
+        a.remote_ui.file_loaded(".gitignore")
+    });
+    app.remote_ui.edit_and_save("*.log\n*.tmp\n");
+    frames_until(&ctx, &mut app, "保存回执", |a| {
+        !a.remote_ui.strip()[0].dirty
+    });
+    assert_eq!(
+        std::fs::read_to_string(demo.join(".gitignore")).unwrap(),
+        "*.log\n*.tmp\n"
+    );
+
+    app.remote_ui.identify_in_tab("a.log");
+    frames_until(&ctx, &mut app, "删除确认框", |a| {
+        a.view_ref().1.has_dialog()
+    });
+    assert!(demo.join("a.log").exists(), "确认之前不能删");
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&ctx, &mut app, vec![esc]);
+    frames_until(&ctx, &mut app, "Esc 取消", |a| {
+        !a.view_ref().1.has_dialog()
+    });
+    assert!(demo.join("a.log").exists());
+}
+
+/// 远程项目补齐的三样：底部 Shell、点终端路径跳到文件、应用内的打开 / 另存为对话框。
+#[test]
+fn a_remote_tab_has_a_bottom_shell_follows_terminal_paths_and_browses_files() {
+    let w = testkit::world("shell");
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+    frames_until(&ctx, &mut app, "文件树", |a| {
+        a.remote_ui.active_project().is_some() && !a.remote_ui.tree_view_rows().is_empty()
+    });
+
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    app.pref_bottom_open = false;
+    frame(
+        &ctx,
+        &mut app,
+        vec![key(egui::Key::Backtick, egui::Modifiers::CTRL)],
+    );
+    assert!(app.pref_bottom_open, "Ctrl+` 在远程项目里也打开底部终端");
+
+    app.remote_ui.new_shell();
+    frames_until(&ctx, &mut app, "底部 Shell 画出提示符", |a| {
+        let h = a.remote_ui.host_mut().unwrap();
+        h.term(TermSlot::Shell)
+            .is_some_and(|t| t.last_fit().is_some() && t.screen().contents().contains("RD>"))
+    });
+    let h = app.remote_ui.host_mut().unwrap();
+    assert_eq!(h.attached_id(TermSlot::Ai), None, "Shell 不占右侧 AI 栏");
+
+    app.remote_ui.click_shell_path("src/main.rs");
+    frames_until(&ctx, &mut app, "点路径打开文件", |a| {
+        a.remote_ui
+            .open_in_tab()
+            .is_some_and(|(_, p)| p == "src/main.rs")
+            && a.remote_ui.file_loaded("src/main.rs")
+    });
+    app.remote_ui.click_shell_path("/etc/hosts");
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.link_notice.is_some(), "项目外的路径给提示");
+    assert_eq!(app.remote_ui.open_in_tab().unwrap().1, "src/main.rs");
+
+    let esc = || vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+    app.open_file_dialog(&ctx);
+    assert!(app.file_dialog.is_some(), "用应用内对话框，不弹系统的");
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, esc());
+    assert!(app.file_dialog.is_none(), "Esc 关掉打开对话框");
+
+    app.remote_ui.workbench().begin_edit().unwrap();
+    app.save_as_dialog(&ctx);
+    assert!(app.file_dialog.is_some());
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, esc());
+    assert!(app.file_dialog.is_none(), "Esc 关掉另存为对话框");
     let _ = std::fs::remove_dir_all(&w.dir);
 }

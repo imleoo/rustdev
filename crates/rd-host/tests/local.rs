@@ -2,7 +2,7 @@
 //! 对应 docs/Session-Takeover.md §3.4 的 B1–B6。
 #![cfg(unix)]
 
-use rd_core::proto::{ClientMsg, HostMsg, PROTO_VERSION};
+use rd_core::proto::{ClientMsg, HostMsg, ProjectRequest, PROTO_VERSION};
 use rd_host::{
     config::{Tool, ToolRegistry},
     local::{self, LocalConn},
@@ -77,7 +77,7 @@ async fn read_until(c: &mut Conn, needle: &str) -> String {
     let mut text = String::new();
     while !text.contains(needle) {
         match recv(c).await {
-            HostMsg::Snapshot(b) | HostMsg::Output(b) => {
+            HostMsg::Snapshot { data: b, .. } | HostMsg::Output { data: b, .. } => {
                 text.push_str(&String::from_utf8_lossy(&b))
             }
             HostMsg::Exited { .. } => panic!("session exited early, got {text:?}"),
@@ -98,7 +98,7 @@ async fn new_cat(c: &mut Conn) -> u64 {
     .unwrap();
     match recv(c).await {
         HostMsg::Attached { session, .. } => {
-            assert!(matches!(recv(c).await, HostMsg::Snapshot(_)));
+            assert!(matches!(recv(c).await, HostMsg::Snapshot { .. }));
             session
         }
         other => panic!("expected Attached, got {other:?}"),
@@ -130,7 +130,7 @@ async fn b1_local_and_other_attachers_see_the_same_session() {
     .await
     .unwrap();
     assert!(matches!(recv(&mut b).await, HostMsg::Attached { session, .. } if session == id));
-    assert!(matches!(recv(&mut b).await, HostMsg::Snapshot(_)));
+    assert!(matches!(recv(&mut b).await, HostMsg::Snapshot { .. }));
 
     // 模拟手机：直接走 host 内部的 SessionManager（远端通道用的就是它），同样挂在这个会话上
     let mut phone = mgr
@@ -140,7 +140,12 @@ async fn b1_local_and_other_attachers_see_the_same_session() {
         .unwrap();
 
     // 本机 a 打字，三边都能看到
-    a.send(&ClientMsg::Input(b"ping\n".to_vec())).await.unwrap();
+    a.send(&ClientMsg::Input {
+        session: id,
+        data: b"ping\n".to_vec(),
+    })
+    .await
+    .unwrap();
     read_until(&mut a, "ping").await;
     read_until(&mut b, "ping").await;
     let mut seen = String::new();
@@ -180,9 +185,12 @@ async fn b2_closing_the_local_terminal_keeps_the_session_running() {
     .await
     .unwrap();
     assert!(matches!(recv(&mut b).await, HostMsg::Attached { .. }));
-    b.send(&ClientMsg::Input(b"again\n".to_vec()))
-        .await
-        .unwrap();
+    b.send(&ClientMsg::Input {
+        session: id,
+        data: b"again\n".to_vec(),
+    })
+    .await
+    .unwrap();
     read_until(&mut b, "again").await;
 }
 
@@ -191,11 +199,14 @@ async fn b3_detach_then_attach_restores_the_screen() {
     let (sock, _mgr) = start("b3").await;
     let mut a = connect(&sock).await;
     let id = new_cat(&mut a).await;
-    a.send(&ClientMsg::Input(b"remember-me\n".to_vec()))
-        .await
-        .unwrap();
+    a.send(&ClientMsg::Input {
+        session: id,
+        data: b"remember-me\n".to_vec(),
+    })
+    .await
+    .unwrap();
     read_until(&mut a, "remember-me").await;
-    a.send(&ClientMsg::Detach).await.unwrap();
+    a.send(&ClientMsg::Detach { session: None }).await.unwrap();
     loop {
         if matches!(recv(&mut a).await, HostMsg::Detached) {
             break;
@@ -212,7 +223,9 @@ async fn b3_detach_then_attach_restores_the_screen() {
     .unwrap();
     assert!(matches!(recv(&mut b).await, HostMsg::Attached { .. }));
     match recv(&mut b).await {
-        HostMsg::Snapshot(s) => assert!(String::from_utf8_lossy(&s).contains("remember-me")),
+        HostMsg::Snapshot { data: s, .. } => {
+            assert!(String::from_utf8_lossy(&s).contains("remember-me"))
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -272,14 +285,11 @@ async fn b6_unknown_tool_and_remote_only_messages_are_rejected() {
             project: "0:x".into(),
             path: "a".into(),
         },
-        ClientMsg::WriteFile {
-            project: "0:x".into(),
-            path: "a.md".into(),
-            data: vec![],
-            base_rev: String::new(),
-        },
-        ClientMsg::GitStatus {
-            project: "0:x".into(),
+        ClientMsg::ProjectReq {
+            id: 1,
+            req: ProjectRequest::Status {
+                project: "0:x".into(),
+            },
         },
         ClientMsg::NewSessionInProject {
             tool: "cat".into(),

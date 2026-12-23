@@ -110,6 +110,43 @@ fn percent_decode_path(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// 文档里引用到的项目内资源（图片、媒体），返回相对项目根的路径。远程项目要先把它们下载下来预览才看得到。
+pub fn referenced_assets(doc_rel: &str, content: &str) -> Vec<String> {
+    let dir = doc_rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let mut out = Vec::new();
+    // Markdown 的 `](路径)` 与 HTML 的 `src="路径"`
+    for (open, close) in [("](", ')'), ("src=\"", '"'), ("src='", '\'')] {
+        for part in content.split(open).skip(1) {
+            let Some(end) = part.find(close) else {
+                continue;
+            };
+            let href = part[..end].split_whitespace().next().unwrap_or("");
+            let href = href.split(['?', '#']).next().unwrap_or("");
+            if href.is_empty() || href.contains(':') || href.starts_with('/') {
+                continue;
+            }
+            let kind = doc_kind(href);
+            if !kind.is_some_and(DocKind::is_media) {
+                continue;
+            }
+            let mut parts: Vec<&str> = dir.split('/').filter(|c| !c.is_empty()).collect();
+            let mut inside = true;
+            for c in href.split('/') {
+                match c {
+                    "" | "." => {}
+                    ".." => inside &= parts.pop().is_some(),
+                    c => parts.push(c),
+                }
+            }
+            let rel = parts.join("/");
+            if inside && !out.contains(&rel) && out.len() < 50 {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
 /// 解析文档内相对资源引用，拒绝越界路径（`..` 逃逸项目根目录）和远程 URL。
 #[cfg(test)]
 pub fn resolve_local_asset(
@@ -706,6 +743,8 @@ pub struct PreviewRequest {
     pub content: String,
     pub dark: bool,
     pub cjk: bool,
+    /// 远程项目的资源缓存每多一个文件加一：变了就重新加载
+    pub assets: u64,
 }
 
 /// 原生子窗口始终在 egui 之上，菜单、提示和弹窗（`egui::Window` 是 `Order::Middle`，例如终端的多行粘贴确认）
@@ -784,6 +823,7 @@ pub fn reserve_pane(
         content: content.to_string(),
         dark,
         cjk,
+        assets: 0,
     }
 }
 
@@ -963,6 +1003,7 @@ fn content_hash(req: &PreviewRequest) -> u64 {
     req.doc_rel.hash(&mut h);
     req.content.hash(&mut h);
     req.dark.hash(&mut h);
+    req.assets.hash(&mut h);
     (req.kind as u8).hash(&mut h);
     h.finish()
 }

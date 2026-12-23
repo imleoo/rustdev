@@ -132,17 +132,18 @@ pub struct World {
 pub const EMAIL: &str = "dev@example.com";
 
 fn tools() -> ToolRegistry {
-    ToolRegistry::from_tools([(
-        "sh".to_string(),
-        Tool {
+    // `sh` 归底部 Shell 面板，`ai`（同一个程序）充当 AI 工具，归右侧 AI 栏
+    ToolRegistry::from_tools(["sh", "ai"].map(|name| {
+        let tool = Tool {
             program: "sh".into(),
             args: vec![],
             env: HashMap::from([
                 ("PS1".to_string(), "RD> ".to_string()),
                 ("ENV".to_string(), String::new()),
             ]),
-        },
-    )])
+        };
+        (name.to_string(), tool)
+    }))
 }
 
 /// 起 server 与 host，并让 host 加入 `EMAIL` 的账号（用一台"手机"认领）。

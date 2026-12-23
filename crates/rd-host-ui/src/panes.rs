@@ -1,13 +1,18 @@
 //! 桌面界面的面板绘制：文件树、源代码管理、文件与 diff 查看。状态和行为在 `rd_workbench::workbench`。
 
+pub use crate::tree_view::{TreeEdit, TreeEditKind};
+use crate::{
+    git_view::{self, GitAction, PushInfo, PushState},
+    tree_view::{self, TreeAction},
+};
 use crate::{
     preview::{self, DocViewMode},
-    widgets::{self, Row, TabSpec},
+    widgets::{self, TabSpec},
 };
 use eframe::egui::{self, Color32, RichText};
 use rd_workbench::{
     highlight::{segments, Class},
-    workbench::{status_of, PlanState, SaveResult, Side, TabKind, Tone, Workbench},
+    workbench::{PlanState, SaveResult, Side, TabKind, Tone, Workbench},
 };
 use std::collections::HashMap;
 
@@ -55,22 +60,6 @@ pub struct NavPush {
     pub rel: String,
     pub staged: bool,
     pub hunk: usize,
-}
-
-/// 文件树的内联编辑：在 `rel`（新建时是目标父目录，重命名时是原条目）位置编辑 `draft` 名字。
-pub struct TreeEdit {
-    pub kind: TreeEditKind,
-    pub rel: String,
-    pub draft: String,
-    /// 发起编辑时的活动项目：`rel` 只在它里面有意义，提交时活动项目变了就不能再作用。
-    pub pid: Option<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum TreeEditKind {
-    NewFile,
-    NewDir,
-    Rename,
 }
 
 impl UiState {
@@ -161,6 +150,8 @@ pub fn save_active_edit(wb: &mut Workbench, st: &mut UiState) {
         SaveResult::Saved => st.msg = Some((wb.t("已保存", "Saved").into(), false)),
         SaveResult::Conflict => st.conflict = Some(target),
         SaveResult::Error(e) => st.msg = Some((e, true)),
+        // 远程：结果稍后到，成功和冲突由工作台通知
+        SaveResult::Pending => {}
     }
 }
 
@@ -205,6 +196,7 @@ fn run_conflict_decision(
                 ))
             }
             SaveResult::Error(e) => st.msg = Some((e, true)),
+            SaveResult::Pending => {}
         },
         _ => {}
     }
@@ -248,6 +240,8 @@ fn run_confirmed(wb: &mut Workbench, st: &mut UiState, c: Confirm) {
             // 打开确认时读不到身份（或根本没记）就不删：宁可让用户重新点一次，也不对没确认过的东西动手
             let result = match ident.as_ref() {
                 Some(id) => wb.delete_entry(&rel, Some(id)),
+                // 远程项目的身份存在工作台里，删除时由它核对
+                None if wb.is_remote() => wb.delete_entry(&rel, None),
                 None => Err(wb
                     .t(
                         "没能记下要删除的对象，请重新点删除",
@@ -578,7 +572,7 @@ pub fn project_tabs(
         title: &t.title,
         tooltip: &t.tooltip,
         active: t.active,
-        dirty: false,
+        dirty: t.dirty,
         missing: false,
         remote: true,
     }));
@@ -618,195 +612,49 @@ pub fn project_tabs(
     }
 }
 
-/// 文件树：整行可点，文件夹有折叠箭头和缩进线，文件带 Git 状态字母，含改动的文件夹显示圆点。
-/// 行上右键：新建文件/新建文件夹/重命名/删除（VS Code「文件」菜单的树内入口）；新建与重命名在树里内联输入，回车或点别处提交，Esc 取消。
+/// 本机项目的文件树：画法在 [`crate::tree_view`]，这里接到 `Workbench` 上。
 fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     let active = wb
         .active_tab()
         .filter(|t| t.kind == TabKind::File)
         .map(|t| t.rel.clone());
-    let mut toggle = None;
-    let mut open_preview = None;
-    let mut open_pinned = None;
-    let mut commit: Option<String> = None;
-    let mut cancel = false;
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .id_salt("tree")
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // 项目根下的新建草稿排在最顶上
-            if st
-                .tree_edit
-                .as_ref()
-                .is_some_and(|e| e.rel.is_empty() && !matches!(e.kind, TreeEditKind::Rename))
-            {
-                render_tree_draft(st, ui, 0, &mut commit, &mut cancel);
-            }
-            for r in wb.tree_rows() {
-                // 重命名草稿：原行换成输入框
-                if st
-                    .tree_edit
-                    .as_ref()
-                    .is_some_and(|e| e.kind == TreeEditKind::Rename && e.rel == r.rel)
-                {
-                    render_tree_draft(st, ui, r.depth, &mut commit, &mut cancel);
-                    continue;
-                }
-                let letter = r.status.map(|(c, _)| c.to_string());
-                let mut row = Row::new(&r.name);
-                row.tree_entry = true;
-                row.depth = r.depth;
-                row.chevron = r.is_dir.then_some(r.expanded);
-                row.selected = !r.is_dir && active.as_deref() == Some(r.rel.as_str());
-                if let (Some((_, tone)), Some(l)) = (r.status, letter.as_deref()) {
-                    row.color = Some(tone_color(tone));
-                    row.right = Some((l, tone_color(tone)));
-                } else if r.dirty {
-                    row.color = Some(tone_color(Tone::Modified));
-                    row.right = Some(("●", tone_color(Tone::Modified)));
-                }
-                let resp = widgets::row(ui, &row, &[]).response;
-                resp.context_menu(|ui| {
-                    let parent = if r.is_dir {
-                        r.rel.clone()
-                    } else {
-                        r.rel
-                            .rsplit_once('/')
-                            .map(|(p, _)| p.to_string())
-                            .unwrap_or_default()
-                    };
-                    if ui.button(wb.t("新建文件", "New File…")).clicked() {
-                        st.tree_edit = Some(TreeEdit {
-                            kind: TreeEditKind::NewFile,
-                            rel: parent.clone(),
-                            draft: String::new(),
-                            pid: wb.active_project_id().map(str::to_string),
-                        });
-                        st.tree_edit_focus = true;
-                        ui.close();
-                    }
-                    if ui.button(wb.t("新建文件夹", "New Folder…")).clicked() {
-                        if r.is_dir && !r.expanded {
-                            wb.toggle_dir(&r.rel);
-                        }
-                        st.tree_edit = Some(TreeEdit {
-                            kind: TreeEditKind::NewDir,
-                            rel: parent.clone(),
-                            draft: String::new(),
-                            pid: wb.active_project_id().map(str::to_string),
-                        });
-                        st.tree_edit_focus = true;
-                        ui.close();
-                    }
-                    if ui.button(wb.t("重命名", "Rename…")).clicked() {
-                        st.tree_edit = Some(TreeEdit {
-                            kind: TreeEditKind::Rename,
-                            rel: r.rel.clone(),
-                            draft: r.name.clone(),
-                            pid: wb.active_project_id().map(str::to_string),
-                        });
-                        st.tree_edit_focus = true;
-                        ui.close();
-                    }
-                    if ui
-                        .button(
-                            RichText::new(wb.t("删除…", "Delete…"))
-                                .color(tone_color(Tone::Conflict)),
-                        )
-                        .clicked()
-                    {
-                        st.confirm = Some(Confirm::DeleteEntry {
-                            rel: r.rel.clone(),
-                            name: r.name.clone(),
-                            pid: wb.active_project_id().map(str::to_string),
-                            ident: wb.entry_identity(&r.rel).ok(),
-                        });
-                        ui.close();
-                    }
+    let pid = wb.active_project_id().map(str::to_string);
+    let root = wb.root_display();
+    let rows = wb.tree_rows();
+    let actions = tree_view::show(
+        ui,
+        "tree",
+        &tree_view::Tree {
+            rows: &rows,
+            selected: active.as_deref(),
+            pid: pid.as_deref(),
+            root: root.as_deref(),
+            cjk: wb.cjk(),
+        },
+        &mut st.tree_edit,
+        &mut st.tree_edit_focus,
+    );
+    for a in actions {
+        match a {
+            TreeAction::Toggle(rel) => wb.toggle_dir(&rel),
+            TreeAction::Expand(rel) => wb.expand_dir(&rel),
+            TreeAction::Open { rel, pinned: true } => wb.open_file(&rel),
+            TreeAction::Open { rel, pinned: false } => wb.open_file_preview(&rel),
+            TreeAction::Commit(edit, name) => apply_tree_edit(wb, st, edit, name),
+            TreeAction::Delete { rel, name } => {
+                st.confirm = Some(Confirm::DeleteEntry {
+                    ident: wb.entry_identity(&rel).ok(),
+                    rel,
+                    name,
+                    pid: wb.active_project_id().map(str::to_string),
                 });
-                if resp.double_clicked() && !r.is_dir {
-                    open_pinned = Some(r.rel.clone());
-                } else if resp.clicked() {
-                    if r.is_dir {
-                        toggle = Some(r.rel.clone());
-                    } else {
-                        open_preview = Some(r.rel.clone());
-                    }
-                }
-                // 目录下的新建草稿行：紧跟目录行之后，深一层缩进
-                if st.tree_edit.as_ref().is_some_and(|e| {
-                    !matches!(e.kind, TreeEditKind::Rename) && e.rel == r.rel && r.is_dir
-                }) {
-                    render_tree_draft(st, ui, r.depth + 1, &mut commit, &mut cancel);
-                }
             }
-        });
-    if st.tree_edit_focus {
-        st.tree_edit_focus = false;
-    }
-    if cancel {
-        st.tree_edit = None;
-    }
-    if let Some(name) = commit {
-        apply_tree_edit(wb, st, name);
-    }
-    if let Some(r) = toggle {
-        wb.toggle_dir(&r);
-    }
-    if let Some(r) = open_pinned {
-        wb.open_file(&r);
-    } else if let Some(r) = open_preview {
-        wb.open_file_preview(&r);
-    }
-}
-
-/// 渲染一行内联名字输入框；Enter 或失焦提交（空名字当取消），Esc 取消。
-fn render_tree_draft(
-    st: &mut UiState,
-    ui: &mut egui::Ui,
-    depth: usize,
-    commit: &mut Option<String>,
-    cancel: &mut bool,
-) {
-    let Some(edit) = st.tree_edit.as_mut() else {
-        return;
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(depth as f32 * 16.0 + 8.0);
-        let id = ui
-            .scope_id()
-            .with(("tree_edit", edit.rel.clone(), format!("{:?}", edit.kind)));
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut edit.draft)
-                .id(id)
-                .desired_width(ui.available_width().max(80.0))
-                .hint_text(match edit.kind {
-                    TreeEditKind::NewFile => "文件名",
-                    TreeEditKind::NewDir => "文件夹名",
-                    TreeEditKind::Rename => "新名字",
-                }),
-        );
-        if st.tree_edit_focus {
-            resp.request_focus();
         }
-        let pressed = |k| ui.input(|i| i.key_pressed(k));
-        // egui 在帧首处理 Esc 时会让输入框先失焦：这一帧 `has_focus` 已经是假、`lost_focus` 是真，
-        // 所以 Esc 要在“有焦点或刚失焦”时都算取消，不然会落进下面“失焦即提交”的分支
-        if (resp.has_focus() || resp.lost_focus()) && pressed(egui::Key::Escape) {
-            *cancel = true;
-        } else if (resp.has_focus() && pressed(egui::Key::Enter)) || (resp.lost_focus() && !*cancel)
-        {
-            *commit = Some(edit.draft.clone());
-        }
-    });
+    }
 }
 
 /// 提交树里的名字编辑；失败时保留草稿让用户改，错误走浮条提示。
-fn apply_tree_edit(wb: &mut Workbench, st: &mut UiState, name: String) {
-    let Some(edit) = st.tree_edit.take() else {
-        return;
-    };
+fn apply_tree_edit(wb: &mut Workbench, st: &mut UiState, edit: TreeEdit, name: String) {
     if edit.pid.as_deref() != wb.active_project_id() {
         // 输入名字时活动项目被换走（点了别的项目标签、手机关了这个项目）：rel 指向的是另一个项目的东西
         st.msg = Some((
@@ -838,220 +686,68 @@ fn apply_tree_edit(wb: &mut Workbench, st: &mut UiState, name: String) {
     }
 }
 
-/// 源代码管理：提交框与按钮在最上面（不随列表滚动），下面是可折叠的两组改动。
+/// 本机项目的源代码管理：画法在 [`crate::git_view`]。
 fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     if wb.commits_made != st.commits_seen {
         st.commits_seen = wb.commits_made;
         st.commit_msg.clear(); // 上一次提交成功了：清空说明
     }
-    let busy = wb.busy_op().map(str::to_string);
     let (staged, unstaged) = wb.change_groups();
-    // 只有确实不是 Git 仓库（取不到分支、取改动也失败、没有任何改动）才不显示面板；
-    // 分支名取不到但改动列表是有的（例如状态还没刷新），照常显示，不能把改动藏起来
-    if wb.branch().is_none() && wb.git_error().is_some() && wb.change_count() == 0 {
-        ui.label(RichText::new(wb.t("不是 Git 仓库", "Not a Git repository")).color(weak_color()));
-        return;
-    }
-    if let Some(e) = wb.git_error() {
-        ui.label(RichText::new(e).small().color(tone_color(Tone::Conflict)));
-    }
-    ui.add(
-        egui::TextEdit::multiline(&mut st.commit_msg)
-            .desired_rows(3)
-            .desired_width(ui.available_width())
-            .hint_text(wb.t("提交说明", "Commit message")),
-    );
-    ui.add_space(2.0);
-    let (mut commit, mut push) = (false, false);
-    ui.columns(2, |cols| {
-        let can_commit = busy.is_none() && !staged.is_empty() && !st.commit_msg.trim().is_empty();
-        let w = cols[0].available_width();
-        commit = cols[0]
-            .add_enabled(
-                can_commit,
-                egui::Button::new(format!("✓ {} ({})", wb.t("提交", "Commit"), staged.len()))
-                    .min_size(egui::vec2(w, 26.0)),
-            )
-            .on_hover_text(wb.t(
-                "提交已暂存的更改；仓库里的 pre-commit 等钩子会照常执行",
-                "Commits staged changes; repo hooks such as pre-commit run as usual",
-            ))
-            .clicked();
-        let w = cols[1].available_width();
-        push = cols[1]
-            .add_enabled(
-                busy.is_none(),
-                egui::Button::new(wb.t("推送…", "Push…")).min_size(egui::vec2(w, 26.0)),
-            )
-            .on_hover_text(wb.t(
-                "先显示要推送的内容，确认后才会推送",
-                "Shows what will be pushed first; nothing is sent until you confirm",
-            ))
-            .clicked();
+    let selected = wb.active_tab().map(|t| {
+        let staged = match t.kind {
+            TabKind::Diff { staged } => Some(staged),
+            TabKind::File => None,
+        };
+        (t.rel.clone(), staged)
     });
-    if commit {
-        wb.clear_last_op();
-        wb.git_commit(st.commit_msg.clone());
-    }
-    if push {
-        wb.clear_last_op();
-        wb.request_push_plan();
-    }
-    if let Some(b) = &busy {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new(b).small().color(weak_color()));
-        });
-    }
-    ui.separator();
-    let active = wb.active_tab().map(|t| (t.rel.clone(), t.kind));
-    let (mut open, mut stage, mut unstage) = (None, None::<Vec<String>>, None::<Vec<String>>);
-    let mut clear_op = false;
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .id_salt("scm")
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // 上一次操作的结果：git 与钩子的原始输出
-            if let Some(r) = wb.last_op.as_ref() {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{} {}", if r.ok { "✓" } else { "✗" }, r.title))
-                            .small()
-                            .strong()
-                            .color(if r.ok {
-                                tone_color(Tone::Added)
-                            } else {
-                                tone_color(Tone::Conflict)
-                            }),
-                    );
-                    clear_op = ui.small_button("✕").clicked();
-                });
-                if !r.output.is_empty() {
-                    egui::ScrollArea::vertical()
-                        .max_height(120.0)
-                        .id_salt("op-output")
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&r.output).monospace().small().color(if r.ok {
-                                        weak_color()
-                                    } else {
-                                        tone_color(Tone::Conflict)
-                                    }),
-                                )
-                                .wrap(),
-                            );
-                        });
-                }
+    let all_changes = wb
+        .active_tab()
+        .is_some_and(|t| t.rel.is_empty() && matches!(t.kind, TabKind::Diff { .. }));
+    let actions = git_view::show(
+        ui,
+        &git_view::Git {
+            staged: &staged,
+            unstaged: &unstaged,
+            error: wb.git_error(),
+            // 只有确实不是 Git 仓库（取不到分支、取改动也失败、没有任何改动）才不显示面板；
+            // 分支名取不到但改动列表是有的（例如状态还没刷新），照常显示，不能把改动藏起来
+            not_a_repo: wb.branch().is_none() && wb.git_error().is_some() && wb.change_count() == 0,
+            busy: wb.busy_op(),
+            last_op: wb.last_op.as_ref(),
+            message: st.msg.as_ref(),
+            selected: selected.as_ref().map(|(r, s)| (r.as_str(), *s)),
+            all_changes: Some(all_changes),
+            cjk: wb.cjk(),
+        },
+        &mut st.commit_msg,
+        &mut st.collapsed,
+    );
+    for a in actions {
+        match a {
+            GitAction::Open(c, staged) => wb.open_change(&c, staged),
+            GitAction::OpenAll => wb.open_all_diff(),
+            GitAction::Stage(p) => {
+                wb.git_stage(p);
             }
-            if let Some((m, err)) = &st.msg {
-                ui.add(
-                    egui::Label::new(RichText::new(m).small().color(if *err {
-                        tone_color(Tone::Conflict)
-                    } else {
-                        tone_color(Tone::Added)
-                    }))
-                    .wrap(),
-                );
+            GitAction::Unstage(p) => {
+                wb.git_unstage(p);
             }
-            if wb.change_count() == 0 && wb.git_error().is_none() {
-                ui.add_space(6.0);
-                ui.label(RichText::new(wb.t("没有改动", "No changes")).color(weak_color()));
+            GitAction::StageAll => {
+                wb.git_stage_all();
             }
-            for (idx, (title, list, is_staged)) in [
-                (wb.t("暂存的更改", "Staged Changes"), staged.clone(), true),
-                (wb.t("更改", "Changes"), unstaged.clone(), false),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if list.is_empty() {
-                    continue;
-                }
-                let count = list.len().to_string();
-                let mut head = Row::new(title);
-                head.chevron = Some(!st.collapsed[idx]);
-                head.strong = true;
-                head.guides = false;
-                head.right = Some((&count, weak_color()));
-                let (glyph, tip) = if is_staged {
-                    ("−", wb.t("全部取消暂存", "Unstage all"))
-                } else {
-                    ("+", wb.t("全部暂存", "Stage all"))
-                };
-                let out = widgets::row(ui, &head, &[(glyph, tip)]);
-                if out.action == Some(0) && busy.is_none() {
-                    if is_staged {
-                        unstage = Some(vec![]);
-                    } else {
-                        stage = Some(vec![]);
-                    }
-                } else if out.response.clicked() {
-                    st.collapsed[idx] = !st.collapsed[idx];
-                }
-                if st.collapsed[idx] {
-                    continue;
-                }
-                for c in list {
-                    let (ch, tone) = status_of(&c, is_staged);
-                    let (name, dir) = c
-                        .path
-                        .rsplit_once('/')
-                        .map_or((c.path.as_str(), ""), |(d, n)| (n, d));
-                    let letter = ch.to_string();
-                    let mut row = Row::new(name);
-                    row.color = Some(tone_color(tone));
-                    row.hint = Some(dir);
-                    row.right = Some((&letter, tone_color(tone)));
-                    row.guides = false;
-                    row.selected = active.as_ref().is_some_and(|(rel, kind)| {
-                        *rel == c.path
-                            && (*kind == TabKind::Diff { staged: is_staged }
-                                || (c.untracked() && *kind == TabKind::File))
-                    });
-                    let (glyph, tip) = if is_staged {
-                        ("−", wb.t("取消暂存", "Unstage"))
-                    } else {
-                        ("+", wb.t("暂存", "Stage"))
-                    };
-                    let out = widgets::row(ui, &row, &[(glyph, tip)]);
-                    if out.action == Some(0) && busy.is_none() {
-                        let paths: Vec<String> = std::iter::once(c.path.clone())
-                            .chain(c.orig.clone())
-                            .collect();
-                        if is_staged {
-                            unstage = Some(paths);
-                        } else {
-                            stage = Some(paths);
-                        }
-                    } else if out.response.clicked() {
-                        open = Some((c.clone(), is_staged));
-                    }
-                    out.response.on_hover_text(&c.path);
-                }
+            GitAction::UnstageAll => {
+                wb.git_unstage_all();
             }
-        });
-    if clear_op {
-        wb.clear_last_op();
-    }
-    if let Some((c, s)) = open {
-        wb.open_change(&c, s);
-    }
-    match (stage, unstage) {
-        (Some(p), _) if p.is_empty() => {
-            wb.git_stage_all();
+            GitAction::Commit => {
+                wb.clear_last_op();
+                wb.git_commit(st.commit_msg.clone());
+            }
+            GitAction::Push => {
+                wb.clear_last_op();
+                wb.request_push_plan();
+            }
+            GitAction::ClearOp => wb.clear_last_op(),
         }
-        (Some(p), _) => {
-            wb.git_stage(p);
-        }
-        (_, Some(p)) if p.is_empty() => {
-            wb.git_unstage_all();
-        }
-        (_, Some(p)) => {
-            wb.git_unstage(p);
-        }
-        _ => {}
     }
 }
 
@@ -1241,7 +937,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     // 面包屑与工具栏：文档视图切换（Markdown/HTML）、Diff 改动块跳转、查找、换行、在 VS Code 中打开、保存
     let save_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
     let mut open_source_at: Option<(String, usize)> = None;
-    let mut open_vscode_req: Option<(String, usize)> = None;
     let mut doc_kind_cur = None;
     let mut view_mode = DocViewMode::Source;
 
@@ -1253,7 +948,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         );
         let is_diff = matches!(t.kind, TabKind::Diff { .. });
         let rel = t.rel.clone();
-        let line_hint = t.goto_line.unwrap_or(1);
         doc_kind_cur = (t.kind == TabKind::File)
             .then(|| preview::doc_kind(&rel))
             .flatten();
@@ -1290,11 +984,10 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             mut hunk_delta,
             mut jump_src,
         ) = (save_key && editing, false, false, None, 0i32, false);
-        let (l_save, l_find, l_wrap, l_vsc, l_src, l_prev, l_split, l_open_src) = (
+        let (l_save, l_find, l_wrap, l_src, l_prev, l_split, l_open_src) = (
             wb.t("保存", "Save"),
             wb.t("查找", "Find"),
             wb.t("换行", "Wrap"),
-            "VS Code",
             wb.t("源码", "Source"),
             wb.t("预览", "Preview"),
             wb.t("分栏", "Split"),
@@ -1314,13 +1007,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                         .add_enabled(dirty, egui::Button::new(RichText::new(l_save).small()))
                         .on_hover_text("Ctrl/Cmd+S")
                         .clicked();
-                }
-                if ui
-                    .button(RichText::new(l_vsc).small())
-                    .on_hover_text(wb.t("在 VS Code 中打开当前文件", "Open in VS Code"))
-                    .clicked()
-                {
-                    open_vscode_req = Some((rel.clone(), line_hint));
                 }
                 if editing {
                     if ui
@@ -1430,22 +1116,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     if let Some((rel, ln)) = open_source_at {
         wb.open_file_at(&rel, ln, false);
     }
-    if let Some((rel, ln)) = open_vscode_req {
-        if let Some(dir) = wb.project_dir() {
-            match open_in_vscode(&dir, &rel, ln) {
-                Ok(()) => {
-                    st.msg = Some((wb.t("已唤起 VS Code", "Opened in VS Code").into(), false))
-                }
-                Err(e) => {
-                    if let Ok(abs) = rd_host::files::safe_join(&dir, &rel) {
-                        ui.ctx().copy_text(format!("{}:{ln}", abs.display()));
-                    }
-                    st.msg = Some((format!("{e}（已复制路径到剪贴板）"), true));
-                }
-            }
-        }
-    }
-
     if let Some((m, err)) = &st.msg {
         ui.add(
             egui::Label::new(RichText::new(m).small().color(if *err {
@@ -1535,7 +1205,29 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     }
 
     let active = wb.active();
-    let project_dir = wb.project_dir();
+    // 远程项目：图片、PDF 先下载到缓存，预览从缓存读
+    if let Some(dk) = doc_kind_cur.filter(|_| wb.is_remote() && view_mode != DocViewMode::Source) {
+        let wanted: Vec<String> = wb
+            .active_tab()
+            .map(|t| {
+                if dk.is_media() && !t.editable() {
+                    vec![t.rel.clone()]
+                } else {
+                    let text = t
+                        .edit
+                        .as_ref()
+                        .map(|e| e.text.clone())
+                        .unwrap_or_else(|| t.lines.join("\n"));
+                    preview::referenced_assets(&t.rel, &text)
+                }
+            })
+            .unwrap_or_default();
+        for rel in wanted {
+            wb.want_asset(&rel);
+        }
+    }
+    let project_dir = wb.preview_root();
+    let assets = wb.asset_version();
     let cjk = wb.cjk;
     let wrap_lines = st.wrap_lines;
 
@@ -1559,7 +1251,9 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                     )
                 })
                 .unwrap_or_default();
-            st.preview_req = Some(preview::reserve_pane(ui, dk, &buf, project_dir, &rel, cjk));
+            let mut req = preview::reserve_pane(ui, dk, &buf, project_dir, &rel, cjk);
+            req.assets = assets;
+            st.preview_req = Some(req);
             return;
         }
         if effective_mode == DocViewMode::Split {
@@ -1630,14 +1324,10 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 .map(|e| e.text.clone())
                 .unwrap_or_default();
             let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect));
-            let req = Some(preview::reserve_pane(
-                &mut right_ui,
-                dk,
-                &buf,
-                project_dir.clone(),
-                &rel,
-                cjk,
-            ));
+            let mut req =
+                preview::reserve_pane(&mut right_ui, dk, &buf, project_dir.clone(), &rel, cjk);
+            req.assets = assets;
+            let req = Some(req);
             if let Some((cursor, scroll)) = view {
                 wb.note_view(&rel, cursor, scroll);
             }
@@ -1880,7 +1570,7 @@ fn apply_undo_keys(
 /// `view_id` 按文件身份生成（光标与滚动跟随文件而不是标签序号）；`restore_view` 是切换项目后要恢复的阅读位置，用一次就丢弃。
 /// 返回（内容是否变化，当前光标区间，纵向滚动偏移）供调用方回报阅读位置。
 #[allow(clippy::too_many_arguments)]
-fn code_editor_with_gutter(
+pub(crate) fn code_editor_with_gutter(
     ui: &mut egui::Ui,
     edit: &mut rd_workbench::workbench::EditState,
     view_id: egui::Id,
@@ -2048,137 +1738,33 @@ fn parse_hunk_new_line(line: &str) -> Option<usize> {
     num.parse::<usize>().ok().filter(|&n| n > 0)
 }
 
-/// 用外部 VS Code 打开当前项目和文件（携带行号）。
-fn open_in_vscode(project_dir: &std::path::Path, rel: &str, line: usize) -> Result<(), String> {
-    let abs = rd_host::files::safe_join(project_dir, rel).map_err(|e| format!("{e:#}"))?;
-    let target = format!("{}:{}", abs.display(), line.max(1));
-    let mut cmd = if let Some(path) = rd_host::config::which("code") {
-        let (program, args) = rd_host::config::launch_command(&path, cfg!(windows));
-        let mut c = std::process::Command::new(program);
-        c.args(args);
-        c
-    } else {
-        std::process::Command::new("code")
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd.arg(project_dir)
-        .arg("-g")
-        .arg(&target)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| "未找到 `code` 命令".to_string())
-}
-
 /// 推送确认、编辑冲突、丢弃修改的对话框。
 pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
-    // 推送：先显示会推送什么，用户确认后才真正推送
-    let mut push_decision = None;
-    match wb.push_plan() {
-        PlanState::Idle => {}
-        PlanState::Loading => {
-            widgets::dialog(ctx, "push_loading", wb.t("推送", "Push"), 360.0, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(wb.t("正在检查要推送的内容…", "Checking what will be pushed…"));
-                });
-            });
-        }
-        PlanState::Failed(e) => {
-            let e = e.clone();
-            widgets::dialog(
-                ctx,
-                "push_failed",
-                wb.t("不能推送", "Can't push"),
-                420.0,
-                |ui| {
-                    ui.label(RichText::new(e).color(tone_color(Tone::Conflict)));
-                    widgets::dialog_actions(ui, |ui| {
-                        if widgets::secondary_button(ui, wb.t("关闭", "Close")).clicked() {
-                            push_decision = Some(false);
-                        }
-                    });
-                },
-            );
-        }
-        PlanState::Ready(plan) => {
-            let plan = plan.clone();
-            widgets::dialog(
-                ctx,
-                "push_confirm",
-                wb.t("确认推送", "Confirm push"),
-                460.0,
-                |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  →  {}/{}",
-                            plan.branch, plan.remote, plan.remote_branch
-                        ))
-                        .strong(),
-                    );
-                    ui.label(RichText::new(&plan.url).small().color(weak_color()));
-                    if plan.ahead == 0 && !plan.new_upstream {
-                        ui.label(wb.t("没有要推送的提交", "Nothing to push"));
-                        widgets::dialog_actions(ui, |ui| {
-                            if widgets::secondary_button(ui, wb.t("关闭", "Close")).clicked() {
-                                push_decision = Some(false);
-                            }
-                        });
-                        return;
-                    }
-                    ui.label(if wb.cjk {
-                        format!(
-                            "{} 个提交{}",
-                            plan.ahead,
-                            if plan.new_upstream {
-                                "；远端还没有这个分支，推送后会建立并关联"
-                            } else {
-                                ""
-                            }
-                        )
-                    } else {
-                        format!(
-                            "{} commit(s){}",
-                            plan.ahead,
-                            if plan.new_upstream {
-                                "; the branch is new on the remote and will be set as upstream"
-                            } else {
-                                ""
-                            }
-                        )
-                    });
-                    for c in &plan.commits {
-                        ui.label(RichText::new(c).monospace().small());
-                    }
-                    if plan.ahead > plan.commits.len() {
-                        ui.label(
-                            RichText::new(format!("… +{}", plan.ahead - plan.commits.len()))
-                                .small()
-                                .color(weak_color()),
-                        );
-                    }
-                    ui.label(RichText::new(wb.t("不会强制推送；认证用本机已有的 SSH 密钥或凭据助手。", "Never forced; authentication uses your existing SSH keys or credential helper.")).small().color(weak_color()));
-                    widgets::dialog_actions(ui, |ui| {
-                        if widgets::primary_button(ui, wb.t("推送", "Push")).clicked() {
-                            push_decision = Some(true);
-                        }
-                        if widgets::secondary_button(ui, wb.t("取消", "Cancel")).clicked() {
-                            push_decision = Some(false);
-                        }
-                    });
-                },
-            );
-        }
-    }
-    match push_decision {
+    let state = match wb.push_plan() {
+        PlanState::Idle => None,
+        PlanState::Loading => Some(PushState::Loading),
+        PlanState::Failed(e) => Some(PushState::Failed(e)),
+        PlanState::Ready(p) => Some(PushState::Ready(PushInfo {
+            branch: &p.branch,
+            remote: &p.remote,
+            remote_branch: &p.remote_branch,
+            url: &p.url,
+            ahead: p.ahead,
+            new_upstream: p.new_upstream,
+            commits: &p.commits,
+        })),
+    };
+    match state.and_then(|s| git_view::push_dialog(ctx, &s, wb.cjk())) {
         Some(true) => {
             wb.confirm_push();
         }
         Some(false) => wb.dismiss_push_plan(),
         None => {}
+    }
+
+    // 远程保存撞上冲突：应答是后来才到的
+    if let Some(rel) = wb.take_remote_conflict() {
+        st.conflict = Some((wb.active_project_id().map(str::to_string), rel));
     }
 
     // 保存时文件在磁盘上已被改动
@@ -2224,11 +1810,7 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
             ),
             Confirm::DeleteEntry { name, .. } => (
                 wb.t("删除？", "Delete?"),
-                if wb.cjk {
-                    format!("「{name}」会被永久删除，且无法撤销。")
-                } else {
-                    format!("“{name}” will be deleted permanently and cannot be undone.")
-                },
+                tree_view::delete_body(name, wb.cjk()),
                 wb.t("删除", "Delete"),
             ),
         };
@@ -2538,53 +2120,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// 在文件树的内联输入框里按 Esc 是取消，不是提交。egui 在帧首按 Esc 会让输入框先失焦，
-    /// 只认“有焦点时的 Esc”就会落进“失焦即提交”的分支，把半成品名字落盘。
-    #[test]
-    fn escape_in_the_tree_name_box_cancels_instead_of_committing() {
-        let ctx = egui::Context::default();
-        let mut st = UiState {
-            tree_edit: Some(TreeEdit {
-                kind: TreeEditKind::NewFile,
-                rel: String::new(),
-                draft: "half-typed".into(),
-                pid: None,
-            }),
-            tree_edit_focus: true,
-            ..Default::default()
-        };
-        let run = |ctx: &egui::Context, st: &mut UiState, events: Vec<egui::Event>| {
-            let mut commit = None;
-            let mut cancel = false;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600.0, 400.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                render_tree_draft(st, ui, 0, &mut commit, &mut cancel)
-            });
-            out.textures_delta.clear();
-            (commit, cancel)
-        };
-        run(&ctx, &mut st, vec![]);
-        st.tree_edit_focus = false;
-        run(&ctx, &mut st, vec![]);
-        let esc = egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let (commit, cancel) = run(&ctx, &mut st, vec![esc]);
-        assert!(commit.is_none(), "Esc 把没写完的名字提交了：{commit:?}");
-        assert!(cancel, "Esc 要取消");
-    }
-
     /// 文件树里输入新名字时活动项目被换走：没提交的新建 / 重命名不能落到新项目里。
     #[test]
     fn a_tree_edit_started_in_one_project_never_lands_in_another() {
@@ -2609,7 +2144,8 @@ mod tests {
             ..Default::default()
         };
         wb.select(Some(1));
-        apply_tree_edit(&mut wb, &mut st, "RENAMED.md".into());
+        let edit = st.tree_edit.take().unwrap();
+        apply_tree_edit(&mut wb, &mut st, edit, "RENAMED.md".into());
         assert!(
             b.join("README.md").exists() && !b.join("RENAMED.md").exists(),
             "B 里的同名文件被改名了"
@@ -2623,7 +2159,8 @@ mod tests {
             draft: "new.txt".into(),
             pid: id_a,
         });
-        apply_tree_edit(&mut wb, &mut st, "new.txt".into());
+        let edit = st.tree_edit.take().unwrap();
+        apply_tree_edit(&mut wb, &mut st, edit, "new.txt".into());
         assert!(
             !b.join("new.txt").exists() && !a.join("new.txt").exists(),
             "新建落到了别的项目"
@@ -2635,7 +2172,8 @@ mod tests {
             draft: "ok.txt".into(),
             pid: wb.active_project_id().map(str::to_string),
         });
-        apply_tree_edit(&mut wb, &mut st, "ok.txt".into());
+        let edit = st.tree_edit.take().unwrap();
+        apply_tree_edit(&mut wb, &mut st, edit, "ok.txt".into());
         assert!(b.join("ok.txt").exists());
         let _ = std::fs::remove_dir_all(root);
     }

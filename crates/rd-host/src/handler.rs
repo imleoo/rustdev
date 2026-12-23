@@ -1,13 +1,13 @@
 //! 一条已被放行（同一账号）的端到端连接上的终端协议处理。
 
+use crate::project_ops;
 use crate::session::{Reservation, Session, SessionEvent, SessionManager, SpawnSpec};
-use crate::{browse, config::ToolRegistry, external::External, files, git, notify, projects};
+use crate::{browse, config::ToolRegistry, external::External, files, notify, projects};
 use anyhow::{bail, Result};
 use rd_core::proto::{
-    ClientMsg, GitRequest, GitResult, HostMsg, MsgConn, SessionInfo, MIN_PROTO_VERSION,
-    PROTO_VERSION,
+    ClientMsg, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo, PROTO_VERSION,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, task::Poll};
 
 /// 同时运行的会话数上限，避免被远端耗尽宿主机资源。
 pub const MAX_RUNNING_SESSIONS: usize = 16;
@@ -21,10 +21,40 @@ pub(crate) struct Current {
     pub(crate) size: (u16, u16),
 }
 
-pub(crate) async fn next_event(cur: &mut Option<Current>) -> Option<SessionEvent> {
-    match cur {
-        Some(c) => c.events.recv().await,
-        None => std::future::pending().await,
+/// 一条连接上已挂接的会话（按会话号）。
+pub(crate) type Attachments = BTreeMap<u64, Current>;
+
+/// 任一已挂接会话的下一个事件；`turn` 轮换起点，话多的会话不会饿着别的。
+pub(crate) async fn next_event(
+    all: &mut Attachments,
+    turn: &mut usize,
+) -> (u64, Option<SessionEvent>) {
+    std::future::poll_fn(|cx| {
+        let n = all.len();
+        *turn = turn.wrapping_add(1);
+        for i in 0..n {
+            let (id, c) = all
+                .iter_mut()
+                .nth((*turn + i) % n)
+                .expect("index below len");
+            if let Poll::Ready(ev) = c.events.poll_recv(cx) {
+                return Poll::Ready((*id, ev));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+pub(crate) fn detach(all: &mut Attachments, session: Option<u64>) {
+    let gone: Vec<u64> = match session {
+        Some(id) => vec![id],
+        None => all.keys().copied().collect(),
+    };
+    for id in gone {
+        if let Some(c) = all.remove(&id) {
+            c.session.detach(c.sub_id);
+        }
     }
 }
 
@@ -37,25 +67,25 @@ pub(crate) fn to_wire(i: crate::session::SessionInfo) -> SessionInfo {
         running: i.running,
         exit_code: i.exit_code,
         attached: i.attached as u32,
+        cwd: i.cwd,
     }
 }
 
-/// 版本握手：客户端先发 Hello，版本必须匹配。
-async fn hello(conn: &mut MsgConn) -> Result<u16> {
-    match conn.recv::<ClientMsg>().await? {
-        ClientMsg::Hello { version } if (MIN_PROTO_VERSION..=PROTO_VERSION).contains(&version) => {
-            conn.send(&HostMsg::Hello { version }).await?;
-            Ok(version)
+/// 版本握手：客户端先发 Hello，版本必须相同。
+async fn hello(conn: &mut MsgConn) -> Result<()> {
+    let got = match conn.recv::<ClientMsg>().await? {
+        ClientMsg::Hello { version } if version == PROTO_VERSION => {
+            return conn.send(&HostMsg::Hello { version }).await
         }
-        _ => {
-            let _ = conn
-                .send(&HostMsg::Error(format!(
-                    "expected Hello with version {MIN_PROTO_VERSION}..={PROTO_VERSION}"
-                )))
-                .await;
-            bail!("bad hello");
-        }
-    }
+        ClientMsg::Hello { version } => version.to_string(),
+        _ => "?".into(),
+    };
+    let _ = conn
+        .send(&HostMsg::Error(format!(
+            "协议版本不一致（宿主机 {PROTO_VERSION}，客户端 {got}），请把两端升级到同一版本"
+        )))
+        .await;
+    bail!("bad hello");
 }
 
 pub async fn serve_terminal(
@@ -65,24 +95,21 @@ pub async fn serve_terminal(
     projects: Arc<projects::ProjectRegistry>,
     ext: Arc<External>,
 ) -> Result<()> {
-    let version = hello(&mut conn).await?;
+    hello(&mut conn).await?;
 
-    let mut cur: Option<Current> = None;
-    let result = loop_messages(&mut conn, version, &mgr, &tools, &projects, &ext, &mut cur).await;
-    if let Some(c) = cur.take() {
-        c.session.detach(c.sub_id); // 断开只摘除订阅，会话继续运行
-    }
+    let mut attached = Attachments::new();
+    let result = loop_messages(&mut conn, &mgr, &tools, &projects, &ext, &mut attached).await;
+    detach(&mut attached, None); // 断开只摘除订阅，会话继续运行
     result
 }
 
 async fn loop_messages(
     conn: &mut MsgConn,
-    version: u16,
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
     projects: &Arc<projects::ProjectRegistry>,
     ext: &Arc<External>,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
 ) -> Result<()> {
     // 慢请求交给后台工作者按顺序处理（写入保持先后），终端输入输出不被它们堵住
     let (slow_tx, mut slow_rx) = tokio::sync::mpsc::channel::<ClientMsg>(32);
@@ -92,8 +119,28 @@ async fn loop_messages(
     // 项目列表的后台补全任务：每连接同时只保留一个，新请求取消旧任务，连接结束也取消
     let fill: FillHandle = Default::default();
     // “会话在等你”广播（推送第 0 步）：检测器检测到外部 claude busy→idle 时广播，
-    // 这条连接收到就推 SessionWaiting 给 App。协议 7 起才有这个消息，老客户端不发。
+    // 这条连接收到就推 SessionWaiting 给 App。
     let mut notify_rx = notify::subscribe();
+    // 项目写操作单独排队：push 可能要几十秒，不能堵住读取；断线时也不中途掐掉正在执行的 git
+    let (write_tx, mut write_rx) = tokio::sync::mpsc::channel::<(u64, ProjectRequest)>(16);
+    tokio::spawn({
+        let projects = projects.clone();
+        let reply_tx = reply_tx.clone();
+        async move {
+            let mut plans = project_ops::Plans::default();
+            while let Some((id, req)) = write_rx.recv().await {
+                let result = project_ops::handle(&projects, &mut plans, req).await;
+                // 连接已经断了：排在后面的写操作不再执行
+                if reply_tx
+                    .send(vec![HostMsg::ProjectReply { id, result }])
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
     let worker = tokio::spawn({
         let (mgr, tools, projects, ext) =
             (mgr.clone(), tools.clone(), projects.clone(), ext.clone());
@@ -108,6 +155,7 @@ async fn loop_messages(
         }
     });
     let result = async {
+        let mut turn = 0;
         loop {
             tokio::select! {
                 msg = conn.recv::<ClientMsg>() => {
@@ -140,70 +188,61 @@ async fn loop_messages(
                         *fill.lock().unwrap() = Some(handle);
                         continue;
                     }
-                    // 协议 6 起输入与改尺寸必须带目标会话：没有目标的写法会让切换间隙的输入落进新会话，
-                    // 只给协议 4、5 的老客户端保留
-                    if version >= 6 && matches!(msg, ClientMsg::Input(_) | ClientMsg::Resize { .. }) {
-                        conn.send(&HostMsg::Error("protocol 6 requires InputTo/ResizeTo (input must name its session)".into())).await?;
-                        continue;
-                    }
-                    // 协议 6 起接管必须带用户确认时看到的恢复对象（`TakeoverChecked`）：旧的 `Takeover` 没有核对，
-                    // 同目录的推测变了仍会结束原进程去恢复另一个会话，只给协议 4、5 的老客户端保留
-                    if version >= 6 && matches!(msg, ClientMsg::Takeover { .. }) {
-                        switch_failed(conn, version, "outdated: protocol 6 requires TakeoverChecked (the takeover must name the session you confirmed); nothing was touched".into()).await?;
-                        continue;
+                    if let ClientMsg::ProjectReq { id, req } = &msg {
+                        if req.is_write() {
+                            if write_tx.try_send((*id, req.clone())).is_err() {
+                                conn.send(&project_refused(*id)).await?;
+                            }
+                            continue;
+                        }
                     }
                     if is_slow(&msg) {
-                        // 队列满：请求没有被接收。git 请求也要得到它那一条应答，客户端才知道这次失败了
+                        // 队列满：请求没有被接收。带编号的请求拒收时带回同一个编号
                         let refused = match &msg {
-                            ClientMsg::GitStatus { project } => Some(git_failed(project.clone(), None, false, "too many pending requests")),
-                            ClientMsg::GitDiff { project, path } => Some(git_failed(project.clone(), path.clone(), true, "too many pending requests")),
-                            // 带编号的请求：拒收也带着同一个编号，客户端据此知道是哪一个失败了
-                            ClientMsg::GitReq { id, .. } => Some(HostMsg::GitReply { id: *id, result: GitResult::Failed("too many pending requests".into()) }),
-                            _ => None,
+                            ClientMsg::ProjectReq { id, .. } => project_refused(*id),
+                            _ => HostMsg::Error("too many pending requests".into()),
                         };
                         if slow_tx.try_send(msg).is_err() {
-                            conn.send(&for_version(version, refused.unwrap_or_else(|| HostMsg::Error("too many pending requests".into())))).await?;
+                            conn.send(&refused).await?;
                         }
                     } else {
-                        handle(conn, version, mgr, tools, projects, ext, cur, &notices, &fill, msg).await?;
+                        handle(conn, mgr, tools, projects, ext, attached, &notices, &fill, msg).await?;
                     }
                 }
                 Some(replies) = reply_rx.recv() => {
                     for r in replies {
-                        conn.send(&for_version(version, r)).await?;
+                        conn.send(&r).await?;
                     }
                 }
-                ev = next_event(cur) => {
+                (session, ev) = next_event(attached, &mut turn) => {
                     match ev {
-                        Some(SessionEvent::Output(b)) => conn.send(&HostMsg::Output(b)).await?,
+                        Some(SessionEvent::Output(data)) => {
+                            conn.send(&HostMsg::Output { session, data }).await?
+                        }
                         Some(SessionEvent::Exited(code)) => {
-                            if let Some(c) = cur.take() {
-                                conn.send(&HostMsg::Exited { session: c.session.id, code }).await?;
+                            if let Some(c) = attached.remove(&session) {
+                                conn.send(&HostMsg::Exited { session, code }).await?;
                                 // 首进程是自然退出的：留在组里的后代由自动收尾去杀，它们杀不掉要很久之后才知道。
                                 // 这条连接盯着的会话，到那时要主动告诉客户端（以前只有显式“结束”才登记，自然退出的路径没人报）
                                 after_first_exit(c.session.clone(), mgr.clone(), notices.clone());
                             }
                         }
-                        None => resync_or_finish(conn, cur, mgr, &notices).await?,
+                        None => resync_or_finish(conn, attached, session, mgr, &notices).await?,
                     }
                 }
                 res = notify_rx.recv() => {
-                    // “会话在等你”：推给 App，它弹本地通知。协议 7 起才有这个消息，老客户端不发。
+                    // “会话在等你”：推给 App，它弹本地通知。
                     // 不在宿主机会话里的进程（外部终端里的）：session 为 None（还没被接管）。
-                    match res {
-                        Ok(event) if version >= 7 => {
-                            // 进程在宿主机自己的某个会话里就带上会话号，App 据此判断是不是正在看的那个
-                            conn.send(&HostMsg::SessionWaiting {
-                                session: mgr.session_of_pid(event.pid),
-                                tool: event.tool,
-                                cwd: event.cwd,
-                            })
-                            .await?;
-                        }
-                        Ok(_) => {} // 老客户端：不发
-                        // 通道关闭（检测器停了）或落后太多丢了事件：都不退出连接，继续服务其他消息。
-                        // 通知丢一两个无所谓，检测器是常驻的，下一个事件还会来。
-                        Err(_) => {}
+                    // 通道关闭（检测器停了）或落后太多丢了事件：都不退出连接，继续服务其他消息。
+                    // 通知丢一两个无所谓，检测器是常驻的，下一个事件还会来。
+                    if let Ok(event) = res {
+                        // 进程在宿主机自己的某个会话里就带上会话号，App 据此判断是不是正在看的那个
+                        conn.send(&HostMsg::SessionWaiting {
+                            session: mgr.session_of_pid(event.pid),
+                            tool: event.tool,
+                            cwd: event.cwd,
+                        })
+                        .await?;
                     }
                 }
             }
@@ -261,15 +300,18 @@ pub(crate) fn report_kill_outcome(
 /// 订阅通道被关闭：要么本连接太慢被丢弃（重新挂接，下发新快照），要么会话已结束。
 async fn resync_or_finish(
     conn: &mut MsgConn,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
+    session: u64,
     mgr: &Arc<SessionManager>,
     notices: &tokio::sync::mpsc::Sender<Vec<HostMsg>>,
 ) -> Result<()> {
-    let Some(c) = cur.take() else { return Ok(()) };
+    let Some(c) = attached.remove(&session) else {
+        return Ok(());
+    };
     let info = c.session.info();
     if !info.running {
         conn.send(&HostMsg::Exited {
-            session: info.id,
+            session,
             code: info.exit_code,
         })
         .await?;
@@ -278,29 +320,35 @@ async fn resync_or_finish(
         return Ok(());
     }
     let att = c.session.attach(c.size.0, c.size.1)?;
-    conn.send(&HostMsg::Snapshot(att.snapshot)).await?;
-    *cur = Some(Current {
-        session: c.session,
-        sub_id: att.sub_id,
-        events: att.events,
-        size: att.size,
-    });
+    conn.send(&HostMsg::Snapshot {
+        session,
+        data: att.snapshot,
+    })
+    .await?;
+    attached.insert(
+        session,
+        Current {
+            session: c.session,
+            sub_id: att.sub_id,
+            events: att.events,
+            size: att.size,
+        },
+    );
     Ok(())
 }
 
 async fn attach_to(
     conn: &mut MsgConn,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
     session: Arc<Session>,
     rows: u16,
     cols: u16,
 ) -> Result<()> {
-    if let Some(old) = cur.take() {
-        old.session.detach(old.sub_id);
-    }
+    let id = session.id;
+    detach(attached, Some(id)); // 重复挂接：换一份新订阅
     let att = session.attach(rows, cols)?;
     conn.send(&HostMsg::Attached {
-        session: session.id,
+        session: id,
         rows: att.size.0,
         cols: att.size.1,
     })
@@ -309,47 +357,47 @@ async fn attach_to(
     // 客户端的 xterm 先渲染历史并进入滚动缓冲，再被 Snapshot 重置成当前屏，用户即可向上翻到历史。
     // 历史上限 2 MiB（HISTORY_LIMIT），小于单条消息上限 MAX_MSG（4 MiB），整块推即可。
     if !att.history.is_empty() {
-        conn.send(&HostMsg::Output(att.history)).await?;
+        conn.send(&HostMsg::Output {
+            session: id,
+            data: att.history,
+        })
+        .await?;
     }
-    conn.send(&HostMsg::Snapshot(att.snapshot)).await?;
+    conn.send(&HostMsg::Snapshot {
+        session: id,
+        data: att.snapshot,
+    })
+    .await?;
     match att.exited {
-        Some(code) => {
-            conn.send(&HostMsg::Exited {
-                session: session.id,
-                code,
-            })
-            .await?
-        }
+        Some(code) => conn.send(&HostMsg::Exited { session: id, code }).await?,
         None => {
-            *cur = Some(Current {
-                session,
-                sub_id: att.sub_id,
-                events: att.events,
-                size: att.size,
-            })
+            attached.insert(
+                id,
+                Current {
+                    session,
+                    sub_id: att.sub_id,
+                    events: att.events,
+                    size: att.size,
+                },
+            );
         }
     }
     Ok(())
 }
 
-/// 换会话（挂接、新建、接管）失败。协议 6 的客户端收到专门的 `SwitchFailed`，老客户端仍是 `Error`。
-async fn switch_failed(conn: &mut MsgConn, version: u16, msg: String) -> Result<()> {
-    if version >= 6 {
-        conn.send(&HostMsg::SwitchFailed(msg)).await
-    } else {
-        conn.send(&HostMsg::Error(msg)).await
-    }
+/// 换会话（挂接、新建、接管）失败。
+async fn switch_failed(conn: &mut MsgConn, msg: String) -> Result<()> {
+    conn.send(&HostMsg::SwitchFailed(msg)).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn handle(
     conn: &mut MsgConn,
-    version: u16,
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
     projects: &Arc<projects::ProjectRegistry>,
     ext: &Arc<External>,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
     notices: &tokio::sync::mpsc::Sender<Vec<HostMsg>>,
     fill: &FillHandle,
     msg: ClientMsg,
@@ -370,10 +418,8 @@ async fn handle(
             rows,
             cols,
         } => match validate_cwd(cwd.as_deref()) {
-            Ok(cwd) => {
-                start_session(conn, version, mgr, tools, cur, &tool, cwd, rows, cols).await?
-            }
-            Err(e) => return switch_failed(conn, version, format!("{e:#}")).await,
+            Ok(cwd) => start_session(conn, mgr, tools, attached, &tool, cwd, rows, cols).await?,
+            Err(e) => return switch_failed(conn, format!("{e:#}")).await,
         },
         ClientMsg::NewSessionInProject {
             tool,
@@ -382,21 +428,18 @@ async fn handle(
             cols,
         } => match projects.resolve(&project) {
             Ok(dir) => {
-                start_session(conn, version, mgr, tools, cur, &tool, Some(dir), rows, cols).await?
+                start_session(conn, mgr, tools, attached, &tool, Some(dir), rows, cols).await?
             }
-            Err(e) => switch_failed(conn, version, format!("{e:#}")).await?,
+            Err(e) => switch_failed(conn, format!("{e:#}")).await?,
         },
         m @ (ClientMsg::ListDir { .. }
         | ClientMsg::ReadFile { .. }
-        | ClientMsg::WriteFile { .. }
-        | ClientMsg::GitStatus { .. }
-        | ClientMsg::GitDiff { .. }
-        | ClientMsg::GitReq { .. }
         | ClientMsg::BrowseDir { .. }
         | ClientMsg::CreateDir { .. }
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }
-        | ClientMsg::ListExternal) => {
+        | ClientMsg::ListExternal
+        | ClientMsg::ProjectReq { .. }) => {
             for r in handle_slow(mgr, tools, projects, ext, fill, m).await {
                 conn.send(&r).await?;
             }
@@ -408,55 +451,33 @@ async fn handle(
         } => match mgr.get(session) {
             Some(s) => {
                 let gone = !s.is_running();
-                attach_to(conn, cur, s.clone(), rows, cols).await?;
+                attach_to(conn, attached, s.clone(), rows, cols).await?;
                 if gone {
                     // 挂接的会话首进程早已退出（直接拿到退出消息）：收尾若随后失败，也要告诉这条连接
                     after_first_exit(s, mgr.clone(), notices.clone());
                 }
             }
-            None => switch_failed(conn, version, "no such session".into()).await?,
+            None => switch_failed(conn, "no such session".into()).await?,
         },
-        ClientMsg::Detach => {
-            if let Some(c) = cur.take() {
-                c.session.detach(c.sub_id);
-            }
+        ClientMsg::Detach { session } => {
+            detach(attached, session);
             conn.send(&HostMsg::Detached).await?;
         }
-        ClientMsg::Input(data) => match cur {
+        ClientMsg::Input { session, data } => match attached.get(&session) {
             Some(c) => {
                 if let Err(e) = c.session.write_input(&data) {
                     conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
                 }
             }
-            None => conn.send(&err("not attached")).await?,
+            // 已经摘除：这是切换前发出的输入，不能落到别的会话里
+            None => tracing::debug!("dropped input for session {session}: not attached"),
         },
-        ClientMsg::InputTo { session, data } => match cur
-            .as_ref()
-            .filter(|c| c.session.id == session)
-        {
-            Some(c) => {
-                if let Err(e) = c.session.write_input(&data) {
-                    conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
-                }
-            }
-            // 已经切到别的会话（或没挂接）：这是切换前发出的输入，不能落到现在的会话里
-            None => tracing::debug!("dropped input for session {session}: not the attached one"),
-        },
-        ClientMsg::ResizeTo {
+        ClientMsg::Resize {
             session,
             rows,
             cols,
         } => {
-            if let Some(c) = cur.as_mut().filter(|c| c.session.id == session) {
-                if let Err(e) = c.session.resize(rows, cols) {
-                    conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
-                } else {
-                    c.size = (rows.max(1), cols.max(1));
-                }
-            }
-        }
-        ClientMsg::Resize { rows, cols } => {
-            if let Some(c) = cur {
+            if let Some(c) = attached.get_mut(&session) {
                 if let Err(e) = c.session.resize(rows, cols) {
                     conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
                 } else {
@@ -480,19 +501,6 @@ async fn handle(
             force,
             rows,
             cols,
-        } => match ext
-            .take_over(mgr, tools, pid, started, force, rows, cols)
-            .await
-        {
-            Ok(s) => attach_to(conn, cur, s, rows, cols).await?,
-            Err(e) => switch_failed(conn, version, e).await?,
-        },
-        ClientMsg::TakeoverChecked {
-            pid,
-            started,
-            force,
-            rows,
-            cols,
             tool,
             cwd,
             session_id,
@@ -506,8 +514,8 @@ async fn handle(
                 .take_over_checked(mgr, tools, pid, started, Some(&expect), force, rows, cols)
                 .await
             {
-                Ok(s) => attach_to(conn, cur, s, rows, cols).await?,
-                Err(e) => switch_failed(conn, version, e).await?,
+                Ok(s) => attach_to(conn, attached, s, rows, cols).await?,
+                Err(e) => switch_failed(conn, e).await?,
             }
         }
         // ListProjects 在 loop_messages 里单独处理（骨架先返回、补全可取消），不会到这里
@@ -523,15 +531,12 @@ fn is_slow(m: &ClientMsg) -> bool {
         m,
         ClientMsg::ListDir { .. }
             | ClientMsg::ReadFile { .. }
-            | ClientMsg::WriteFile { .. }
-            | ClientMsg::GitStatus { .. }
-            | ClientMsg::GitDiff { .. }
-            | ClientMsg::GitReq { .. }
             | ClientMsg::BrowseDir { .. }
             | ClientMsg::CreateDir { .. }
             | ClientMsg::OpenProject { .. }
             | ClientMsg::CloseProject { .. }
             | ClientMsg::ListExternal
+            | ClientMsg::ProjectReq { .. }
     )
 }
 
@@ -539,31 +544,13 @@ fn failure(e: impl std::fmt::Display) -> HostMsg {
     HostMsg::Error(format!("{e:#}"))
 }
 
-/// git 请求的失败应答（见 [`HostMsg::GitFailed`]）。
-fn git_failed(
-    project: String,
-    path: Option<String>,
-    diff: bool,
-    e: impl std::fmt::Display,
-) -> HostMsg {
-    HostMsg::GitFailed {
-        project,
-        path,
-        diff,
-        message: format!("{e:#}"),
+fn project_refused(id: u64) -> HostMsg {
+    HostMsg::ProjectReply {
+        id,
+        result: ProjectResult::Failed("too many pending requests".into()),
     }
 }
 
-/// 发给协议版本 `version` 的客户端：老客户端（协议 4、5）不认识 `GitFailed`，改发 `Error`。
-fn for_version(version: u16, m: HostMsg) -> HostMsg {
-    match m {
-        HostMsg::GitFailed { message, .. } if version < 6 => HostMsg::Error(message),
-        other => other,
-    }
-}
-
-/// 项目列表的后台补全任务句柄：打开、关闭项目会改变列表，先取消旧任务，
-/// 免得它把已关闭的项目又推回手机（见 [`loop_messages`] 的 fill）。
 type FillHandle = std::sync::Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>;
 
 /// 处理 [`is_slow`] 的请求，返回要依次发回的应答。
@@ -576,6 +563,11 @@ async fn handle_slow(
     msg: ClientMsg,
 ) -> Vec<HostMsg> {
     match msg {
+        // 只读的项目请求（写操作走单独的队列）
+        ClientMsg::ProjectReq { id, req } => {
+            let result = project_ops::handle(projects, &mut Default::default(), req).await;
+            vec![HostMsg::ProjectReply { id, result }]
+        }
         ClientMsg::ListDir { project, path } => {
             vec![match project_path(projects, &project, &path).await {
                 Ok((_, real)) => match blocking(move || files::list_dir(&real)).await {
@@ -606,62 +598,6 @@ async fn handle_slow(
                     }
                 }
                 Err(e) => failure(e),
-            }]
-        }
-        ClientMsg::WriteFile {
-            project,
-            path,
-            data,
-            base_rev,
-        } => vec![match project_dir(projects, &project).await {
-            Ok(dir) => {
-                let rel = path.clone();
-                match blocking(move || files::save_markdown(&dir, &rel, &data, &base_rev)).await {
-                    Ok((size, rev)) => {
-                        tracing::info!("wrote {path} ({size} bytes) in project {project}");
-                        HostMsg::Written {
-                            project,
-                            path,
-                            size,
-                            rev,
-                        }
-                    }
-                    Err(e) => failure(e),
-                }
-            }
-            Err(e) => failure(e),
-        }],
-        ClientMsg::GitStatus { project } => vec![match projects.resolve(&project) {
-            Ok(dir) => match git::status(&dir).await {
-                Ok(text) => HostMsg::GitStatus { project, text },
-                Err(e) => git_failed(project, None, false, e),
-            },
-            Err(e) => git_failed(project, None, false, e),
-        }],
-        ClientMsg::GitReq { id, req } => vec![HostMsg::GitReply {
-            id,
-            result: match req {
-                GitRequest::Status { project } => match git_status(projects, &project).await {
-                    Ok(text) => GitResult::Status(text),
-                    Err(e) => GitResult::Failed(format!("{e:#}")),
-                },
-                GitRequest::Diff { project, path } => {
-                    match git_diff(projects, &project, path.as_deref()).await {
-                        Ok((text, truncated)) => GitResult::Diff { text, truncated },
-                        Err(e) => GitResult::Failed(format!("{e:#}")),
-                    }
-                }
-            },
-        }],
-        ClientMsg::GitDiff { project, path } => {
-            vec![match git_diff(projects, &project, path.as_deref()).await {
-                Ok((text, truncated)) => HostMsg::GitDiff {
-                    project,
-                    path,
-                    text,
-                    truncated,
-                },
-                Err(e) => git_failed(project, path, true, e),
             }]
         }
         ClientMsg::BrowseDir { path, show_hidden } => {
@@ -727,11 +663,6 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 /// 项目 ID 加相对路径 -> 项目内的真实路径。
-async fn project_dir(registry: &Arc<projects::ProjectRegistry>, project: &str) -> Result<PathBuf> {
-    let (registry, project) = (registry.clone(), project.to_string());
-    blocking(move || registry.resolve(&project)).await
-}
-
 async fn project_path(
     registry: &Arc<projects::ProjectRegistry>,
     project: &str,
@@ -744,39 +675,6 @@ async fn project_path(
         Ok((dir, real))
     })
     .await
-}
-
-async fn git_status(registry: &Arc<projects::ProjectRegistry>, project: &str) -> Result<String> {
-    let dir = registry.resolve(project)?;
-    git::status(&dir).await
-}
-
-async fn git_diff(
-    registry: &Arc<projects::ProjectRegistry>,
-    project: &str,
-    path: Option<&str>,
-) -> Result<(String, bool)> {
-    let dir = registry.resolve(project)?;
-    match path {
-        None => git::diff(&dir, None).await,
-        Some(p) => {
-            // 先校验，再换成相对项目根的规范路径传给 git
-            let (d, p) = (dir.clone(), p.to_string());
-            let rel = blocking(move || {
-                // 文件已被删除时 safe_join 的 canonicalize 会失败；这时退回字面校验，让删除的文件也能看 diff
-                let Ok(real) = files::safe_join(&d, &p) else {
-                    return files::clean_rel(&p);
-                };
-                let root = d.canonicalize()?;
-                Ok(real
-                    .strip_prefix(&root)
-                    .map(|r| r.to_string_lossy().into_owned())
-                    .unwrap_or_default())
-            })
-            .await?;
-            git::diff(&dir, Some(&rel)).await
-        }
-    }
 }
 
 /// cwd 校验：规范化并确认是目录；`None` 原样通过。
@@ -794,18 +692,17 @@ pub fn validate_cwd(cwd: Option<&str>) -> Result<Option<PathBuf>> {
 #[allow(clippy::too_many_arguments)]
 async fn start_session(
     conn: &mut MsgConn,
-    version: u16,
     mgr: &Arc<SessionManager>,
     tools: &Arc<ToolRegistry>,
-    cur: &mut Option<Current>,
+    attached: &mut Attachments,
     tool: &str,
     cwd: Option<PathBuf>,
     rows: u16,
     cols: u16,
 ) -> Result<()> {
     match create_session(mgr, tools, tool, cwd, rows, cols) {
-        Ok(s) => attach_to(conn, cur, s, rows, cols).await,
-        Err(e) => switch_failed(conn, version, e).await,
+        Ok(s) => attach_to(conn, attached, s, rows, cols).await,
+        Err(e) => switch_failed(conn, e).await,
     }
 }
 

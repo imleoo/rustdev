@@ -143,13 +143,12 @@ Difference from the design draft: no SIGINT (interactive claude only cancels the
 
 ### 4.4 Protocol changes
 
-Protocol version 3 → 4, variants only appended at the end of enums (rule in [Design](Design) §4.7). **A new host and an old app cannot talk** (`expected Hello with version 4`), upgrade both. The app forwards `External` to Dart since 0.3.0 #14 (`HostEvent.externals`).
+Introduced in protocol version 4; host and app must run the same version ([Design](Design) §4.7). The app forwards `External` to Dart since 0.3.0 #14 (`HostEvent.externals`).
 
 | Direction | Added | Meaning |
 |---|---|---|
 | Client → host | `ListExternal` | Query local processes that can be taken over |
-| Client → host | `Takeover{pid: u32, started: i64, force: bool, rows, cols}` | Take over per 4.3 and attach; success returns `Attached` + `Snapshot`, failure `Error` |
-| Client → host | `TakeoverChecked{pid, started, force, rows, cols, tool, cwd, session_id}` (protocol 6) | Like `Takeover`, also verifies the resume target the user saw when confirming: if after rediscovery tool, directory or session ID differ, refuse with `changed:` before ending the original process (`force` does not authorize a different target). Desktop and TUI always use it |
+| Client → host | `Takeover{pid: u32, started: i64, force: bool, rows, cols, tool, cwd, session_id}` | Take over per 4.3 and attach; success returns `Attached` + `Snapshot`, failure `Error`. `tool`, `cwd` and `session_id` are what the user saw when confirming: if rediscovery differs, refuse with `changed:` before ending the original process (`force` does not authorize a different target) |
 | Host → client | `External(Vec<ExternalInfo>)` | `ExternalInfo{pid, started (Unix seconds), tool, cwd, session_id: Option<String>, confirmed, status: ExternalStatus, tty}`; `ExternalStatus` is `Idle` / `Busy` / `Unknown` |
 
 `Error` string prefixes let the UI branch: `not found`, `busy:`, `unconfirmed:`, `cwd missing`, `unsupported:`, `timeout:`, `too many running sessions`. The local channel (§3) does not offer these two messages.
