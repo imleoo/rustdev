@@ -101,6 +101,8 @@ pub struct SessionInfo {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub attached: u32,
+    /// 启动目录在宿主机上的绝对路径，列表据此显示会话所属项目；不知道时为空串。
+    pub cwd: String,
 }
 
 impl From<WireSessionInfo> for SessionInfo {
@@ -113,6 +115,7 @@ impl From<WireSessionInfo> for SessionInfo {
             running: i.running,
             exit_code: i.exit_code,
             attached: i.attached,
+            cwd: i.cwd,
         }
     }
 }
@@ -294,6 +297,7 @@ pub enum HostEvent {
 /// 协议允许一条连接挂多个会话、git 与写文件走带编号的项目请求；手机端界面一次只看一个终端，
 /// 事件仍是 `GitStatus` / `GitDiff` / `Written`，这些差别都在这里抹平，Dart 侧不用知道。
 #[derive(Default)]
+#[frb(ignore)]
 struct Bridge {
     attached: Option<u64>,
     next_id: u64,

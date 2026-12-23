@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Fixed
 
+- The phone app’s session list did not show which project each session belongs to; each entry now shows the project folder name and path.
 - Local session tabs in the desktop and terminal hosts showed the 19-digit internal session ID instead of the short session number.
 - Updated the HTML sanitizer `ammonia` to 4.2.7 (RUSTSEC-2026-0716, XSS).
 - A remote desktop could undo a terminal size another device had just set, when resyncing the screen.

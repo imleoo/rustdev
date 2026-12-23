@@ -8,9 +8,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `decode_key`, `load_identity_from_params`, `rt`, `run`, `send`, `to_event`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Cmd`
+// These functions are ignored because they are not marked as `pub`: `decode_key`, `load_identity_from_params`, `on_message`, `project_event`, `project`, `request`, `rt`, `run`, `send`, `to_event`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Bridge`, `Cmd`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// 生成一把新的设备密钥，返回两行 hex（私钥、公钥）。不落盘：由 Dart 侧写进 Android Keystore 保护的安全存储。
 String generateDeviceKey() =>
@@ -390,6 +391,9 @@ class SessionInfo {
   final int? exitCode;
   final int attached;
 
+  /// 启动目录在宿主机上的绝对路径，列表据此显示会话所属项目；不知道时为空串。
+  final String cwd;
+
   const SessionInfo({
     required this.id,
     required this.name,
@@ -398,6 +402,7 @@ class SessionInfo {
     required this.running,
     this.exitCode,
     required this.attached,
+    required this.cwd,
   });
 
   @override
@@ -408,7 +413,8 @@ class SessionInfo {
       cols.hashCode ^
       running.hashCode ^
       exitCode.hashCode ^
-      attached.hashCode;
+      attached.hashCode ^
+      cwd.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -421,5 +427,6 @@ class SessionInfo {
           cols == other.cols &&
           running == other.running &&
           exitCode == other.exitCode &&
-          attached == other.attached;
+          attached == other.attached &&
+          cwd == other.cwd;
 }

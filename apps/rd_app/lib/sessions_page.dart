@@ -5,6 +5,12 @@ import 'projects_page.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
 
+/// 会话所属项目名：启动目录的最后一段。宿主机可能是 Windows，两种分隔符都认。
+String projectName(String cwd) {
+  final parts = cwd.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty);
+  return parts.isEmpty ? cwd : parts.last;
+}
+
 class SessionsPage extends StatefulWidget {
   const SessionsPage({super.key, required this.remote});
   final RemoteTerminal remote;
@@ -210,7 +216,16 @@ class _SessionsPageState extends State<SessionsPage> {
                   return ListTile(
                     leading: Icon(s.running ? Icons.play_circle : Icons.stop_circle, color: s.running ? Colors.green : Colors.grey),
                     title: Text('${s.name}  #${s.id % 0x1000000}'),
-                    subtitle: Text(s.running ? '${s.cols}×${s.rows}　${s.attached} 个客户端已挂接' : '已结束，退出码 ${s.exitCode ?? '未知'}'),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (s.cwd.isNotEmpty) ...[
+                          Text(projectName(s.cwd), style: TextStyle(fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary)),
+                          Text(s.cwd, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ],
+                        Text(s.running ? '${s.cols}×${s.rows}　${s.attached} 个客户端已挂接' : '已结束，退出码 ${s.exitCode ?? '未知'}'),
+                      ],
+                    ),
                     trailing: s.running
                         ? IconButton(
                             icon: const Icon(Icons.close),

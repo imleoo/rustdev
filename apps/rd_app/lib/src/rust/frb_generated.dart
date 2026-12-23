@@ -1776,8 +1776,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SessionInfo dco_decode_session_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return SessionInfo(
       id: dco_decode_i_64(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -1786,6 +1786,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       running: dco_decode_bool(arr[4]),
       exitCode: dco_decode_opt_box_autoadd_i_32(arr[5]),
       attached: dco_decode_u_32(arr[6]),
+      cwd: dco_decode_String(arr[7]),
     );
   }
 
@@ -2340,6 +2341,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_running = sse_decode_bool(deserializer);
     var var_exitCode = sse_decode_opt_box_autoadd_i_32(deserializer);
     var var_attached = sse_decode_u_32(deserializer);
+    var var_cwd = sse_decode_String(deserializer);
     return SessionInfo(
       id: var_id,
       name: var_name,
@@ -2348,6 +2350,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       running: var_running,
       exitCode: var_exitCode,
       attached: var_attached,
+      cwd: var_cwd,
     );
   }
 
@@ -2872,6 +2875,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.running, serializer);
     sse_encode_opt_box_autoadd_i_32(self.exitCode, serializer);
     sse_encode_u_32(self.attached, serializer);
+    sse_encode_String(self.cwd, serializer);
   }
 
   @protected
