@@ -9,7 +9,7 @@ use crate::local::default_socket_path;
 use crate::local::local_pipe_name;
 use crate::local::LocalConn;
 use anyhow::{bail, Context, Result};
-use rd_core::proto::{ClientMsg, HostMsg, SessionInfo, LOCAL_PROTO_VERSION};
+use rd_core::proto::{ClientMsg, HostMsg, SessionInfo, PROTO_VERSION};
 use std::path::PathBuf;
 use tokio::sync::mpsc as async_mpsc;
 
@@ -146,11 +146,11 @@ async fn handshake<C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 ) -> Result<LocalConn<C>> {
     let mut conn = LocalConn::new(stream);
     conn.send(&ClientMsg::Hello {
-        version: LOCAL_PROTO_VERSION,
+        version: PROTO_VERSION,
     })
     .await?;
     match conn.recv::<HostMsg>().await? {
-        HostMsg::Hello { version } if version == LOCAL_PROTO_VERSION => Ok(conn),
+        HostMsg::Hello { version } if version == PROTO_VERSION => Ok(conn),
         HostMsg::Error(e) => bail!("host 拒绝连接：{e}"),
         _ => bail!("host 返回了意料之外的握手"),
     }
@@ -257,10 +257,10 @@ mod transport {
                         Some(Incoming::Data(data)) => {
                             let (bytes, detach) = filter.feed(&data);
                             if !bytes.is_empty() {
-                                conn.send(&ClientMsg::Input(bytes)).await?;
+                                conn.send(&ClientMsg::Input { session: id, data: bytes }).await?;
                             }
                             if detach {
-                                let _ = conn.send(&ClientMsg::Detach).await;
+                                let _ = conn.send(&ClientMsg::Detach { session: Some(id) }).await;
                                 return Ok(Outcome::Detached);
                             }
                         }
@@ -268,10 +268,10 @@ mod transport {
                     },
                     _ = winch.recv() => {
                         let (rows, cols) = term_size();
-                        conn.send(&ClientMsg::Resize { rows, cols }).await?;
+                        conn.send(&ClientMsg::Resize { session: id, rows, cols }).await?;
                     }
                     msg = conn.recv::<HostMsg>() => match msg? {
-                        HostMsg::Snapshot(b) | HostMsg::Output(b) => {
+                        HostMsg::Snapshot { data: b, .. } | HostMsg::Output { data: b, .. } => {
                             out.write_all(&b)?;
                             out.flush()?;
                         }
@@ -499,16 +499,16 @@ mod transport {
                         Some(Incoming::Data(data)) => {
                             let (bytes, detach) = filter.feed(&data);
                             if !bytes.is_empty() {
-                                conn.send(&ClientMsg::Input(bytes)).await?;
+                                conn.send(&ClientMsg::Input { session: id, data: bytes }).await?;
                             }
                             if detach {
-                                let _ = conn.send(&ClientMsg::Detach).await;
+                                let _ = conn.send(&ClientMsg::Detach { session: Some(id) }).await;
                                 return Ok(Outcome::Detached);
                             }
                         }
                         Some(Incoming::Resize((rows, cols))) => {
                             last_size = (rows, cols);
-                            conn.send(&ClientMsg::Resize { rows, cols }).await?;
+                            conn.send(&ClientMsg::Resize { session: id, rows, cols }).await?;
                         }
                         None => stdin_open = false,
                     },
@@ -516,11 +516,11 @@ mod transport {
                         let now = term_size();
                         if now != last_size {
                             last_size = now;
-                            conn.send(&ClientMsg::Resize { rows: now.0, cols: now.1 }).await?;
+                            conn.send(&ClientMsg::Resize { session: id, rows: now.0, cols: now.1 }).await?;
                         }
                     }
                     msg = conn.recv::<HostMsg>() => match msg? {
-                        HostMsg::Snapshot(b) | HostMsg::Output(b) => {
+                        HostMsg::Snapshot { data: b, .. } | HostMsg::Output { data: b, .. } => {
                             out.write_all(&b)?;
                             out.flush()?;
                         }
@@ -591,6 +591,7 @@ mod tests {
                 running: true,
                 exit_code: None,
                 attached: 2,
+                cwd: String::new(),
             },
             SessionInfo {
                 id: 2,
@@ -600,6 +601,7 @@ mod tests {
                 running: false,
                 exit_code: Some(0),
                 attached: 0,
+                cwd: String::new(),
             },
         ];
         let s = format_sessions(&list);

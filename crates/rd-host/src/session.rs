@@ -138,6 +138,7 @@ pub struct SessionInfo {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub attached: usize,
+    pub cwd: String,
 }
 
 struct State {
@@ -279,6 +280,8 @@ fn refusal_gate(data: &[u8]) -> Gate {
 }
 
 pub struct Session {
+    /// 启动目录，空串表示沿用宿主机程序的目录
+    cwd: String,
     pub id: u64,
     pub name: String,
     /// 这个会话的 PTY 在进程表里显示的终端名（如 `ttys012`、`pts/3`）。会话里的进程不能被当成“别的终端里的工具”去接管。
@@ -579,7 +582,13 @@ impl Session {
         }
 
         guard.disarm();
+        let cwd = spec
+            .cwd
+            .as_ref()
+            .map(|p| crate::simplified_path(p.clone()).display().to_string())
+            .unwrap_or_default();
         Ok(Arc::new(Session {
+            cwd,
             id,
             name: name.to_string(),
             tty,
@@ -590,9 +599,9 @@ impl Session {
     /// 挂接：在同一把锁内取快照并登记订阅，保证快照与后续实时输出之间既无缺口也无重复。
     /// 尺寸与当前不同时会先调整 PTY，程序随后重绘的内容会作为实时输出跟上。
     pub fn attach(&self, rows: u16, cols: u16) -> Result<Attachment> {
-        let (rows, cols) = (rows.max(1), cols.max(1));
         let mut s = self.state.lock().unwrap();
-        if s.exit.is_none() && s.size != (rows, cols) {
+        // 任一维为 0：只挂接、取画面，不改尺寸
+        if s.exit.is_none() && rows > 0 && cols > 0 && s.size != (rows, cols) {
             s.resize_pty(rows, cols)?;
             s.parser.set_size(nz(rows), nz(cols));
             s.size = (rows, cols);
@@ -806,6 +815,7 @@ impl Session {
             running: s.exit.is_none(),
             exit_code: s.exit.flatten(),
             attached: s.subs.len(),
+            cwd: self.cwd.clone(),
         }
     }
 
@@ -1617,6 +1627,7 @@ mod tests {
         let s = Session {
             id: 1,
             name: "input-refusal-test".into(),
+            cwd: String::new(),
             tty: None,
             state,
         };

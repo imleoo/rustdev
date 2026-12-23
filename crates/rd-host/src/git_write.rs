@@ -236,6 +236,23 @@ pub struct PushPlan {
     push_urls: Vec<String>,
 }
 
+impl PushPlan {
+    /// 远程宿主机发来的推送预览：只用于显示。真正的计划（含推送地址）留在宿主机上，这份本身推不出去。
+    pub fn preview_only(p: rd_core::proto::PushPreview) -> Self {
+        Self {
+            branch: p.branch,
+            remote: p.remote,
+            remote_branch: p.remote_branch,
+            new_upstream: p.new_upstream,
+            ahead: p.ahead as usize,
+            commits: p.commits,
+            url: p.url,
+            head: String::new(),
+            push_urls: Vec::new(),
+        }
+    }
+}
+
 /// `git remote get-url --push --all <remote>`：真正会推送到的地址列表。
 async fn push_urls(dir: &Path, remote: &str) -> Result<Vec<String>> {
     let mut cmd = Command::new("git");

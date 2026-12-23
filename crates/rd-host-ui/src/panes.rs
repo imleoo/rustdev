@@ -150,6 +150,8 @@ pub fn save_active_edit(wb: &mut Workbench, st: &mut UiState) {
         SaveResult::Saved => st.msg = Some((wb.t("已保存", "Saved").into(), false)),
         SaveResult::Conflict => st.conflict = Some(target),
         SaveResult::Error(e) => st.msg = Some((e, true)),
+        // 远程：结果稍后到，成功和冲突由工作台通知
+        SaveResult::Pending => {}
     }
 }
 
@@ -194,6 +196,7 @@ fn run_conflict_decision(
                 ))
             }
             SaveResult::Error(e) => st.msg = Some((e, true)),
+            SaveResult::Pending => {}
         },
         _ => {}
     }
@@ -237,6 +240,8 @@ fn run_confirmed(wb: &mut Workbench, st: &mut UiState, c: Confirm) {
             // 打开确认时读不到身份（或根本没记）就不删：宁可让用户重新点一次，也不对没确认过的东西动手
             let result = match ident.as_ref() {
                 Some(id) => wb.delete_entry(&rel, Some(id)),
+                // 远程项目的身份存在工作台里，删除时由它核对
+                None if wb.is_remote() => wb.delete_entry(&rel, None),
                 None => Err(wb
                     .t(
                         "没能记下要删除的对象，请重新点删除",
@@ -614,9 +619,7 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         .filter(|t| t.kind == TabKind::File)
         .map(|t| t.rel.clone());
     let pid = wb.active_project_id().map(str::to_string);
-    let root = wb
-        .project_dir()
-        .map(|d| rd_host::simplified_path(d).display().to_string());
+    let root = wb.root_display();
     let rows = wb.tree_rows();
     let actions = tree_view::show(
         ui,
@@ -626,7 +629,6 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             selected: active.as_deref(),
             pid: pid.as_deref(),
             root: root.as_deref(),
-            file_ops: true,
             cjk: wb.cjk(),
         },
         &mut st.tree_edit,
@@ -698,6 +700,9 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         };
         (t.rel.clone(), staged)
     });
+    let all_changes = wb
+        .active_tab()
+        .is_some_and(|t| t.rel.is_empty() && matches!(t.kind, TabKind::Diff { .. }));
     let actions = git_view::show(
         ui,
         &git_view::Git {
@@ -711,8 +716,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             last_op: wb.last_op.as_ref(),
             message: st.msg.as_ref(),
             selected: selected.as_ref().map(|(r, s)| (r.as_str(), *s)),
-            can_write: true,
-            all_changes: None,
+            all_changes: Some(all_changes),
             cjk: wb.cjk(),
         },
         &mut st.commit_msg,
@@ -721,7 +725,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     for a in actions {
         match a {
             GitAction::Open(c, staged) => wb.open_change(&c, staged),
-            GitAction::OpenAll => {}
+            GitAction::OpenAll => wb.open_all_diff(),
             GitAction::Stage(p) => {
                 wb.git_stage(p);
             }
@@ -933,7 +937,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     // 面包屑与工具栏：文档视图切换（Markdown/HTML）、Diff 改动块跳转、查找、换行、在 VS Code 中打开、保存
     let save_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
     let mut open_source_at: Option<(String, usize)> = None;
-    let mut open_vscode_req: Option<(String, usize)> = None;
     let mut doc_kind_cur = None;
     let mut view_mode = DocViewMode::Source;
 
@@ -945,7 +948,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         );
         let is_diff = matches!(t.kind, TabKind::Diff { .. });
         let rel = t.rel.clone();
-        let line_hint = t.goto_line.unwrap_or(1);
         doc_kind_cur = (t.kind == TabKind::File)
             .then(|| preview::doc_kind(&rel))
             .flatten();
@@ -982,11 +984,10 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             mut hunk_delta,
             mut jump_src,
         ) = (save_key && editing, false, false, None, 0i32, false);
-        let (l_save, l_find, l_wrap, l_vsc, l_src, l_prev, l_split, l_open_src) = (
+        let (l_save, l_find, l_wrap, l_src, l_prev, l_split, l_open_src) = (
             wb.t("保存", "Save"),
             wb.t("查找", "Find"),
             wb.t("换行", "Wrap"),
-            "VS Code",
             wb.t("源码", "Source"),
             wb.t("预览", "Preview"),
             wb.t("分栏", "Split"),
@@ -1006,13 +1007,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                         .add_enabled(dirty, egui::Button::new(RichText::new(l_save).small()))
                         .on_hover_text("Ctrl/Cmd+S")
                         .clicked();
-                }
-                if ui
-                    .button(RichText::new(l_vsc).small())
-                    .on_hover_text(wb.t("在 VS Code 中打开当前文件", "Open in VS Code"))
-                    .clicked()
-                {
-                    open_vscode_req = Some((rel.clone(), line_hint));
                 }
                 if editing {
                     if ui
@@ -1122,22 +1116,6 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     if let Some((rel, ln)) = open_source_at {
         wb.open_file_at(&rel, ln, false);
     }
-    if let Some((rel, ln)) = open_vscode_req {
-        if let Some(dir) = wb.project_dir() {
-            match open_in_vscode(&dir, &rel, ln) {
-                Ok(()) => {
-                    st.msg = Some((wb.t("已唤起 VS Code", "Opened in VS Code").into(), false))
-                }
-                Err(e) => {
-                    if let Ok(abs) = rd_host::files::safe_join(&dir, &rel) {
-                        ui.ctx().copy_text(format!("{}:{ln}", abs.display()));
-                    }
-                    st.msg = Some((format!("{e}（已复制路径到剪贴板）"), true));
-                }
-            }
-        }
-    }
-
     if let Some((m, err)) = &st.msg {
         ui.add(
             egui::Label::new(RichText::new(m).small().color(if *err {
@@ -1227,7 +1205,29 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     }
 
     let active = wb.active();
-    let project_dir = wb.project_dir();
+    // 远程项目：图片、PDF 先下载到缓存，预览从缓存读
+    if let Some(dk) = doc_kind_cur.filter(|_| wb.is_remote() && view_mode != DocViewMode::Source) {
+        let wanted: Vec<String> = wb
+            .active_tab()
+            .map(|t| {
+                if dk.is_media() && !t.editable() {
+                    vec![t.rel.clone()]
+                } else {
+                    let text = t
+                        .edit
+                        .as_ref()
+                        .map(|e| e.text.clone())
+                        .unwrap_or_else(|| t.lines.join("\n"));
+                    preview::referenced_assets(&t.rel, &text)
+                }
+            })
+            .unwrap_or_default();
+        for rel in wanted {
+            wb.want_asset(&rel);
+        }
+    }
+    let project_dir = wb.preview_root();
+    let assets = wb.asset_version();
     let cjk = wb.cjk;
     let wrap_lines = st.wrap_lines;
 
@@ -1251,7 +1251,9 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                     )
                 })
                 .unwrap_or_default();
-            st.preview_req = Some(preview::reserve_pane(ui, dk, &buf, project_dir, &rel, cjk));
+            let mut req = preview::reserve_pane(ui, dk, &buf, project_dir, &rel, cjk);
+            req.assets = assets;
+            st.preview_req = Some(req);
             return;
         }
         if effective_mode == DocViewMode::Split {
@@ -1322,14 +1324,10 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 .map(|e| e.text.clone())
                 .unwrap_or_default();
             let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect));
-            let req = Some(preview::reserve_pane(
-                &mut right_ui,
-                dk,
-                &buf,
-                project_dir.clone(),
-                &rel,
-                cjk,
-            ));
+            let mut req =
+                preview::reserve_pane(&mut right_ui, dk, &buf, project_dir.clone(), &rel, cjk);
+            req.assets = assets;
+            let req = Some(req);
             if let Some((cursor, scroll)) = view {
                 wb.note_view(&rel, cursor, scroll);
             }
@@ -1740,31 +1738,6 @@ fn parse_hunk_new_line(line: &str) -> Option<usize> {
     num.parse::<usize>().ok().filter(|&n| n > 0)
 }
 
-/// 用外部 VS Code 打开当前项目和文件（携带行号）。
-fn open_in_vscode(project_dir: &std::path::Path, rel: &str, line: usize) -> Result<(), String> {
-    let abs = rd_host::files::safe_join(project_dir, rel).map_err(|e| format!("{e:#}"))?;
-    let target = format!("{}:{}", abs.display(), line.max(1));
-    let mut cmd = if let Some(path) = rd_host::config::which("code") {
-        let (program, args) = rd_host::config::launch_command(&path, cfg!(windows));
-        let mut c = std::process::Command::new(program);
-        c.args(args);
-        c
-    } else {
-        std::process::Command::new("code")
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd.arg(project_dir)
-        .arg("-g")
-        .arg(&target)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| "未找到 `code` 命令".to_string())
-}
-
 /// 推送确认、编辑冲突、丢弃修改的对话框。
 pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
     let state = match wb.push_plan() {
@@ -1787,6 +1760,11 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
         }
         Some(false) => wb.dismiss_push_plan(),
         None => {}
+    }
+
+    // 远程保存撞上冲突：应答是后来才到的
+    if let Some(rel) = wb.take_remote_conflict() {
+        st.conflict = Some((wb.active_project_id().map(str::to_string), rel));
     }
 
     // 保存时文件在磁盘上已被改动

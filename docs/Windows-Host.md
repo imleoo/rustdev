@@ -10,7 +10,7 @@ The Windows code paths were completed to the macOS baseline (**real-device accep
 - Local channel: cross-platform session protocol + Windows named pipe server and client, restoring `rd-host run/attach/ls`.
 - External takeover: native Win32 process enumeration, current-user filter, PEB command line/cwd, three-state liveness by creation time, re-check before terminating; resolution and deduplication of `cmd /c`/`.exe`/`node` wrapper chains; host sessions excluded by Job PID.
 - Files and Git: Windows volume serial + file index `EntryId`, `ReplaceFileW` keeping attributes and retrying sharing violations, case-only renames, project scan skipping system directories/reparse points with case-insensitive dedup, `NUL` in diff, ssh derivable from Git for Windows.
-- Desktop and quota: font directory read from `%SystemRoot%`, opening VS Code resolves `code.cmd`, the agy quota bridge now runs the exe directly with normalized matching, an error message when WebView2 is missing or fails to initialize for preview, TUI packaged in the Windows zip with Chinese UI/UTF-8 code page.
+- Desktop and quota: font directory read from `%SystemRoot%`, the agy quota bridge now runs the exe directly with normalized matching, an error message when WebView2 is missing or fails to initialize for preview, TUI packaged in the Windows zip with Chinese UI/UTF-8 code page.
 - Packaging: Windows zip adds `rd-host-tui.exe`, `rd-cli.exe` and the per-user install/uninstall script `install.ps1`; Linux is merged into a single `rustdev-host` deb with tray/XWayland/font/portal/git/procps dependencies completed.
 
 ## 0. Progress (2026-12-07)

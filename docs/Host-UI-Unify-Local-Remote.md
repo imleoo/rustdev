@@ -1,8 +1,27 @@
 # Unifying the local and remote views in the desktop UI
 
-Status: phases 0 to 3 implemented (2026-12-23), except that the file view shares only the editor and the line view; tabs, preview, find and quick open are still local only.
+Status: implemented (2026-12-23) as described in section 0.
 
 **Recommendation:** share the view layer behind two data sources and gate actions by capability. Do not route the local UI through the protocol.
+
+## 0. Final design: one Workbench, two data sources
+
+Sharing only the widgets left two tab models, so a remote tab now owns a `Workbench` like a local project does.
+
+```mermaid
+graph LR
+  UI["panes, tree_view, git_view, preview, quick open, search"] --> WB["Workbench"]
+  WB -->|local| FS["rd-host files and git"]
+  WB -->|remote: commands and events| SYNC["remote::sync"] --> RH["RemoteHost (protocol)"]
+```
+
+| Rule | Reason |
+|---|---|
+| `Workbench::project_dir()` is `None` for a remote project | A remote path can never be applied to the local disk by mistake |
+| The workbench only queues commands and consumes events | Testable without a network; the UI does not know which source it draws |
+| `remote_ui` keeps login, host and project picking, and AI sessions | They have no local counterpart |
+
+Sections 1 to 6 below are the original evaluation. Its compatibility work (§4 version row and risk, §5 phase 0) was dropped in protocol 9: both ends must run the same version.
 
 ## 1. Today
 

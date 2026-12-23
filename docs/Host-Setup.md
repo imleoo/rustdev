@@ -41,7 +41,7 @@ Subcommand:
 |---|---|
 | `rd-host login --server URL [--key FILE] [--pin HEX] [--name NAME]` | Join an account manually: request a device code and wait to be claimed. **Use only when the service is not running**, otherwise the two kick each other off (one key keeps one server connection) |
 
-Protocol versions: the host currently accepts client protocol 4–7. Upgrade the host first, then clients; an old client completing the handshake does not mean new features work. An unsupported version gets a message with the supported range, see [Design](Design) §4.7.
+Protocol versions: host and clients must run the same protocol version (currently 9, see [Design](Design) §4.7). Upgrade them together; a mismatch gets a version error.
 
 ## 2. Tool registry
 

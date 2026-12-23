@@ -6,9 +6,12 @@ use flutter_rust_bridge::frb;
 use rd_core::{
     client::connect_host,
     noise::Identity,
-    proto::{ClientMsg, HostMsg, MsgConn, SessionInfo as WireSessionInfo},
+    proto::{
+        ClientMsg, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo as WireSessionInfo,
+    },
 };
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{Mutex, OnceLock},
 };
@@ -286,6 +289,95 @@ pub enum HostEvent {
     },
 }
 
+/// 宿主机消息与 Dart 事件之间的状态：当前挂接的会话、在途的项目请求。
+///
+/// 协议允许一条连接挂多个会话、git 与写文件走带编号的项目请求；手机端界面一次只看一个终端，
+/// 事件仍是 `GitStatus` / `GitDiff` / `Written`，这些差别都在这里抹平，Dart 侧不用知道。
+#[derive(Default)]
+struct Bridge {
+    attached: Option<u64>,
+    next_id: u64,
+    pending: HashMap<u64, ProjectRequest>,
+}
+
+impl Bridge {
+    /// 给项目请求编号并记下内容，应答到达时据此还原成事件。
+    fn request(&mut self, req: ProjectRequest) -> ClientMsg {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, req.clone());
+        ClientMsg::ProjectReq {
+            id: self.next_id,
+            req,
+        }
+    }
+
+    /// 返回要交给 Dart 的事件，以及要发回宿主机的消息（换会话后摘除旧的订阅）。
+    fn on_message(&mut self, m: HostMsg) -> (Option<HostEvent>, Option<ClientMsg>) {
+        let mut reply = None;
+        let event = match m {
+            HostMsg::Attached {
+                session,
+                rows,
+                cols,
+            } => {
+                if let Some(old) = self.attached.replace(session).filter(|o| *o != session) {
+                    reply = Some(ClientMsg::Detach { session: Some(old) });
+                }
+                Some(HostEvent::Attached {
+                    session: session as i64,
+                    rows,
+                    cols,
+                })
+            }
+            // 刚换掉的会话可能还有在路上的输出，不能画进现在的终端
+            HostMsg::Snapshot { session, data } => {
+                (self.attached == Some(session)).then_some(HostEvent::Snapshot { data })
+            }
+            HostMsg::Output { session, data } => {
+                (self.attached == Some(session)).then_some(HostEvent::Output { data })
+            }
+            HostMsg::ProjectReply { id, result } => self
+                .pending
+                .remove(&id)
+                .and_then(|req| project_event(req, result)),
+            m => to_event(m),
+        };
+        (event, reply)
+    }
+}
+
+fn project_event(req: ProjectRequest, result: ProjectResult) -> Option<HostEvent> {
+    Some(match (req, result) {
+        (_, ProjectResult::Failed(message)) => HostEvent::Error { message },
+        (ProjectRequest::Status { project }, ProjectResult::Status(text)) => {
+            HostEvent::GitStatus { project, text }
+        }
+        (ProjectRequest::DiffHead { project, path }, ProjectResult::Diff { text, truncated }) => {
+            HostEvent::GitDiff {
+                project,
+                path,
+                text,
+                truncated,
+            }
+        }
+        (
+            ProjectRequest::WriteText {
+                project,
+                path,
+                data,
+                ..
+            },
+            ProjectResult::Written { rev },
+        ) => HostEvent::Written {
+            project,
+            path,
+            size: data.len() as u64,
+            rev,
+        },
+        _ => return None,
+    })
+}
+
 fn to_event(m: HostMsg) -> Option<HostEvent> {
     Some(match m {
         HostMsg::Hello { .. } => return None,
@@ -293,25 +385,12 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
             list: l.into_iter().map(Into::into).collect(),
         },
         HostMsg::Tools(names) => HostEvent::Tools { names },
-        HostMsg::Attached {
-            session,
-            rows,
-            cols,
-        } => HostEvent::Attached {
-            session: session as i64,
-            rows,
-            cols,
-        },
-        HostMsg::Snapshot(data) => HostEvent::Snapshot { data },
-        HostMsg::Output(data) => HostEvent::Output { data },
         HostMsg::Exited { session, code } => HostEvent::Exited {
             session: session as i64,
             code,
         },
         HostMsg::Detached => HostEvent::Detached,
-        HostMsg::Error(message) | HostMsg::GitFailed { message, .. } => {
-            HostEvent::Error { message }
-        }
+        HostMsg::Error(message) => HostEvent::Error { message },
         HostMsg::SwitchFailed(message) => HostEvent::SwitchFailed { message },
         HostMsg::Projects(l) => HostEvent::Projects {
             list: l.into_iter().map(Into::into).collect(),
@@ -350,29 +429,6 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
             data,
             rev,
         },
-        HostMsg::Written {
-            project,
-            path,
-            size,
-            rev,
-        } => HostEvent::Written {
-            project,
-            path,
-            size,
-            rev,
-        },
-        HostMsg::GitStatus { project, text } => HostEvent::GitStatus { project, text },
-        HostMsg::GitDiff {
-            project,
-            path,
-            text,
-            truncated,
-        } => HostEvent::GitDiff {
-            project,
-            path,
-            text,
-            truncated,
-        },
         HostMsg::SessionWaiting { session, tool, cwd } => HostEvent::SessionWaiting {
             session: session.map(|s| s as i64),
             tool,
@@ -381,16 +437,19 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::External(list) => HostEvent::Externals {
             list: list.into_iter().map(Into::into).collect(),
         },
-        // Browse/Opened/GitReply/ProjectReply 在 App 侧暂不用，先不转给 Dart
+        // Browse/Opened 在 App 侧暂不用；带状态的几种在 [`Bridge::on_message`] 里处理
         HostMsg::Browse(_)
         | HostMsg::Opened { .. }
-        | HostMsg::GitReply { .. }
+        | HostMsg::Attached { .. }
+        | HostMsg::Snapshot { .. }
+        | HostMsg::Output { .. }
         | HostMsg::ProjectReply { .. } => return None,
     })
 }
 
 enum Cmd {
     Msg(ClientMsg),
+    Project(ProjectRequest),
     Close,
 }
 
@@ -456,6 +515,12 @@ impl RdClient {
             .map_err(|_| anyhow!("connection is closed"))
     }
 
+    fn project(&self, req: ProjectRequest) -> Result<()> {
+        self.tx
+            .send(Cmd::Project(req))
+            .map_err(|_| anyhow!("connection is closed"))
+    }
+
     #[frb(sync)]
     pub fn list_tools(&self) -> Result<()> {
         self.send(ClientMsg::ListTools)
@@ -488,7 +553,7 @@ impl RdClient {
         cwd: String,
         session_id: String,
     ) -> Result<()> {
-        self.send(ClientMsg::TakeoverChecked {
+        self.send(ClientMsg::Takeover {
             pid,
             started,
             force,
@@ -527,14 +592,14 @@ impl RdClient {
 
     #[frb(sync)]
     pub fn detach(&self) -> Result<()> {
-        self.send(ClientMsg::Detach)
+        self.send(ClientMsg::Detach { session: None })
     }
 
     /// 写入输入。`session` 是产生这次输入时界面上显示的会话：宿主机当前挂的不是它（刚切走）就丢弃，不会写进新会话。
     /// 目标必须由 Dart 在产生输入时给出：在 Rust 侧出队时再绑定，会把旧画面上敲的字标成新会话的。
     #[frb(sync)]
     pub fn input(&self, session: i64, data: Vec<u8>) -> Result<()> {
-        self.send(ClientMsg::InputTo {
+        self.send(ClientMsg::Input {
             session: session as u64,
             data,
         })
@@ -542,7 +607,7 @@ impl RdClient {
 
     #[frb(sync)]
     pub fn resize(&self, session: i64, rows: u16, cols: u16) -> Result<()> {
-        self.send(ClientMsg::ResizeTo {
+        self.send(ClientMsg::Resize {
             session: session as u64,
             rows,
             cols,
@@ -581,7 +646,7 @@ impl RdClient {
         data: Vec<u8>,
         base_rev: String,
     ) -> Result<()> {
-        self.send(ClientMsg::WriteFile {
+        self.project(ProjectRequest::WriteText {
             project,
             path,
             data,
@@ -591,13 +656,13 @@ impl RdClient {
 
     #[frb(sync)]
     pub fn git_status(&self, project: String) -> Result<()> {
-        self.send(ClientMsg::GitStatus { project })
+        self.project(ProjectRequest::Status { project })
     }
 
     /// `path` 为空则看整个项目相对 HEAD 的改动
     #[frb(sync)]
     pub fn git_diff(&self, project: String, path: Option<String>) -> Result<()> {
-        self.send(ClientMsg::GitDiff { project, path })
+        self.project(ProjectRequest::DiffHead { project, path })
     }
 
     /// 在项目目录里启动工具并自动挂接
@@ -633,6 +698,7 @@ impl RdClient {
 
 /// 同时处理 Dart 发来的指令与宿主机的消息。`MsgConn::recv` 取消安全，可以放进 select。
 async fn run(mut conn: MsgConn, mut cmds: UnboundedReceiver<Cmd>, events: StreamSink<HostEvent>) {
+    let mut bridge = Bridge::default();
     let reason = loop {
         tokio::select! {
             cmd = cmds.recv() => match cmd {
@@ -641,14 +707,24 @@ async fn run(mut conn: MsgConn, mut cmds: UnboundedReceiver<Cmd>, events: Stream
                         break format!("send failed: {e:#}");
                     }
                 }
+                Some(Cmd::Project(req)) => {
+                    let m = bridge.request(req);
+                    if let Err(e) = conn.send(&m).await {
+                        break format!("send failed: {e:#}");
+                    }
+                }
                 Some(Cmd::Close) | None => break "closed by app".to_string(),
             },
             msg = conn.recv::<HostMsg>() => match msg {
                 Ok(m) => {
-                    if let Some(ev) = to_event(m) {
-                        if events.add(ev).is_err() {
-                            break "event stream was closed".to_string();
+                    let (ev, reply) = bridge.on_message(m);
+                    if let Some(r) = reply {
+                        if let Err(e) = conn.send(&r).await {
+                            break format!("send failed: {e:#}");
                         }
+                    }
+                    if ev.is_some_and(|ev| events.add(ev).is_err()) {
+                        break "event stream was closed".to_string();
                     }
                 }
                 Err(e) => break format!("{e:#}"),
@@ -713,28 +789,42 @@ mod tests {
         assert_eq!(id.to_text(), a);
     }
 
-    /// 手机端的 Dart 只认识 `Error`：宿主机对 git 请求失败的 `GitFailed` 要原样转成带原因的 `Error`，
-    /// 不能被丢掉（丢掉的话 `_ask` 会一直等到 15 秒超时才报“宿主机没有应答”）。
+    /// 项目请求的失败要原样转成带原因的 `Error`，丢掉的话 Dart 会一直等到超时。
     #[test]
     fn a_failed_git_request_reaches_dart_as_an_error_with_its_reason() {
-        let m = HostMsg::GitFailed {
+        let mut b = Bridge::default();
+        let ClientMsg::ProjectReq { id, .. } = b.request(ProjectRequest::Status {
             project: "p".into(),
-            path: Some("a.rs".into()),
-            diff: true,
-            message: "git timed out".into(),
+        }) else {
+            panic!("expected a project request");
         };
-        assert!(
-            matches!(to_event(m), Some(HostEvent::Error { message }) if message == "git timed out")
-        );
-        let m = HostMsg::GitFailed {
-            project: "p".into(),
-            path: None,
-            diff: false,
-            message: "not a repo".into(),
+        let (ev, _) = b.on_message(HostMsg::ProjectReply {
+            id,
+            result: ProjectResult::Failed("not a repo".into()),
+        });
+        assert!(matches!(ev, Some(HostEvent::Error { message }) if message == "not a repo"));
+    }
+
+    /// 换会话后摘除旧订阅；旧会话在路上的输出不能画进新终端。
+    #[test]
+    fn switching_sessions_detaches_the_old_one_and_drops_its_output() {
+        let mut b = Bridge::default();
+        let attached = |session| HostMsg::Attached {
+            session,
+            rows: 24,
+            cols: 80,
         };
-        assert!(
-            matches!(to_event(m), Some(HostEvent::Error { message }) if message == "not a repo")
-        );
+        assert!(b.on_message(attached(1)).1.is_none());
+        assert!(matches!(
+            b.on_message(attached(2)).1,
+            Some(ClientMsg::Detach { session: Some(1) })
+        ));
+        let output = |session| HostMsg::Output {
+            session,
+            data: vec![1],
+        };
+        assert!(b.on_message(output(1)).0.is_none());
+        assert!(b.on_message(output(2)).0.is_some());
     }
 
     #[test]

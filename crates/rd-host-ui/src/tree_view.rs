@@ -29,8 +29,6 @@ pub struct Tree<'a> {
     pub pid: Option<&'a str>,
     /// 项目目录的绝对路径；`None` 时不提供“复制完整路径”（旧宿主机不告诉）
     pub root: Option<&'a str>,
-    /// 能否新建、重命名、删除
-    pub file_ops: bool,
     pub cjk: bool,
 }
 
@@ -143,20 +141,18 @@ pub fn show(
                     } else {
                         r.rel.rsplit_once('/').map_or("", |(p, _)| p)
                     };
-                    if tree.file_ops {
-                        if ui.button(t(cjk, "新建文件", "New File…")).clicked() {
-                            start(edit, focus, TreeEditKind::NewFile, parent, "");
-                            ui.close();
-                        }
-                        if ui.button(t(cjk, "新建文件夹", "New Folder…")).clicked() {
-                            if r.is_dir && !r.expanded {
-                                out.push(TreeAction::Expand(r.rel.clone()));
-                            }
-                            start(edit, focus, TreeEditKind::NewDir, parent, "");
-                            ui.close();
-                        }
-                        ui.separator();
+                    if ui.button(t(cjk, "新建文件", "New File…")).clicked() {
+                        start(edit, focus, TreeEditKind::NewFile, parent, "");
+                        ui.close();
                     }
+                    if ui.button(t(cjk, "新建文件夹", "New Folder…")).clicked() {
+                        if r.is_dir && !r.expanded {
+                            out.push(TreeAction::Expand(r.rel.clone()));
+                        }
+                        start(edit, focus, TreeEditKind::NewDir, parent, "");
+                        ui.close();
+                    }
+                    ui.separator();
                     if tree.root.is_some()
                         && ui.button(t(cjk, "复制完整路径", "Copy Path")).clicked()
                     {
@@ -170,25 +166,23 @@ pub fn show(
                         ui.ctx().copy_text(display_path(tree.root, &r.rel, false));
                         ui.close();
                     }
-                    if tree.file_ops {
-                        ui.separator();
-                        if ui.button(t(cjk, "重命名", "Rename…")).clicked() {
-                            start(edit, focus, TreeEditKind::Rename, &r.rel, &r.name);
-                            ui.close();
-                        }
-                        if ui
-                            .button(
-                                RichText::new(t(cjk, "删除…", "Delete…"))
-                                    .color(tone_color(Tone::Conflict)),
-                            )
-                            .clicked()
-                        {
-                            out.push(TreeAction::Delete {
-                                rel: r.rel.clone(),
-                                name: r.name.clone(),
-                            });
-                            ui.close();
-                        }
+                    ui.separator();
+                    if ui.button(t(cjk, "重命名", "Rename…")).clicked() {
+                        start(edit, focus, TreeEditKind::Rename, &r.rel, &r.name);
+                        ui.close();
+                    }
+                    if ui
+                        .button(
+                            RichText::new(t(cjk, "删除…", "Delete…"))
+                                .color(tone_color(Tone::Conflict)),
+                        )
+                        .clicked()
+                    {
+                        out.push(TreeAction::Delete {
+                            rel: r.rel.clone(),
+                            name: r.name.clone(),
+                        });
+                        ui.close();
                     }
                 });
                 if resp.double_clicked() && !r.is_dir {

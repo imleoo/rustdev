@@ -42,7 +42,7 @@ class _SessionsPageState extends State<SessionsPage> {
   }
 
   /// 接管一个本机进程：先弹确认对话框（工具、目录、会话 ID、状态、将结束原进程、busy 提示），
-  /// 确认后发 TakeoverChecked，宿主机结束原进程、在 PTY 里 resume 并自动挂接，App 收到 Attached 后进入终端页。
+  /// 确认后发 Takeover，宿主机结束原进程、在 PTY 里 resume 并自动挂接，App 收到 Attached 后进入终端页。
   Future<void> _takeover(ExternalInfo info) async {
     final status = switch (info.status) {
       ExternalStatus.idle => '空闲',

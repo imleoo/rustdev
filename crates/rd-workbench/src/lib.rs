@@ -7,7 +7,6 @@ pub mod editing;
 pub mod engine;
 #[cfg(unix)]
 pub mod env_path;
-pub mod git_sync;
 pub use rd_host::git_write;
 pub mod highlight;
 pub mod layout;

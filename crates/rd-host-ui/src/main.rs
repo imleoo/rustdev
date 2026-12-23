@@ -6,12 +6,14 @@
 mod ai_panel;
 mod app;
 mod autostart;
+mod file_dialog;
 mod fonts;
 mod git_view;
 mod panes;
 mod preview;
 mod quota;
 mod remote_ui;
+mod shell_panel;
 mod terminal;
 mod theme;
 mod tray;

@@ -26,6 +26,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod source;
+pub use source::{RemoteCmd, RemoteContent, RemoteEvent};
+use source::{RemoteOp, RemoteSource};
+
 const GIT_POLL: Duration = Duration::from_secs(3);
 const FILE_POLL: Duration = Duration::from_secs(1);
 
@@ -226,6 +230,8 @@ impl EditState {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SaveResult {
     Saved,
+    /// 远程项目：写入已经发出，结果稍后到达
+    Pending,
     /// 文件在磁盘上已经不是打开时的内容：可以覆盖，或放弃修改重新载入
     Conflict,
     Error(String),
@@ -350,6 +356,9 @@ impl Tab {
 
     pub fn title(&self) -> String {
         let name = self.rel.rsplit('/').next().unwrap_or(&self.rel);
+        if self.rel.is_empty() {
+            return "All Changes".into();
+        }
         match self.kind {
             TabKind::File if self.edit.as_ref().is_some_and(EditState::dirty) => {
                 format!("● {name}")
@@ -380,6 +389,16 @@ pub struct SearchHit {
     pub rel: String,
     pub line: usize,
     pub text: String,
+}
+
+impl From<rd_core::proto::SearchHit> for SearchHit {
+    fn from(h: rd_core::proto::SearchHit) -> Self {
+        Self {
+            rel: h.rel,
+            line: h.line as usize,
+            text: h.text,
+        }
+    }
 }
 
 /// 解析快速打开输入里的 `path:line`（例如 `src/app.rs:215`）。
@@ -552,55 +571,6 @@ pub fn resolve_terminal_path(
     }
 }
 
-/// 在项目目录里递归收集可见文件（跳过常见构建/依赖大目录），用于快速打开与项目搜索。
-fn scan_project_files(root: &std::path::Path, limit: usize) -> Vec<String> {
-    const SKIP_DIRS: &[&str] = &[
-        ".git",
-        "target",
-        "node_modules",
-        ".dart_tool",
-        ".gradle",
-        "build",
-        "dist",
-        ".idea",
-        "__pycache__",
-        ".venv",
-        "venv",
-    ];
-    let mut out = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if ft.is_dir() {
-                if !SKIP_DIRS.contains(&name.as_str()) {
-                    stack.push((e.path(), rel));
-                }
-            } else if ft.is_file() {
-                out.push(rel);
-                if out.len() >= limit {
-                    return out;
-                }
-            }
-        }
-    }
-    out
-}
-
 /// 每个已打开项目自己的工作区状态。切换项目时整份移入/移出，不丢标签、撤销记录与 Git 状态。
 struct WorkspaceState {
     expanded: HashSet<String>,
@@ -659,6 +629,8 @@ pub struct Workbench {
     inactive: HashMap<String, WorkspaceState>,
     /// 提示文字的语言
     pub cjk: bool,
+    /// 有值表示这是远程宿主机上的项目，读写走协议而不是本地磁盘
+    remote: Option<Box<RemoteSource>>,
 }
 
 /// 在后台线程里跑一个 async 任务（git 调用是 async 的，界面线程没有运行时）。
@@ -731,6 +703,7 @@ impl Workbench {
             index_rx: None,
             inactive: HashMap::new(),
             cjk,
+            remote: None,
         };
         w.sync_projects();
         w
@@ -764,6 +737,9 @@ impl Workbench {
     }
 
     pub fn sync_projects(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         // 别处（手机、另一台桌面）可以随时关掉项目，而本机有未保存修改的项目不能因此丢工作区。
         // `tick` 里登记的保护只覆盖上一帧的状态，用户刚输入的第一处修改要靠这里兜住：
         // 把所有有未保存修改的项目一并交给注册表，在同一把锁里补回缺的并取列表，
@@ -925,7 +901,11 @@ impl Workbench {
         self.projects.iter().position(|p| p.id == id)
     }
 
+    /// 本机项目目录；远程项目恒为 `None`。
     pub fn project_dir(&self) -> Option<PathBuf> {
+        if self.remote.is_some() {
+            return None;
+        }
         self.selected
             .and_then(|i| self.projects.get(i))
             .map(|p| p.dir.clone())
@@ -990,6 +970,11 @@ impl Workbench {
 
     /// 刷新当前项目的文件树与文件索引。
     pub fn rescan(&mut self) {
+        if self.remote.is_some() {
+            self.git.last_poll = None;
+            self.remote_rescan();
+            return;
+        }
         self.sync_projects();
         self.listings.clear();
         self.git.last_poll = None;
@@ -1010,7 +995,10 @@ impl Workbench {
         let notify = self.notify.clone();
         let d = dir.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(scan_project_files(&d, 20_000));
+            let _ = tx.send(rd_host::search::project_files(
+                &d,
+                rd_host::search::FILE_LIMIT,
+            ));
             notify();
         });
         self.index_rx = Some((dir, rx));
@@ -1028,7 +1016,15 @@ impl Workbench {
     ) -> PathResolution {
         match self.project_dir() {
             Some(dir) => resolve_terminal_path(&dir, session_cwd, &self.file_index, raw),
-            None => PathResolution::NotFound,
+            None => match &self.remote {
+                Some(r) => source::resolve_in_index(
+                    r.root(),
+                    &session_cwd.map(|c| c.to_string_lossy()).unwrap_or_default(),
+                    &self.file_index,
+                    raw,
+                ),
+                None => PathResolution::NotFound,
+            },
         }
     }
 
@@ -1082,48 +1078,17 @@ impl Workbench {
     }
 
     /// 在当前项目已索引文本文件中搜索内容（大小写不敏感）。
-    pub fn search_in_project(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return vec![];
+    pub fn search_in_project(&mut self, query: &str, limit: usize) -> Vec<SearchHit> {
+        if self.remote.is_some() {
+            return self.remote_search(query, limit);
         }
         let Some(dir) = self.project_dir() else {
             return vec![];
         };
-        let mut hits = Vec::new();
-        for rel in &self.file_index {
-            let Ok(path) = files::safe_join(&dir, rel) else {
-                continue;
-            };
-            let Ok(meta) = std::fs::metadata(&path) else {
-                continue;
-            };
-            if meta.len() > 256 * 1024 {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            if bytes.contains(&0) {
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            for (idx, line) in text.lines().enumerate() {
-                if line.to_lowercase().contains(&q) {
-                    hits.push(SearchHit {
-                        rel: rel.clone(),
-                        line: idx + 1,
-                        text: line.trim().chars().take(120).collect(),
-                    });
-                    if hits.len() >= limit {
-                        return hits;
-                    }
-                }
-            }
-        }
-        hits
+        rd_host::search::search(&dir, &self.file_index, query, limit)
+            .into_iter()
+            .map(SearchHit::from)
+            .collect()
     }
 
     // ───────────── 刷新 ─────────────
@@ -1131,6 +1096,13 @@ impl Workbench {
     /// 每帧（或每个事件循环）调用：同步项目列表、定时刷新当前项目 git 状态、检查已打开文件是否被改动（AI 正在改文件时要能看到）。
     /// 非活动项目的完整状态保留在 `inactive`，不在这里高频轮询。
     pub fn tick(&mut self) {
+        if self.remote.is_some() {
+            self.poll_ops();
+            self.poll_remote();
+            self.reload_changed_tabs();
+            self.poll_tabs();
+            return;
+        }
         self.sync_projects();
         // 受保护：有未保存的修改、或者编辑器还开着（没改也算）——别处的关闭不能把它的工作区抽走
         let dirty: HashSet<String> = self
@@ -1154,46 +1126,60 @@ impl Workbench {
             self.last_file_poll = Instant::now();
             self.reload_changed_tabs();
         }
-        let cjk = self.cjk;
-        for tab in &mut self.tabs {
-            let Some(rx) = &tab.pending else { continue };
+        self.poll_tabs();
+    }
+
+    fn poll_tabs(&mut self) {
+        for i in 0..self.tabs.len() {
+            let Some(rx) = &self.tabs[i].pending else {
+                continue;
+            };
             let Ok(r) = rx.try_recv() else { continue };
-            tab.pending = None;
-            match r {
-                Ok((text, truncated)) => {
-                    tab.set_lines(text.lines().map(|l| l.replace('\t', "    ")).collect());
-                    tab.note = if truncated {
-                        Some(
-                            if cjk {
-                                "diff 太长，只显示了前面一部分"
-                            } else {
-                                "Diff is large; showing the first part"
-                            }
-                            .into(),
-                        )
-                    } else if text.is_empty() {
-                        Some(
-                            if cjk {
-                                "没有差异"
-                            } else {
-                                "No differences"
-                            }
-                            .into(),
-                        )
-                    } else {
-                        None
-                    };
-                }
-                Err(e) => {
-                    tab.set_lines(vec![]);
-                    tab.note = Some(e);
-                }
-            }
+            self.tabs[i].pending = None;
+            self.apply_diff(i, r);
         }
         for tab in &mut self.tabs {
             tab.poll_highlight(&self.notify);
             if let Some(e) = &mut tab.edit {
                 e.live.poll(&self.notify);
+            }
+        }
+    }
+
+    /// 把一份 diff（或读取错误）放进第 `i` 个标签。
+    fn apply_diff(&mut self, i: usize, result: Result<(String, bool), String>) {
+        let cjk = self.cjk;
+        let Some(tab) = self.tabs.get_mut(i) else {
+            return;
+        };
+        match result {
+            Ok((text, truncated)) => {
+                tab.set_lines(text.lines().map(|l| l.replace('\t', "    ")).collect());
+                tab.note = if truncated {
+                    Some(
+                        if cjk {
+                            "diff 太长，只显示了前面一部分"
+                        } else {
+                            "Diff is large; showing the first part"
+                        }
+                        .into(),
+                    )
+                } else if text.is_empty() {
+                    Some(
+                        if cjk {
+                            "没有差异"
+                        } else {
+                            "No differences"
+                        }
+                        .into(),
+                    )
+                } else {
+                    None
+                };
+            }
+            Err(e) => {
+                tab.set_lines(vec![]);
+                tab.note = Some(e);
             }
         }
     }
@@ -1279,6 +1265,10 @@ impl Workbench {
     }
 
     fn load_tab(&mut self, i: usize) {
+        if self.remote.is_some() {
+            self.remote_load_tab(i);
+            return;
+        }
         let Some(dir) = self.project_dir() else {
             return;
         };
@@ -1341,9 +1331,13 @@ impl Workbench {
             }
             TabKind::Diff { staged } => {
                 let rx = background(&self.notify, async move {
-                    git::diff_file(&dir, &rel, staged)
-                        .await
-                        .map_err(|e| format!("{e:#}"))
+                    // 空路径是“全部改动”：整个项目相对 HEAD 的差异
+                    let diff = if rel.is_empty() {
+                        git::diff(&dir, None).await
+                    } else {
+                        git::diff_file(&dir, &rel, staged).await
+                    };
+                    diff.map_err(|e| format!("{e:#}"))
                 });
                 let t = &mut self.tabs[i];
                 t.pending = Some(rx);
@@ -1356,6 +1350,9 @@ impl Workbench {
     // ───────────── 标签页 ─────────────
 
     fn open_with(&mut self, rel: &str, kind: TabKind, preview: bool, goto_line: Option<usize>) {
+        if kind == TabKind::File && self.defer_open_until_created(rel) {
+            return;
+        }
         if kind == TabKind::File {
             self.recent.retain(|r| r != rel);
             self.recent.insert(0, rel.to_string());
@@ -1448,6 +1445,11 @@ impl Workbench {
         if let Some(t) = self.tabs.get_mut(i) {
             t.preview = false;
         }
+    }
+
+    /// 整个项目相对 HEAD 的改动。
+    pub fn open_all_diff(&mut self) {
+        self.open_with("", TabKind::Diff { staged: false }, false, None);
     }
 
     pub fn open_diff(&mut self, rel: &str, staged: bool) {
@@ -1545,6 +1547,9 @@ impl Workbench {
             tab.edit = None;
             tab.mtime = None; // 下一轮刷新会重新读取
         }
+        if self.remote.is_some() {
+            self.load_tab(self.active);
+        }
         self.last_file_poll = Instant::now() - FILE_POLL;
     }
 
@@ -1577,6 +1582,9 @@ impl Workbench {
 
     /// 保存当前编辑。`force` 为真时忽略“文件已被改动”的冲突，按磁盘上现在的内容为基准覆盖。
     pub fn save_edit(&mut self, force: bool) -> SaveResult {
+        if self.remote.is_some() {
+            return self.remote_save(force);
+        }
         let Some(dir) = self.project_dir() else {
             return SaveResult::Error("没有项目".into());
         };
@@ -1695,7 +1703,7 @@ impl Workbench {
                 self.autosaving = false;
                 self.active = prev;
                 match res {
-                    SaveResult::Saved => {}
+                    SaveResult::Saved | SaveResult::Pending => {}
                     SaveResult::Conflict => failed.push((rel, "conflict".into())),
                     SaveResult::Error(e) => failed.push((rel, e)),
                 }
@@ -1744,6 +1752,9 @@ impl Workbench {
     /// 另存为：把当前编辑缓冲写到 `rel`（项目内相对路径）。目标不存在就创建；已存在则要求磁盘内容能读出 rev，
     /// 否则报冲突。成功后当前标签改指向新文件，撤销记录清空（另存为是一条新的编辑起点）。
     pub fn save_edit_as(&mut self, rel: &str) -> SaveResult {
+        if self.remote.is_some() {
+            return self.remote_save_as(rel);
+        }
         let Some(dir) = self.project_dir() else {
             return SaveResult::Error("没有项目".into());
         };
@@ -1873,6 +1884,9 @@ impl Workbench {
     }
 
     pub fn git_stage(&mut self, paths: Vec<String>) -> bool {
+        if self.remote.is_some() {
+            return self.remote_start_op("stage", RemoteOp::Stage(paths));
+        }
         self.start_op(
             "stage",
             |d| async move { git_write::stage(&d, &paths).await },
@@ -1880,16 +1894,25 @@ impl Workbench {
     }
 
     pub fn git_unstage(&mut self, paths: Vec<String>) -> bool {
+        if self.remote.is_some() {
+            return self.remote_start_op("unstage", RemoteOp::Unstage(paths));
+        }
         self.start_op("unstage", |d| async move {
             git_write::unstage(&d, &paths).await
         })
     }
 
     pub fn git_stage_all(&mut self) -> bool {
+        if self.remote.is_some() {
+            return self.remote_start_op("stage", RemoteOp::StageAll);
+        }
         self.start_op("stage", |d| async move { git_write::stage_all(&d).await })
     }
 
     pub fn git_unstage_all(&mut self) -> bool {
+        if self.remote.is_some() {
+            return self.remote_start_op("unstage", RemoteOp::UnstageAll);
+        }
         self.start_op(
             "unstage",
             |d| async move { git_write::unstage_all(&d).await },
@@ -1922,6 +1945,9 @@ impl Workbench {
 
     /// 提交。打开说明时记过状态（[`begin_commit`](Self::begin_commit)）就只提交那份；没记过（桌面端实时显示暂存列表的提交按钮）按当前暂存区提交。
     pub fn git_commit(&mut self, message: String) -> bool {
+        if self.remote.is_some() {
+            return self.remote_start_op("commit", RemoteOp::Commit(message));
+        }
         if self.commit_base_pending() {
             return false;
         }
@@ -1947,6 +1973,10 @@ impl Workbench {
 
     /// 查出推送计划（推哪个分支、到哪、多少个提交）；结果出来后由界面显示并让用户确认。
     pub fn request_push_plan(&mut self) {
+        if self.remote.is_some() {
+            self.remote_push_plan();
+            return;
+        }
         let Some(dir) = self.project_dir() else {
             return;
         };
@@ -1975,6 +2005,9 @@ impl Workbench {
         let PlanState::Ready(plan) = std::mem::replace(&mut self.plan, PlanState::Idle) else {
             return false;
         };
+        if self.remote.is_some() {
+            return self.remote_start_op("push", RemoteOp::Push);
+        }
         self.start_op("push", |d| async move { git_write::push(&d, &plan).await })
     }
 
@@ -2016,7 +2049,11 @@ impl Workbench {
 
     // ───────────── 文件树 ─────────────
 
-    fn listing(&mut self, rel: &str) -> Vec<DirEntry> {
+    /// 目录内容（本机读盘；远程没有缓存时排一次请求，应答前为空）。
+    pub fn listing(&mut self, rel: &str) -> Vec<DirEntry> {
+        if self.remote.is_some() {
+            return self.remote_listing(rel);
+        }
         if !self.listings.contains_key(rel) {
             let list = match self.project_dir() {
                 None => vec![],
@@ -2055,6 +2092,9 @@ impl Workbench {
     /// 在 `parent_rel` 目录（空串 = 项目根）下新建文件；成功返回新文件的相对路径。
     /// 同名冲突、非法或敏感名字一律报错（底层沿用 `files.rs` 的全部防线）。
     pub fn create_file(&mut self, parent_rel: &str, name: &str) -> Result<String, String> {
+        if self.remote.is_some() {
+            return self.remote_create(parent_rel, name, false);
+        }
         let rel = if parent_rel.is_empty() {
             name.to_string()
         } else {
@@ -2070,6 +2110,9 @@ impl Workbench {
 
     /// 在 `parent_rel` 目录下新建文件夹（支持 `a/b` 多级）；成功返回相对路径。
     pub fn create_dir(&mut self, parent_rel: &str, name: &str) -> Result<String, String> {
+        if self.remote.is_some() {
+            return self.remote_create(parent_rel, name, true);
+        }
         let rel = if parent_rel.is_empty() {
             name.to_string()
         } else {
@@ -2085,6 +2128,9 @@ impl Workbench {
 
     /// 重命名文件或文件夹；返回新的相对路径。打开的标签、展开目录与列表缓存同步更新。
     pub fn rename_entry(&mut self, rel: &str, new_name: &str) -> Result<String, String> {
+        if self.remote.is_some() {
+            return self.remote_rename(rel, new_name);
+        }
         let Some(dir) = self.project_dir() else {
             return Err("没有选择项目".into());
         };
@@ -2108,8 +2154,17 @@ impl Workbench {
             ));
         }
         files::rename_entry(&dir, rel, new_name).map_err(|e| format!("{e:#}"))?;
+        self.apply_rename(rel, &new_rel);
+        self.listings.clear();
+        Ok(new_rel)
+    }
+
+    /// 条目已改名：标签和展开记录跟着走；目标路径上原来的标签收掉。
+    fn apply_rename(&mut self, rel: &str, new_rel: &str) {
+        let new_prefix = format!("{new_rel}/");
         for i in (0..self.tabs.len()).rev() {
-            if at_target(&self.tabs[i]) {
+            let t = &self.tabs[i];
+            if t.rel == new_rel || t.rel.starts_with(&new_prefix) {
                 self.tabs.remove(i);
                 if i < self.active {
                     self.active -= 1;
@@ -2122,7 +2177,7 @@ impl Workbench {
         let old_prefix = format!("{rel}/");
         for t in &mut self.tabs {
             if t.rel == rel {
-                t.rel = new_rel.clone();
+                t.rel = new_rel.to_string();
             } else if let Some(rest) = t.rel.strip_prefix(&old_prefix) {
                 t.rel = format!("{new_rel}/{rest}");
             }
@@ -2139,16 +2194,19 @@ impl Workbench {
                 .insert(format!("{new_rel}{}", &k[rel.len()..]));
         }
         if self.expanded.remove(rel) {
-            self.expanded.insert(new_rel.clone());
+            self.expanded.insert(new_rel.to_string());
         }
-        self.listings.clear();
-        Ok(new_rel)
     }
 
     /// 删除文件或整个文件夹。有未保存修改的标签会被打开时先拒绝（界面层负责确认）；
     /// 受影响的标签与展开目录一并清理。
     /// 打开删除确认时调用：记下要删的这个条目现在是哪一个对象，执行时靠它核对。
-    pub fn entry_identity(&self, rel: &str) -> Result<files::EntryId, String> {
+    pub fn entry_identity(&mut self, rel: &str) -> Result<files::EntryId, String> {
+        if self.remote.is_some() {
+            // 身份在对端：先问，删除时用存下的那份
+            self.remote_identify(rel);
+            return Err(String::new());
+        }
         let Some(dir) = self.project_dir() else {
             return Err("没有选择项目".into());
         };
@@ -2169,6 +2227,9 @@ impl Workbench {
         {
             return Err("有未保存的修改，先保存或关闭再删除".into());
         }
+        if self.remote.is_some() {
+            return self.remote_delete(rel);
+        }
         let Some(dir) = self.project_dir() else {
             return Err("没有选择项目".into());
         };
@@ -2177,11 +2238,17 @@ impl Workbench {
             None => files::delete_entry(&dir, rel),
         }
         .map_err(|e| format!("{e:#}"))?;
+        self.apply_delete(rel);
+        self.listings.clear();
+        Ok(())
+    }
+
+    /// 条目已删除：收掉它名下的标签和展开记录。
+    fn apply_delete(&mut self, rel: &str) {
+        let under = |r: &str| r == rel || r.starts_with(&format!("{rel}/"));
         self.tabs.retain(|t| !under(&t.rel));
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         self.expanded.retain(|k| !under(k));
-        self.listings.clear();
-        Ok(())
     }
 
     /// 展开状态下的整棵树，按显示顺序平铺。

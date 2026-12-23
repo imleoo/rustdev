@@ -13,6 +13,7 @@ pub mod project_ops;
 pub mod projects;
 #[cfg(unix)]
 mod ptyio;
+pub mod search;
 pub mod session;
 pub mod status;
 #[cfg(windows)]

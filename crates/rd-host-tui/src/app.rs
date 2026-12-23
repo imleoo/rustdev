@@ -882,6 +882,8 @@ impl App {
                                     )
                                 }
                                 SaveResult::Error(e) => self.message = Some(e),
+                                // 只有远程项目会给出，终端界面只开本机项目
+                                SaveResult::Pending => {}
                             }
                         } else {
                             self.message = Some(self.t("这份编辑所属的文件已不在当前工作区，没有覆盖任何文件（Esc 放弃）", "This edit's file is no longer in the workspace; nothing was overwritten (Esc discards)").into());
@@ -1300,6 +1302,7 @@ impl App {
                 SaveResult::Saved => self.after_saved(),
                 SaveResult::Conflict => self.popup = Some(Popup::Conflict),
                 SaveResult::Error(e) => self.message = Some(e),
+                SaveResult::Pending => {}
             }
             return;
         }

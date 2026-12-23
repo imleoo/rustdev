@@ -21,8 +21,6 @@ pub struct Git<'a> {
     pub message: Option<&'a (String, bool)>,
     /// 正在看的改动：（路径，`Some(是否暂存区)` 是差异视图，`None` 是直接看文件）
     pub selected: Option<(&'a str, Option<bool>)>,
-    /// 能否暂存、提交、推送
-    pub can_write: bool,
     /// `Some(选中了吗)`：列表顶上给一个“全部改动”入口
     pub all_changes: Option<bool>,
     pub cjk: bool,
@@ -68,53 +66,51 @@ pub fn show(
     if let Some(e) = git.error {
         ui.label(RichText::new(e).small().color(tone_color(Tone::Conflict)));
     }
-    if git.can_write {
-        ui.add(
-            egui::TextEdit::multiline(commit_msg)
-                .desired_rows(3)
-                .desired_width(ui.available_width())
-                .hint_text(t(cjk, "提交说明", "Commit message")),
-        );
-        ui.add_space(2.0);
-        ui.columns(2, |cols| {
-            let can_commit = !busy && !git.staged.is_empty() && !commit_msg.trim().is_empty();
-            let w = cols[0].available_width();
-            if cols[0]
-                .add_enabled(
-                    can_commit,
-                    egui::Button::new(format!(
-                        "✓ {} ({})",
-                        t(cjk, "提交", "Commit"),
-                        git.staged.len()
-                    ))
-                    .min_size(egui::vec2(w, 26.0)),
-                )
-                .on_hover_text(t(
-                    cjk,
-                    "提交已暂存的更改；仓库里的 pre-commit 等钩子会照常执行",
-                    "Commits staged changes; repo hooks such as pre-commit run as usual",
+    ui.add(
+        egui::TextEdit::multiline(commit_msg)
+            .desired_rows(3)
+            .desired_width(ui.available_width())
+            .hint_text(t(cjk, "提交说明", "Commit message")),
+    );
+    ui.add_space(2.0);
+    ui.columns(2, |cols| {
+        let can_commit = !busy && !git.staged.is_empty() && !commit_msg.trim().is_empty();
+        let w = cols[0].available_width();
+        if cols[0]
+            .add_enabled(
+                can_commit,
+                egui::Button::new(format!(
+                    "✓ {} ({})",
+                    t(cjk, "提交", "Commit"),
+                    git.staged.len()
                 ))
-                .clicked()
-            {
-                out.push(GitAction::Commit);
-            }
-            let w = cols[1].available_width();
-            if cols[1]
-                .add_enabled(
-                    !busy,
-                    egui::Button::new(t(cjk, "推送…", "Push…")).min_size(egui::vec2(w, 26.0)),
-                )
-                .on_hover_text(t(
-                    cjk,
-                    "先显示要推送的内容，确认后才会推送",
-                    "Shows what will be pushed first; nothing is sent until you confirm",
-                ))
-                .clicked()
-            {
-                out.push(GitAction::Push);
-            }
-        });
-    }
+                .min_size(egui::vec2(w, 26.0)),
+            )
+            .on_hover_text(t(
+                cjk,
+                "提交已暂存的更改；仓库里的 pre-commit 等钩子会照常执行",
+                "Commits staged changes; repo hooks such as pre-commit run as usual",
+            ))
+            .clicked()
+        {
+            out.push(GitAction::Commit);
+        }
+        let w = cols[1].available_width();
+        if cols[1]
+            .add_enabled(
+                !busy,
+                egui::Button::new(t(cjk, "推送…", "Push…")).min_size(egui::vec2(w, 26.0)),
+            )
+            .on_hover_text(t(
+                cjk,
+                "先显示要推送的内容，确认后才会推送",
+                "Shows what will be pushed first; nothing is sent until you confirm",
+            ))
+            .clicked()
+        {
+            out.push(GitAction::Push);
+        }
+    });
     if let Some(b) = git.busy {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -196,11 +192,7 @@ pub fn show(
                 } else {
                     ("+", t(cjk, "全部暂存", "Stage all"))
                 };
-                let actions: &[(&str, &str)] = if git.can_write {
-                    std::slice::from_ref(&all_action)
-                } else {
-                    &[]
-                };
+                let actions: &[(&str, &str)] = std::slice::from_ref(&all_action);
                 let row = widgets::row(ui, &head, actions);
                 if row.action == Some(0) && !busy {
                     out.push(if is_staged {
@@ -235,11 +227,7 @@ pub fn show(
                     } else {
                         ("+", t(cjk, "暂存", "Stage"))
                     };
-                    let actions: &[(&str, &str)] = if git.can_write {
-                        std::slice::from_ref(&one)
-                    } else {
-                        &[]
-                    };
+                    let actions: &[(&str, &str)] = std::slice::from_ref(&one);
                     let row = widgets::row(ui, &item, actions);
                     if row.action == Some(0) && !busy {
                         let paths: Vec<String> = std::iter::once(c.path.clone())

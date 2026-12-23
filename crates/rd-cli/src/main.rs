@@ -96,12 +96,12 @@ async fn smoke(a: &Args, id: &Identity) -> Result<()> {
             .context("timed out waiting for output")??
         {
             HostMsg::Attached { session: s, .. } => session = Some(s),
-            HostMsg::Snapshot(b) | HostMsg::Output(b) => {
+            HostMsg::Snapshot { data: b, .. } | HostMsg::Output { data: b, .. } => {
                 screen.extend(b);
                 // 提示符出现后再发命令；终端里会回显命令本身，所以要等"算出的结果"而非命令文本
                 if !sent && !screen.is_empty() {
                     if let Some(session) = session {
-                        m.send(&ClientMsg::InputTo {
+                        m.send(&ClientMsg::Input {
                             session,
                             data: b"echo rd-smoke-$((6*7))\n".to_vec(),
                         })

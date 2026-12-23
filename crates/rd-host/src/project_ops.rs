@@ -1,11 +1,10 @@
 //! 协议 8 的项目请求（[`ProjectRequest`]）：项目元数据、文件操作、文本写入、git 读写。
 //! 路径一律走 `files` 的防线（项目内、非敏感）；git 写操作走 [`crate::git_write`]。
 
-use crate::{files, git, git_write, projects::ProjectRegistry, simplified_path};
+use crate::{files, git, git_write, projects::ProjectRegistry, search, simplified_path};
 use anyhow::{anyhow, bail, Result};
 use rd_core::proto::{
-    ProjectMeta, ProjectRequest, ProjectResult, PushPreview, FEATURE_FILE_OPS, FEATURE_GIT_WRITE,
-    FEATURE_WRITE_TEXT,
+    ProjectMeta, ProjectRequest, ProjectResult, PushPreview, BYTES_CHUNK, MAX_PREVIEW_BYTES,
 };
 use std::{path::Path, sync::Arc};
 
@@ -167,6 +166,85 @@ async fn run(dir: &Path, plans: &mut Plans, req: ProjectRequest) -> Result<Proje
             }
             _ => bail!("the push confirmation expired; check the plan again"),
         },
+        Q::Files { .. } => R::Files(blocking(move || Ok(visible_files(&owned))).await?),
+        Q::Search { query, limit, .. } => R::Hits(
+            blocking(move || {
+                let index = visible_files(&owned);
+                Ok(search::search(
+                    &owned,
+                    &index,
+                    &query,
+                    (limit as usize).min(MAX_HITS),
+                ))
+            })
+            .await?,
+        ),
+        Q::ReadBytes { path, offset, .. } => {
+            blocking(move || read_bytes(&owned, &path, offset)).await?
+        }
+        Q::Status { .. } => ProjectResult::Status(git::status(&owned).await?),
+        Q::DiffHead { path, .. } => {
+            let (text, truncated) = diff_head(&owned, path).await?;
+            ProjectResult::Diff { text, truncated }
+        }
+    })
+}
+
+/// 相对 HEAD 的 diff；给了路径先校验，再换成相对项目根的规范路径传给 git。
+async fn diff_head(dir: &Path, path: Option<String>) -> Result<(String, bool)> {
+    let Some(p) = path else {
+        return git::diff(dir, None).await;
+    };
+    let d = dir.to_path_buf();
+    let rel = blocking(move || {
+        // 文件已被删除时 safe_join 的 canonicalize 会失败；这时退回字面校验，让删除的文件也能看 diff
+        let Ok(real) = files::safe_join(&d, &p) else {
+            return files::clean_rel(&p);
+        };
+        let root = d.canonicalize()?;
+        Ok(real
+            .strip_prefix(&root)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    })
+    .await?;
+    git::diff(dir, Some(&rel)).await
+}
+
+const MAX_HITS: usize = 500;
+
+/// 一条应答放得下的文件清单：路径总长超过上限就截断（单条消息上限 4 MB）。
+const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
+
+fn visible_files(root: &Path) -> Vec<String> {
+    let mut used = 0;
+    search::project_files(root, search::FILE_LIMIT)
+        .into_iter()
+        .filter(|p| !hidden(p))
+        .take_while(|p| {
+            used += p.len() + 4;
+            used <= MAX_LIST_BYTES
+        })
+        .collect()
+}
+
+fn read_bytes(root: &Path, path: &str, offset: u64) -> Result<ProjectResult> {
+    use std::io::{Read, Seek, SeekFrom};
+    let real = files::safe_join(root, path)?;
+    let md = std::fs::metadata(&real)?;
+    if !md.is_file() {
+        bail!("not a regular file");
+    }
+    if md.len() > MAX_PREVIEW_BYTES {
+        bail!("file is too large to preview remotely");
+    }
+    let mut f = std::fs::File::open(&real)?;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
+    f.take(BYTES_CHUNK as u64).read_to_end(&mut data)?;
+    Ok(ProjectResult::Bytes {
+        data,
+        total: md.len(),
     })
 }
 
@@ -205,7 +283,6 @@ async fn meta(dir: &Path) -> ProjectMeta {
         branch: info.branch,
         changes,
         git_error,
-        features: FEATURE_FILE_OPS | FEATURE_WRITE_TEXT | FEATURE_GIT_WRITE,
     }
 }
 
@@ -285,6 +362,37 @@ mod tests {
             let r = ask(&reg, req.clone()).await;
             assert!(matches!(r, ProjectResult::Failed(_)), "{req:?} → {r:?}");
         }
+
+        let ProjectResult::Files(list) =
+            ask(&reg, ProjectRequest::Files { project: project() }).await
+        else {
+            panic!("files")
+        };
+        assert!(list.contains(&"a.rs".to_string()), "{list:?}");
+        assert!(!list.iter().any(|p| p.starts_with(".env")), "{list:?}");
+        let ProjectResult::Hits(hits) = ask(
+            &reg,
+            ProjectRequest::Search {
+                project: project(),
+                query: "S=1".into(),
+                limit: 10,
+            },
+        )
+        .await
+        else {
+            panic!("search")
+        };
+        assert!(hits.is_empty(), "搜索不能读敏感文件：{hits:?}");
+        let r = ask(
+            &reg,
+            ProjectRequest::ReadBytes {
+                project: project(),
+                path: ".env".into(),
+                offset: 0,
+            },
+        )
+        .await;
+        assert!(matches!(r, ProjectResult::Failed(_)), "{r:?}");
 
         ask(&reg, ProjectRequest::StageAll { project: project() }).await;
         let staged: Vec<String> = git::changes(&d)
