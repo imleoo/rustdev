@@ -176,9 +176,9 @@ void main() {
     r.tools.value = ['claude', 'codex', 'shell'];
     r.toolsLoaded.value = true;
     r.sessions.value = [
-      const SessionInfo(id: 1, name: 'claude', rows: 40, cols: 48, running: true, attached: 1),
-      const SessionInfo(id: 2, name: 'codex', rows: 40, cols: 48, running: true, attached: 0),
-      const SessionInfo(id: 3, name: 'shell', rows: 40, cols: 48, running: false, exitCode: 0, attached: 0),
+      const SessionInfo(id: 1, name: 'claude', rows: 40, cols: 48, running: true, attached: 1, cwd: '/home/me/remote-console'),
+      const SessionInfo(id: 2, name: 'codex', rows: 40, cols: 48, running: true, attached: 0, cwd: '/home/me/blog'),
+      const SessionInfo(id: 3, name: 'shell', rows: 40, cols: 48, running: false, exitCode: 0, attached: 0, cwd: '/home/me'),
     ];
     r.sessionsLoaded.value = true;
     r.projects.value = const [

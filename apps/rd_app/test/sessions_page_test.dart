@@ -1,0 +1,31 @@
+// 会话列表要能看出每个会话属于哪个项目。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rd_app/remote_terminal.dart';
+import 'package:rd_app/sessions_page.dart';
+import 'package:rd_app/src/rust/api/client.dart';
+
+import 'remote_terminal_test.dart' show FakeNet, params;
+
+SessionInfo session(int id, String cwd) => SessionInfo(id: id, name: 'claude', rows: 24, cols: 80, running: true, attached: 0, cwd: cwd);
+
+void main() {
+  test('项目名取启动目录最后一段，兼容 Windows 分隔符与根目录', () {
+    expect(projectName('/home/me/remote-console'), 'remote-console');
+    expect(projectName('/home/me/blog/'), 'blog');
+    expect(projectName(r'C:\work\demo'), 'demo');
+    expect(projectName('/'), '/');
+  });
+
+  testWidgets('每个会话显示所属项目与目录；目录未知时不显示空行', (t) async {
+    final r = RemoteTerminal(params: params, connector: FakeNet().connect);
+    r.sessions.value = [session(1, '/home/me/remote-console'), session(2, '/srv/blog'), session(3, '')];
+    r.sessionsLoaded.value = true;
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    expect(find.text('remote-console'), findsOneWidget);
+    expect(find.text('/home/me/remote-console'), findsOneWidget);
+    expect(find.text('blog'), findsOneWidget);
+    expect(find.text(''), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+}

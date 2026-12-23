@@ -2134,6 +2134,7 @@ impl SseDecode for crate::api::client::SessionInfo {
         let mut var_running = <bool>::sse_decode(deserializer);
         let mut var_exitCode = <Option<i32>>::sse_decode(deserializer);
         let mut var_attached = <u32>::sse_decode(deserializer);
+        let mut var_cwd = <String>::sse_decode(deserializer);
         return crate::api::client::SessionInfo {
             id: var_id,
             name: var_name,
@@ -2142,6 +2143,7 @@ impl SseDecode for crate::api::client::SessionInfo {
             running: var_running,
             exit_code: var_exitCode,
             attached: var_attached,
+            cwd: var_cwd,
         };
     }
 }
@@ -2623,6 +2625,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::SessionInfo {
             self.running.into_into_dart().into_dart(),
             self.exit_code.into_into_dart().into_dart(),
             self.attached.into_into_dart().into_dart(),
+            self.cwd.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3061,6 +3064,7 @@ impl SseEncode for crate::api::client::SessionInfo {
         <bool>::sse_encode(self.running, serializer);
         <Option<i32>>::sse_encode(self.exit_code, serializer);
         <u32>::sse_encode(self.attached, serializer);
+        <String>::sse_encode(self.cwd, serializer);
     }
 }
 
