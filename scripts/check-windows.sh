@@ -17,13 +17,14 @@ cp "$ROOT/rust-toolchain.toml" "$ROOT/Cargo.lock" "$W/"
 cp -R "$ROOT/crates/rd-core" "$ROOT/crates/rd-host" "$ROOT/crates/rd-workbench" "$ROOT/crates/rd-host-ui" "$ROOT/crates/rd-host-tui" "$W/crates/"
 # rd-workbench 的 Cargo.toml 里 rd-server 是可选依赖（仅 testkit 使用，Windows 不启用），但 Cargo 会校验它的路径清单存在
 cp -R "$ROOT/crates/rd-server" "$W/crates/"
-cat > "$W/Cargo.toml" <<'TOML'
+VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
+cat > "$W/Cargo.toml" <<TOML
 [workspace]
 resolver = "2"
 members = ["crates/rd-core", "crates/rd-host", "crates/rd-workbench", "crates/rd-host-ui", "crates/rd-host-tui"]
 [workspace.package]
 edition = "2021"
-version = "0.0.1"
+version = "$VERSION"
 license = "MIT OR Apache-2.0"
 TOML
 python3 - "$W" <<'PY'
