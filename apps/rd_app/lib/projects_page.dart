@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import 'code_highlight.dart';
 import 'markdown_page.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
@@ -278,18 +279,30 @@ class _FilePageState extends State<FilePage> {
   late final _file = widget.remote.readFile(widget.project, widget.path);
   final _source = GlobalKey();
   bool _positioned = false;
+  // 同一个文件只上色一次，重建界面时直接复用
+  late String _highlighted;
+  TextSpan? _span;
+
+  TextSpan _colored(String text) {
+    if (_span == null || _highlighted != text) {
+      _highlighted = text;
+      _span = highlightCode(text, languageForPath(widget.path));
+    }
+    return _span!;
+  }
 
   Widget _content(String text) {
     const style = TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.35);
     final line = widget.line;
-    if (line == null) return SelectableText(text, style: style);
+    final colored = _colored(text);
+    if (line == null) return SelectableText.rich(colored, style: style);
     var start = 0;
     for (var i = 1; i < line; i++) {
       start = text.indexOf('\n', start) + 1;
       if (start == 0) {
         return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('显示的内容中没有第 $line 行', style: const TextStyle(color: Colors.orangeAccent)),
-          SelectableText(text, style: style),
+          SelectableText.rich(colored, style: style),
         ]);
       }
     }
@@ -317,13 +330,10 @@ class _FilePageState extends State<FilePage> {
       selectionColor: DefaultSelectionStyle.of(context).selectionColor,
       textScaler: MediaQuery.textScalerOf(context),
       text: TextSpan(style: DefaultTextStyle.of(context).style.merge(style), children: [
-        TextSpan(text: text.substring(0, start)),
-        TextSpan(style: TextStyle(backgroundColor: colors.primaryContainer, color: colors.onPrimaryContainer), children: [
-          TextSpan(text: prefix),
-          if (mark.isNotEmpty) TextSpan(text: mark, style: TextStyle(backgroundColor: colors.primary, color: colors.onPrimary)),
-          TextSpan(text: text.substring(offset + mark.length, end)),
+        markRanges(colored, [
+          (from: start, to: end, style: TextStyle(backgroundColor: colors.primaryContainer, color: colors.onPrimaryContainer)),
+          if (mark.isNotEmpty) (from: offset, to: offset + mark.length, style: TextStyle(backgroundColor: colors.primary, color: colors.onPrimary)),
         ]),
-        TextSpan(text: text.substring(end)),
       ]),
     )));
   }

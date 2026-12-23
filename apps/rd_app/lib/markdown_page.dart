@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import 'code_highlight.dart';
 import 'remote_terminal.dart';
 
 bool isMarkdownName(String name) {
@@ -251,6 +252,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
           data: _preview,
           styleSheet: sheet,
           extensionSet: md.ExtensionSet.gitHubFlavored,
+          builders: {'pre': CodeBlockBuilder(style: sheet.code, padding: sheet.codeblockPadding)},
           // 不加载任何图片：远程地址会泄露阅读行为，相对路径在手机上也取不到
           imageBuilder: (uri, title, alt) => Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
