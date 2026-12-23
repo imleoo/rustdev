@@ -13,7 +13,15 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// `SwitchFailed`、`GitFailed`、`GitReq` / `GitReply`（带编号的 git 请求与应答）、`TakeoverChecked`（接管带上用户确认时看到的恢复对象）。
 /// 6→7：新增 `HostMsg::SessionWaiting`（“会话在等你”，推送第 0 步，见 docs/Competitive-Roadmap.md 0.2.0 #9）。
 /// 4→5：新增 `BrowseDir`、`OpenProject`、`CloseProject`、`CreateDir` 与 `Browse`、`Opened`：桌面端远程选择目录、新建项目。
-pub const PROTO_VERSION: u16 = 7;
+pub const PROTO_VERSION: u16 = 8;
+/// 客户端能回退到的最低版本：宿主机不认识 [`PROTO_VERSION`] 时按它支持的版本重连。
+/// 桌面端与手机端都依赖 6 起的带编号请求和带会话号的输入，更旧的宿主机仍然拒绝。
+pub const MIN_CLIENT_VERSION: u16 = 6;
+/// 带编号的项目请求（[`ClientMsg::ProjectReq`]）从这个版本起才能发。
+pub const PROJECT_REQ_VERSION: u16 = 8;
+/// 本机终端通道用的版本：它只用会话子集，协议 8 没有改这部分，固定在 7 让新旧命令行与常驻进程能混用。
+pub const LOCAL_PROTO_VERSION: u16 = 7;
+/// 7→8：新增 `ProjectReq` / `ProjectReply`（项目元数据、文件操作、任意文本写入、git 读写）。
 /// 宿主机仍接受的最低客户端版本。4→5 只在枚举末尾追加变体，版本 4 的客户端（手机端）照常可用；握手时宿主机回应客户端发来的版本。
 pub const MIN_PROTO_VERSION: u16 = 4;
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
@@ -155,6 +163,228 @@ pub enum ClientMsg {
         cwd: String,
         session_id: String,
     },
+    /// 带编号的项目请求（协议版本 8 起）：应答 [`HostMsg::ProjectReply`] 带回同一个编号。
+    ProjectReq {
+        id: u64,
+        req: ProjectRequest,
+    },
+}
+
+/// 宿主机在 [`ProjectMeta::features`] 里声明能做的事。以后新增能力加一位，客户端按位决定是否显示入口，
+/// 不必只靠协议版本号判断。
+pub const FEATURE_FILE_OPS: u64 = 1;
+pub const FEATURE_WRITE_TEXT: u64 = 2;
+pub const FEATURE_GIT_WRITE: u64 = 4;
+
+/// git 的一条改动（porcelain v1）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    /// 相对项目目录的路径，`/` 分隔。
+    pub path: String,
+    /// 重命名或复制时的原路径。
+    pub orig: Option<String>,
+    /// 暂存区状态（porcelain 的 X 列），无改动为 `' '`；未跟踪文件两列都是 `'?'`。
+    pub index: char,
+    /// 工作区状态（porcelain 的 Y 列）。
+    pub worktree: char,
+}
+
+impl Change {
+    pub fn untracked(&self) -> bool {
+        self.index == '?'
+    }
+    pub fn conflicted(&self) -> bool {
+        matches!(
+            (self.index, self.worktree),
+            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
+        )
+    }
+    /// 暂存区里有改动（VS Code 的“暂存的更改”）。
+    pub fn staged(&self) -> bool {
+        !self.untracked() && !self.conflicted() && self.index != ' '
+    }
+    /// 工作区里有改动（VS Code 的“更改”，含未跟踪与冲突）。
+    pub fn unstaged(&self) -> bool {
+        self.untracked() || self.conflicted() || self.worktree != ' '
+    }
+}
+
+/// 用户开始写提交说明时看到的仓库状态：提交只能作用在**这个**暂存内容、这个分支、这个 HEAD 上。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitBase {
+    /// 当前提交号；还没有任何提交的仓库为空串
+    pub head: String,
+    /// 当前分支；游离 HEAD 为空串
+    pub branch: String,
+    /// 暂存区的树对象号
+    pub tree: String,
+}
+
+/// 文件树里一个条目的身份，删除前后核对是不是同一个对象。客户端只原样回传。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryToken {
+    pub kind: u8,
+    pub a: u64,
+    pub b: u64,
+}
+
+/// 推送前给用户确认的内容。推送地址原文（可能含口令）和整份计划留在宿主机上，客户端只拿 `plan` 编号。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushPreview {
+    pub plan: u64,
+    pub branch: String,
+    pub remote: String,
+    pub remote_branch: String,
+    pub new_upstream: bool,
+    pub ahead: u64,
+    pub commits: Vec<String>,
+    /// 已去掉用户名口令
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    /// 项目目录在宿主机上的绝对路径
+    pub root: String,
+    /// 被忽略规则排除的路径（目录以 `/` 结尾），不含敏感名称
+    pub ignored: Vec<String>,
+    pub branch: Option<String>,
+    pub changes: Vec<Change>,
+    /// 读不出 git 状态的原因（不是仓库等）
+    pub git_error: Option<String>,
+    pub features: u64,
+}
+
+/// [`ClientMsg::ProjectReq`] 的内容。`path`、`parent`、`paths` 都相对项目根、`/` 分隔。
+/// （只在末尾追加变体。）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectRequest {
+    Meta {
+        project: String,
+    },
+    CreateFile {
+        project: String,
+        parent: String,
+        name: String,
+    },
+    CreateDir {
+        project: String,
+        parent: String,
+        name: String,
+    },
+    Rename {
+        project: String,
+        path: String,
+        new_name: String,
+    },
+    /// 删除确认框打开时取条目身份
+    Identify {
+        project: String,
+        path: String,
+    },
+    Delete {
+        project: String,
+        path: String,
+        expect: EntryToken,
+    },
+    /// 覆盖写入一个已存在的文本文件；`base_rev` 不一致报 `conflict`
+    WriteText {
+        project: String,
+        path: String,
+        data: Vec<u8>,
+        base_rev: String,
+    },
+    /// 单个文件在暂存区（`staged`）或工作区的差异
+    Diff {
+        project: String,
+        path: String,
+        staged: bool,
+    },
+    Stage {
+        project: String,
+        paths: Vec<String>,
+    },
+    Unstage {
+        project: String,
+        paths: Vec<String>,
+    },
+    StageAll {
+        project: String,
+    },
+    UnstageAll {
+        project: String,
+    },
+    CommitBase {
+        project: String,
+    },
+    Commit {
+        project: String,
+        message: String,
+        base: CommitBase,
+    },
+    PushPlan {
+        project: String,
+    },
+    Push {
+        project: String,
+        plan: u64,
+    },
+}
+
+impl ProjectRequest {
+    pub fn project(&self) -> &str {
+        match self {
+            Self::Meta { project }
+            | Self::CreateFile { project, .. }
+            | Self::CreateDir { project, .. }
+            | Self::Rename { project, .. }
+            | Self::Identify { project, .. }
+            | Self::Delete { project, .. }
+            | Self::WriteText { project, .. }
+            | Self::Diff { project, .. }
+            | Self::Stage { project, .. }
+            | Self::Unstage { project, .. }
+            | Self::StageAll { project }
+            | Self::UnstageAll { project }
+            | Self::CommitBase { project }
+            | Self::Commit { project, .. }
+            | Self::PushPlan { project }
+            | Self::Push { project, .. } => project,
+        }
+    }
+
+    /// 会改仓库或要很久的请求：宿主机单独排队，不堵住读取，断线也不中途掐掉。
+    pub fn is_write(&self) -> bool {
+        !matches!(
+            self,
+            Self::Meta { .. } | Self::Identify { .. } | Self::Diff { .. }
+        )
+    }
+}
+
+/// [`HostMsg::ProjectReply`] 的内容。（只在末尾追加变体。）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectResult {
+    Failed(String),
+    Meta(ProjectMeta),
+    /// 新建或改名后的路径
+    Path(String),
+    Identity(EntryToken),
+    Deleted,
+    Written {
+        rev: String,
+    },
+    Diff {
+        text: String,
+        truncated: bool,
+    },
+    /// git 写操作的原始输出
+    GitOp {
+        ok: bool,
+        output: String,
+    },
+    CommitBase(CommitBase),
+    PushPlan(PushPreview),
 }
 
 /// [`ClientMsg::GitReq`] 的内容。
@@ -329,6 +559,11 @@ pub enum HostMsg {
         session: Option<u64>,
         tool: String,
         cwd: String,
+    },
+    /// [`ClientMsg::ProjectReq`] 的应答（协议版本 8 起）。
+    ProjectReply {
+        id: u64,
+        result: ProjectResult,
     },
 }
 
@@ -506,6 +741,7 @@ mod tests {
             ClientMsg::ResizeTo { .. } => 23,
             ClientMsg::GitReq { .. } => 24,
             ClientMsg::TakeoverChecked { .. } => 25,
+            ClientMsg::ProjectReq { .. } => 26,
         }
     }
 
@@ -533,6 +769,7 @@ mod tests {
             HostMsg::GitFailed { .. } => 19,
             HostMsg::GitReply { .. } => 20,
             HostMsg::SessionWaiting { .. } => 21,
+            HostMsg::ProjectReply { .. } => 22,
         }
     }
 
@@ -698,6 +935,13 @@ mod tests {
                     session_id: e(),
                 },
             ),
+            (
+                "ProjectReq",
+                ClientMsg::ProjectReq {
+                    id: 1,
+                    req: ProjectRequest::StageAll { project: e() },
+                },
+            ),
         ];
         for (i, (name, m)) in client.iter().enumerate() {
             assert_eq!(
@@ -829,6 +1073,13 @@ mod tests {
                     cwd: e(),
                 },
             ),
+            (
+                "ProjectReply",
+                HostMsg::ProjectReply {
+                    id: 1,
+                    result: ProjectResult::Deleted,
+                },
+            ),
         ];
         for (i, (name, m)) in host.iter().enumerate() {
             assert_eq!(
@@ -855,6 +1106,42 @@ mod tests {
         // 已经发布的最后一个变体（协议 5）：之后的都是协议 6 才有的
         assert_eq!(client.iter().position(|(n, _)| *n == "CreateDir"), Some(21));
         assert_eq!(host.iter().position(|(n, _)| *n == "Opened"), Some(17));
+    }
+
+    #[test]
+    fn protocol_8_payloads_roundtrip() {
+        let req = ClientMsg::ProjectReq {
+            id: 9,
+            req: ProjectRequest::Delete {
+                project: "p".into(),
+                path: "a/b".into(),
+                expect: EntryToken {
+                    kind: 1,
+                    a: 2,
+                    b: 3,
+                },
+            },
+        };
+        let b = postcard::to_stdvec(&req).unwrap();
+        assert_eq!(postcard::from_bytes::<ClientMsg>(&b).unwrap(), req);
+        let rep = HostMsg::ProjectReply {
+            id: 9,
+            result: ProjectResult::Meta(ProjectMeta {
+                root: "/p".into(),
+                ignored: vec!["target/".into()],
+                branch: Some("main".into()),
+                changes: vec![Change {
+                    path: "a".into(),
+                    orig: None,
+                    index: 'M',
+                    worktree: ' ',
+                }],
+                git_error: None,
+                features: FEATURE_FILE_OPS | FEATURE_GIT_WRITE,
+            }),
+        };
+        let b = postcard::to_stdvec(&rep).unwrap();
+        assert_eq!(postcard::from_bytes::<HostMsg>(&b).unwrap(), rep);
     }
 
     #[test]

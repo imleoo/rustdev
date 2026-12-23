@@ -1,11 +1,12 @@
 //! 一条已被放行（同一账号）的端到端连接上的终端协议处理。
 
+use crate::project_ops;
 use crate::session::{Reservation, Session, SessionEvent, SessionManager, SpawnSpec};
 use crate::{browse, config::ToolRegistry, external::External, files, git, notify, projects};
 use anyhow::{bail, Result};
 use rd_core::proto::{
-    ClientMsg, GitRequest, GitResult, HostMsg, MsgConn, SessionInfo, MIN_PROTO_VERSION,
-    PROTO_VERSION,
+    ClientMsg, GitRequest, GitResult, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo,
+    MIN_PROTO_VERSION, PROJECT_REQ_VERSION, PROTO_VERSION,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -94,6 +95,26 @@ async fn loop_messages(
     // “会话在等你”广播（推送第 0 步）：检测器检测到外部 claude busy→idle 时广播，
     // 这条连接收到就推 SessionWaiting 给 App。协议 7 起才有这个消息，老客户端不发。
     let mut notify_rx = notify::subscribe();
+    // 协议 8 的写操作单独排队：push 可能要几十秒，不能堵住读取；断线时也不中途掐掉正在执行的 git
+    let (write_tx, mut write_rx) = tokio::sync::mpsc::channel::<(u64, ProjectRequest)>(16);
+    tokio::spawn({
+        let projects = projects.clone();
+        let reply_tx = reply_tx.clone();
+        async move {
+            let mut plans = project_ops::Plans::default();
+            while let Some((id, req)) = write_rx.recv().await {
+                let result = project_ops::handle(&projects, &mut plans, req).await;
+                // 连接已经断了：排在后面的写操作不再执行
+                if reply_tx
+                    .send(vec![HostMsg::ProjectReply { id, result }])
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
     let worker = tokio::spawn({
         let (mgr, tools, projects, ext) =
             (mgr.clone(), tools.clone(), projects.clone(), ext.clone());
@@ -152,6 +173,18 @@ async fn loop_messages(
                         switch_failed(conn, version, "outdated: protocol 6 requires TakeoverChecked (the takeover must name the session you confirmed); nothing was touched".into()).await?;
                         continue;
                     }
+                    if let ClientMsg::ProjectReq { id, req } = &msg {
+                        if version < PROJECT_REQ_VERSION {
+                            conn.send(&HostMsg::Error(format!("project requests need protocol {PROJECT_REQ_VERSION}"))).await?;
+                            continue;
+                        }
+                        if req.is_write() {
+                            if write_tx.try_send((*id, req.clone())).is_err() {
+                                conn.send(&project_refused(*id)).await?;
+                            }
+                            continue;
+                        }
+                    }
                     if is_slow(&msg) {
                         // 队列满：请求没有被接收。git 请求也要得到它那一条应答，客户端才知道这次失败了
                         let refused = match &msg {
@@ -159,6 +192,7 @@ async fn loop_messages(
                             ClientMsg::GitDiff { project, path } => Some(git_failed(project.clone(), path.clone(), true, "too many pending requests")),
                             // 带编号的请求：拒收也带着同一个编号，客户端据此知道是哪一个失败了
                             ClientMsg::GitReq { id, .. } => Some(HostMsg::GitReply { id: *id, result: GitResult::Failed("too many pending requests".into()) }),
+                            ClientMsg::ProjectReq { id, .. } => Some(project_refused(*id)),
                             _ => None,
                         };
                         if slow_tx.try_send(msg).is_err() {
@@ -396,7 +430,8 @@ async fn handle(
         | ClientMsg::CreateDir { .. }
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }
-        | ClientMsg::ListExternal) => {
+        | ClientMsg::ListExternal
+        | ClientMsg::ProjectReq { .. }) => {
             for r in handle_slow(mgr, tools, projects, ext, fill, m).await {
                 conn.send(&r).await?;
             }
@@ -532,11 +567,19 @@ fn is_slow(m: &ClientMsg) -> bool {
             | ClientMsg::OpenProject { .. }
             | ClientMsg::CloseProject { .. }
             | ClientMsg::ListExternal
+            | ClientMsg::ProjectReq { .. }
     )
 }
 
 fn failure(e: impl std::fmt::Display) -> HostMsg {
     HostMsg::Error(format!("{e:#}"))
+}
+
+fn project_refused(id: u64) -> HostMsg {
+    HostMsg::ProjectReply {
+        id,
+        result: ProjectResult::Failed("too many pending requests".into()),
+    }
 }
 
 /// git 请求的失败应答（见 [`HostMsg::GitFailed`]）。
@@ -576,6 +619,11 @@ async fn handle_slow(
     msg: ClientMsg,
 ) -> Vec<HostMsg> {
     match msg {
+        // 只读的项目请求（写操作走单独的队列）
+        ClientMsg::ProjectReq { id, req } => {
+            let result = project_ops::handle(projects, &mut Default::default(), req).await;
+            vec![HostMsg::ProjectReply { id, result }]
+        }
         ClientMsg::ListDir { project, path } => {
             vec![match project_path(projects, &project, &path).await {
                 Ok((_, real)) => match blocking(move || files::list_dir(&real)).await {

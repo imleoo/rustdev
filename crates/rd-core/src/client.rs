@@ -5,7 +5,7 @@ use crate::{
     e2e::{self, Conn},
     link::Link,
     noise::Identity,
-    proto::{ClientMsg, HostMsg, MsgConn, PROTO_VERSION},
+    proto::{ClientMsg, HostMsg, MsgConn, MIN_CLIENT_VERSION, PROTO_VERSION},
     wire::{Frame, FrameType},
 };
 use anyhow::{anyhow, bail, Result};
@@ -39,12 +39,61 @@ fn version_mismatch_error(e: &str) -> String {
     }
 }
 
-/// 连接到指定宿主机并完成协议握手，返回可收发 L3 消息的连接。
+/// 连接到指定宿主机并完成协议握手，返回可收发 L3 消息的连接。参数见 [`connect_host_versioned`]。
+pub async fn connect_host(
+    server_url: &str,
+    id: &Identity,
+    host_public: &[u8],
+    pin: Option<&[u8]>,
+) -> Result<MsgConn> {
+    Ok(connect_host_versioned(server_url, id, host_public, pin)
+        .await?
+        .0)
+}
+
+/// 同 [`connect_host`]，另外返回握手定下的协议版本：宿主机比客户端旧时按它支持的版本重连一次，
+/// 调用方按返回的版本决定能发哪些消息。
 ///
 /// - `server_url`：`ws://` 或（启用 `tls` feature 时）`wss://`
 /// - `host_public`：宿主机公钥，32 字节
 /// - `pin`：非空时钉扎 server 公钥，不匹配即失败
-pub async fn connect_host(
+pub async fn connect_host_versioned(
+    server_url: &str,
+    id: &Identity,
+    host_public: &[u8],
+    pin: Option<&[u8]>,
+) -> Result<(MsgConn, u16)> {
+    let mut version = PROTO_VERSION;
+    loop {
+        let mut m = open_conn(server_url, id, host_public, pin).await?;
+        m.send(&ClientMsg::Hello { version }).await?;
+        match tokio::time::timeout(ROUTE_TIMEOUT, m.recv::<HostMsg>())
+            .await
+            .map_err(|_| anyhow!("host did not answer Hello"))??
+        {
+            HostMsg::Hello { version: v } if v == version => return Ok((m, version)),
+            HostMsg::Error(e) if e.starts_with("expected Hello") => {
+                match fallback_version(&e, version) {
+                    Some(older) => {
+                        m.close().await;
+                        version = older;
+                    }
+                    None => bail!("{}", version_mismatch_error(&e)),
+                }
+            }
+            HostMsg::Error(e) => bail!("host refused: {e}"),
+            other => bail!("unexpected reply to Hello: {other:?}"),
+        }
+    }
+}
+
+/// 宿主机拒绝了 `tried`：它支持的最高版本更旧、且客户端还能说，就用它再试。
+fn fallback_version(e: &str, tried: u16) -> Option<u16> {
+    let (_, hi) = parse_hello_range(e)?;
+    (hi < tried && hi >= MIN_CLIENT_VERSION).then_some(hi)
+}
+
+async fn open_conn(
     server_url: &str,
     id: &Identity,
     host_public: &[u8],
@@ -80,27 +129,22 @@ pub async fn connect_host(
 
     let conn = Conn::opened(opened, link.tx.clone(), link.rx)?;
     let sc = e2e::initiate(conn, id, host_public).await?;
-    let mut m = MsgConn::new(sc);
-    m.send(&ClientMsg::Hello {
-        version: PROTO_VERSION,
-    })
-    .await?;
-    match tokio::time::timeout(ROUTE_TIMEOUT, m.recv::<HostMsg>())
-        .await
-        .map_err(|_| anyhow!("host did not answer Hello"))??
-    {
-        HostMsg::Hello { version } if version == PROTO_VERSION => Ok(m),
-        HostMsg::Error(e) if e.starts_with("expected Hello") => {
-            bail!("{}", version_mismatch_error(&e))
-        }
-        HostMsg::Error(e) => bail!("host refused: {e}"),
-        other => bail!("unexpected reply to Hello: {other:?}"),
-    }
+    Ok(MsgConn::new(sc))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn falls_back_only_to_an_older_version_the_client_can_still_speak() {
+        let e = |hi: u16| format!("expected Hello with version 4..={hi}");
+        assert_eq!(fallback_version(&e(7), 8), Some(7));
+        assert_eq!(fallback_version(&e(6), 8), Some(6));
+        assert_eq!(fallback_version(&e(5), 8), None, "5 以下缺带编号请求");
+        assert_eq!(fallback_version(&e(8), 8), None, "不能原地重试");
+        assert_eq!(fallback_version("expected Hello", 8), None);
+    }
 
     /// 宿主机只在客户端版本落在 [lo, hi] 之外时才拒绝，所以两个方向分别是：
     /// 客户端版本 > hi（宿主机太旧，最常见）与客户端版本 < lo（App 太旧）。

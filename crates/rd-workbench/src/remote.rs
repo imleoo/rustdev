@@ -19,7 +19,7 @@ use rd_core::{
     account::{
         clean_device_name, ctl_call, describe_error, CtlError, CtlReply, CtlRequest, DeviceKind,
     },
-    client::connect_host,
+    client::connect_host_versioned,
     link::Link,
     noise::Identity,
     proto::{BrowseListing, ClientMsg, DirEntry, ExternalInfo, HostMsg, ProjectInfo, SessionInfo},
@@ -36,6 +36,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{runtime::Runtime, sync::mpsc::UnboundedSender, task::JoinHandle};
+
+mod project;
+pub use project::{ProjectState, RemotePush};
 
 const CTL_TIMEOUT: Duration = Duration::from_secs(20);
 /// 换会话的请求在途多久后允许再发一个（宿主机一直不应答时不能永远卡住）。
@@ -358,7 +361,7 @@ impl Remote {
 // ───────────────────────────── 连接 ─────────────────────────────
 
 enum ConnEvent {
-    Ready,
+    Ready(u16),
     Msg(Box<HostMsg>),
     Closed(String),
 }
@@ -384,15 +387,16 @@ async fn run_conn(
     ev: Sender<ConnEvent>,
     notify: Notify,
 ) {
-    let mut m = match connect_host(&cfg.server, &id, &host, cfg.pin.as_deref()).await {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = ev.send(ConnEvent::Closed(format!("{e:#}")));
-            notify();
-            return;
-        }
-    };
-    let _ = ev.send(ConnEvent::Ready);
+    let (mut m, version) =
+        match connect_host_versioned(&cfg.server, &id, &host, cfg.pin.as_deref()).await {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = ev.send(ConnEvent::Closed(format!("{e:#}")));
+                notify();
+                return;
+            }
+        };
+    let _ = ev.send(ConnEvent::Ready(version));
     notify();
     let reason = loop {
         tokio::select! {
@@ -534,6 +538,13 @@ pub struct RemoteHost {
     pub browse: Option<BrowseListing>,
     /// 刚在对端打开的项目 ID，界面取走后选中它
     pub opened: Option<String>,
+    /// 握手定下的协议版本；连上之前是 0
+    pub version: u16,
+    project_states: HashMap<String, project::ProjectState>,
+    /// 单个文件暂存区 / 工作区的差异，键是（项目，路径，是否暂存区）
+    pub file_diffs: HashMap<(String, String, bool), RemoteDiff>,
+    next_request: u64,
+    pending_requests: HashMap<u64, rd_core::proto::ProjectRequest>,
 }
 
 impl RemoteHost {
@@ -573,6 +584,11 @@ impl RemoteHost {
             written: Vec::new(),
             browse: None,
             opened: None,
+            version: 0,
+            project_states: HashMap::new(),
+            file_diffs: HashMap::new(),
+            next_request: 0,
+            pending_requests: HashMap::new(),
         }
     }
 
@@ -850,7 +866,8 @@ impl RemoteHost {
         while let Ok(ev) = self.conn.rx.try_recv() {
             match ev {
                 _ if self.dead => {} // 连接已作废：Ready、Closed 也不能再改状态（比如把“换会话没有应答”的原因覆盖掉）
-                ConnEvent::Ready => {
+                ConnEvent::Ready(version) => {
+                    self.version = version;
                     self.status = Status::Ready;
                     self.refresh_all();
                 }
@@ -991,6 +1008,7 @@ impl RemoteHost {
                     self.diffs.retain(|(project, _), _| project != &id);
                     self.dirs.retain(|(project, _), _| project != &id);
                     self.files.retain(|(project, _), _| project != &id);
+                    self.forget_project_state(&id);
                 }
                 // 项目列表是两段式：先骨架（git 字段为空），后台补齐后再推完整的。
                 // 骨架的“空”不代表“干净”，不能拿它覆盖已经显示出来的分支与改动标记。
@@ -1196,6 +1214,7 @@ impl RemoteHost {
                 self.notices.push((format!("{tool} 会话在等你"), false));
             }
             HostMsg::Error(e) => self.notices.push((e, true)),
+            HostMsg::ProjectReply { id, result } => self.on_project_reply(id, result),
             HostMsg::SwitchFailed(e) => {
                 if self.refresh_session.take().is_some() {
                     self.notices.push((e, true));

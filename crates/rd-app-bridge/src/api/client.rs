@@ -381,8 +381,11 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::External(list) => HostEvent::Externals {
             list: list.into_iter().map(Into::into).collect(),
         },
-        // Browse/Opened/GitReply 在 App 侧暂不用，先不转给 Dart
-        HostMsg::Browse(_) | HostMsg::Opened { .. } | HostMsg::GitReply { .. } => return None,
+        // Browse/Opened/GitReply/ProjectReply 在 App 侧暂不用，先不转给 Dart
+        HostMsg::Browse(_)
+        | HostMsg::Opened { .. }
+        | HostMsg::GitReply { .. }
+        | HostMsg::ProjectReply { .. } => return None,
     })
 }
 

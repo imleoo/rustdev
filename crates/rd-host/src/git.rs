@@ -356,38 +356,7 @@ async fn untracked_diff(dir: &Path, rel: Option<&str>, budget: usize) -> Result<
     Ok((out, truncated))
 }
 
-/// 工作区里一个有改动的文件（`git status --porcelain` 的一条）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Change {
-    /// 相对仓库根目录的路径，`/` 分隔。
-    pub path: String,
-    /// 重命名或复制时的原路径。
-    pub orig: Option<String>,
-    /// 暂存区状态（porcelain 的 X 列），无改动为 `' '`；未跟踪文件两列都是 `'?'`。
-    pub index: char,
-    /// 工作区状态（porcelain 的 Y 列）。
-    pub worktree: char,
-}
-
-impl Change {
-    pub fn untracked(&self) -> bool {
-        self.index == '?'
-    }
-    pub fn conflicted(&self) -> bool {
-        matches!(
-            (self.index, self.worktree),
-            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
-        )
-    }
-    /// 暂存区里有改动（VS Code 的“暂存的更改”）。
-    pub fn staged(&self) -> bool {
-        !self.untracked() && !self.conflicted() && self.index != ' '
-    }
-    /// 工作区里有改动（VS Code 的“更改”，含未跟踪与冲突）。
-    pub fn unstaged(&self) -> bool {
-        self.untracked() || self.conflicted() || self.worktree != ' '
-    }
-}
+pub use rd_core::proto::Change;
 
 /// 解析 `git status --porcelain=v1 -z`。
 pub fn parse_changes(raw: &str) -> Vec<Change> {

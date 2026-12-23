@@ -9,7 +9,7 @@ use crate::local::default_socket_path;
 use crate::local::local_pipe_name;
 use crate::local::LocalConn;
 use anyhow::{bail, Context, Result};
-use rd_core::proto::{ClientMsg, HostMsg, SessionInfo, PROTO_VERSION};
+use rd_core::proto::{ClientMsg, HostMsg, SessionInfo, LOCAL_PROTO_VERSION};
 use std::path::PathBuf;
 use tokio::sync::mpsc as async_mpsc;
 
@@ -146,11 +146,11 @@ async fn handshake<C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 ) -> Result<LocalConn<C>> {
     let mut conn = LocalConn::new(stream);
     conn.send(&ClientMsg::Hello {
-        version: PROTO_VERSION,
+        version: LOCAL_PROTO_VERSION,
     })
     .await?;
     match conn.recv::<HostMsg>().await? {
-        HostMsg::Hello { version } if version == PROTO_VERSION => Ok(conn),
+        HostMsg::Hello { version } if version == LOCAL_PROTO_VERSION => Ok(conn),
         HostMsg::Error(e) => bail!("host 拒绝连接：{e}"),
         _ => bail!("host 返回了意料之外的握手"),
     }

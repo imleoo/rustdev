@@ -268,7 +268,8 @@ pub fn save_markdown(
     write_text(&real, data, base_rev)
 }
 
-/// 本机界面的写入入口（不限扩展名）：同样在这里校验路径。**不能**接到手机协议上。
+/// 不限扩展名的写入入口：本机界面，以及协议 8 的 `WriteText`。同样在这里校验路径（`.git`、密钥等敏感名称拒绝）。
+/// 能连上宿主机的设备本来就能开终端，这条不增加能力；旧的 `WriteFile` 仍然只写 Markdown。
 pub fn save_local(
     project_dir: &Path,
     rel: &str,
@@ -612,6 +613,23 @@ mod win_files {
 pub struct EntryId {
     kind: u8,
     id: (u64, u64),
+}
+
+impl EntryId {
+    pub fn to_token(&self) -> rd_core::proto::EntryToken {
+        rd_core::proto::EntryToken {
+            kind: self.kind,
+            a: self.id.0,
+            b: self.id.1,
+        }
+    }
+
+    pub fn from_token(t: rd_core::proto::EntryToken) -> Self {
+        Self {
+            kind: t.kind,
+            id: (t.a, t.b),
+        }
+    }
 }
 
 /// 读一个目录项的身份（不跟随最后一级链接）。

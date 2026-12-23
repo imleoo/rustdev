@@ -17,7 +17,7 @@ use crate::{
 #[cfg(unix)]
 use anyhow::Context;
 use anyhow::{anyhow, bail, Result};
-use rd_core::proto::{ClientMsg, HostMsg, MAX_MSG, PROTO_VERSION};
+use rd_core::proto::{ClientMsg, HostMsg, LOCAL_PROTO_VERSION, MAX_MSG, PROTO_VERSION};
 use serde::{de::DeserializeOwned, Serialize};
 #[cfg(windows)]
 use std::path::Path;
@@ -269,16 +269,16 @@ async fn serve_conn<S: AsyncRead + AsyncWrite + Unpin>(
     tools: Arc<ToolRegistry>,
 ) -> Result<()> {
     match conn.recv::<ClientMsg>().await? {
-        ClientMsg::Hello { version } if version == PROTO_VERSION => {
-            conn.send(&HostMsg::Hello {
-                version: PROTO_VERSION,
-            })
-            .await?
+        // 本机通道的会话子集从版本 7 起没有变过：7 到当前版本的命令行都接受，按它的版本应答
+        ClientMsg::Hello { version }
+            if (LOCAL_PROTO_VERSION..=PROTO_VERSION).contains(&version) =>
+        {
+            conn.send(&HostMsg::Hello { version }).await?
         }
         _ => {
             let _ = conn
                 .send(&HostMsg::Error(format!(
-                    "expected Hello with version {PROTO_VERSION}"
+                    "expected Hello with version {LOCAL_PROTO_VERSION}..={PROTO_VERSION}"
                 )))
                 .await;
             bail!("bad hello");
@@ -472,6 +472,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         },
         // 项目、文件、git 只经远端通道提供，本机通道不开放
         ClientMsg::ListProjects
+        | ClientMsg::ProjectReq { .. }
         | ClientMsg::ListDir { .. }
         | ClientMsg::ReadFile { .. }
         | ClientMsg::WriteFile { .. }

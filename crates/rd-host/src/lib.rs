@@ -3,11 +3,13 @@ pub mod config;
 pub mod external;
 pub mod files;
 pub mod git;
+pub mod git_write;
 pub mod handler;
 pub mod ipc;
 pub mod local;
 pub mod local_client;
 pub mod notify;
+pub mod project_ops;
 pub mod projects;
 #[cfg(unix)]
 mod ptyio;
