@@ -206,6 +206,36 @@ fn a_client_from_another_account_cannot_reach_the_host() {
 }
 
 #[test]
+fn a_client_signed_out_elsewhere_is_told_to_sign_in_again() {
+    let w = world("revoked");
+    let r = remote(&w, "x");
+    r.refresh();
+    idle(&r);
+    w.clock.0.fetch_add(61, Ordering::SeqCst);
+    r.send_code(EMAIL.into());
+    idle(&r);
+    r.verify(EMAIL.into(), w.sms.code(EMAIL));
+    idle(&r);
+    let entry = r.view().hosts[0].clone();
+
+    // 同一把客户端密钥在别处退出账号；`r` 缓存的还是“已登录”和旧列表
+    let other = remote(&w, "x");
+    other.logout();
+    idle(&other);
+    assert!(matches!(r.view().login, Login::LoggedIn { .. }));
+
+    let mut h = r.connect(&entry);
+    let reason = pump_until(&mut h, "被拒绝", |h| match &h.status {
+        Status::Closed(r) => Some(r.clone()),
+        _ => None,
+    });
+    assert!(reason.contains("重新登录"), "{reason}");
+    assert_eq!(r.view().login, Login::LoggedOut);
+    assert!(r.view().hosts.is_empty());
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
 fn a_wrong_code_is_reported_and_leaves_the_client_logged_out() {
     let w = world("badcode");
     let r = remote(&w, "b");
