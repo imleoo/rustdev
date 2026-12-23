@@ -1,6 +1,6 @@
 # Unifying the local and remote views in the desktop UI
 
-Status: proposal, awaiting decision.
+Status: phases 0 to 3 implemented (2026-12-23), except that the file view shares only the editor and the line view; tabs, preview, find and quick open are still local only.
 
 **Recommendation:** share the view layer behind two data sources and gate actions by capability. Do not route the local UI through the protocol.
 

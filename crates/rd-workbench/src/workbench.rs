@@ -103,6 +103,45 @@ const TYPE_GROUP: Duration = Duration::from_millis(500);
 const MAX_UNDO: usize = 200;
 
 impl EditState {
+    /// 从磁盘内容起一份编辑缓冲（远程文件编辑用）：缓冲统一 `\n` 换行，写回时按原来的换行风格。
+    pub fn open(rel: &str, source: &str, base_rev: &str) -> Self {
+        let crlf = source.contains("\r\n");
+        let text = source.replace("\r\n", "\n");
+        let live = LiveHighlight::new(rel, text.split('\n').map(str::to_string).collect(), None);
+        Self {
+            orig: text.clone(),
+            text,
+            base_rev: base_rev.to_string(),
+            crlf,
+            changed_on_disk: false,
+            live,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_record: None,
+        }
+    }
+
+    /// 写回磁盘的内容。
+    pub fn disk_text(&self) -> String {
+        if self.crlf {
+            self.text.replace('\n', "\r\n")
+        } else {
+            self.text.clone()
+        }
+    }
+
+    /// 保存时用的基础版本号。
+    pub fn base_rev(&self) -> &str {
+        &self.base_rev
+    }
+
+    /// 磁盘上现在是 `disk`（版本 `rev`）：之后的“未保存”以它为准。
+    pub fn saved(&mut self, disk: &str, rev: &str) {
+        self.orig = disk.replace("\r\n", "\n");
+        self.base_rev = rev.to_string();
+        self.changed_on_disk = false;
+    }
+
     pub fn dirty(&self) -> bool {
         self.text != self.orig
     }
@@ -700,6 +739,11 @@ impl Workbench {
     /// 每个目录作为一个打开项目（测试与简单工具使用）。
     pub fn with_dirs(dirs: Vec<PathBuf>, cjk: bool, notify: Notify) -> Self {
         Self::new(ProjectRegistry::from_dirs(&dirs), cjk, notify)
+    }
+
+    /// 界面用中文。
+    pub fn cjk(&self) -> bool {
+        self.cjk
     }
 
     pub fn t(&self, zh: &'static str, en: &'static str) -> &'static str {

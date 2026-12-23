@@ -9,8 +9,11 @@ The desktop UI (`rd-host-ui`) acts as "a phone on a computer": sign in to the sa
 | Account sign-in (email / phone code) | ✅ | ✅ | The desktop uses a separate client key, device type `Phone` |
 | Host list of the account (online state) | ✅ | ✅ | Excluding itself (embedded host) |
 | Project list, file tree, read-only viewing, syntax highlighting | ✅ | ✅ | Reuses existing line rendering |
-| Git status, diff | ✅ | ✅ | |
-| Markdown edit and save (`rev` conflict detection) | ✅ | ✅ | Only `.md` / `.markdown` |
+| Git status, diff | ✅ | ✅ | Desktop: staged and unstaged diffs separately (protocol 8) |
+| Copy path, gray ignored entries | — | ✅ | Protocol 8; older hosts offer the relative path only |
+| New, rename, delete; edit any text file | — | ✅ | Protocol 8 |
+| Stage, unstage, commit, push | — | ✅ | Protocol 8 |
+| Markdown edit and save (`rev` conflict detection) | ✅ | ✅ | |
 | AI sessions: create (in a project), attach, input, resize, end | ✅ | ✅ | Reuses `TermCore` and the terminal widget; the top row of the right column (session tabs, new, tool choice) and the empty state reuse `ai_panel.rs`, the same code as the local UI |
 | Take over a CLI running on the host | ✅ | ✅ | `ListExternal` / `Takeover` |
 | Choose any directory on the host as a project, create a folder and `git init`, close a project | — | ✅ | New in protocol version 5, below |
@@ -38,6 +41,7 @@ flowchart LR
 | `rd-workbench/src/remote.rs` | UI independent: client key and account requests, one host connection (background task + channel), aggregating `HostMsg` into a drawable model |
 | `rd-workbench/src/term.rs` | `TermCore` gains a remote backend: snapshot/output from the remote connection, input/resize/end send `ClientMsg` |
 | `rd-host-ui/src/remote_ui.rs` | Remote view: left (projects and files, Git), middle (file / diff), right (AI terminal); sign-in and host picker dialogs |
+| `rd-host-ui/src/tree_view.rs`, `git_view.rs` | File tree, Source Control panel and push dialog, shared by the local and remote views; the code editor is shared too |
 | `rd-host-ui/src/widgets.rs` | Remote tabs in the tab bar and the "Connect to a remote host" entry |
 
 ## 3. Choosing directories and creating projects remotely
@@ -98,6 +102,8 @@ Compatibility: the host accepts versions 4 and 5 and answers with the client's v
 | Refreshing the host list drops the current connection | Account requests and the host connection share one server connection. "Refresh" while connected warns and disconnects first |
 | No automatic reconnect | A "Reconnect" button appears; the remote session remains, click its tab at the top of the right column to re-attach |
 | Clicking a path in the terminal does not jump to a remote file | Works in the local terminal, not yet remote |
-| Markdown has source editing only, no preview; non-`.md` files are read-only | Same as the phone (the protocol only allows writing Markdown) |
+| One open file per tab; no Markdown / HTML preview, find and replace, or quick open | These still exist only in the local view |
+| Hosts older than protocol 8 | Read-only except Markdown; upgrade the host |
+| Remote rename or delete does not check unsaved buffers on the host desktop | The host's next save reports the conflict |
 | No syntax coloring for files over 5000 lines | Coloring runs on the UI thread |
 | Changing server or pin in settings releases an established remote connection | The client is rebuilt with the new settings on next use |

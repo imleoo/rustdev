@@ -335,3 +335,118 @@ fn a_directory_can_be_browsed_created_opened_as_a_project_with_git_init_and_clos
     assert!(fresh.exists());
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+/// 协议 8：元数据（根路径、忽略项、改动）、文件增改删、任意文本保存、暂存提交推送。
+#[test]
+fn project_requests_cover_files_text_and_git_on_a_remote_host() {
+    use rd_workbench::remote::RemotePush;
+    let w = world("ops");
+    let demo = w.dir.join("demo");
+    std::fs::write(demo.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(demo.join("x.log"), "x").unwrap();
+    let remote_git = w.dir.join("origin.git");
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+    };
+    git(&w.dir, &["init", "-q", "--bare", "origin.git"]);
+    git(&demo, &["config", "user.name", "t"]);
+    git(&demo, &["config", "user.email", "t@t"]);
+    git(&demo, &["config", "commit.gpgsign", "false"]);
+    git(
+        &demo,
+        &["remote", "add", "origin", remote_git.to_str().unwrap()],
+    );
+
+    let r = remote(&w, "c");
+    let entry = login(&w, &r);
+    let mut h = r.connect(&entry);
+    let pid = pump_until(&mut h, "连接就绪", |h| {
+        (h.status == Status::Ready && h.projects_loaded).then(|| h.projects[0].id.clone())
+    });
+    assert!(h.supports_project_requests());
+    h.refresh_meta(&pid);
+    let meta = pump_until(&mut h, "元数据", |h| {
+        h.project_state(&pid).and_then(|s| s.meta.clone())
+    });
+    assert_eq!(meta.ignored, ["x.log"]);
+    assert!(meta.root.ends_with("demo"), "{}", meta.root);
+    assert!(meta.changes.iter().any(|c| c.path == "src/main.rs"));
+
+    // 新建 → 改名 → 删除
+    h.create_entry(&pid, "src", "new.rs", false);
+    pump_until(&mut h, "新建", |h| {
+        h.project_state_mut(&pid).created.take()
+    });
+    h.rename_entry(&pid, "src/new.rs", "renamed.rs");
+    pump_until(&mut h, "改名", |h| {
+        h.project_state_mut(&pid).created.take()
+    });
+    assert!(demo.join("src/renamed.rs").exists());
+
+    // 非 Markdown 文件的保存
+    h.read_file(&pid, "src/renamed.rs");
+    let rev = pump_until(&mut h, "读取", |h| {
+        h.files
+            .get(&(pid.clone(), "src/renamed.rs".into()))
+            .map(|f| f.rev.clone())
+    });
+    h.save_file(&pid, "src/renamed.rs", "fn a() {}\n", &rev);
+    pump_until(&mut h, "保存回执", |h| {
+        (!h.written.is_empty()).then_some(())
+    });
+    assert_eq!(
+        std::fs::read_to_string(demo.join("src/renamed.rs")).unwrap(),
+        "fn a() {}\n"
+    );
+
+    h.identify_entry(&pid, "src/renamed.rs");
+    let (path, token) = pump_until(&mut h, "条目身份", |h| {
+        h.project_state_mut(&pid).identity.take()
+    });
+    h.delete_entry(&pid, &path, token);
+    pump_until(&mut h, "删除", |_| {
+        (!demo.join("src/renamed.rs").exists()).then_some(())
+    });
+
+    // 单文件差异、暂存、提交、推送
+    h.request_file_diff(&pid, "src/main.rs", false);
+    let diff = pump_until(&mut h, "差异", |h| {
+        h.file_diffs
+            .get(&(pid.clone(), "src/main.rs".into(), false))
+            .cloned()
+    });
+    assert!(diff.text.contains("hello"), "{}", diff.text);
+    let finished = |h: &mut RemoteHost, pid: &str| {
+        h.project_state(pid)
+            .filter(|s| s.busy.is_none())
+            .and_then(|s| s.last_op.clone())
+    };
+    h.git_stage_all(&pid);
+    let op = pump_until(&mut h, "暂存", |h| finished(h, &pid));
+    assert!(op.ok, "{op:?}");
+    h.git_commit(&pid, "remote commit".into());
+    let op = pump_until(&mut h, "提交", |h| {
+        finished(h, &pid).filter(|o| o.title == "commit")
+    });
+    assert!(op.ok, "{op:?}");
+    assert_eq!(h.project_state(&pid).unwrap().commits_made, 1);
+    h.request_push_plan(&pid);
+    let plan = pump_until(&mut h, "推送计划", |h| {
+        match &h.project_state(&pid)?.push {
+            RemotePush::Ready(p) => Some(p.clone()),
+            RemotePush::Failed(e) => panic!("{e}"),
+            _ => None,
+        }
+    });
+    assert!(plan.new_upstream && plan.ahead >= 1, "{plan:?}");
+    h.confirm_push(&pid);
+    let op = pump_until(&mut h, "推送", |h| {
+        finished(h, &pid).filter(|o| o.title == "push")
+    });
+    assert!(op.ok, "{op:?}");
+}

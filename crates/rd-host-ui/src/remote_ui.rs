@@ -1,14 +1,25 @@
 //! 远程宿主机视图：登录同一账号后，像手机端一样操作账号下另一台宿主机的项目、文件、git 与 AI 会话。
 //! 数据与连接在 `rd_workbench::remote`，这里只管绘制与交互。设计与约束见 docs/Host-UI-Remote-Hosts.md。
 
-use crate::{ai_panel, panes, terminal, widgets};
+use crate::{
+    ai_panel,
+    git_view::{self, GitAction, PushInfo, PushState},
+    panes, terminal,
+    tree_view::{self, TreeAction, TreeEdit, TreeEditKind},
+    widgets,
+};
 use eframe::egui::{self, Color32, RichText};
-use rd_core::proto::{ExternalInfo, ExternalStatus};
+use rd_core::proto::{
+    Change, EntryToken, ExternalInfo, ExternalStatus, FEATURE_FILE_OPS, FEATURE_GIT_WRITE,
+    FEATURE_WRITE_TEXT,
+};
 use rd_workbench::{
     highlight::{self, Run},
-    remote::{AccountView, ClientCfg, HostEntry, Load, Login, Remote, RemoteHost, Status},
+    remote::{
+        AccountView, ClientCfg, HostEntry, Load, Login, Remote, RemoteHost, RemotePush, Status,
+    },
     terminals::{assess, Assess, Caveat},
-    workbench::Tone,
+    workbench::{status_of, EditState, Tone, TreeRow},
     Notify,
 };
 use std::{
@@ -38,18 +49,21 @@ enum Open {
         project: String,
         path: Option<String>,
     },
+    /// 单个文件在暂存区或工作区的差异（协议 8 起）
+    Change {
+        project: String,
+        path: String,
+        staged: bool,
+    },
 }
 
 /// 正在编辑的 Markdown：`rev` 是读取时的版本号，保存时带回去做冲突检测。
 struct EditBuf {
     project: String,
     path: String,
-    text: String,
-    rev: String,
-    dirty: bool,
-    /// 已发出、还没收到回执的保存请求，按发送顺序排。
-    /// 回执里是宿主机写入后文件内容的 SHA-256，按它找到对应的那一次请求：
-    /// 超时、失败、迟到的回执都不会被错配到别的请求上；等待期间继续输入的内容仍是未保存。
+    ed: EditState,
+    /// 已发出、还没收到回执的保存。回执只带版本号，靠 [`InFlight::rev`] 对应到某一次发送：
+    /// 只留最后一次的话，连续保存时前一次的回执会对不上号，下一次保存就拿旧版本号、被宿主机判为冲突。
     in_flight: VecDeque<InFlight>,
 }
 
@@ -67,7 +81,20 @@ const MAX_IN_FLIGHT: usize = 8;
 const SAVE_RETRY_AFTER: Duration = Duration::from_secs(3);
 
 impl EditBuf {
-    /// 登记一次已发出的保存。
+    fn new(project: &str, path: &str, source: &str, rev: &str) -> Self {
+        Self {
+            project: project.into(),
+            path: path.into(),
+            ed: EditState::open(path, source, rev),
+            in_flight: VecDeque::new(),
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.ed.dirty()
+    }
+
+    /// 登记一次已发出的保存，`text` 是实际写回的内容（原来的换行风格）。
     fn sent(&mut self, text: &str) {
         let rev = rd_host::files::rev_of(text.as_bytes());
         self.in_flight.retain(|f| f.rev != rev);
@@ -90,16 +117,13 @@ impl EditBuf {
 
     /// 收到一次保存回执 `rev`：磁盘上现在就是那一次发送的文本，只有编辑缓冲仍和它一致才算保存完。
     /// 返回磁盘上的文本；回执对不上任何已登记的请求（已被忘掉的旧请求）时返回 `None`，
-    /// 这时只更新版本号，不动“未保存”状态。
+    /// 这时版本号和“未保存”状态都不动。
     fn on_saved(&mut self, rev: &str) -> Option<String> {
         // 只有对上自己发出的那一次保存才能推进基础版本；对不上的回执（比如放弃编辑后又重新开始编辑，旧回执才到）
         // 不能让新缓冲的基础版本变成它：否则下一次保存会越过冲突检查，静默覆盖那次保存写进去的内容
         let i = self.in_flight.iter().position(|f| f.rev == rev)?;
         let sent = self.in_flight.drain(..=i).next_back()?.text;
-        self.rev = rev.to_string();
-        if self.text == sent {
-            self.dirty = false;
-        }
+        self.ed.saved(&sent, rev);
         Some(sent)
     }
 }
@@ -150,6 +174,15 @@ struct TabState {
     last_grid: (u16, u16),
     /// 共享会话挂接后，宿主机可能因挂接数变化重设 PTY；只补发一次最终尺寸。
     refit_at: Option<Instant>,
+    tree_edit: Option<TreeEdit>,
+    tree_edit_focus: bool,
+    /// 刚提交的新建 / 改名要在成功后打开或展开的路径：（路径，是不是文件）
+    pending_open: Option<(String, bool)>,
+    /// 删除确认框：（项目，路径，名字，条目身份）
+    delete_confirm: Option<(String, String, String, EntryToken)>,
+    commit_msg: String,
+    commits_seen: u64,
+    collapsed: [bool; 2],
 }
 
 /// "打开远程目录"对话框的状态。
@@ -280,33 +313,37 @@ fn is_markdown(path: &str) -> bool {
 }
 
 /// `git status --short --branch` 的一行：`(状态字母, 路径)`。重命名取新路径；`##` 开头的分支行不算。
-fn parse_status_line(line: &str) -> Option<(char, String)> {
+/// `git status --short` 的一行。协议 8 之前的宿主机只给这种文本。
+fn parse_status_line(line: &str) -> Option<Change> {
     if line.starts_with("##") || line.len() < 4 {
         return None;
     }
     let (xy, rest) = line.split_at(2);
+    let mut xy = xy.chars();
+    let (index, worktree) = (xy.next()?, xy.next()?);
     let path = rest.trim_start();
-    let path = path
-        .rsplit_once(" -> ")
-        .map_or(path, |(_, new)| new)
-        .trim_matches('"');
-    let letter = if xy.contains('U') || xy == "AA" || xy == "DD" {
-        'U'
-    } else if xy == "??" {
-        '?'
-    } else {
-        xy.chars().find(|c| *c != ' ').unwrap_or('M')
+    let (orig, path) = match path.split_once(" -> ") {
+        Some((old, new)) => (Some(old.trim_matches('"').to_string()), new),
+        None => (None, path),
     };
-    (!path.is_empty()).then(|| (letter, path.to_string()))
+    let path = path.trim_matches('"');
+    (!path.is_empty()).then(|| Change {
+        path: path.to_string(),
+        orig,
+        index,
+        worktree,
+    })
 }
 
-fn status_tone(letter: char) -> Tone {
-    match letter {
-        'A' | '?' => Tone::Added,
-        'D' => Tone::Deleted,
-        'R' | 'C' => Tone::Renamed,
-        'U' => Tone::Conflict,
-        _ => Tone::Modified,
+/// 当前项目的改动：协议 8 用结构化的元数据，旧宿主机解析状态文本。
+fn changes_of(host: &RemoteHost, pid: &str) -> Vec<Change> {
+    match host.project_state(pid).and_then(|s| s.meta.as_ref()) {
+        Some(m) => m.changes.clone(),
+        None => host
+            .git_status
+            .get(pid)
+            .map(|t| t.lines().filter_map(parse_status_line).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -339,8 +376,8 @@ fn open_file(
     pid: &str,
     path: &str,
 ) {
-    if st.edit.as_ref().is_some_and(|e| e.dirty) {
-        notices.push(("当前 Markdown 有未保存的修改：先保存或放弃".into(), true));
+    if st.edit.as_ref().is_some_and(|e| e.dirty()) {
+        notices.push(("当前文件有未保存的修改：先保存或放弃".into(), true));
         return;
     }
     st.edit = None;
@@ -359,8 +396,8 @@ fn open_diff(
     pid: &str,
     path: Option<&str>,
 ) {
-    if st.edit.as_ref().is_some_and(|e| e.dirty) {
-        notices.push(("当前 Markdown 有未保存的修改：先保存或放弃".into(), true));
+    if st.edit.as_ref().is_some_and(|e| e.dirty()) {
+        notices.push(("当前文件有未保存的修改：先保存或放弃".into(), true));
         return;
     }
     st.edit = None;
@@ -460,15 +497,15 @@ impl RemoteUi {
         let host = self.host.as_ref().unwrap();
         let rev = host.files[&(project.clone(), path.clone())].rev.clone();
         host.write_file(&project, &path, text, &rev);
-        let mut e = EditBuf {
-            project,
-            path,
-            text: text.into(),
-            rev,
-            dirty: true,
-            in_flight: VecDeque::new(),
-        };
-        e.sent(text);
+        let f = &self.host.as_ref().unwrap().files[&(project.clone(), path.clone())];
+        let mut e = EditBuf::new(&project, &path, &f.text, &f.rev);
+        e.ed.text = text.to_string();
+        let disk = e.ed.disk_text();
+        self.host
+            .as_mut()
+            .unwrap()
+            .save_file(&project, &path, &disk, e.ed.base_rev());
+        e.sent(&disk);
         st.edit = Some(e);
     }
 
@@ -483,6 +520,26 @@ impl RemoteUi {
             .or_default()
             .pending_new_project = pid.clone();
         host.new_session(tool, pid.as_deref(), 24, 80);
+    }
+
+    /// 测试用：当前标签文件树画出来的那些行。
+    #[cfg(test)]
+    pub(crate) fn tree_view_rows(&self) -> Vec<TreeRow> {
+        let (Some(a), Some(host)) = (self.active, self.host.as_ref()) else {
+            return vec![];
+        };
+        let st = &self.tabs[a].st;
+        st.project
+            .as_deref()
+            .map(|p| tree_rows(host, st, p))
+            .unwrap_or_default()
+    }
+
+    /// 测试用：和右键“删除…”发同样的请求。
+    #[cfg(test)]
+    pub(crate) fn identify_in_tab(&mut self, path: &str) {
+        let pid = self.active_project().unwrap();
+        self.host.as_mut().unwrap().identify_entry(&pid, path);
     }
 
     #[cfg(test)]
@@ -509,7 +566,7 @@ impl RemoteUi {
     pub fn has_unsaved(&self) -> bool {
         self.tabs
             .iter()
-            .any(|t| t.st.edit.as_ref().is_some_and(|e| e.dirty))
+            .any(|t| t.st.edit.as_ref().is_some_and(|e| e.dirty()))
     }
 
     /// 屏幕上**真的有**一个远程对话框：账号 / 连接面板，或当前显示的、已连接的远程标签里的目录选择 / 接管确认。
@@ -521,10 +578,17 @@ impl RemoteUi {
         }
         let ready = matches!(self.host.as_ref().map(|h| &h.status), Some(Status::Ready));
         ready
-            && self
-                .active
-                .and_then(|i| self.tabs.get(i))
-                .is_some_and(|t| t.st.takeover.is_some() || t.st.picker.is_some())
+            && self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| {
+                t.st.takeover.is_some()
+                    || t.st.picker.is_some()
+                    || t.st.delete_confirm.is_some()
+                    || t.st.project.as_deref().is_some_and(|p| {
+                        self.host
+                            .as_ref()
+                            .and_then(|h| h.project_state(p))
+                            .is_some_and(|s| s.push != RemotePush::Idle)
+                    })
+            })
     }
 
     pub fn strip(&self) -> Vec<StripTab> {
@@ -538,7 +602,7 @@ impl RemoteUi {
                     None => format!("远程宿主机 · {}", t.entry.name),
                 },
                 active: self.active == Some(i),
-                dirty: t.st.edit.as_ref().is_some_and(|e| e.dirty),
+                dirty: t.st.edit.as_ref().is_some_and(|e| e.dirty()),
             })
             .collect()
     }
@@ -617,7 +681,7 @@ impl RemoteUi {
         if i >= self.tabs.len() {
             return;
         }
-        if self.tabs[i].st.edit.as_ref().is_some_and(|e| e.dirty) {
+        if self.tabs[i].st.edit.as_ref().is_some_and(|e| e.dirty()) {
             self.notices.push((
                 "这个标签里的 Markdown 有未保存的修改：先保存或放弃".into(),
                 true,
@@ -742,7 +806,7 @@ impl RemoteUi {
             let t = &self.tabs[i];
             let gone = t.entry.id == id
                 && t.st.project.as_deref().is_some_and(|p| !listed(p))
-                && !t.st.edit.as_ref().is_some_and(|e| e.dirty);
+                && !t.st.edit.as_ref().is_some_and(|e| e.dirty());
             if !gone {
                 continue;
             }
@@ -1141,6 +1205,7 @@ impl RemoteUi {
         }
 
         let tabs_id = self.tabs[i].entry.id.clone();
+        let notify = self.notify.clone();
         let (tabs, host, hs, notices) = (
             &mut self.tabs,
             self.host.as_mut().unwrap(),
@@ -1191,6 +1256,7 @@ impl RemoteUi {
                 .cloned()
                 .unwrap_or_default();
         }
+        apply_project_state(host, st, notices);
         // 显示终端时及时发现其他端的加入、退出和键盘引起的行列变化。
         let interval = if host.term.is_some() {
             Duration::from_secs(1)
@@ -1205,10 +1271,20 @@ impl RemoteUi {
             self.last_poll = Instant::now();
             host.send(rd_core::proto::ClientMsg::ListExternal);
             // 上一次请求还没回（或失败了）就不再自动发：慢仓库上否则请求越积越多，失败的由用户手动刷新
-            if st.side == Side::Git {
-                if let Some(p) = st.project.clone() {
+            if let Some(p) = st.project.clone() {
+                if host.supports_project_requests() {
+                    host.ensure_meta(&p, POLL);
+                } else if st.side == Side::Git {
                     host.poll_git(&p);
                 }
+            }
+            if let Some(Open::Change {
+                project,
+                path,
+                staged,
+            }) = st.open.clone()
+            {
+                host.request_file_diff(&project, &path, staged);
             }
             if let Some(Open::Diff { project, path }) = st.open.clone() {
                 host.poll_diff(&project, path.as_deref());
@@ -1255,10 +1331,11 @@ impl RemoteUi {
                     .inner_margin(8),
             )
             .show(ui, |ui| {
-                center_pane(ui, host, st);
+                center_pane(ui, host, st, &notify);
             });
 
         picker_dialog(&ctx, host, st, hs, &name, notices, &mut goto);
+        project_dialogs(&ctx, host, st);
         // 接管确认
         if let Some(info) = st.takeover.clone() {
             let mut decision = None;
@@ -1333,10 +1410,11 @@ fn side_pane(
                 host.refresh_all();
                 if let Some(p) = &st.project {
                     host.refresh_git(p);
+                    host.refresh_meta(p);
                 }
                 match &st.open {
                     Some(Open::File { project, path })
-                        if !st.edit.as_ref().is_some_and(|e| e.dirty) =>
+                        if !st.edit.as_ref().is_some_and(|e| e.dirty()) =>
                     {
                         host.read_file(project, path)
                     }
@@ -1439,9 +1517,9 @@ fn side_pane(
             }
         });
     });
-    if st.edit.as_ref().is_some_and(|e| e.dirty) && close_project.is_some() {
+    if st.edit.as_ref().is_some_and(|e| e.dirty()) && close_project.is_some() {
         notices.push((
-            "当前 Markdown 有未保存的修改：先保存或放弃，再关闭项目".into(),
+            "当前文件有未保存的修改：先保存或放弃，再关闭项目".into(),
             true,
         ));
         close_project = None;
@@ -1458,11 +1536,10 @@ fn side_pane(
         return;
     };
 
-    let changes: Vec<(char, String)> = host
-        .git_status
-        .get(&pid)
-        .map(|t| t.lines().filter_map(parse_status_line).collect())
-        .unwrap_or_default();
+    // 协议 8：第一次显示这个项目就要元数据（根路径、忽略项、改动）
+    host.ensure_meta(&pid, Duration::MAX);
+    let changes = changes_of(host, &pid);
+    let file_ops = host.has_feature(&pid, FEATURE_FILE_OPS);
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         if ui
@@ -1482,6 +1559,31 @@ fn side_pane(
         {
             st.side = Side::Git;
             host.refresh_git(&pid);
+            host.refresh_meta(&pid);
+        }
+        if file_ops && st.side == Side::Files {
+            let mut kind = None;
+            ui.menu_button("＋", |ui| {
+                if ui.button("新建文件").clicked() {
+                    kind = Some(TreeEditKind::NewFile);
+                    ui.close();
+                }
+                if ui.button("新建文件夹").clicked() {
+                    kind = Some(TreeEditKind::NewDir);
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("在项目根新建文件或文件夹");
+            if let Some(kind) = kind {
+                st.tree_edit = Some(TreeEdit {
+                    kind,
+                    rel: String::new(),
+                    draft: String::new(),
+                    pid: Some(pid.clone()),
+                });
+                st.tree_edit_focus = true;
+            }
         }
     });
     ui.separator();
@@ -1773,6 +1875,71 @@ fn picker_dialog(
     }
 }
 
+/// 远程项目的树，摊平成和本机一样的行。
+fn tree_rows(host: &RemoteHost, st: &TabState, pid: &str) -> Vec<TreeRow> {
+    fn walk(
+        host: &RemoteHost,
+        st: &TabState,
+        pid: &str,
+        changes: &[Change],
+        dir: (&str, usize, bool),
+        out: &mut Vec<TreeRow>,
+    ) {
+        let (dir, depth, in_ignored) = dir;
+        let Some(entries) = host.dirs.get(&(pid.to_string(), dir.to_string())) else {
+            return;
+        };
+        let mut sorted: Vec<_> = entries
+            .iter()
+            .filter(|e| e.name != ".git" && e.name != ".DS_Store")
+            .collect();
+        sorted.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let ignored_set = host.project_state(pid).map(|s| &s.ignored);
+        for e in sorted {
+            let rel = join(dir, &e.name);
+            let expanded = e.is_dir && st.expanded.contains(&(pid.to_string(), rel.clone()));
+            let key = if e.is_dir {
+                format!("{rel}/")
+            } else {
+                rel.clone()
+            };
+            let ignored = in_ignored || ignored_set.is_some_and(|s| s.contains(&key));
+            let status = (!e.is_dir)
+                .then(|| changes.iter().find(|c| c.path == rel))
+                .flatten()
+                .map(|c| status_of(c, false));
+            let dirty = e.is_dir && changes.iter().any(|c| c.path.starts_with(&key));
+            out.push(TreeRow {
+                rel: rel.clone(),
+                name: e.name.clone(),
+                depth,
+                is_dir: e.is_dir,
+                expanded,
+                status,
+                dirty,
+                ignored,
+            });
+            if expanded {
+                walk(host, st, pid, changes, (&rel, depth + 1, ignored), out);
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(
+        host,
+        st,
+        pid,
+        &changes_of(host, pid),
+        ("", 0, false),
+        &mut out,
+    );
+    out
+}
+
 fn file_tree(
     ui: &mut egui::Ui,
     host: &mut RemoteHost,
@@ -1781,53 +1948,13 @@ fn file_tree(
     pid: &str,
 ) {
     ensure_dir(host, st, pid, "");
-    let active = match &st.open {
-        Some(Open::File { project, path }) if project == pid => Some(path.clone()),
-        _ => None,
-    };
-    // 先把要显示的行摊平成列表，再画：画的过程中点击会改 `st`，不能同时借着它遍历
-    struct Line {
-        rel: String,
-        name: String,
-        depth: usize,
-        is_dir: bool,
-        expanded: bool,
-    }
-    fn walk(
-        host: &RemoteHost,
-        st: &TabState,
-        pid: &str,
-        dir: &str,
-        depth: usize,
-        out: &mut Vec<Line>,
-    ) {
-        let Some(entries) = host.dirs.get(&(pid.to_string(), dir.to_string())) else {
-            return;
-        };
-        let mut sorted: Vec<_> = entries.iter().collect();
-        sorted.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        for e in sorted {
-            let rel = join(dir, &e.name);
-            let expanded = e.is_dir && st.expanded.contains(&(pid.to_string(), rel.clone()));
-            out.push(Line {
-                rel: rel.clone(),
-                name: e.name.clone(),
-                depth,
-                is_dir: e.is_dir,
-                expanded,
-            });
-            if expanded {
-                walk(host, st, pid, &rel, depth + 1, out);
-            }
+    for (project, dir) in st.expanded.clone() {
+        // 改名、删除之后缓存被丢掉、或重连后：展开着的目录重新要一遍
+        if project == pid {
+            ensure_dir(host, st, pid, &dir);
         }
     }
-    let mut lines = vec![];
-    walk(host, st, pid, "", 0, &mut lines);
-    if lines.is_empty() && !host.dirs.contains_key(&(pid.to_string(), String::new())) {
+    if !host.dirs.contains_key(&(pid.to_string(), String::new())) {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(
@@ -1838,33 +1965,201 @@ fn file_tree(
         });
         return;
     }
-    let mut clicked: Option<(String, bool)> = None;
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .id_salt("remote_tree")
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for l in &lines {
-                let mut row = widgets::Row::new(&l.name);
-                row.tree_entry = true;
-                row.depth = l.depth;
-                row.chevron = l.is_dir.then_some(l.expanded);
-                row.selected = !l.is_dir && active.as_deref() == Some(l.rel.as_str());
-                if widgets::row(ui, &row, &[]).response.clicked() {
-                    clicked = Some((l.rel.clone(), l.is_dir));
+    let active = match &st.open {
+        Some(Open::File { project, path }) if project == pid => Some(path.clone()),
+        _ => None,
+    };
+    let rows = tree_rows(host, st, pid);
+    let root = host
+        .project_state(pid)
+        .and_then(|s| s.meta.as_ref())
+        .map(|m| m.root.clone());
+    let actions = tree_view::show(
+        ui,
+        "remote_tree",
+        &tree_view::Tree {
+            rows: &rows,
+            selected: active.as_deref(),
+            pid: Some(pid),
+            root: root.as_deref(),
+            file_ops: host.has_feature(pid, FEATURE_FILE_OPS),
+            cjk: true,
+        },
+        &mut st.tree_edit,
+        &mut st.tree_edit_focus,
+    );
+    for a in actions {
+        match a {
+            TreeAction::Toggle(rel) => {
+                let key = (pid.to_string(), rel.clone());
+                if !st.expanded.remove(&key) {
+                    st.expanded.insert(key);
+                    ensure_dir(host, st, pid, &rel);
                 }
             }
-        });
-    if let Some((rel, is_dir)) = clicked {
-        if is_dir {
-            let key = (pid.to_string(), rel.clone());
-            if !st.expanded.remove(&key) {
-                st.expanded.insert(key);
+            TreeAction::Expand(rel) => {
+                st.expanded.insert((pid.to_string(), rel.clone()));
                 ensure_dir(host, st, pid, &rel);
             }
-        } else {
-            open_file(host, st, notices, pid, &rel);
+            TreeAction::Open { rel, .. } => open_file(host, st, notices, pid, &rel),
+            TreeAction::Commit(edit, name) => commit_tree_edit(host, st, notices, pid, edit, &name),
+            TreeAction::Delete { rel, .. } => {
+                if unsaved_under(st, pid, &rel) {
+                    notices.push(("有未保存的修改，先保存或放弃再删除".into(), true));
+                } else {
+                    host.identify_entry(pid, &rel);
+                }
+            }
         }
+    }
+}
+
+fn under(path: &str, rel: &str) -> bool {
+    path.strip_prefix(rel)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn unsaved_under(st: &TabState, pid: &str, rel: &str) -> bool {
+    st.edit
+        .as_ref()
+        .is_some_and(|e| e.dirty() && e.project == pid && under(&e.path, rel))
+}
+
+/// 改名或删除的目标正开着：关掉视图，免得对着一个不存在的路径反复读取。
+fn close_under(st: &mut TabState, pid: &str, rel: &str) {
+    let hit = match &st.open {
+        Some(Open::File { project, path }) | Some(Open::Change { project, path, .. }) => {
+            project == pid && under(path, rel)
+        }
+        _ => false,
+    };
+    if hit {
+        st.open = None;
+        st.edit = None;
+    }
+}
+
+fn commit_tree_edit(
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    notices: &mut Vec<(String, bool)>,
+    pid: &str,
+    edit: TreeEdit,
+    name: &str,
+) {
+    if edit.pid.as_deref() != Some(pid) {
+        notices.push(("项目已切换，这次新建 / 重命名已取消".into(), true));
+        return;
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return; // 空名字等于取消
+    }
+    match edit.kind {
+        TreeEditKind::NewFile | TreeEditKind::NewDir => {
+            let is_file = edit.kind == TreeEditKind::NewFile;
+            st.pending_open = Some((join(&edit.rel, name), is_file));
+            host.create_entry(pid, &edit.rel, name, !is_file);
+        }
+        TreeEditKind::Rename => {
+            if unsaved_under(st, pid, &edit.rel) {
+                notices.push(("有未保存的修改，先保存或放弃再重命名".into(), true));
+                return;
+            }
+            close_under(st, pid, &edit.rel);
+            st.pending_open = None;
+            host.rename_entry(pid, &edit.rel, name);
+        }
+    }
+}
+
+/// 项目请求的结果里需要界面接手的部分。
+fn apply_project_state(
+    host: &mut RemoteHost,
+    st: &mut TabState,
+    notices: &mut Vec<(String, bool)>,
+) {
+    let Some(pid) = st.project.clone() else {
+        return;
+    };
+    if host.project_state(&pid).is_none() {
+        return;
+    }
+    let state = host.project_state_mut(&pid);
+    let (created, identity, commits) = (
+        state.created.take(),
+        state.identity.take(),
+        state.commits_made,
+    );
+    if commits != st.commits_seen {
+        st.commits_seen = commits;
+        st.commit_msg.clear();
+    }
+    if let Some((path, token)) = identity {
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        st.delete_confirm = Some((pid.clone(), path, name, token));
+    }
+    if let Some(path) = created {
+        match st.pending_open.take() {
+            Some((want, true)) if want == path => open_file(host, st, notices, &pid, &path),
+            Some((want, false)) if want == path => {
+                st.expanded.insert((pid.clone(), path));
+            }
+            other => st.pending_open = other,
+        }
+    }
+}
+
+/// 删除与推送的确认框。
+fn project_dialogs(ctx: &egui::Context, host: &mut RemoteHost, st: &mut TabState) {
+    if let Some((pid, path, name, token)) = st.delete_confirm.clone() {
+        let mut decision = None;
+        widgets::dialog(ctx, "remote_delete", "删除？", 400.0, |ui| {
+            ui.label(tree_view::delete_body(&name, true));
+            widgets::dialog_actions(ui, |ui| {
+                if widgets::danger_button(ui, "删除").clicked() {
+                    decision = Some(true);
+                }
+                if widgets::secondary_button(ui, "取消").clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
+        if decision.is_none() && widgets::escape_pressed(ctx) {
+            decision = Some(false);
+        }
+        if let Some(yes) = decision {
+            st.delete_confirm = None;
+            if yes {
+                close_under(st, &pid, &path);
+                host.delete_entry(&pid, &path, token);
+            }
+        }
+    }
+    let Some(pid) = st.project.clone() else {
+        return;
+    };
+    let Some(push) = host.project_state(&pid).map(|s| s.push.clone()) else {
+        return;
+    };
+    let state = match &push {
+        RemotePush::Idle => return,
+        RemotePush::Loading => PushState::Loading,
+        RemotePush::Failed(e) => PushState::Failed(e),
+        RemotePush::Ready(p) => PushState::Ready(PushInfo {
+            branch: &p.branch,
+            remote: &p.remote,
+            remote_branch: &p.remote_branch,
+            url: &p.url,
+            ahead: p.ahead as usize,
+            new_upstream: p.new_upstream,
+            commits: &p.commits,
+        }),
+    };
+    match git_view::push_dialog(ctx, &state, true) {
+        Some(true) => host.confirm_push(&pid),
+        Some(false) => host.dismiss_push_plan(&pid),
+        None => {}
     }
 }
 
@@ -1874,78 +2169,111 @@ fn git_list(
     st: &mut TabState,
     notices: &mut Vec<(String, bool)>,
     pid: &str,
-    changes: &[(char, String)],
+    changes: &[Change],
 ) {
-    if !host.git_status.contains_key(pid) {
+    let structured = host.supports_project_requests();
+    let meta = host.project_state(pid).and_then(|s| s.meta.as_ref());
+    let loaded = if structured {
+        meta.is_some()
+    } else {
+        host.git_status.contains_key(pid)
+    };
+    if !loaded {
         // 每帧都会走到这里：只在第一次发请求，之后等应答；宿主机回了失败就显示原因，由用户点 ⟳ 重试
-        match host.ensure_git(pid) {
-            Load::Failed(e) => {
+        let load = (!structured).then(|| host.ensure_git(pid));
+        if let Some(Load::Failed(e)) = load {
+            ui.label(
+                RichText::new(format!("读取 git 状态失败：{e}"))
+                    .small()
+                    .color(panes::warn_color()),
+            );
+            ui.label(
+                RichText::new("这个项目可能不是 git 仓库，或宿主机正忙。点上方 ⟳ 重试")
+                    .small()
+                    .color(panes::weak_color()),
+            );
+        } else {
+            ui.horizontal(|ui| {
+                ui.spinner();
                 ui.label(
-                    RichText::new(format!("读取 git 状态失败：{e}"))
-                        .small()
-                        .color(panes::warn_color()),
-                );
-                ui.label(
-                    RichText::new("这个项目可能不是 git 仓库，或宿主机正忙。点上方 ⟳ 重试")
+                    RichText::new("正在读取 git 状态…")
                         .small()
                         .color(panes::weak_color()),
                 );
-            }
-            _ => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(
-                        RichText::new("正在读取 git 状态…")
-                            .small()
-                            .color(panes::weak_color()),
-                    );
-                });
-                // 第一次请求就卡住：没有内容时也要说明，不能只有一个一直转的圈
-                if let Some(note) = host.git_note(pid) {
-                    ui.label(RichText::new(note).small().color(panes::warn_color()));
-                }
+            });
+            // 第一次请求就卡住：没有内容时也要说明，不能只有一个一直转的圈
+            if let Some(note) = host.git_note(pid) {
+                ui.label(RichText::new(note).small().color(panes::warn_color()));
             }
         }
         return;
     }
-    if let Some(note) = host.git_note(pid) {
-        ui.label(
-            RichText::new(format!("{note}；点上方 ⟳ 重试"))
-                .small()
-                .color(panes::warn_color()),
-        );
-    }
-    if changes.is_empty() {
-        ui.label(RichText::new("没有未提交的改动").color(panes::weak_color()));
-        return;
-    }
+    let state = host.project_state(pid);
+    let meta = state.and_then(|s| s.meta.as_ref());
+    let not_a_repo =
+        meta.is_some_and(|m| m.git_error.is_some() && m.branch.is_none()) && changes.is_empty();
+    let note = (!structured)
+        .then(|| host.git_note(pid))
+        .flatten()
+        .map(|n| (format!("{n}；点上方 ⟳ 重试"), true));
+    let selected = match &st.open {
+        Some(Open::Change {
+            project,
+            path,
+            staged,
+        }) if project == pid => Some((path.as_str(), Some(*staged))),
+        Some(Open::Diff {
+            project,
+            path: Some(path),
+        }) if project == pid => Some((path.as_str(), Some(false))),
+        _ => None,
+    };
     let all_active = matches!(&st.open, Some(Open::Diff { project, path: None }) if project == pid);
-    let mut clicked: Option<Option<String>> = None;
-    egui::ScrollArea::vertical().auto_shrink(false).id_salt("remote_git").show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let mut all = widgets::Row::new("全部改动");
-        all.strong = true;
-        all.selected = all_active;
-        if widgets::row(ui, &all, &[]).response.clicked() {
-            clicked = Some(None);
-        }
-        for (letter, path) in changes {
-            let tone = status_tone(*letter);
-            let l = letter.to_string();
-            let name = path.rsplit('/').next().unwrap_or(path);
-            let dir = path.strip_suffix(name).unwrap_or("").trim_end_matches('/');
-            let mut row = widgets::Row::new(name);
-            row.color = Some(panes::tone_color(tone));
-            row.right = Some((&l, panes::tone_color(tone)));
-            row.hint = (!dir.is_empty()).then_some(dir);
-            row.selected = matches!(&st.open, Some(Open::Diff { project, path: Some(p) }) if project == pid && p == path);
-            if widgets::row(ui, &row, &[]).response.clicked() {
-                clicked = Some(Some(path.clone()));
+    let staged: Vec<Change> = changes.iter().filter(|c| c.staged()).cloned().collect();
+    let unstaged: Vec<Change> = changes.iter().filter(|c| c.unstaged()).cloned().collect();
+    let actions = git_view::show(
+        ui,
+        &git_view::Git {
+            staged: &staged,
+            unstaged: &unstaged,
+            error: meta.and_then(|m| m.git_error.as_deref()),
+            not_a_repo,
+            busy: state.and_then(|s| s.busy),
+            last_op: state.and_then(|s| s.last_op.as_ref()),
+            message: note.as_ref(),
+            selected,
+            can_write: host.has_feature(pid, FEATURE_GIT_WRITE),
+            all_changes: Some(all_active),
+            cjk: true,
+        },
+        &mut st.commit_msg,
+        &mut st.collapsed,
+    );
+    for a in actions {
+        match a {
+            GitAction::Open(c, staged) if structured => {
+                if st.edit.as_ref().is_some_and(|e| e.dirty()) {
+                    notices.push(("当前文件有未保存的修改：先保存或放弃".into(), true));
+                    continue;
+                }
+                st.edit = None;
+                host.request_file_diff(pid, &c.path, staged);
+                st.open = Some(Open::Change {
+                    project: pid.into(),
+                    path: c.path,
+                    staged,
+                });
             }
+            GitAction::Open(c, _) => open_diff(host, st, notices, pid, Some(&c.path)),
+            GitAction::OpenAll => open_diff(host, st, notices, pid, None),
+            GitAction::Stage(p) => host.git_stage(pid, p),
+            GitAction::Unstage(p) => host.git_unstage(pid, p),
+            GitAction::StageAll => host.git_stage_all(pid),
+            GitAction::UnstageAll => host.git_unstage_all(pid),
+            GitAction::Commit => host.git_commit(pid, st.commit_msg.clone()),
+            GitAction::Push => host.request_push_plan(pid),
+            GitAction::ClearOp => host.project_state_mut(pid).last_op = None,
         }
-    });
-    if let Some(p) = clicked {
-        open_diff(host, st, notices, pid, p.as_deref());
     }
 }
 
@@ -1979,7 +2307,7 @@ fn rebuild_cache(
     *cache = Some(ViewCache { key, lines, hl });
 }
 
-fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
+fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState, notify: &Notify) {
     let Some(open) = st.open.clone() else {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.38).max(20.0));
@@ -1993,6 +2321,50 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
         return;
     };
     match open {
+        Open::Change {
+            project,
+            path,
+            staged,
+        } => {
+            widgets::breadcrumb(ui, &path);
+            let key = (project.clone(), path.clone(), staged);
+            let Some(d) = host.file_diffs.get(&key).cloned() else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("正在读取 diff…");
+                });
+                return;
+            };
+            if d.text.trim().is_empty() {
+                ui.label(RichText::new("没有改动").color(panes::weak_color()));
+                return;
+            }
+            if d.truncated {
+                ui.label(
+                    RichText::new("diff 过大，只显示了前面一部分")
+                        .small()
+                        .color(panes::warn_color()),
+                );
+            }
+            rebuild_cache(
+                &mut st.cache,
+                format!(
+                    "change\0{project}\0{path}\0{staged}\0{}",
+                    text_hash(&d.text)
+                ),
+                &d.text,
+                Some(&path),
+                true,
+            );
+            let c = st.cache.as_ref().unwrap();
+            panes::lines_view(
+                ui,
+                ("remote_change", &project, &path),
+                &c.lines,
+                &c.hl,
+                true,
+            );
+        }
         Open::Diff { project, path } => {
             let title = path.clone().unwrap_or_else(|| "全部改动".into());
             widgets::breadcrumb(ui, &title);
@@ -2072,13 +2444,13 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
             let can_edit = file
                 .as_ref()
                 .is_some_and(|f| !f.binary && !f.truncated && !f.rev.is_empty())
-                && is_markdown(&path);
+                && (is_markdown(&path) || host.has_feature(&project, FEATURE_WRITE_TEXT));
             egui::containers::Sides::new().shrink_left().show(
                 ui,
                 |ui| widgets::breadcrumb(ui, &path),
                 |ui| {
                     if editing {
-                        let dirty = st.edit.as_ref().is_some_and(|e| e.dirty);
+                        let dirty = st.edit.as_ref().is_some_and(|e| e.dirty());
                         if ui
                             .add_enabled(dirty, egui::Button::new("保存"))
                             .on_hover_text("⌘S / Ctrl+S")
@@ -2130,14 +2502,7 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 return;
             };
             if start_edit {
-                st.edit = Some(EditBuf {
-                    project: project.clone(),
-                    path: path.clone(),
-                    text: f.text.clone(),
-                    rev: f.rev.clone(),
-                    dirty: false,
-                    in_flight: VecDeque::new(),
-                });
+                st.edit = Some(EditBuf::new(&project, &path, &f.text, &f.rev));
             }
             if discard {
                 st.edit = None;
@@ -2150,25 +2515,20 @@ fn center_pane(ui: &mut egui::Ui, host: &mut RemoteHost, st: &mut TabState) {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
                     save = true;
                 }
-                if save && e.dirty && !e.saving() {
-                    host.write_file(&e.project, &e.path, &e.text, &e.rev);
-                    let text = e.text.clone();
-                    e.sent(&text);
+                if save && e.dirty() && !e.saving() {
+                    let disk = e.ed.disk_text();
+                    host.save_file(&e.project, &e.path, &disk, e.ed.base_rev());
+                    e.sent(&disk);
                 }
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .id_salt("remote_edit")
-                    .show(ui, |ui| {
-                        let r = ui.add_sized(
-                            ui.available_size(),
-                            egui::TextEdit::multiline(&mut e.text)
-                                .code_editor()
-                                .lock_focus(true),
-                        );
-                        if r.changed() {
-                            e.dirty = true;
-                        }
-                    });
+                e.ed.live.poll(notify);
+                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                let dark = ui.visuals().dark_mode;
+                let base = ui.visuals().text_color();
+                let id = egui::Id::unique(("remote_edit", project.as_str(), path.as_str()));
+                // 与本机界面同一个编辑器：行号、实时高亮、缩进键、撤销重做
+                panes::code_editor_with_gutter(
+                    ui, &mut e.ed, id, &font, dark, base, true, None, None,
+                );
                 return;
             }
             if f.binary {
@@ -2635,75 +2995,53 @@ mod tests {
 
     #[test]
     fn save_ack_only_confirms_the_text_that_was_sent() {
-        let mut e = EditBuf {
-            project: "p".into(),
-            path: "a.md".into(),
-            text: "A".into(),
-            rev: "r0".into(),
-            dirty: true,
-            in_flight: VecDeque::new(),
-        };
+        let mut e = EditBuf::new("p", "a.md", "", "r0");
+        e.ed.text = "A".into();
         // 发送 A，等待回执期间继续输入成 AB
         let rev = |t: &str| rd_host::files::rev_of(t.as_bytes());
         e.sent("A");
-        e.text = "AB".into();
+        e.ed.text = "AB".into();
         assert!(e.saving());
         assert_eq!(e.on_saved(&rev("A")).as_deref(), Some("A"));
-        assert!(e.dirty, "AB 还没写到磁盘，不能标成已保存");
+        assert!(e.dirty(), "AB 还没写到磁盘，不能标成已保存");
         assert_eq!(
-            e.rev,
+            e.ed.base_rev(),
             rev("A"),
             "版本号要跟上磁盘，否则下一次保存会被判冲突"
         );
         // 再保存 AB，回执到达后才算干净
         e.sent("AB");
         assert_eq!(e.on_saved(&rev("AB")).as_deref(), Some("AB"));
-        assert!(!e.dirty);
+        assert!(!e.dirty());
         // 对不上任何请求的回执（被忘掉的旧请求迟到）：不能清脏标记，也不能把别的请求当成它
-        e.text = "AB!".into();
-        e.dirty = true;
+        e.ed.text = "AB!".into();
         e.sent("AB!");
-        let base = e.rev.clone();
+        let base = e.ed.base_rev().to_string();
         assert_eq!(e.on_saved(&rev("old")), None);
         assert_eq!(
-            e.rev, base,
+            e.ed.base_rev(),
+            base,
             "对不上的回执不能推进基础版本，否则下一次保存会越过冲突检查"
         );
-        assert!(e.dirty, "旧回执不能清除 AB! 的未保存状态");
+        assert!(e.dirty(), "旧回执不能清除 AB! 的未保存状态");
         assert!(e.saving(), "AB! 仍在等它自己的回执");
         assert_eq!(e.on_saved(&rev("AB!")).as_deref(), Some("AB!"));
-        assert!(!e.dirty);
+        assert!(!e.dirty());
     }
 
     #[test]
-    fn status_lines_parse_letters_and_paths() {
-        assert_eq!(parse_status_line("## main...origin/main"), None);
+    fn status_lines_parse_into_changes() {
+        let c = parse_status_line("MM src/a.rs").unwrap();
+        assert!(c.staged() && c.unstaged() && c.path == "src/a.rs");
+        let c = parse_status_line("R  old.rs -> new.rs").unwrap();
         assert_eq!(
-            parse_status_line(" M src/main.rs"),
-            Some(('M', "src/main.rs".into()))
+            (c.path.as_str(), c.orig.as_deref()),
+            ("new.rs", Some("old.rs"))
         );
-        assert_eq!(parse_status_line("M  a.txt"), Some(('M', "a.txt".into())));
-        assert_eq!(parse_status_line("A  new.md"), Some(('A', "new.md".into())));
-        assert_eq!(
-            parse_status_line(" D gone.rs"),
-            Some(('D', "gone.rs".into()))
-        );
-        assert_eq!(
-            parse_status_line("?? notes.txt"),
-            Some(('?', "notes.txt".into()))
-        );
-        assert_eq!(
-            parse_status_line("R  old.rs -> new.rs"),
-            Some(('R', "new.rs".into()))
-        );
-        assert_eq!(
-            parse_status_line("UU conflict.rs"),
-            Some(('U', "conflict.rs".into()))
-        );
-        assert_eq!(
-            parse_status_line("?? \"带 空格.md\""),
-            Some(('?', "带 空格.md".into()))
-        );
+        assert!(parse_status_line("?? \"with space.txt\"")
+            .unwrap()
+            .untracked());
+        assert!(parse_status_line("## main...origin/main").is_none());
     }
 
     #[test]

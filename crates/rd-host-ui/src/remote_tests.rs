@@ -625,3 +625,73 @@ fn the_connect_dialog_draws_while_logged_out_and_shows_a_wrong_code_error() {
     );
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+/// 远程标签与本机界面共用的部分：忽略项进树、非 Markdown 文件可保存、删除要先过确认框。
+#[test]
+fn a_remote_tab_shows_ignored_entries_saves_code_and_confirms_deletes() {
+    let w = testkit::world("shared");
+    let demo = w.dir.join("demo");
+    std::fs::write(demo.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(demo.join("a.log"), "x").unwrap();
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+
+    frames_until(&ctx, &mut app, "忽略项进树", |a| {
+        a.remote_ui
+            .tree_view_rows()
+            .iter()
+            .any(|r| r.rel == "a.log" && r.ignored)
+    });
+    assert!(app
+        .remote_ui
+        .tree_view_rows()
+        .iter()
+        .any(|r| r.rel == "README.md" && !r.ignored));
+
+    app.remote_ui.click_file(".gitignore");
+    frames_until(&ctx, &mut app, "文件内容", |a| {
+        a.remote_ui
+            .host_mut()
+            .is_some_and(|h| h.files.keys().any(|k| k.1 == ".gitignore"))
+    });
+    app.remote_ui.edit_and_save("*.log\n*.tmp\n");
+    frames_until(&ctx, &mut app, "保存回执", |a| {
+        !a.remote_ui.strip()[0].dirty
+    });
+    assert_eq!(
+        std::fs::read_to_string(demo.join(".gitignore")).unwrap(),
+        "*.log\n*.tmp\n"
+    );
+
+    app.remote_ui.identify_in_tab("a.log");
+    frames_until(&ctx, &mut app, "删除确认框", |a| {
+        a.remote_ui.has_dialog()
+    });
+    assert!(demo.join("a.log").exists(), "确认之前不能删");
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&ctx, &mut app, vec![esc]);
+    frames_until(&ctx, &mut app, "Esc 取消", |a| !a.remote_ui.has_dialog());
+    assert!(demo.join("a.log").exists());
+}

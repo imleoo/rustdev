@@ -162,8 +162,6 @@ impl RemoteHost {
     }
 
     pub fn request_file_diff(&mut self, project: &str, path: &str, staged: bool) {
-        self.file_diffs
-            .remove(&(project.to_string(), path.to_string(), staged));
         self.request(ProjectRequest::Diff {
             project: project.into(),
             path: path.into(),

@@ -153,7 +153,7 @@ Pattern `Noise_IK_25519_ChaChaPoly_BLAKE2s`. The initiator (app) already knows t
 
 ### 4.7 L3 terminal protocol
 
-Encoding: `u32 big-endian length | postcard body`, reassembled above Noise fragments, single message limit 4 MiB, larger is treated as a faulty peer. Handshake: the client sends `Hello{version}` first; the version must be within `MIN_PROTO_VERSION..=PROTO_VERSION` (currently **4..=7**) and the host answers with the client's version; outside the range it returns `Error` (`expected Hello with version 4..=7`) and disconnects. Variants are only appended to the end of enums, existing indices never change. Version 2 over 1: `File` gained `rev`; added `WriteFile`, `Written`. Version 3 over 2: removed `Pair`, `Paired` of the old pairing, shifting later variant indices, hence the bump. Version 4 over 3: appended `ListExternal`, `Takeover` and `External` to discover and take over CLIs running on the host, see [Session takeover](Session-Takeover) §4. Version 5 over 4: only appended `BrowseDir`, `OpenProject`, `CloseProject`, `CreateDir` and `Browse`, `Opened` for choosing directories and creating projects remotely (§4.8); being append-only, version 4 phones can still connect to newer hosts. Version 6 added input and resize carrying a target session number, and request correlation for the desktop among other things. Version 7 only appended `HostMsg::SessionWaiting` ("a session is waiting for you", pushed when the host detects claude going from busy to idle; not sent to old clients); in the same version, attaching sends a chunk of scrollback `Output` before Snapshot, which an old client renders as ordinary output and the snapshot then overwrites the screen. Upgrade order: host first, then clients; each feature follows the protocol version both sides support.
+Encoding: `u32 big-endian length | postcard body`, reassembled above Noise fragments, single message limit 4 MiB, larger is treated as a faulty peer. Handshake: the client sends `Hello{version}` first; the version must be within `MIN_PROTO_VERSION..=PROTO_VERSION` (currently **4..=8**) and the host answers with the client's version; outside the range it returns `Error` (`expected Hello with version 4..=8`) and disconnects. Variants are only appended to the end of enums, existing indices never change. Version 2 over 1: `File` gained `rev`; added `WriteFile`, `Written`. Version 3 over 2: removed `Pair`, `Paired` of the old pairing, shifting later variant indices, hence the bump. Version 4 over 3: appended `ListExternal`, `Takeover` and `External` to discover and take over CLIs running on the host, see [Session takeover](Session-Takeover) §4. Version 5 over 4: only appended `BrowseDir`, `OpenProject`, `CloseProject`, `CreateDir` and `Browse`, `Opened` for choosing directories and creating projects remotely (§4.8); being append-only, version 4 phones can still connect to newer hosts. Version 6 added input and resize carrying a target session number, and request correlation for the desktop among other things. Version 7 only appended `HostMsg::SessionWaiting` ("a session is waiting for you", pushed when the host detects claude going from busy to idle; not sent to old clients); in the same version, attaching sends a chunk of scrollback `Output` before Snapshot, which an old client renders as ordinary output and the snapshot then overwrites the screen. Version 8 appended `ProjectReq` / `ProjectReply` (§4.9). A client that is newer than the host reconnects with the host's version (down to 6) and hides what that version cannot do, so either side may be upgraded first. Clients released before this fallback (0.4.0 and earlier) speak 7 at most, which version 8 hosts still accept. The local terminal channel is pinned to version 7. Undecodable messages end the connection, so a new message is only sent when the negotiated version has it; within project requests, the host declares what it allows in `ProjectMeta.features`.
 
 | Client → host | Meaning |
 |---|---|
@@ -193,7 +193,7 @@ Replies are `Projects`, `Dir`, `File`, `Written`, `GitStatus`, `GitDiff`; failur
 | `OpenProject{path, init_git}` | Open a directory as a project (deduplicated by canonical path); with `init_git` and not yet a repository, `git init` first | `Opened{project}` + `Projects` |
 | `CloseProject{project}` | Remove from opened projects, deleting no files | `Projects` |
 
-Permission boundary: `BrowseDir` lets an admitted device see the name of any directory on the host, which is broader than the "project ID + relative path" file channel; but a device that can connect to the host can already `ls` and `mkdir` in a terminal, so no capability is added; reading and writing file content still goes only through the restricted channel. The desktop host writes remotely opened / closed projects back to `host.toml`; the headless `rd-host` does not persist them (valid only in the process, back to the `--project` list after restart).
+Permission boundary: `BrowseDir` lets an admitted device see the name of any directory on the host, which is broader than the "project ID + relative path" file channel; but a device that can connect to the host can already `ls` and `mkdir` in a terminal, so no capability is added; reading and writing file content goes only through the path-checked channels (§4.8, §4.9). The desktop host writes remotely opened / closed projects back to `host.toml`; the headless `rd-host` does not persist them (valid only in the process, back to the `--project` list after restart).
 
 **Markdown write rules** (`files::write_text`, unit and end-to-end tested):
 
@@ -221,6 +221,23 @@ Permission boundary: `BrowseDir` lets an admitted device see the name of any dir
 Known limits: `git status` output includes the **names** (not content) of untracked files hidden by the sensitive list; all devices of one account have the same file read access, with no per-device authorization yet.
 
 Slow clients have two protections: on the host, a subscriber whose queue is full is dropped, then automatically re-attached and sent a new snapshot; on the server, a full forward queue closes the whole connection and the client reconnects and re-attaches, so dropped frames can never desynchronize Noise.
+
+### 4.9 Project requests (protocol 8)
+
+`ProjectReq { id, req }` is answered by exactly one `ProjectReply { id, result }`.
+
+| Request | Effect | Host-side rule |
+|---|---|---|
+| `Meta` | Absolute root, ignored entries, branch, changes, feature bits | Sensitive names removed from `ignored` and `changes` |
+| `CreateFile`, `CreateDir`, `Rename` | File tree operations | `files.rs` checks: inside the project, no sensitive name (`.git`, `.env`, keys) |
+| `Identify`, `Delete` | Delete the object the user confirmed | Refused if the path now holds another object |
+| `WriteText` | Overwrite any existing text file | Same rules as the Markdown write, without the extension limit |
+| `Diff` | One file, staged or unstaged | Sensitive paths refused |
+| `Stage`, `Unstage`, `StageAll`, `UnstageAll` | Index changes | `StageAll` stages only the visible changes |
+| `CommitBase`, `Commit` | Commit the index seen at click time | Refused if the index holds sensitive files or changed meanwhile |
+| `PushPlan`, `Push` | Confirm, then push | The plan and push URL stay on the host; never forced |
+
+Writes and pushes run in a separate queue per connection, so they do not block reads, and are not killed when the connection drops. A device admitted to the host can already run a shell there, so these add no capability; the phone app does not send them.
 
 ## 5. Identity and admission
 
