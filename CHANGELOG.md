@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Fixed
 
+- Local session tabs in the desktop and terminal hosts showed the 19-digit internal session ID instead of the short session number.
+- Updated the HTML sanitizer `ammonia` to 4.2.7 (RUSTSEC-2026-0716, XSS).
 - A remote desktop could undo a terminal size another device had just set, when resyncing the screen.
 - **macOS desktop host aborted while dragging inside a system file dialog** (open folder, open file, save as, add scan root): the dialogs are now non-blocking sheets.
 

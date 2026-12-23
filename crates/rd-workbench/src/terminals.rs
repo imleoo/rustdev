@@ -224,7 +224,7 @@ impl Terminals {
         if let Some(custom) = self.meta.get(&s.id).and_then(|m| m.custom_name.as_deref()) {
             return custom.to_string();
         }
-        format!("{}#{}", s.name, s.id)
+        format!("{}#{}", s.name, rd_core::proto::short_session_id(s.id))
     }
 
     /// 查询某会话当前挂接在哪个槽位（用于去重定位，避免双端争抢同一进程尺寸）。
@@ -618,6 +618,22 @@ mod tests {
             status,
             tty: "ttys001".into(),
         }
+    }
+
+    #[test]
+    fn display_name_shows_only_the_sequence_of_a_session_id() {
+        let t = Terminals::new(std::sync::Arc::new(|| {}));
+        let s = SessionInfo {
+            id: (0x22a5_u64 << rd_core::proto::SESSION_SEQ_BITS) | 3,
+            name: "claude".into(),
+            rows: 30,
+            cols: 100,
+            running: true,
+            exit_code: None,
+            attached: 0,
+            cwd: String::new(),
+        };
+        assert_eq!(t.display_name(&s), "claude#3");
     }
 
     #[test]
