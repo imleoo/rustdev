@@ -240,7 +240,17 @@ pub(crate) fn compute_desktop_layout(
     }
 }
 
+/// 系统文件对话框的用途；结果回来时按它处理。弹出时记下当时的项目，回来时换了项目就作废。
+enum Picking {
+    OpenFolder,
+    ScanRoot,
+    OpenFile { dir: PathBuf },
+    SaveAs { dir: PathBuf, rel: String },
+}
+
 pub struct App {
+    /// 正在打开着的系统对话框；同一时间只开一个
+    picking: Option<(Picking, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
     dir: PathBuf,
     /// 已保存的、当前运行所用的配置
     saved: Settings,
@@ -404,6 +414,7 @@ impl App {
             project_search_open: false,
             project_search_query: String::new(),
             ui_state: panes::UiState::new(),
+            picking: None,
             web_preview: preview::WebPreview::default(),
             takeover: None,
             tray: None,
@@ -1072,9 +1083,8 @@ impl App {
                     self.draft.scan_roots.push(std::mem::take(&mut self.root_input));
                 }
                 if ui.button(self.t("选择…", "Browse…")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.draft.scan_roots.push(p.display().to_string());
-                    }
+                    let dialog = rfd::AsyncFileDialog::new().pick_folder();
+                    self.pick(ui.ctx(), Picking::ScanRoot, dialog);
                 }
             });
             ui.checkbox(&mut self.draft.auto_start, l_auto);
@@ -2167,7 +2177,7 @@ impl App {
     }
 
     /// 「打开文件…」：系统文件对话框，从当前项目目录起；选中的文件必须在项目内（越界提示，不自动打开）。
-    fn open_file_dialog(&mut self) {
+    fn open_file_dialog(&mut self, ctx: &egui::Context) {
         let Some(dir) = self.wb.project_dir().map(|d| d.to_path_buf()) else {
             self.message = Some((
                 self.t("先选择一个项目再打开文件", "Select a project first")
@@ -2176,22 +2186,8 @@ impl App {
             ));
             return;
         };
-        if let Some(p) = rfd::FileDialog::new().set_directory(&dir).pick_file() {
-            match p.strip_prefix(&dir) {
-                Ok(rel) => self.wb.open_file(&rel.to_string_lossy()),
-                Err(_) => {
-                    let msg = format!(
-                        "{}：{}",
-                        self.t(
-                            "文件在当前项目之外，未打开",
-                            "File is outside the project, not opened"
-                        ),
-                        p.display()
-                    );
-                    self.message = Some((msg, true));
-                }
-            }
-        }
+        let dialog = rfd::AsyncFileDialog::new().set_directory(&dir).pick_file();
+        self.pick(ctx, Picking::OpenFile { dir }, dialog);
     }
 
     /// 全局 Toast：打开文件失败、保存报错、替换了几处……之前只写进 `message`，而它只在“设备”浮窗里才渲染，用户看不到。
@@ -2331,11 +2327,80 @@ impl App {
         });
     }
 
-    /// 「打开目录…」：显式打开一个项目目录（不要求是 Git 仓库），立即对宿主机和手机生效。
-    fn open_folder_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new().pick_folder() else {
+    /// 系统对话框一律走异步接口：同步的 `runModal` 会在界面事件回调里再开一层事件循环，
+    /// macOS 上对话框里一拖动，鼠标事件重入 winit 就直接 abort。
+    fn pick(
+        &mut self,
+        ctx: &egui::Context,
+        purpose: Picking,
+        dialog: impl std::future::Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+    ) {
+        if self.picking.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .ok()
+                .and_then(|rt| rt.block_on(dialog));
+            let _ = tx.send(picked.map(|f| f.path().to_path_buf()));
+            ctx.request_repaint();
+        });
+        self.picking = Some((purpose, rx));
+    }
+
+    fn poll_picking(&mut self) {
+        let Some((_, rx)) = &self.picking else {
             return;
         };
+        let picked = match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            r => r.ok().flatten(),
+        };
+        if let (Some((purpose, _)), Some(p)) = (self.picking.take(), picked) {
+            self.picked(purpose, p);
+        }
+    }
+
+    fn picked(&mut self, purpose: Picking, p: PathBuf) {
+        match purpose {
+            Picking::OpenFolder => self.open_picked_folder(p),
+            Picking::ScanRoot => self.draft.scan_roots.push(p.display().to_string()),
+            Picking::OpenFile { dir } => self.open_picked_file(&dir, p),
+            Picking::SaveAs { dir, rel } => self.save_as_picked(&dir, &rel, p),
+        }
+    }
+
+    /// 「打开目录…」：显式打开一个项目目录（不要求是 Git 仓库），立即对宿主机和手机生效。
+    fn open_folder_dialog(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::AsyncFileDialog::new().pick_folder();
+        self.pick(ctx, Picking::OpenFolder, dialog);
+    }
+
+    fn open_picked_file(&mut self, dir: &std::path::Path, p: PathBuf) {
+        // 对话框开着的时候项目被换走了（手机关了它）：选的是另一个项目里的文件
+        if self.wb.project_dir().as_deref() != Some(dir) {
+            return;
+        }
+        match p.strip_prefix(dir) {
+            Ok(rel) => self.wb.open_file(&rel.to_string_lossy()),
+            Err(_) => {
+                let msg = format!(
+                    "{}：{}",
+                    self.t(
+                        "文件在当前项目之外，未打开",
+                        "File is outside the project, not opened"
+                    ),
+                    p.display()
+                );
+                self.message = Some((msg, true));
+            }
+        }
+    }
+
+    fn open_picked_folder(&mut self, p: PathBuf) {
         match self.wb.open_dir(&p) {
             Ok(proj) => {
                 self.persist_projects();
@@ -2627,7 +2692,7 @@ impl App {
     }
 
     /// 「另存为…」：把当前编辑缓冲存成项目内的另一个文件；成功后标签改指向新文件。
-    fn save_as_dialog(&mut self) {
+    fn save_as_dialog(&mut self, ctx: &egui::Context) {
         let Some(dir) = self.wb.project_dir().map(|d| d.to_path_buf()) else {
             self.message = Some((
                 self.t("先选择一个项目再另存为", "Select a project first")
@@ -2648,15 +2713,30 @@ impl App {
             ));
             return;
         };
-        let Some(p) = rfd::FileDialog::new()
+        let dialog = rfd::AsyncFileDialog::new()
             .set_directory(&dir)
             .set_file_name(&current)
-            .save_file()
-        else {
+            .save_file();
+        let Some(rel) = self.wb.active_tab().map(|t| t.rel.clone()) else {
             return;
         };
+        self.pick(ctx, Picking::SaveAs { dir, rel }, dialog);
+    }
+
+    fn save_as_picked(&mut self, dir: &std::path::Path, source: &str, p: PathBuf) {
+        // 对话框开着时换了项目或换了标签：要另存的已经不是那个文件
+        if self.wb.project_dir().as_deref() != Some(dir)
+            || self.wb.active_tab().map(|t| t.rel.as_str()) != Some(source)
+        {
+            let msg = self.t(
+                "当前文件已切换，没有另存",
+                "The active file changed; nothing was saved",
+            );
+            self.message = Some((msg.into(), true));
+            return;
+        }
         let Some(rel) = p
-            .strip_prefix(&dir)
+            .strip_prefix(dir)
             .ok()
             .map(|r| r.to_string_lossy().into_owned())
         else {
@@ -2800,7 +2880,7 @@ impl App {
         ("切换自动保存", "Toggle Auto Save", 10),
     ];
 
-    fn run_palette_command(&mut self, id: u8) {
+    fn run_palette_command(&mut self, ctx: &egui::Context, id: u8) {
         match id {
             1 => self.pref_left_open = !self.pref_left_open,
             2 => self.toggle_bottom_shell(),
@@ -2830,9 +2910,9 @@ impl App {
                 }
             }
             6 => self.show_host = true,
-            7 => self.open_file_dialog(),
-            8 => self.open_folder_dialog(),
-            9 => self.save_as_dialog(),
+            7 => self.open_file_dialog(ctx),
+            8 => self.open_folder_dialog(ctx),
+            9 => self.save_as_dialog(ctx),
             10 => self.toggle_auto_save(),
             _ => {}
         }
@@ -2985,7 +3065,7 @@ impl App {
         if let Some(i) = chosen {
             if is_cmd {
                 if let Some((_, id)) = cmd_items.get(i) {
-                    self.run_palette_command(*id);
+                    self.run_palette_command(ctx, *id);
                     close = true;
                 }
             } else if let Some(rel) = matches.get(i) {
@@ -3265,6 +3345,7 @@ impl App {
         #[cfg(target_os = "linux")]
         crate::preview::pump_gtk();
         let ctx = ui.ctx().clone();
+        self.poll_picking();
         crate::theme::poll_system_theme(&ctx, self.saved.theme);
         panes::set_dark(ui.visuals().dark_mode);
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -3636,7 +3717,7 @@ impl App {
         self.note_project_switch(&mut active_seen);
         if self.ui_state.open_folder_requested {
             self.ui_state.open_folder_requested = false;
-            self.open_folder_dialog();
+            self.open_folder_dialog(&ctx);
         }
         if let Some(id) = self.ui_state.close_project_requested.take() {
             self.request_close_project(&id);
