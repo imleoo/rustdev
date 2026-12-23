@@ -681,7 +681,7 @@ fn draw_terminal(app: &mut App, f: &mut Frame, r: Rect) {
             "{}{}#{}{}",
             if s.running { "●" } else { "○" },
             s.name,
-            s.id,
+            rd_core::proto::short_session_id(s.id),
             if phones > 0 {
                 format!(" 📱{phones}")
             } else {
