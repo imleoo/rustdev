@@ -40,7 +40,7 @@ void main() {
   final api = _FakeApi();
   setUpAll(() => RustLib.initMock(api: api));
 
-  testWidgets('等电脑确认时有提示，重复点击只建一条连接；失败后恢复原状', (t) async {
+  testWidgets('连接中有提示，重复点击只建一条连接；失败后恢复原状', (t) async {
     api.connecting = Completer<RdClient>();
     final env = AppEnv(
       server: 'ws://127.0.0.1:1/ws',
@@ -55,7 +55,7 @@ void main() {
 
     await t.tap(find.text('my-mac'));
     await t.pump();
-    expect(find.textContaining('需要在电脑上点“允许”'), findsOneWidget);
+    expect(find.textContaining('正在连接'), findsOneWidget);
     await t.tap(find.text('my-mac'));
     await t.pump();
     expect(api.connects, 1);
@@ -63,7 +63,7 @@ void main() {
     api.connecting.completeError(StateError('rejected'));
     await t.pump();
     await t.pump();
-    expect(find.textContaining('需要在电脑上点“允许”'), findsNothing);
+    expect(find.textContaining('正在连接'), findsNothing);
     expect(find.byType(SnackBar), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });

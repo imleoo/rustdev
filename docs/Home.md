@@ -31,7 +31,7 @@ flowchart LR
 | Project and file browsing, git diff | ✅ | [Design](Design) §4.8 |
 | Email sign-in and accounts (production relay `b517.com`: open registration) | ✅ | [Accounts](Accounts), [Deployment](Deployment) §10 |
 | Phone number (SMS) sign-in | ❌ Removed (2026-12-20); email only | [Accounts](Accounts) |
-| New-device confirmation on the host | ⚠️ Terminal UI verified on one device; command-line `rd-host` cannot confirm, only `--auto-confirm` | [QC 0.4.0](QC-0.4.0) |
+| New-device confirmation on the host | ❌ Off in desktop and terminal hosts; command-line `rd-host` cannot confirm, only `--auto-confirm` | [QC 0.4.0](QC-0.4.0) |
 | Android background connection and local notifications | ⚠️ Verified on one device with a simulated claude status; tapping does not jump to the session; no server push | [QC 0.4.0](QC-0.4.0) |
 | Scrollback catch-up and compose box | ⚠️ Verified on one device; pinyin input and voice dictation not tested | [QC 0.4.0](QC-0.4.0) |
 | Take over claude sessions from other terminals | ⚠️ Code and UI done; not verified with a real claude | [Session takeover](Session-Takeover), [Takeover validation](Takeover-Validation) |

@@ -220,7 +220,7 @@ class _HomePageState extends State<HomePage> {
                   leading: Icon(h.online ? Icons.computer : Icons.computer_outlined, color: h.online ? Colors.greenAccent : null),
                   title: Text(h.name),
                   subtitle: Text(
-                      _connecting == h.idHex ? '正在连接… 首次连接需要在电脑上点“允许”' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
+                      _connecting == h.idHex ? '正在连接…' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
                       style: const TextStyle(fontSize: 12)),
                   trailing: _connecting == h.idHex
                       ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))

@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protocol compatibility is promised during preview; upgrade relay, host and app to the same version (protocol versions in `docs/Design.md`).
 
+## Unreleased
+
+### Changed
+
+- **Desktop and terminal hosts no longer ask before admitting a new device**: any device signed in to the same account connects directly. Anyone who can sign in to the account can open a terminal on the host. The `rd-host` command line is unchanged (`--auto-confirm` opts in).
+
 ## 0.4.0 (preview, 2026-12-22)
 
 Adds #16②③ and #17 of the 0.3.0 scope and the foreground service of 0.2.0 #9 in [Competitive-Roadmap](docs/Competitive-Roadmap). 0.2.0 and 0.3.0 had no separate installers; their content ships for the first time in this version. Acceptance conclusions in [QC-0.4.0](docs/QC-0.4.0.md). Protocol version unchanged (7).

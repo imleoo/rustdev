@@ -33,6 +33,8 @@ impl Running {
         let tools = Arc::new(ToolRegistry::builtin());
         let state = HostState::new(Arc::new(id), tools, projects)
             .with_device_name(&s.device_name)
+            // 界面版宿主机：同账号的设备直接连接，不弹确认框
+            .with_auto_confirm(true)
             .with_confirmed_store(rd_host::confirmed_store_path(&settings::key_path(dir)));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -106,5 +108,24 @@ impl Running {
         let left = self.state.mgr.shutdown(std::time::Duration::from_secs(1));
         self.rt.shutdown_background();
         left
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workbench_host_admits_account_devices_without_confirmation() {
+        let dir = std::env::temp_dir().join(format!("rd-engine-auto-{}", std::process::id()));
+        let s = Settings {
+            server: "ws://127.0.0.1:9/ws".into(),
+            ..Default::default()
+        };
+        let projects = ProjectRegistry::new();
+        let r = Running::start(&dir, &s, projects, || {}).unwrap();
+        assert!(r.state.auto_confirm());
+        r.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
