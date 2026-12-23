@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ## Unreleased
 
+### Added
+
+- **Several projects of a remote host side by side**: in the desktop UI each remote project now has its own tab, like local projects, with its own open file, edit and AI session. Choosing or opening another project no longer replaces the current one; tabs of the same host share one connection.
+
 ### Changed
 
 - **Desktop and terminal hosts no longer ask before admitting a new device**: any device signed in to the same account connects directly. Anyone who can sign in to the account can open a terminal on the host. The `rd-host` command line is unchanged (`--auto-confirm` opts in).

@@ -110,15 +110,26 @@ struct ViewCache {
     hl: Vec<Vec<Run>>,
 }
 
+/// 一台宿主机的状态：它的所有项目标签共用（同一条连接同一时刻只挂接一个会话），关掉标签后仍保留。
 #[derive(Default)]
-struct RemoteAiHistory {
+struct HostState {
     /// 远程会话 ID → 所属项目 ID（协议里不带项目归属，客户端在新建 / 接管 / 手动切换时记住）
     session_projects: HashMap<u64, String>,
     /// 项目 ID → 该项目在 AI 栏最后挂接的会话 ID
     last_ai: HashMap<String, u64>,
+    /// 用户主动关闭（点 ×）的已结束会话，避免 `ListSessions` 回来后又重新出现在页签条上
+    dismissed_sessions: HashSet<u64>,
+    /// 刚刚发起新建会话、等待对端 `Attached` 回执的所属项目
+    pending_new_project: Option<String>,
+    /// 刚刚发起接管并同时打开其工作目录，等 `Opened` 回执把接管出来的会话归属到该项目
+    pending_takeover_open: bool,
+    /// AI 栏当前已经为哪个项目同步过；和目标标签的项目不同就重新跟随，重连时清空
+    followed_project: Option<String>,
+    /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
+    last_browse: String,
 }
 
-/// 每个远程标签自己的界面状态：断线重连后原样保留。
+/// 每个远程项目标签自己的界面状态：断线重连后原样保留。
 #[derive(Default)]
 struct TabState {
     project: Option<String>,
@@ -133,19 +144,8 @@ struct TabState {
     tool: String,
     cache: Option<ViewCache>,
     kill_confirm: Option<u64>,
-    /// 用户主动关闭（点 ×）的已结束会话，避免 `ListSessions` 回来后又重新出现在页签条上
-    dismissed_sessions: HashSet<u64>,
-    ai: RemoteAiHistory,
-    /// 刚刚发起新建会话、等待对端 `Attached` 回执的所属项目
-    pending_new_project: Option<String>,
-    /// 刚刚发起接管并同时打开其工作目录，等 `Opened` 回执把接管出来的会话归属到该项目
-    pending_takeover_open: bool,
-    /// 当前已经为哪个项目同步过 AI 栏；切页签 / 重连时清空以便自动恢复
-    followed_project: Option<String>,
     takeover: Option<ExternalInfo>,
     picker: Option<Picker>,
-    /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
-    last_browse: String,
     /// 最近一次 AI 面板可用的行列数：新建/挂接/接管时直接带上，避免先以 30×100 启动再重排
     last_grid: (u16, u16),
     /// 共享会话挂接后，宿主机可能因挂接数变化重设 PTY；只补发一次最终尺寸。
@@ -228,9 +228,12 @@ fn accepts_opened(pk: &Picker) -> bool {
     pk.opening
 }
 
+/// 一个远程标签 = 一台宿主机上的一个项目；`st.project` 为空表示项目还没读到或这台机器没有项目。
 struct RemoteTab {
     entry: HostEntry,
     st: TabState,
+    /// 项目名：断线或显示别的宿主机时标签上仍要能认出项目
+    title: Option<String>,
 }
 
 #[derive(Default)]
@@ -245,6 +248,7 @@ pub struct StripTab {
     pub title: String,
     pub tooltip: String,
     pub active: bool,
+    pub dirty: bool,
 }
 
 pub struct RemoteUi {
@@ -252,10 +256,9 @@ pub struct RemoteUi {
     remote: Option<Remote>,
     notify: Notify,
     tabs: Vec<RemoteTab>,
-    /// 关闭页签后按宿主机保留会话关联，不保留连接和编辑状态。
-    closed_ai: HashMap<Vec<u8>, RemoteAiHistory>,
+    hosts: HashMap<Vec<u8>, HostState>,
     active: Option<usize>,
-    /// 当前标签的连接。同一时刻只保持一条（server 上同一密钥只留一条连接）
+    /// 当前标签所在宿主机的连接，同一宿主机的标签共用。同一时刻只保持一条（server 上同一密钥只留一条连接）
     host: Option<RemoteHost>,
     dialog: Option<Dialog>,
     notices: Vec<(String, bool)>,
@@ -392,7 +395,7 @@ impl RemoteUi {
             remote: None,
             notify,
             tabs: vec![],
-            closed_ai: HashMap::new(),
+            hosts: HashMap::new(),
             active: None,
             host: None,
             dialog: None,
@@ -430,6 +433,56 @@ impl RemoteUi {
     #[cfg(test)]
     pub(crate) fn host_mut(&mut self) -> Option<&mut RemoteHost> {
         self.host.as_mut()
+    }
+
+    /// 测试用：当前标签的项目。
+    #[cfg(test)]
+    pub(crate) fn active_project(&self) -> Option<String> {
+        self.active.and_then(|i| self.tabs[i].st.project.clone())
+    }
+
+    /// 测试用：在当前标签里点开一个文件（走和点文件树相同的函数）。
+    #[cfg(test)]
+    pub(crate) fn click_file(&mut self, path: &str) {
+        let st = &mut self.tabs[self.active.unwrap()].st;
+        let pid = st.project.clone().unwrap();
+        let host = self.host.as_ref().unwrap();
+        open_file(host, st, &mut self.notices, &pid, path);
+    }
+
+    /// 测试用：把当前标签打开的文件改成 `text` 并发出保存。
+    #[cfg(test)]
+    pub(crate) fn edit_and_save(&mut self, text: &str) {
+        let st = &mut self.tabs[self.active.unwrap()].st;
+        let Some(Open::File { project, path }) = st.open.clone() else {
+            panic!("当前标签没有打开文件");
+        };
+        let host = self.host.as_ref().unwrap();
+        let rev = host.files[&(project.clone(), path.clone())].rev.clone();
+        host.write_file(&project, &path, text, &rev);
+        let mut e = EditBuf {
+            project,
+            path,
+            text: text.into(),
+            rev,
+            dirty: true,
+            in_flight: VecDeque::new(),
+        };
+        e.sent(text);
+        st.edit = Some(e);
+    }
+
+    /// 测试用：在当前标签的项目里新建会话，和右栏“新建会话”记同样的账。
+    #[cfg(test)]
+    pub(crate) fn new_session_in_tab(&mut self, tool: &str) {
+        let a = self.active.unwrap();
+        let pid = self.tabs[a].st.project.clone();
+        let host = self.host.as_mut().unwrap();
+        self.hosts
+            .entry(self.tabs[a].entry.id.clone())
+            .or_default()
+            .pending_new_project = pid.clone();
+        host.new_session(tool, pid.as_deref(), 24, 80);
     }
 
     #[cfg(test)]
@@ -479,9 +532,13 @@ impl RemoteUi {
             .iter()
             .enumerate()
             .map(|(i, t)| StripTab {
-                title: t.entry.name.clone(),
-                tooltip: format!("远程宿主机 · {}", t.entry.name),
+                title: t.title.clone().unwrap_or_else(|| t.entry.name.clone()),
+                tooltip: match &t.title {
+                    Some(p) => format!("远程宿主机 · {} · {p}", t.entry.name),
+                    None => format!("远程宿主机 · {}", t.entry.name),
+                },
                 active: self.active == Some(i),
+                dirty: t.st.edit.as_ref().is_some_and(|e| e.dirty),
             })
             .collect()
     }
@@ -533,12 +590,27 @@ impl RemoteUi {
         self.host = None;
     }
 
+    /// 切到第 `i` 个标签。同一宿主机的连接还活着就接着用，否则重新连接。
     pub fn activate(&mut self, i: usize) {
         if i >= self.tabs.len() || self.active == Some(i) {
             return;
         }
         self.active = Some(i);
-        self.connect_active();
+        let tab = &mut self.tabs[i];
+        let live = self
+            .host
+            .as_mut()
+            .filter(|h| h.entry.id == tab.entry.id && !matches!(h.status, Status::Closed(_)));
+        let Some(host) = live else {
+            self.connect_active();
+            return;
+        };
+        // 离开期间目录缓存可能被刷新清掉过，让它按需重新请求
+        tab.st.asked.clear();
+        tab.st.asked_files.clear();
+        if let Some(p) = &tab.st.project {
+            host.refresh_git(p);
+        }
     }
 
     pub fn close_tab(&mut self, i: usize) {
@@ -553,9 +625,22 @@ impl RemoteUi {
             return;
         }
         let tab = self.tabs.remove(i);
-        self.closed_ai.insert(tab.entry.id, tab.st.ai);
         match self.active {
-            Some(a) if a == i => self.deactivate(),
+            Some(a) if a == i => {
+                // 同一宿主机还有别的项目标签就切过去（优先左边那个），否则回本机
+                let same = |t: &RemoteTab| t.entry.id == tab.entry.id;
+                let next = self.tabs[..i]
+                    .iter()
+                    .rposition(same)
+                    .or_else(|| self.tabs[i..].iter().position(same).map(|p| p + i));
+                match next {
+                    Some(n) => {
+                        self.active = None;
+                        self.activate(n);
+                    }
+                    None => self.deactivate(),
+                }
+            }
             Some(a) if a > i => self.active = Some(a - 1),
             _ => {}
         }
@@ -568,34 +653,130 @@ impl RemoteUi {
         if !self.ensure_remote() {
             return;
         }
-        let tab = &mut self.tabs[i];
-        tab.st.asked.clear();
-        tab.st.asked_files.clear();
-        tab.st.followed_project = None;
-        tab.st.pending_new_project = None;
-        tab.st.pending_takeover_open = false;
-        self.host = Some(self.remote.as_ref().unwrap().connect(&tab.entry));
+        let entry = self.tabs[i].entry.clone();
+        for tab in self.tabs.iter_mut().filter(|t| t.entry.id == entry.id) {
+            tab.st.asked.clear();
+            tab.st.asked_files.clear();
+        }
+        let hs = self.hosts.entry(entry.id.clone()).or_default();
+        hs.followed_project = None;
+        hs.pending_new_project = None;
+        hs.pending_takeover_open = false;
+        self.host = Some(self.remote.as_ref().unwrap().connect(&entry));
     }
 
-    /// 选中账号里的一台宿主机：已有标签就切过去，没有就新开一个。
+    /// 选中账号里的一台宿主机：已有它的标签就切过去，没有就新开一个。
     pub(crate) fn open_host(&mut self, entry: HostEntry) {
         self.dialog = None;
-        let i = match self.tabs.iter().position(|t| t.entry.id == entry.id) {
+        let same = |t: &RemoteTab| t.entry.id == entry.id;
+        let i = match self
+            .active
+            .filter(|&a| self.tabs.get(a).is_some_and(same))
+            .or_else(|| self.tabs.iter().position(same))
+        {
             Some(i) => i,
             None => {
-                let ai = self.closed_ai.remove(&entry.id).unwrap_or_default();
                 self.tabs.push(RemoteTab {
                     entry,
-                    st: TabState {
-                        ai,
-                        ..Default::default()
-                    },
+                    st: TabState::default(),
+                    title: None,
                 });
                 self.tabs.len() - 1
             }
         };
         self.active = None; // 强制重连，哪怕点的就是当前标签
+        self.host = None;
         self.activate(i);
+    }
+
+    /// 在当前宿主机上显示项目 `pid`：已有它的标签就切过去；当前标签还没有项目就用当前标签；否则新开一个。
+    pub(crate) fn show_project(&mut self, pid: &str) {
+        let Some(a) = self.active else { return };
+        let entry = self.tabs[a].entry.clone();
+        let found = self
+            .tabs
+            .iter()
+            .position(|t| t.entry.id == entry.id && t.st.project.as_deref() == Some(pid));
+        let i = match found {
+            Some(i) => i,
+            None if self.tabs[a].st.project.is_none() => {
+                self.tabs[a].st.project = Some(pid.to_string());
+                if let Some(h) = self.host.as_mut() {
+                    h.refresh_git(pid);
+                }
+                a
+            }
+            None => {
+                let st = TabState {
+                    project: Some(pid.to_string()),
+                    tool: self.tabs[a].st.tool.clone(),
+                    last_grid: self.tabs[a].st.last_grid,
+                    ..Default::default()
+                };
+                self.tabs.push(RemoteTab {
+                    entry,
+                    st,
+                    title: None,
+                });
+                self.tabs.len() - 1
+            }
+        };
+        self.activate(i);
+        self.sync_tabs();
+    }
+
+    /// 让当前宿主机的标签和它的项目列表一致：收掉已关闭项目的标签，给没有项目的标签配一个，更新标题。
+    /// 有未保存修改的标签原样保留。
+    fn sync_tabs(&mut self) {
+        let Some(host) = self.host.as_ref().filter(|h| h.projects_loaded) else {
+            return;
+        };
+        let id = host.entry.id.clone();
+        let projects: Vec<(String, String)> = host
+            .projects
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        let listed = |p: &str| projects.iter().any(|(x, _)| x == p);
+        for i in (0..self.tabs.len()).rev() {
+            let t = &self.tabs[i];
+            let gone = t.entry.id == id
+                && t.st.project.as_deref().is_some_and(|p| !listed(p))
+                && !t.st.edit.as_ref().is_some_and(|e| e.dirty);
+            if !gone {
+                continue;
+            }
+            if self.tabs.iter().filter(|t| t.entry.id == id).count() > 1 {
+                self.close_tab(i);
+            } else {
+                let t = &mut self.tabs[i];
+                t.st.project = None;
+                t.st.open = None;
+                t.st.edit = None;
+                t.title = None;
+            }
+        }
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].entry.id != id {
+                continue;
+            }
+            if self.tabs[i].st.project.is_none() {
+                let free = projects.iter().find(|(p, _)| {
+                    !self
+                        .tabs
+                        .iter()
+                        .any(|t| t.entry.id == id && t.st.project.as_ref() == Some(p))
+                });
+                self.tabs[i].st.project = free.map(|(p, _)| p.clone());
+            }
+            let t = &mut self.tabs[i];
+            if let Some((_, name)) = projects
+                .iter()
+                .find(|(p, _)| Some(p) == t.st.project.as_ref())
+            {
+                t.title = Some(name.clone());
+            }
+        }
     }
 
     /// 每帧调用：收取连接上的消息，把提示转给界面。
@@ -891,6 +1072,7 @@ impl RemoteUi {
 
     /// 画远程视图（左栏项目与文件、中栏文件或 diff、右栏 AI 终端）。没有激活的远程标签时什么也不画。
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.sync_tabs();
         let Some(i) = self.active else { return };
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -958,49 +1140,48 @@ impl RemoteUi {
             Some(Status::Ready) => {}
         }
 
-        let (tabs, host, notices) = (
+        let tabs_id = self.tabs[i].entry.id.clone();
+        let (tabs, host, hs, notices) = (
             &mut self.tabs,
             self.host.as_mut().unwrap(),
+            self.hosts.entry(tabs_id).or_default(),
             &mut self.notices,
         );
-        let tab = &mut tabs[i];
-        let name = tab.entry.name.clone();
-        let st = &mut tab.st;
+        // 这一帧里要切到（或新开标签显示）的项目
+        let mut goto: Option<String> = None;
 
-        // 接管时自动打开的工作目录：对端回执到了就切到那个项目（选择器没开着时也要认领）
-        if st.picker.is_none() {
+        // 接管时自动打开的工作目录：对端回执到了、项目也列出来了就切到它（选择器开着时由选择器认领）
+        if tabs[i].st.picker.is_none() {
             if let Some(id) = host.opened.take() {
-                if host.projects.iter().any(|p| p.id == id) {
-                    if !st.edit.as_ref().is_some_and(|e| e.dirty) {
-                        st.project = Some(id.clone());
-                        st.open = None;
-                        st.edit = None;
-                        st.side = Side::Files;
-                        host.refresh_git(&id);
-                    }
-                    if st.pending_takeover_open {
-                        st.pending_takeover_open = false;
-                        st.pending_new_project = Some(id);
-                    }
-                } else {
+                if !host.projects.iter().any(|p| p.id == id) {
                     host.opened = Some(id); // 项目列表还没到，下一帧再选
+                } else {
+                    if std::mem::take(&mut hs.pending_takeover_open) {
+                        hs.pending_new_project = Some(id.clone());
+                    }
+                    goto = Some(id);
                 }
             }
         }
-        // 项目：默认选第一个；选中的项目没了（对端改了配置）就重选
-        if host.projects_loaded
-            && st
-                .project
-                .as_ref()
-                .is_none_or(|p| !host.projects.iter().any(|x| &x.id == p))
-        {
-            if st.project.is_some() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
-                // 原来选中的项目已被关闭：它的文件视图一起收起
-                st.open = None;
-                st.edit = None;
+        // 保存成功：编辑缓冲回到干净状态，视图里的文本同步。回执发给这台机器的所有标签——保存后可能已经切走了
+        for (p, path, rev) in std::mem::take(&mut host.written) {
+            let edit = tabs
+                .iter_mut()
+                .filter(|t| t.entry.id == host.entry.id)
+                .filter_map(|t| t.st.edit.as_mut())
+                .find(|e| e.project == p && e.path == path);
+            if let (Some(e), Some(f)) = (edit, host.files.get_mut(&(p.clone(), path.clone()))) {
+                if let Some(on_disk) = e.on_saved(&rev) {
+                    // 文本与版本号一起更新，缓存始终满足 版本号 == SHA256(文本)
+                    f.text = on_disk;
+                    f.rev = rev;
+                }
             }
-            st.project = host.projects.first().map(|p| p.id.clone());
         }
+        host.last_written = None;
+        let tab = &mut tabs[i];
+        let name = tab.entry.name.clone();
+        let st = &mut tab.st;
         if !host.tools.contains(&st.tool) {
             st.tool = host
                 .tools
@@ -1010,22 +1191,6 @@ impl RemoteUi {
                 .cloned()
                 .unwrap_or_default();
         }
-        // 保存成功：编辑缓冲回到干净状态，视图里的文本同步
-        for (p, path, rev) in std::mem::take(&mut host.written) {
-            if let (Some(e), Some(f)) = (
-                st.edit
-                    .as_mut()
-                    .filter(|e| e.project == p && e.path == path),
-                host.files.get_mut(&(p.clone(), path.clone())),
-            ) {
-                if let Some(on_disk) = e.on_saved(&rev) {
-                    // 文本与版本号一起更新，缓存始终满足 版本号 == SHA256(文本)
-                    f.text = on_disk;
-                    f.rev = rev;
-                }
-            }
-        }
-        host.last_written = None;
         // 显示终端时及时发现其他端的加入、退出和键盘引起的行列变化。
         let interval = if host.term.is_some() {
             Duration::from_secs(1)
@@ -1061,7 +1226,7 @@ impl RemoteUi {
             .default_size(270.0_f32.min(left_max))
             .size_range(180.0..=left_max)
             .show(ui, |ui| {
-                side_pane(ui, host, st, notices, &name, &mut leave);
+                side_pane(ui, host, st, hs, notices, &name, &mut leave, &mut goto);
             });
         // 仅在首次显示快照时展开右栏，下一帧恢复可拖动的最小宽度。
         let font = egui::FontId::monospace(14.0);
@@ -1080,7 +1245,7 @@ impl RemoteUi {
             .default_size(360.0_f32.min(right_max))
             .size_range(right_min..=right_max)
             .show(ui, |ui| {
-                ai_pane(ui, host, st, font, max_cols);
+                ai_pane(ui, host, st, hs, font, max_cols);
             });
         // 中栏
         egui::CentralPanel::default()
@@ -1093,7 +1258,7 @@ impl RemoteUi {
                 center_pane(ui, host, st);
             });
 
-        picker_dialog(&ctx, host, st, &name, notices);
+        picker_dialog(&ctx, host, st, hs, &name, notices, &mut goto);
         // 接管确认
         if let Some(info) = st.takeover.clone() {
             let mut decision = None;
@@ -1109,8 +1274,8 @@ impl RemoteUi {
                     host.take_over(&info, force, rows, cols);
                     // 自动在对端打开接管进程的工作目录（open_project 对已打开目录幂等）：
                     // 等 Opened 回执到了再切项目，保证打开的项目与恢复出来的 AI 会话一致
-                    if !info.cwd.is_empty() && !st.edit.as_ref().is_some_and(|e| e.dirty) {
-                        st.pending_takeover_open = true;
+                    if !info.cwd.is_empty() {
+                        hs.pending_takeover_open = true;
                         host.open_project(&info.cwd, false);
                     }
                     st.takeover = None;
@@ -1121,19 +1286,25 @@ impl RemoteUi {
         }
         if leave {
             self.deactivate();
+        } else if let Some(p) = goto {
+            self.show_project(&p);
+            ctx.request_repaint();
         }
     }
 }
 
 // ───────────── 左栏 ─────────────
 
+#[allow(clippy::too_many_arguments)]
 fn side_pane(
     ui: &mut egui::Ui,
     host: &mut RemoteHost,
     st: &mut TabState,
+    hs: &mut HostState,
     notices: &mut Vec<(String, bool)>,
     name: &str,
     leave: &mut bool,
+    goto: &mut Option<String>,
 ) {
     ui.add_space(4.0);
     egui::containers::Sides::new().shrink_left().show(
@@ -1206,7 +1377,7 @@ fn side_pane(
             );
             ui.add_space(10.0);
             if widgets::primary_button(ui, "打开目录…").clicked() {
-                open_picker(host, st);
+                open_picker(host, st, hs);
             }
         });
         return;
@@ -1218,7 +1389,6 @@ fn side_pane(
         .find(|p| Some(&p.id) == current.as_ref())
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "选择项目".into());
-    let mut picked = None;
     let mut close_project: Option<String> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1240,12 +1410,12 @@ fn side_pane(
                         .selectable_label(Some(&p.id) == current.as_ref(), label)
                         .clicked()
                     {
-                        picked = Some(p.id.clone());
+                        *goto = Some(p.id.clone());
                     }
                 }
                 ui.separator();
                 if ui.button("＋ 打开其他目录…").clicked() {
-                    open_picker(host, st);
+                    open_picker(host, st, hs);
                     ui.close();
                 }
             });
@@ -1254,7 +1424,7 @@ fn side_pane(
             .on_hover_text("打开目录 / 新建项目")
             .clicked()
         {
-            open_picker(host, st);
+            open_picker(host, st, hs);
         }
         ui.menu_button("⋯", |ui| {
             if let Some(id) = &current {
@@ -1269,31 +1439,20 @@ fn side_pane(
             }
         });
     });
-    // 重新选中当前项目：什么都不做（否则会把没保存的编辑缓冲清掉）
-    if picked.as_ref() == current.as_ref() {
-        picked = None;
-    }
-    if st.edit.as_ref().is_some_and(|e| e.dirty) && (close_project.is_some() || picked.is_some()) {
+    if st.edit.as_ref().is_some_and(|e| e.dirty) && close_project.is_some() {
         notices.push((
-            "当前 Markdown 有未保存的修改：先保存或放弃，再切换或关闭项目".into(),
+            "当前 Markdown 有未保存的修改：先保存或放弃，再关闭项目".into(),
             true,
         ));
         close_project = None;
-        picked = None;
     }
     if let Some(id) = close_project {
-        // 只发请求：宿主机可能拒绝（本机有未保存的修改），等它的项目列表不再含这个项目时再收起视图
+        // 只发请求：宿主机可能拒绝（本机有未保存的修改），等它的项目列表不再含这个项目时再收起标签
         host.close_project(&id);
         notices.push((
             "已请求关闭项目；宿主机确认后会收起（目录和文件都还在）".into(),
             false,
         ));
-    }
-    if let Some(p) = picked {
-        st.project = Some(p.clone());
-        st.open = None;
-        st.edit = None;
-        host.refresh_git(&p);
     }
     let Some(pid) = st.project.clone() else {
         return;
@@ -1333,10 +1492,10 @@ fn side_pane(
 }
 
 /// 打开"选目录"对话框，并向对端要上次的目录（第一次是对端的主目录）。
-fn open_picker(host: &mut RemoteHost, st: &mut TabState) {
+fn open_picker(host: &mut RemoteHost, st: &mut TabState, hs: &HostState) {
     host.browse = None;
     host.opened = None;
-    host.browse_dir(&st.last_browse, false);
+    host.browse_dir(&hs.last_browse, false);
     host.opened = None; // 之前请求迟到的回执不属于这个新选择器
     st.picker = Some(Picker {
         input: String::new(),
@@ -1374,8 +1533,10 @@ fn picker_dialog(
     ctx: &egui::Context,
     host: &mut RemoteHost,
     st: &mut TabState,
+    hs: &mut HostState,
     host_name: &str,
     notices: &mut Vec<(String, bool)>,
+    goto: &mut Option<String>,
 ) {
     if st.picker.is_none() {
         return;
@@ -1385,22 +1546,12 @@ fn picker_dialog(
         host.opened = None;
     }
     if let Some(id) = host.opened.take() {
-        if st.edit.as_ref().is_some_and(|e| e.dirty) {
-            // 对端已经打开了新项目，但这里有没保存的内容：不切换，留在原项目里
-            notices.push((
-                "项目已在宿主机上打开；当前 Markdown 有未保存的修改，先保存或放弃再切换过去".into(),
-                true,
-            ));
+        if host.projects.iter().any(|p| p.id == id) {
             st.picker = None;
+            *goto = Some(id);
             return;
         }
-        st.project = Some(id.clone());
-        st.open = None;
-        st.edit = None;
-        st.side = Side::Files;
-        st.picker = None;
-        host.refresh_git(&id);
-        return;
+        host.opened = Some(id); // 项目列表还没到，下一帧再开标签
     }
     let listing = host.browse.clone();
     let pk = st.picker.as_mut().unwrap();
@@ -1415,7 +1566,7 @@ fn picker_dialog(
     if let Some(l) = &listing {
         if pk.synced != l.path {
             pk.on_listing_path(&l.path);
-            st.last_browse = l.path.clone();
+            hs.last_browse = l.path.clone();
         }
         if let Some(target) = pk.pending_enter.clone() {
             // 要等对端新的目录列表里真的出现了新目录，不能只看路径：新建请求刚发出时列表还是旧的
@@ -2056,6 +2207,7 @@ fn ai_pane(
     ui: &mut egui::Ui,
     host: &mut RemoteHost,
     st: &mut TabState,
+    hs: &mut HostState,
     font: egui::FontId,
     max_cols: u16,
 ) {
@@ -2070,7 +2222,7 @@ fn ai_pane(
     let tabs: Vec<ai_panel::AiTab> = host
         .sessions
         .iter()
-        .filter(|s| s.running || !st.dismissed_sessions.contains(&s.id))
+        .filter(|s| s.running || !hs.dismissed_sessions.contains(&s.id))
         .map(|s| {
             let running = s.running && !(active == Some(s.id) && active_exited);
             ai_panel::AiTab {
@@ -2172,59 +2324,56 @@ fn ai_pane(
             .map_or(initial_cols, |s| s.cols.min(max_cols).max(initial_cols));
         host.attach(id, initial_rows, cols);
     };
-    let create = |host: &mut RemoteHost, st: &mut TabState| {
+    let create = |host: &mut RemoteHost, st: &TabState, hs: &mut HostState| {
         if !host.is_switching() {
-            st.pending_new_project = pid.clone();
+            hs.pending_new_project = pid.clone();
         }
         host.new_session(&st.tool, pid.as_deref(), initial_rows, initial_cols);
     };
     if ev.create && !st.tool.is_empty() {
-        create(host, st);
+        create(host, st, hs);
     }
     if let Some(id) = ev.pick {
         if !host.is_switching() {
             if let Some(p) = pid.as_ref() {
-                st.ai
-                    .session_projects
-                    .entry(id)
-                    .or_insert_with(|| p.clone());
-                st.ai.last_ai.insert(p.clone(), id);
+                hs.session_projects.entry(id).or_insert_with(|| p.clone());
+                hs.last_ai.insert(p.clone(), id);
             }
-            st.pending_new_project = None;
-            st.followed_project = pid.clone();
+            hs.pending_new_project = None;
+            hs.followed_project = pid.clone();
         }
         attach(host, id);
     }
     // 新建/接管的会话拿到 Attached 回执后，记下它属于哪个项目
-    if let Some(proj) = st.pending_new_project.clone() {
+    if let Some(proj) = hs.pending_new_project.clone() {
         if let Some(id) = host.attached_id() {
-            st.ai.session_projects.insert(id, proj.clone());
-            st.ai.last_ai.insert(proj.clone(), id);
-            st.pending_new_project = None;
-            st.followed_project = Some(proj);
+            hs.session_projects.insert(id, proj.clone());
+            hs.last_ai.insert(proj.clone(), id);
+            hs.pending_new_project = None;
+            hs.followed_project = Some(proj);
         } else if !host.is_switching() {
-            st.pending_new_project = None;
+            hs.pending_new_project = None;
         }
     }
     // 切换项目、切回远程页签或重连后，AI 栏自动跟随到目标项目关联的会话
     if host.projects_loaded
         && host.sessions_loaded
-        && st.pending_new_project.is_none()
-        && !st.pending_takeover_open
+        && hs.pending_new_project.is_none()
+        && !hs.pending_takeover_open
         && !host.is_switching()
         // 首次列表可能为空，等有会话后再完成跟随。切离已有终端仍需及时摘下。
         && (has_sessions || active.is_some())
-        && st.followed_project != pid
+        && hs.followed_project != pid
     {
-        let project_of = |id| st.ai.session_projects.get(&id).map(String::as_str);
+        let project_of = |id| hs.session_projects.get(&id).map(String::as_str);
         // 首连时自动展示的未知会话只跟随当前视图，切换项目时摘下，不写入项目归属。
-        let current = active.map(|id| (id, project_of(id).or(st.followed_project.as_deref())));
+        let current = active.map(|id| (id, project_of(id).or(hs.followed_project.as_deref())));
         let session_refs: Vec<_> = tabs.iter().map(|s| (s.id, project_of(s.id))).collect();
-        let remembered = pid.as_ref().and_then(|p| st.ai.last_ai.get(p).copied());
+        let remembered = pid.as_ref().and_then(|p| hs.last_ai.get(p).copied());
         match ai_panel::ai_follow(current, &session_refs, pid.as_deref(), remembered) {
             ai_panel::AiFollow::Keep => {
                 // 协议不带项目归属。多项目首次连接时，仅自动展示唯一运行中的未知会话。
-                if active.is_none() && st.followed_project.is_none() && host.projects.len() > 1 {
+                if active.is_none() && hs.followed_project.is_none() && host.projects.len() > 1 {
                     let mut running = tabs.iter().filter(|s| s.running);
                     if let (Some(tab), None) = (running.next(), running.next()) {
                         if project_of(tab.id).is_none() {
@@ -2237,8 +2386,7 @@ fn ai_pane(
                         .filter(|s| s.running && project_of(s.id).is_none())
                         .max_by_key(|s| s.id)
                     {
-                        st.ai
-                            .session_projects
+                        hs.session_projects
                             .insert(tab.id, host.projects[0].id.clone());
                         attach(host, tab.id);
                     }
@@ -2247,7 +2395,7 @@ fn ai_pane(
             ai_panel::AiFollow::Attach(id) => attach(host, id),
             ai_panel::AiFollow::Detach => host.clear_term(),
         }
-        st.followed_project = pid.clone();
+        hs.followed_project = pid.clone();
     }
     // 已结束的会话点 × 直接关闭并从页签条移除；仍在运行的先走下面的确认条
     if let Some((id, _, _)) = ev.kill {
@@ -2255,7 +2403,7 @@ fn ai_pane(
         if is_running {
             st.kill_confirm = Some(id);
         } else {
-            st.dismissed_sessions.insert(id);
+            hs.dismissed_sessions.insert(id);
             if st.kill_confirm == Some(id) {
                 st.kill_confirm = None;
             }
@@ -2309,7 +2457,7 @@ fn ai_pane(
                 !st.tool.is_empty(),
                 hint,
             ) {
-                create(host, st);
+                create(host, st, hs);
             }
         }
     }
@@ -2395,6 +2543,7 @@ mod tests {
                 fingerprint: String::new(),
             },
             st,
+            title: None,
         });
         // 本机视图（没有显示任何远程标签）：残留的 picker 不算
         assert!(
@@ -2625,7 +2774,7 @@ mod tests {
         // 打开对话框：从对端主目录开始
         {
             let (host, st) = (ui.host.as_mut().unwrap(), &mut ui.tabs[0].st);
-            open_picker(host, st);
+            open_picker(host, st, &HostState::default());
         }
         until(&mut ui, &mut frame, "主目录列表", &mut |u| {
             u.host.as_ref().unwrap().browse.is_some()
@@ -2664,13 +2813,17 @@ mod tests {
             let (host, st) = (ui.host.as_ref().unwrap(), &mut ui.tabs[0].st);
             start_open(host, st.picker.as_mut().unwrap(), &fresh, false);
         }
+        let before = ui.tabs[0].st.project.clone();
+        assert!(before.is_some(), "原标签已经显示着宿主机上的项目");
         until(
             &mut ui,
             &mut frame,
-            "对话框关闭并选中新项目",
-            &mut |u| u.tabs[0].st.picker.is_none() && u.tabs[0].st.project.is_some(),
+            "对话框关闭并新开标签",
+            &mut |u| u.tabs[0].st.picker.is_none() && u.tabs.len() == 2,
         );
-        let id = ui.tabs[0].st.project.clone().unwrap();
+        assert_eq!(ui.tabs[0].st.project, before, "原标签的项目不被替换");
+        assert_eq!(ui.active, Some(1), "切到新项目的标签");
+        let id = ui.tabs[1].st.project.clone().unwrap();
         until(&mut ui, &mut frame, "项目列表含新项目", &mut |u| {
             u.host
                 .as_ref()

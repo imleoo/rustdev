@@ -14,7 +14,8 @@ The desktop UI (`rd-host-ui`) acts as "a phone on a computer": sign in to the sa
 | AI sessions: create (in a project), attach, input, resize, end | ✅ | ✅ | Reuses `TermCore` and the terminal widget; the top row of the right column (session tabs, new, tool choice) and the empty state reuse `ai_panel.rs`, the same code as the local UI |
 | Take over a CLI running on the host | ✅ | ✅ | `ListExternal` / `Takeover` |
 | Choose any directory on the host as a project, create a folder and `git init`, close a project | — | ✅ | New in protocol version 5, below |
-| Connect several hosts at once | — | ❌ | See §3 |
+| Several projects of one host side by side, one tab each | — | ✅ | Tabs of the same host share one connection |
+| Connect several hosts at once | — | ❌ | See §4 |
 
 ## 2. Architecture
 
@@ -48,7 +49,7 @@ Only git repositories and projects under phone discovery roots were selectable, 
 | Entry | `＋` on the project row in the left column, "Open another directory…" in the project dropdown, "Open directory…" button when there is no project | — |
 | Browse | Path bar (type an absolute path and Enter to jump), up, home, subdirectory list (git repositories marked), show hidden | `BrowseDir` → `Browse` |
 | Create | Type a name under the list → "New folder"; on success enters it with "Initialize git repository" checked by default | `CreateDir` → `Browse` |
-| Open | "Open this directory"; the dialog closes and the new project is selected | `OpenProject` → `Opened` + `Projects` |
+| Open | "Open this directory"; the dialog closes and the project opens in its own tab | `OpenProject` → `Opened` + `Projects` |
 | Close | `⋯` on the project row → "Close this project" (directory and files kept) | `CloseProject` → `Projects` |
 
 Compatibility: the host accepts versions 4 and 5 and answers with the client's version; a new desktop connecting to an old host gets "host version too old". Persistence: the desktop host writes remotely opened / closed projects back to `host.toml`; the headless `rd-host` does not persist them.
@@ -57,10 +58,10 @@ Compatibility: the host accepts versions 4 and 5 and answers with the client's v
 
 | Constraint | Reason | Handling |
 |---|---|---|
-| One device key keeps one connection on the server | A new one replaces the old ([Design](Design) §4.6) | The desktop client uses a **separate key**, not affecting the embedded host; the client itself keeps only one remote connection at a time and reconnects when switching remote tabs |
+| One device key keeps one connection on the server | A new one replaces the old ([Design](Design) §4.6) | The desktop client uses a **separate key**, not affecting the embedded host; the client itself keeps only one remote connection at a time: tabs of the same host share it, switching to a tab of another host reconnects |
 | Account requests also use that same connection | Same | The host list is fetched only after sign-in, when opening the connect panel, and on refresh; refreshing while connected drops the current connection, and the UI warns first |
 | `HostMsg::Error` carries no request number | Protocol | Errors pop up as a toast, not bound to a request |
-| One attached session at a time per connection | `Attach` / `Detach` are connection-level state | Switching session = `Attach` again, the snapshot restores the screen |
+| One attached session at a time per connection | `Attach` / `Detach` are connection-level state | Switching session or project tab = `Attach` again, the snapshot restores the screen |
 | Host terminal size | See [terminal size policy](Host-Desktop-UX-Plan) | The local window is authoritative: send `Resize` when the panel size changes, without repeatedly adapting to the peer's attach count |
 
 ## 5. Usage
@@ -69,8 +70,8 @@ Compatibility: the host accepts versions 4 and 5 and answers with the client's v
 |---|---|
 | 1 | The monitor icon at the far right of the top tab bar → "Connect to a remote host" |
 | 2 | First time: enter the same email as on the phone → send code → sign in. The desktop registers in the account as "<device name> · desktop" and needs no further sign-in |
-| 3 | Choose an online host in the list → connect. A remote tab with a monitor icon and a green top line appears |
-| 4 | Left column: choose a project, browse files or view changes; middle: view file / diff, `.md` editable and saved with ⌘S; right: create, switch, end AI sessions, or take over a CLI running on that host |
+| 3 | Choose an online host in the list → connect. A remote tab with a monitor icon and a green top line appears, titled with the project name (host name in the tooltip) |
+| 4 | Left column: choosing another project in the dropdown opens it in its own tab (or switches to the tab it already has), each tab keeping its own open file, edit and AI session; browse files or view changes; middle: view file / diff, `.md` editable and saved with ⌘S; right: create, switch, end AI sessions, or take over a CLI running on that host |
 | 5 | Click any local project tab to return; the connection is released and the remote session keeps running |
 
 ## 6. Acceptance and status
@@ -86,12 +87,14 @@ Compatibility: the host accepts versions 4 and 5 and answers with the client's v
 | 7 | Directory selection: browse, new folder (illegal names refused), open as project after `git init`, close; version 4 clients can still connect | `remote_e2e.rs`, `protocol_e2e.rs`, `browse.rs` unit tests | ✅ |
 | 8 | The whole UI path of the directory picker (auto enter after creation, check git init, selected after opening) | `the_folder_picker_…` in `remote_ui.rs` | ✅ |
 | 9 | Appearance: connect panel, directory picker, confirmation dialogs, remote three columns | Visual check of screenshots on this machine (macOS light theme, 1280×832 window) | ✅ dark theme and narrow windows not checked |
+| 10 | Several project tabs of one host: no reconnect on switching, each tab keeps its file and session, a save acknowledged after switching away reaches its tab, closing keeps the connection, a project closed on the host removes its tab | `projects_of_one_host_open_side_by_side_in_their_own_tabs` in `remote_tests.rs` | ✅ not checked by eye |
 
 ## 7. Known limits
 
 | Limit | Notes |
 |---|---|
-| One host at a time | Switching remote tabs reconnects; remote sessions unaffected |
+| One host at a time | Switching to a tab of another host reconnects; remote sessions unaffected |
+| AI session tabs list every session of the host | The protocol does not say which project a session belongs to; the client remembers it for sessions it created, took over or picked |
 | Refreshing the host list drops the current connection | Account requests and the host connection share one server connection. "Refresh" while connected warns and disconnects first |
 | No automatic reconnect | A "Reconnect" button appears; the remote session remains, click its tab at the top of the right column to re-attach |
 | Clicking a path in the terminal does not jump to a remote file | Works in the local terminal, not yet remote |

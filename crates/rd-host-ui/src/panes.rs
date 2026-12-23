@@ -578,7 +578,7 @@ pub fn project_tabs(
         title: &t.title,
         tooltip: &t.tooltip,
         active: t.active,
-        dirty: false,
+        dirty: t.dirty,
         missing: false,
         remote: true,
     }));

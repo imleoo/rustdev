@@ -443,6 +443,138 @@ fn exercise_remote_tab(multiple_projects: bool) {
 }
 
 #[test]
+fn projects_of_one_host_open_side_by_side_in_their_own_tabs() {
+    let w = testkit::world("tabs");
+    let other = w.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("note.md"), "note\n").unwrap();
+    w.host.projects.open(&other).unwrap();
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+
+    // 连上后只有一个标签，标题是项目名
+    frames_until(&ctx, &mut app, "项目列表", |a| {
+        a.remote_ui.active_project().is_some()
+            && a.remote_ui
+                .host_mut()
+                .is_some_and(|h| h.projects.len() == 2)
+    });
+    let projects = app.remote_ui.host_mut().unwrap().projects.clone();
+    let first = app.remote_ui.active_project().unwrap();
+    let a_info = projects.iter().find(|p| p.id == first).unwrap().clone();
+    let b_info = projects.iter().find(|p| p.id != first).unwrap().clone();
+    let (a_file, b_file) = if a_info.name == "other" {
+        ("note.md", "README.md")
+    } else {
+        ("README.md", "note.md")
+    };
+    assert_eq!(app.remote_ui.strip().len(), 1);
+    assert_eq!(app.remote_ui.strip()[0].title, a_info.name);
+
+    // 标签 A：打开文件、起会话
+    let loaded = |a: &mut App, pid: &str, file: &str| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .files
+            .contains_key(&(pid.to_string(), file.to_string()))
+    };
+    app.remote_ui.click_file(a_file);
+    frames_until(&ctx, &mut app, "A 的文件", |a| loaded(a, &first, a_file));
+    app.remote_ui.new_session_in_tab("sh");
+    frames_until(&ctx, &mut app, "A 的会话", |a| {
+        a.remote_ui.host_mut().unwrap().term.is_some()
+    });
+    let a_session = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
+
+    // 第二个项目开新标签：连接沿用，A 的文件和会话不带过来
+    app.remote_ui.show_project(&b_info.id);
+    assert_eq!(app.remote_ui.strip().len(), 2);
+    assert!(
+        app.remote_ui.host_mut().unwrap().projects_loaded,
+        "同一台宿主机切标签不重连"
+    );
+    assert_eq!(app.remote_ui.open_in_tab(), None);
+    frames_until(&ctx, &mut app, "B 不显示 A 的会话", |a| {
+        a.remote_ui.host_mut().unwrap().attached_id().is_none()
+    });
+    app.remote_ui.click_file(b_file);
+    frames_until(&ctx, &mut app, "B 的文件", |a| {
+        loaded(a, &b_info.id, b_file)
+    });
+    app.remote_ui.new_session_in_tab("sh");
+    frames_until(&ctx, &mut app, "B 的会话", |a| {
+        a.remote_ui
+            .host_mut()
+            .unwrap()
+            .attached_id()
+            .is_some_and(|id| id != a_session)
+            && a.remote_ui.host_mut().unwrap().term.is_some()
+    });
+    let b_session = app.remote_ui.host_mut().unwrap().attached_id().unwrap();
+
+    // 来回切：各自的文件和会话都在
+    for (i, pid, file, session) in [
+        (0, &first, a_file, a_session),
+        (1, &b_info.id, b_file, b_session),
+    ] {
+        app.remote_ui.activate(i);
+        assert_eq!(
+            app.remote_ui.open_in_tab(),
+            Some((pid.clone(), file.to_string()))
+        );
+        frames_until(&ctx, &mut app, "切标签后挂回自己的会话", |a| {
+            let h = a.remote_ui.host_mut().unwrap();
+            h.attached_id() == Some(session) && h.term.is_some()
+        });
+    }
+    // 已经开着的项目不重复开标签
+    app.remote_ui.show_project(&first);
+    assert_eq!(app.remote_ui.strip().len(), 2);
+    assert_eq!(app.remote_ui.active_project(), Some(first.clone()));
+
+    // 在 A 里保存后立刻切到 B：回执仍要记到 A 上
+    app.remote_ui.edit_and_save("changed\n");
+    assert!(app.remote_ui.strip()[0].dirty);
+    app.remote_ui.activate(1);
+    frames_until(&ctx, &mut app, "切走后保存回执仍生效", |a| {
+        !a.remote_ui.strip()[0].dirty
+    });
+
+    // 关掉当前标签：切到同一宿主机的另一个，连接不断
+    app.remote_ui.close_tab(1);
+    assert_eq!(app.remote_ui.strip().len(), 1);
+    assert_eq!(app.remote_ui.active_project(), Some(first.clone()));
+    assert!(app.remote_ui.host_mut().unwrap().projects_loaded);
+
+    // 宿主机上关闭了某个项目：它的标签收起
+    app.remote_ui.show_project(&b_info.id);
+    app.remote_ui.host_mut().unwrap().close_project(&b_info.id);
+    frames_until(&ctx, &mut app, "已关闭项目的标签收起", |a| {
+        a.remote_ui.strip().len() == 1
+    });
+    assert!(app.remote_ui.is_active());
+    assert_eq!(app.remote_ui.active_project(), Some(first));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
 fn the_connect_dialog_draws_while_logged_out_and_shows_a_wrong_code_error() {
     let w = testkit::world("dlg");
     let cfg = w.dir.join("cfg");
