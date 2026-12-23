@@ -467,8 +467,13 @@ impl RemoteUi {
         self.dialog = Some(Dialog::default());
         let r = self.remote.as_ref().unwrap();
         let v = r.view();
-        // 已连着宿主机时不自动查询：账号请求会占用 server 连接，把当前连接顶掉
-        if self.host.is_none() && v.busy.is_none() && !v.hosts_loaded {
+        // 账号请求会占用 server 连接，把当前连接顶掉：只在没有活着的连接时查询。
+        // 每次打开都查：本机可能在别处被移出了账号，缓存的“已登录”会误导
+        let idle = self
+            .host
+            .as_ref()
+            .is_none_or(|h| matches!(h.status, Status::Closed(_)));
+        if idle && v.busy.is_none() {
             r.refresh();
         }
     }
@@ -956,7 +961,7 @@ impl RemoteUi {
                                                 })
                                                 .min_size(egui::vec2(72.0, 30.0));
                                                 if ui
-                                                    .add_enabled(h.online, b)
+                                                    .add_enabled(h.online && view.busy.is_none(), b)
                                                     .on_disabled_hover_text(rd_workbench::lang::t(
                                                         "这台宿主机当前不在线",
                                                         "This host is offline",
@@ -1147,7 +1152,12 @@ impl RemoteUi {
         }
         let mut leave = false;
         let mut reconnect = false;
+        let mut sign_in = false;
         let mut open = false;
+        let signed_out = self
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.view().login == Login::LoggedOut);
         let status = self.host.as_ref().map(|h| h.status.clone());
         let empty = self
             .host
@@ -1204,10 +1214,13 @@ impl RemoteUi {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add_space((ui.available_width() / 2.0 - 90.0).max(0.0));
-                        if matches!(status, None | Some(Status::Closed(_)))
-                            && ui.button(rd_workbench::lang::t("重新连接", "Reconnect")).clicked()
-                        {
-                            reconnect = true;
+                        if matches!(status, None | Some(Status::Closed(_))) {
+                            // 没登录时重连必然被拒，换成去登录
+                            if signed_out {
+                                sign_in = ui.button(rd_workbench::lang::t("重新登录", "Sign in")).clicked();
+                            } else {
+                                reconnect = ui.button(rd_workbench::lang::t("重新连接", "Reconnect")).clicked();
+                            }
                         }
                         if ui.button(rd_workbench::lang::t("返回本机", "Back to this computer")).clicked() {
                             leave = true;
@@ -1224,6 +1237,9 @@ impl RemoteUi {
         }
         if reconnect {
             self.connect_active();
+        }
+        if sign_in {
+            self.open_picker();
         }
         if leave {
             self.deactivate();

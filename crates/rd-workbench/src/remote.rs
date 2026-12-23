@@ -386,9 +386,15 @@ impl Remote {
             self.notify.clone(),
             host.id.clone(),
         );
-        let task = self
-            .rt
-            .spawn(run_conn(cfg, id, target, cmd_rx, ev_tx, notify.clone()));
+        let task = self.rt.spawn(run_conn(
+            cfg,
+            id,
+            target,
+            self.shared.clone(),
+            cmd_rx,
+            ev_tx,
+            notify.clone(),
+        ));
         RemoteHost::new(
             host.clone(),
             Conn {
@@ -422,10 +428,50 @@ impl Drop for Conn {
     }
 }
 
+/// server 只回一句 `not allowed`：本机客户端和目标宿主机不在同一账号。查一次账号分清是哪一边的问题，
+/// 同时把缓存的登录状态与宿主机列表更新掉，界面不能继续显示“已登录”。查不到就原样返回。
+async fn explain_refusal(
+    cfg: &ClientCfg,
+    id: &Identity,
+    shared: &Mutex<Shared>,
+    reason: String,
+) -> String {
+    if reason != "server: not allowed" {
+        return reason;
+    }
+    let Ok(mut link) = Remote::open(cfg, id).await else {
+        return reason;
+    };
+    match ctl(&mut link, CtlRequest::Whoami).await {
+        Err(e) if e.is::<NotLoggedIn>() => {
+            let mut s = shared.lock().unwrap();
+            s.login = Login::LoggedOut;
+            s.hosts.clear();
+            s.hosts_loaded = true;
+            crate::lang::t(
+                "本机已退出账号，请重新登录",
+                "This computer is no longer signed in; sign in again",
+            )
+            .into()
+        }
+        Ok(CtlReply::Account(_)) => {
+            if let Ok(hosts) = list_hosts(&mut link).await {
+                shared.lock().unwrap().hosts = hosts;
+            }
+            crate::tf!(
+                "这台宿主机不在当前账号下（{reason}）",
+                "This host is not in the signed-in account ({reason})"
+            )
+        }
+        _ => reason,
+    }
+}
+
 async fn run_conn(
     cfg: Arc<ClientCfg>,
     id: Arc<Identity>,
     host: Vec<u8>,
+    shared: Arc<Mutex<Shared>>,
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<ClientMsg>,
     ev: Sender<ConnEvent>,
     notify: Notify,
@@ -433,7 +479,8 @@ async fn run_conn(
     let mut m = match connect_host(&cfg.server, &id, &host, cfg.pin.as_deref()).await {
         Ok(m) => m,
         Err(e) => {
-            let _ = ev.send(ConnEvent::Closed(format!("{e:#}")));
+            let reason = explain_refusal(&cfg, &id, &shared, format!("{e:#}")).await;
+            let _ = ev.send(ConnEvent::Closed(reason));
             notify();
             return;
         }

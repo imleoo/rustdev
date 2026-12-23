@@ -776,3 +776,46 @@ fn a_remote_tab_has_a_bottom_shell_follows_terminal_paths_and_browses_files() {
     assert!(app.file_dialog.is_none(), "Esc 关掉另存为对话框");
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+/// 本机在别处被移出账号后，重新打开连接面板要如实显示未登录，不能沿用缓存的列表。
+#[test]
+fn reopening_the_connect_dialog_notices_a_revoked_login() {
+    let w = testkit::world("reopen");
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg.clone());
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    testkit::login(&w, r);
+
+    let other = rd_workbench::remote::Remote::new(
+        rd_workbench::remote::ClientCfg {
+            server: w.url.clone(),
+            pin: None,
+            key_path: cfg.join(rd_workbench::remote::CLIENT_KEY_FILE),
+            device_name: "other".into(),
+        },
+        std::sync::Arc::new(|| {}),
+    )
+    .unwrap();
+    other.logout();
+    testkit::idle(&other);
+
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    assert_eq!(r.view().login, rd_workbench::remote::Login::LoggedOut);
+    assert!(r.view().hosts.is_empty());
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
