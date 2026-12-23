@@ -1,6 +1,6 @@
 # Mobile code highlighting
 
-Status: implemented (steps 1, 2, 3, 5). Step 4, the check on a phone, is pending.
+Status: implemented. Checked on a phone.
 
 Scope: syntax highlighting in the phone app's file page and Markdown code blocks. App only; no protocol, host or relay change.
 
