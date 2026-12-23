@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Added
 
+- **Copy Path / Copy Relative Path** in the desktop file tree's context menu.
+- **Git-ignored files and folders are grayed out** in the desktop file tree.
 - **Several projects of a remote host side by side**: in the desktop UI each remote project now has its own tab, like local projects, with its own open file, edit and AI session. Choosing or opening another project no longer replaces the current one; tabs of the same host share one connection.
 
 ### Changed

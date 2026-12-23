@@ -665,6 +665,8 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 } else if r.dirty {
                     row.color = Some(tone_color(Tone::Modified));
                     row.right = Some(("●", tone_color(Tone::Modified)));
+                } else if r.ignored {
+                    row.color = Some(weak_color());
                 }
                 let resp = widgets::row(ui, &row, &[]).response;
                 resp.context_menu(|ui| {
@@ -699,6 +701,22 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                         st.tree_edit_focus = true;
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.button(wb.t("复制完整路径", "Copy Path")).clicked() {
+                        if let Some(dir) = wb.project_dir() {
+                            let full = rd_host::simplified_path(dir.join(native_rel(&r.rel)));
+                            ui.ctx().copy_text(full.display().to_string());
+                        }
+                        ui.close();
+                    }
+                    if ui
+                        .button(wb.t("复制相对路径", "Copy Relative Path"))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(native_rel(&r.rel).display().to_string());
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button(wb.t("重命名", "Rename…")).clicked() {
                         st.tree_edit = Some(TreeEdit {
                             kind: TreeEditKind::Rename,
@@ -759,6 +777,11 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     } else if let Some(r) = open_preview {
         wb.open_file_preview(&r);
     }
+}
+
+/// 树里的相对路径统一用 `/`；复制出去时换成本系统的分隔符。
+fn native_rel(rel: &str) -> std::path::PathBuf {
+    rel.split('/').collect()
 }
 
 /// 渲染一行内联名字输入框；Enter 或失焦提交（空名字当取消），Esc 取消。

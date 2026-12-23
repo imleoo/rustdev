@@ -123,6 +123,31 @@ pub async fn info(dir: &Path) -> Info {
     info
 }
 
+/// 被忽略规则挡在版本库外的路径，相对项目目录；整个目录被忽略时只给一条、以 `/` 结尾。
+/// 已经被跟踪的文件即使匹配 `.gitignore` 也不算忽略（和 git、VS Code 的判定一致）。
+pub async fn ignored(dir: &Path) -> Result<Vec<String>> {
+    let o = run(
+        dir,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+        MAX_OUTPUT,
+    )
+    .await?;
+    if !o.success {
+        return Err(anyhow!("git ls-files failed"));
+    }
+    Ok(nul_records(&o.text, o.truncated)
+        .into_iter()
+        .map(|p| p.to_string())
+        .collect())
+}
+
 pub async fn status(dir: &Path) -> Result<String> {
     let o = run(
         dir,

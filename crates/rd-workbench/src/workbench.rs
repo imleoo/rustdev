@@ -32,7 +32,7 @@ const FILE_POLL: Duration = Duration::from_secs(1);
 /// 后台高亮结果；内容已过期时为 `None`。
 type HighlightResult = Option<Vec<Vec<Run>>>;
 /// 一次 Git 轮询的结果：改动列表与分支信息。
-type GitPoll = (Result<Vec<Change>, String>, git::Info);
+type GitPoll = (Result<Vec<Change>, String>, git::Info, HashSet<String>);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
@@ -74,6 +74,8 @@ pub struct TreeRow {
     /// 文件的 Git 状态；目录里有改动时 `dirty` 为真
     pub status: Option<(char, Tone)>,
     pub dirty: bool,
+    /// 被 `.gitignore` 等忽略规则排除（忽略目录里的内容同样算）
+    pub ignored: bool,
 }
 
 /// 正在编辑的文件。`text` 是编辑缓冲（统一用 `\n` 换行），桌面界面直接绑定它；
@@ -324,6 +326,8 @@ impl Tab {
 #[derive(Default)]
 struct GitState {
     changes: Vec<Change>,
+    /// `git::ignored` 的结果：目录项带结尾的 `/`
+    ignored: HashSet<String>,
     branch: Option<String>,
     error: Option<String>,
     version: u64,
@@ -1162,11 +1166,12 @@ impl Workbench {
             return;
         };
         if let Some((d, rx)) = &self.git.inflight {
-            if let Ok((res, info)) = rx.try_recv() {
+            if let Ok((res, info, ignored)) = rx.try_recv() {
                 let same = *d == dir;
                 self.git.inflight = None;
                 if same {
                     self.git.branch = info.branch;
+                    self.git.ignored = ignored;
                     match res {
                         Ok(mut c) => {
                             c.retain(|c| !is_transient(&c.path));
@@ -1187,7 +1192,13 @@ impl Workbench {
             let d = dir.clone();
             let rx = background(&self.notify, async move {
                 let info = git::info(&d).await;
-                (git::changes(&d).await.map_err(|e| format!("{e:#}")), info)
+                // 不是仓库时读不出来：当作没有忽略项，错误已经由改动列表那一路报告
+                let ignored = git::ignored(&d).await.unwrap_or_default();
+                (
+                    git::changes(&d).await.map_err(|e| format!("{e:#}")),
+                    info,
+                    ignored.into_iter().collect(),
+                )
             });
             self.git.inflight = Some((dir, rx));
         }
@@ -2132,11 +2143,11 @@ impl Workbench {
     /// 展开状态下的整棵树，按显示顺序平铺。
     pub fn tree_rows(&mut self) -> Vec<TreeRow> {
         let mut out = Vec::new();
-        self.push_rows("", 0, &mut out);
+        self.push_rows("", 0, false, &mut out);
         out
     }
 
-    fn push_rows(&mut self, rel: &str, depth: usize, out: &mut Vec<TreeRow>) {
+    fn push_rows(&mut self, rel: &str, depth: usize, in_ignored: bool, out: &mut Vec<TreeRow>) {
         for e in self.listing(rel) {
             let child = if rel.is_empty() {
                 e.name.clone()
@@ -2157,6 +2168,12 @@ impl Workbench {
                 let prefix = format!("{child}/");
                 self.git.changes.iter().any(|c| c.path.starts_with(&prefix))
             };
+            let ignored = in_ignored
+                || if e.is_dir {
+                    self.git.ignored.contains(&format!("{child}/"))
+                } else {
+                    self.git.ignored.contains(&child)
+                };
             out.push(TreeRow {
                 rel: child.clone(),
                 name: e.name,
@@ -2165,9 +2182,10 @@ impl Workbench {
                 expanded,
                 status,
                 dirty,
+                ignored,
             });
             if expanded {
-                self.push_rows(&child, depth + 1, out);
+                self.push_rows(&child, depth + 1, ignored, out);
             }
         }
     }
@@ -2819,6 +2837,44 @@ mod tests {
         w.close_tab(0);
         assert_eq!(w.tabs().len(), 2);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ignored_entries_are_marked_in_the_tree_but_tracked_files_are_not() {
+        let repo = tmp("ignored");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        for d in ["build/sub", "src"] {
+            std::fs::create_dir_all(repo.join(d)).unwrap();
+        }
+        for (f, text) in [
+            (".gitignore", "build/\n*.log\n!keep.log\nkept.txt\n"),
+            ("build/sub/out.bin", "x"),
+            ("src/a.log", "x"),
+            ("src/a.rs", "x"),
+            ("keep.log", "x"),
+            ("kept.txt", "x"),
+        ] {
+            std::fs::write(repo.join(f), text).unwrap();
+        }
+        git(&repo, &["add", "-f", "kept.txt"]); // 匹配忽略规则但已被跟踪
+        let mut w = Workbench::with_dirs(vec![repo.clone()], true, Arc::new(|| {}));
+        w.select(Some(0));
+        for d in ["build", "build/sub", "src"] {
+            w.expand_dir(d);
+        }
+        wait(&mut w, |w| !w.git.ignored.is_empty());
+        let mut got: Vec<String> = w
+            .tree_rows()
+            .into_iter()
+            .filter(|r| r.ignored)
+            .map(|r| r.rel)
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            ["build", "build/sub", "build/sub/out.bin", "src/a.log"]
+        );
+        std::fs::remove_dir_all(&repo).ok();
     }
 
     #[test]
