@@ -714,6 +714,11 @@ impl Workbench {
         Self::new(ProjectRegistry::from_dirs(&dirs), cjk, notify)
     }
 
+    /// 切换界面语言。
+    pub fn set_cjk(&mut self, cjk: bool) {
+        self.cjk = cjk;
+    }
+
     /// 界面用中文。
     pub fn cjk(&self) -> bool {
         self.cjk
@@ -1225,7 +1230,7 @@ impl Workbench {
                 // 不是仓库时读不出来：当作没有忽略项，错误已经由改动列表那一路报告
                 let ignored = git::ignored(&d).await.unwrap_or_default();
                 (
-                    git::changes(&d).await.map_err(|e| format!("{e:#}")),
+                    git::changes(&d).await.map_err(|e| crate::lang::error(&e)),
                     info,
                     ignored.into_iter().collect(),
                 )
@@ -1319,7 +1324,7 @@ impl Workbench {
                             source,
                         )
                     }
-                    Err(e) => (vec![], Some(format!("{e:#}")), String::new(), None),
+                    Err(e) => (vec![], Some(crate::lang::error(&e)), String::new(), None),
                 };
                 let t = &mut self.tabs[i];
                 t.rev = rev;
@@ -1337,7 +1342,7 @@ impl Workbench {
                     } else {
                         git::diff_file(&dir, &rel, staged).await
                     };
-                    diff.map_err(|e| format!("{e:#}"))
+                    diff.map_err(|e| crate::lang::error(&e))
                 });
                 let t = &mut self.tabs[i];
                 t.pending = Some(rx);
@@ -1496,7 +1501,7 @@ impl Workbench {
     pub fn begin_edit(&mut self) -> Result<(), String> {
         let cjk = self.cjk;
         let Some(tab) = self.tabs.get_mut(self.active) else {
-            return Err("没有打开的文件".into());
+            return Err(crate::lang::t("没有打开的文件", "No open file").into());
         };
         if tab.edit.is_some() {
             return Ok(());
@@ -1586,17 +1591,17 @@ impl Workbench {
             return self.remote_save(force);
         }
         let Some(dir) = self.project_dir() else {
-            return SaveResult::Error("没有项目".into());
+            return SaveResult::Error(crate::lang::t("没有项目", "No project").into());
         };
         let Some(tab) = self.tabs.get_mut(self.active) else {
-            return SaveResult::Error("没有打开的文件".into());
+            return SaveResult::Error(crate::lang::t("没有打开的文件", "No open file").into());
         };
         let Some(edit) = tab.edit.as_mut() else {
-            return SaveResult::Error("没有在编辑".into());
+            return SaveResult::Error(crate::lang::t("没有在编辑", "Not editing").into());
         };
         let path = match files::safe_join(&dir, &tab.rel) {
             Ok(p) => p,
-            Err(e) => return SaveResult::Error(format!("{e:#}")),
+            Err(e) => return SaveResult::Error(crate::lang::error(&e)),
         };
         let out = if edit.crlf {
             edit.text.replace('\n', "\r\n")
@@ -1622,9 +1627,15 @@ impl Workbench {
                 None => match files::read_file(&path, files::MAX_READ) {
                     Ok(f) if !f.binary && !f.truncated => f.rev,
                     Ok(_) => {
-                        return SaveResult::Error("磁盘上的文件已变成二进制或过大，不能覆盖".into())
+                        return SaveResult::Error(
+                            crate::lang::t(
+                                "磁盘上的文件已变成二进制或过大，不能覆盖",
+                                "The file on disk is now binary or too large; not overwritten",
+                            )
+                            .into(),
+                        )
                     }
-                    Err(e) => return SaveResult::Error(format!("{e:#}")),
+                    Err(e) => return SaveResult::Error(crate::lang::error(&e)),
                 },
             }
         } else {
@@ -1651,7 +1662,7 @@ impl Workbench {
                 SaveResult::Saved
             }
             Err(e) => {
-                let m = format!("{e:#}");
+                let m = crate::lang::error(&e);
                 if m.contains("conflict") {
                     // 记下用户此刻看到的磁盘版本，随后的“覆盖”以它为基准
                     if !self.autosaving {
@@ -1756,14 +1767,14 @@ impl Workbench {
             return self.remote_save_as(rel);
         }
         let Some(dir) = self.project_dir() else {
-            return SaveResult::Error("没有项目".into());
+            return SaveResult::Error(crate::lang::t("没有项目", "No project").into());
         };
         let out = {
             let Some(tab) = self.tabs.get(self.active) else {
-                return SaveResult::Error("没有打开的文件".into());
+                return SaveResult::Error(crate::lang::t("没有打开的文件", "No open file").into());
             };
             let Some(edit) = tab.edit.as_ref() else {
-                return SaveResult::Error("没有在编辑".into());
+                return SaveResult::Error(crate::lang::t("没有在编辑", "Not editing").into());
             };
             if edit.crlf {
                 edit.text.replace('\n', "\r\n")
@@ -1786,19 +1797,31 @@ impl Workbench {
             .any(|&i| self.tabs[i].edit.as_ref().is_some_and(EditState::dirty))
         {
             return SaveResult::Error(
-                "目标文件在另一个标签里有未保存的修改，先保存或关闭那个标签".into(),
+                crate::lang::t(
+                    "目标文件在另一个标签里有未保存的修改，先保存或关闭那个标签",
+                    "The target has unsaved edits in another tab; save or close it first",
+                )
+                .into(),
             );
         }
         // 已存在的目标按磁盘现状校验（不覆盖别人的改动）；不存在的是新文件：先建出来，以空内容为基准
         let base = match files::safe_join(&dir, rel) {
             Ok(target) => match files::read_file(&target, files::MAX_READ) {
                 Ok(f) if !f.binary && !f.truncated => f.rev,
-                Ok(_) => return SaveResult::Error("目标文件是二进制或过大，不能覆盖".into()),
-                Err(e) => return SaveResult::Error(format!("{e:#}")),
+                Ok(_) => {
+                    return SaveResult::Error(
+                        crate::lang::t(
+                            "目标文件是二进制或过大，不能覆盖",
+                            "The target is binary or too large; not overwritten",
+                        )
+                        .into(),
+                    )
+                }
+                Err(e) => return SaveResult::Error(crate::lang::error(&e)),
             },
             Err(_) => match files::create_file(&dir, rel) {
                 Ok(_) => files::rev_of(b""),
-                Err(e) => return SaveResult::Error(format!("{e:#}")),
+                Err(e) => return SaveResult::Error(crate::lang::error(&e)),
             },
         };
         let write_res = files::save_local(&dir, rel, out.as_bytes(), &base);
@@ -1834,7 +1857,7 @@ impl Workbench {
                 SaveResult::Saved
             }
             Err(e) => {
-                let m = format!("{e:#}");
+                let m = crate::lang::error(&e);
                 if m.contains("conflict") {
                     SaveResult::Conflict
                 } else {
@@ -1875,7 +1898,7 @@ impl Workbench {
                 Err(e) => OpResult {
                     title: t,
                     ok: false,
-                    output: format!("{e:#}"),
+                    output: crate::lang::error(&e),
                 },
             }
         });
@@ -1987,7 +2010,7 @@ impl Workbench {
         self.plan_rx = Some(background(&self.notify, async move {
             git_write::push_plan(&dir)
                 .await
-                .map_err(|e| format!("{e:#}"))
+                .map_err(|e| crate::lang::error(&e))
         }));
     }
 
@@ -2101,9 +2124,9 @@ impl Workbench {
             format!("{parent_rel}/{name}")
         };
         let Some(dir) = self.project_dir() else {
-            return Err("没有选择项目".into());
+            return Err(crate::lang::t("没有选择项目", "No project selected").into());
         };
-        files::create_file(&dir, &rel).map_err(|e| format!("{e:#}"))?;
+        files::create_file(&dir, &rel).map_err(|e| crate::lang::error(&e))?;
         self.listings.remove(parent_rel);
         Ok(rel)
     }
@@ -2119,9 +2142,9 @@ impl Workbench {
             format!("{parent_rel}/{name}")
         };
         let Some(dir) = self.project_dir() else {
-            return Err("没有选择项目".into());
+            return Err(crate::lang::t("没有选择项目", "No project selected").into());
         };
-        files::create_dir(&dir, &rel).map_err(|e| format!("{e:#}"))?;
+        files::create_dir(&dir, &rel).map_err(|e| crate::lang::error(&e))?;
         self.listings.remove(parent_rel);
         Ok(rel)
     }
@@ -2132,7 +2155,7 @@ impl Workbench {
             return self.remote_rename(rel, new_name);
         }
         let Some(dir) = self.project_dir() else {
-            return Err("没有选择项目".into());
+            return Err(crate::lang::t("没有选择项目", "No project selected").into());
         };
         let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         let new_rel = if parent.is_empty() {
@@ -2149,11 +2172,12 @@ impl Workbench {
             .iter()
             .any(|t| at_target(t) && t.edit.as_ref().is_some_and(EditState::dirty))
         {
-            return Err(format!(
-                "{new_rel} 在另一个标签里有未保存的修改，先保存或关闭那个标签"
+            return Err(crate::tf!(
+                "{new_rel} 在另一个标签里有未保存的修改，先保存或关闭那个标签",
+                "{new_rel} has unsaved edits in another tab; save or close it first"
             ));
         }
-        files::rename_entry(&dir, rel, new_name).map_err(|e| format!("{e:#}"))?;
+        files::rename_entry(&dir, rel, new_name).map_err(|e| crate::lang::error(&e))?;
         self.apply_rename(rel, &new_rel);
         self.listings.clear();
         Ok(new_rel)
@@ -2208,9 +2232,9 @@ impl Workbench {
             return Err(String::new());
         }
         let Some(dir) = self.project_dir() else {
-            return Err("没有选择项目".into());
+            return Err(crate::lang::t("没有选择项目", "No project selected").into());
         };
-        files::entry_identity(&dir, rel).map_err(|e| format!("{e:#}"))
+        files::entry_identity(&dir, rel).map_err(|e| crate::lang::error(&e))
     }
 
     /// 删除。`expect` 是确认时记下的对象：现在这个路径上已经是别的对象就拒绝（`None` 表示没有确认环节，不核对）。
@@ -2225,19 +2249,23 @@ impl Workbench {
             .iter()
             .any(|t| under(&t.rel) && t.edit.as_ref().is_some_and(EditState::dirty))
         {
-            return Err("有未保存的修改，先保存或关闭再删除".into());
+            return Err(crate::lang::t(
+                "有未保存的修改，先保存或关闭再删除",
+                "Unsaved edits: save or close before deleting",
+            )
+            .into());
         }
         if self.remote.is_some() {
             return self.remote_delete(rel);
         }
         let Some(dir) = self.project_dir() else {
-            return Err("没有选择项目".into());
+            return Err(crate::lang::t("没有选择项目", "No project selected").into());
         };
         match expect {
             Some(e) => files::delete_entry_expecting(&dir, rel, e),
             None => files::delete_entry(&dir, rel),
         }
-        .map_err(|e| format!("{e:#}"))?;
+        .map_err(|e| crate::lang::error(&e))?;
         self.apply_delete(rel);
         self.listings.clear();
         Ok(())

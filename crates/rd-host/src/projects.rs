@@ -296,7 +296,7 @@ impl ProjectRegistry {
     /// 给远程客户端用的关闭：项目在宿主机上有未保存的修改时拒绝，避免别处的操作冲掉本机正在编辑的内容。
     pub fn try_remove(&self, id: &str) -> Result<Project> {
         if self.protected.read().is_ok_and(|g| g.contains(id)) {
-            bail!("这个项目在宿主机上有未保存的修改，请先在宿主机上保存或放弃");
+            bail!("{}", rd_core::msg!(ProjectDirtyOnHost));
         }
         self.remove(id).ok_or_else(|| anyhow!("unknown project"))
     }

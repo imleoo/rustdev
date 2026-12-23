@@ -314,7 +314,8 @@ impl Bridge {
     /// 返回要交给 Dart 的事件，以及要发回宿主机的消息（换会话后摘除旧的订阅）。
     fn on_message(&mut self, m: HostMsg) -> (Option<HostEvent>, Option<ClientMsg>) {
         let mut reply = None;
-        let event = match m {
+        // 手机端界面目前只有中文
+        let event = match m.localize(true) {
             HostMsg::Attached {
                 session,
                 rows,

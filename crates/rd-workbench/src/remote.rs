@@ -144,22 +144,32 @@ async fn list_hosts(link: &mut Link) -> Result<Vec<HostEntry>> {
                 fingerprint: d.fingerprint,
             })
             .collect()),
-        other => Err(anyhow!("服务返回了意料之外的内容：{other:?}")),
+        other => Err(anyhow!(
+            "{}",
+            crate::tf!(
+                "服务返回了意料之外的内容：{other:?}",
+                "Unexpected server response: {other:?}"
+            )
+        )),
     }
 }
 
 /// 在账号里登记的设备名：本机宿主机名 + 桌面端，不超过 64 个字符。
 pub fn client_device_name(host_name: &str) -> String {
     let base: String = host_name.chars().filter(|c| !c.is_control()).collect();
-    let suffix = " · 桌面端";
+    let suffix = crate::lang::t(" · 桌面端", " · desktop");
     let room = 64 - suffix.chars().count();
     let base: String = base.trim().chars().take(room).collect();
-    clean_device_name(&format!("{base}{suffix}")).unwrap_or_else(|| "桌面端".into())
+    clean_device_name(&format!("{base}{suffix}"))
+        .unwrap_or_else(|| crate::lang::t("桌面端", "Desktop").into())
 }
 
 impl Remote {
     pub fn new(cfg: ClientCfg, notify: Notify) -> Result<Self> {
-        let id = Arc::new(Identity::load_or_create(&cfg.key_path).context("读取客户端密钥")?);
+        let id = Arc::new(
+            Identity::load_or_create(&cfg.key_path)
+                .context(crate::lang::t("读取客户端密钥", "read the client key"))?,
+        );
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -237,100 +247,133 @@ impl Remote {
     async fn open(cfg: &ClientCfg, id: &Identity) -> Result<Link> {
         Link::connect(&cfg.server, id, cfg.pin.as_deref())
             .await
-            .context("连接 server 失败")
+            .context(crate::lang::t(
+                "连接 server 失败",
+                "Failed to connect to the server",
+            ))
     }
 
     /// 查询是否已登录；已登录就顺带拉取宿主机列表。会占用 server 连接，所以正在连宿主机时调用会把它顶掉。
     pub fn refresh(&self) {
-        self.spawn_op("正在查询账号…", |cfg, id, shared| async move {
-            let mut link = Self::open(&cfg, &id).await?;
-            match ctl(&mut link, CtlRequest::Whoami).await {
-                Ok(CtlReply::Account(a)) => {
-                    let hosts = list_hosts(&mut link).await?;
-                    let mut s = shared.lock().unwrap();
-                    s.login = Login::LoggedIn { contact: a.contact };
-                    s.hosts = hosts;
-                    s.hosts_loaded = true;
-                    Ok(())
+        self.spawn_op(
+            crate::lang::t("正在查询账号…", "Checking the account…"),
+            |cfg, id, shared| async move {
+                let mut link = Self::open(&cfg, &id).await?;
+                match ctl(&mut link, CtlRequest::Whoami).await {
+                    Ok(CtlReply::Account(a)) => {
+                        let hosts = list_hosts(&mut link).await?;
+                        let mut s = shared.lock().unwrap();
+                        s.login = Login::LoggedIn { contact: a.contact };
+                        s.hosts = hosts;
+                        s.hosts_loaded = true;
+                        Ok(())
+                    }
+                    Ok(other) => Err(anyhow!(
+                        "{}",
+                        crate::tf!(
+                            "服务返回了意料之外的内容：{other:?}",
+                            "Unexpected server response: {other:?}"
+                        )
+                    )),
+                    Err(e) if e.is::<NotLoggedIn>() => {
+                        let mut s = shared.lock().unwrap();
+                        s.login = Login::LoggedOut;
+                        s.hosts.clear();
+                        s.hosts_loaded = true;
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
                 }
-                Ok(other) => Err(anyhow!("服务返回了意料之外的内容：{other:?}")),
-                Err(e) if e.is::<NotLoggedIn>() => {
-                    let mut s = shared.lock().unwrap();
-                    s.login = Login::LoggedOut;
-                    s.hosts.clear();
-                    s.hosts_loaded = true;
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            }
-        });
+            },
+        );
     }
 
     /// 向邮箱或手机号发验证码。
     pub fn send_code(&self, target: String) {
         let target = target.trim().to_string();
-        self.spawn_op("正在发送验证码…", move |cfg, id, shared| async move {
-            let mut link = Self::open(&cfg, &id).await?;
-            match ctl(
-                &mut link,
-                CtlRequest::SendCode {
-                    target: target.clone(),
-                },
-            )
-            .await?
-            {
-                CtlReply::CodeSent { resend_after_secs } => {
-                    shared.lock().unwrap().code_sent = Some((
-                        target,
-                        Instant::now() + Duration::from_secs(resend_after_secs as u64),
-                    ));
-                    Ok(())
+        self.spawn_op(
+            crate::lang::t("正在发送验证码…", "Sending the code…"),
+            move |cfg, id, shared| async move {
+                let mut link = Self::open(&cfg, &id).await?;
+                match ctl(
+                    &mut link,
+                    CtlRequest::SendCode {
+                        target: target.clone(),
+                    },
+                )
+                .await?
+                {
+                    CtlReply::CodeSent { resend_after_secs } => {
+                        shared.lock().unwrap().code_sent = Some((
+                            target,
+                            Instant::now() + Duration::from_secs(resend_after_secs as u64),
+                        ));
+                        Ok(())
+                    }
+                    other => Err(anyhow!(
+                        "{}",
+                        crate::tf!(
+                            "服务返回了意料之外的内容：{other:?}",
+                            "Unexpected server response: {other:?}"
+                        )
+                    )),
                 }
-                other => Err(anyhow!("服务返回了意料之外的内容：{other:?}")),
-            }
-        });
+            },
+        );
     }
 
     /// 校验验证码并把本客户端登记到账号，成功后拉取宿主机列表。
     pub fn verify(&self, target: String, code: String) {
         let (target, code) = (target.trim().to_string(), code.trim().to_string());
-        self.spawn_op("正在登录…", move |cfg, id, shared| async move {
-            let mut link = Self::open(&cfg, &id).await?;
-            let r = ctl(
-                &mut link,
-                CtlRequest::Verify {
-                    target,
-                    code,
-                    device_name: cfg.device_name.clone(),
-                    kind: DeviceKind::Phone,
-                },
-            )
-            .await?;
-            let CtlReply::LoggedIn { account, .. } = r else {
-                return Err(anyhow!("服务返回了意料之外的内容：{r:?}"));
-            };
-            let hosts = list_hosts(&mut link).await?;
-            let mut s = shared.lock().unwrap();
-            s.login = Login::LoggedIn {
-                contact: account.contact,
-            };
-            s.hosts = hosts;
-            s.hosts_loaded = true;
-            s.code_sent = None;
-            Ok(())
-        });
+        self.spawn_op(
+            crate::lang::t("正在登录…", "Signing in…"),
+            move |cfg, id, shared| async move {
+                let mut link = Self::open(&cfg, &id).await?;
+                let r = ctl(
+                    &mut link,
+                    CtlRequest::Verify {
+                        target,
+                        code,
+                        device_name: cfg.device_name.clone(),
+                        kind: DeviceKind::Phone,
+                    },
+                )
+                .await?;
+                let CtlReply::LoggedIn { account, .. } = r else {
+                    return Err(anyhow!(
+                        "{}",
+                        crate::tf!(
+                            "服务返回了意料之外的内容：{r:?}",
+                            "Unexpected server response: {r:?}"
+                        )
+                    ));
+                };
+                let hosts = list_hosts(&mut link).await?;
+                let mut s = shared.lock().unwrap();
+                s.login = Login::LoggedIn {
+                    contact: account.contact,
+                };
+                s.hosts = hosts;
+                s.hosts_loaded = true;
+                s.code_sent = None;
+                Ok(())
+            },
+        );
     }
 
     /// 退出登录：本客户端不再属于账号。
     pub fn logout(&self) {
-        self.spawn_op("正在退出登录…", |cfg, id, shared| async move {
-            let mut link = Self::open(&cfg, &id).await?;
-            ctl(&mut link, CtlRequest::Logout).await?;
-            let mut s = shared.lock().unwrap();
-            s.login = Login::LoggedOut;
-            s.hosts.clear();
-            Ok(())
-        });
+        self.spawn_op(
+            crate::lang::t("正在退出登录…", "Signing out…"),
+            |cfg, id, shared| async move {
+                let mut link = Self::open(&cfg, &id).await?;
+                ctl(&mut link, CtlRequest::Logout).await?;
+                let mut s = shared.lock().unwrap();
+                s.login = Login::LoggedOut;
+                s.hosts.clear();
+                Ok(())
+            },
+        );
     }
 
     /// 连接一台宿主机。立即返回，连接在后台进行，状态看 [`RemoteHost::status`]。
@@ -704,7 +747,14 @@ impl RemoteHost {
         }
         if let Some((at, ..)) = self.switching {
             if at.elapsed() < SWITCH_TIMEOUT {
-                self.notices.push(("正在切换会话，请稍候再试".into(), true));
+                self.notices.push((
+                    crate::lang::t(
+                        "正在切换会话，请稍候再试",
+                        "Switching sessions, try again shortly",
+                    )
+                    .into(),
+                    true,
+                ));
                 return false;
             }
             // 上一次切换超时没有回执：这条连接上之后的回执（Attached、SwitchFailed）没法再归给哪个请求。
@@ -713,9 +763,21 @@ impl RemoteHost {
             self.conn.task.abort(); // 旧连接立刻断掉，不等用户点“重新连接”
             self.panes = Default::default();
             self.switching = None;
-            self.status = Status::Closed("换会话没有应答，请重新连接".into());
-            self.notices
-                .push(("换会话没有应答，这条连接已作废，请重新连接".into(), true));
+            self.status = Status::Closed(
+                crate::lang::t(
+                    "换会话没有应答，请重新连接",
+                    "No reply to the session switch; reconnect",
+                )
+                .into(),
+            );
+            self.notices.push((
+                crate::lang::t(
+                    "换会话没有应答，这条连接已作废，请重新连接",
+                    "No reply to the session switch; this connection is unusable, reconnect",
+                )
+                .into(),
+                true,
+            ));
             return false;
         }
         self.drop_pane(slot, expect);
@@ -726,8 +788,14 @@ impl RemoteHost {
     pub fn take_over(&mut self, info: &ExternalInfo, force: bool, rows: u16, cols: u16) {
         // 没有可恢复的会话就没有“用户确认的对象”：根本不发（协议 6 的宿主机也不再接受不带对象的旧消息）
         let Some(expect) = rd_host::external::Expected::of(info) else {
-            self.notices
-                .push(("这个进程没有可恢复的会话，不能接管".into(), true));
+            self.notices.push((
+                crate::lang::t(
+                    "这个进程没有可恢复的会话，不能接管",
+                    "This process has no resumable session",
+                )
+                .into(),
+                true,
+            ));
             return;
         };
         if !self.begin_switch(TermSlot::Ai, None) {
@@ -892,7 +960,7 @@ impl RemoteHost {
     }
 
     fn apply(&mut self, m: HostMsg) {
-        match m {
+        match m.localize(crate::lang::zh()) {
             HostMsg::Hello { .. } => {}
             HostMsg::Tools(t) => self.tools = crate::order_tools(t),
             HostMsg::Sessions(s) => {
@@ -1014,7 +1082,10 @@ impl RemoteHost {
             HostMsg::Opened { project } => self.opened = Some(project),
             // “会话在等你”（推送第 0 步）：桌面端先记一条提示，系统通知后续接
             HostMsg::SessionWaiting { tool, .. } => {
-                self.notices.push((format!("{tool} 会话在等你"), false));
+                self.notices.push((
+                    crate::tf!("{tool} 会话在等你", "{tool} session is waiting for you"),
+                    false,
+                ));
             }
             HostMsg::Error(e) => self.notices.push((e, true)),
             HostMsg::ProjectReply { id, result } => self.on_project_reply(id, result),

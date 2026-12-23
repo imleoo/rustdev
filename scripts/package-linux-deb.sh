@@ -60,8 +60,7 @@ DESKTOP="$PKG/usr/share/applications/rustdev-host.desktop"
 cat > "$DESKTOP" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=RustDev Host
-Name[zh_CN]=RustDev 宿主机
+Name=RustDev
 Exec=/usr/bin/rd-host-ui
 Icon=rd-host-ui
 Terminal=false

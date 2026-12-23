@@ -10,6 +10,7 @@ use rd_host::projects::{Project, ProjectRegistry};
 use rd_host::status::{now_unix, AccountState, EventKind, HostStatus, LinkState};
 use rd_workbench::{
     engine::Running,
+    lang::Language,
     settings::{self, Settings, ThemeMode},
     terminals::{assess, Assess, Caveat, TermSlot, Terminals},
     workbench::SaveResult,
@@ -268,6 +269,8 @@ pub struct App {
     paste_pending: bool,
     running: Option<Running>,
     cjk: bool,
+    /// 系统有没有可用的中文字体
+    cjk_font: bool,
     /// (内容, 是否错误)
     message: Option<(String, bool)>,
     confirm: Option<Confirm>,
@@ -355,7 +358,7 @@ impl App {
         }
         // 托盘（主线程创建）：失败只告警——托盘不是引擎的一部分，无托盘时关窗回落到确认退出。
         {
-            match crate::tray::build("RustDev 宿主机") {
+            match crate::tray::build("RustDev") {
                 Ok(t) => app.tray = Some(t),
                 Err(e) => eprintln!("warning: tray icon unavailable: {e:#}"),
             }
@@ -368,12 +371,16 @@ impl App {
 
     /// 用任意 egui 上下文和配置目录创建（测试里不开窗口也能跑界面）。
     pub fn with_dir(ctx: &egui::Context, dir: PathBuf) -> Self {
-        let cjk = fonts::install_cjk(ctx);
+        let cjk_font = fonts::install_cjk(ctx);
+        // 读配置时的报错也要按语言显示，语言还没读到，先按字体决定
+        rd_workbench::lang::set_zh(cjk_font);
         let (saved, load_error) = match Settings::load(&dir) {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(format!("{e:#}"))),
         };
         crate::theme::install(ctx, saved.theme);
+        let cjk = saved.language.use_zh(cjk_font);
+        rd_workbench::lang::set_zh(cjk);
         let notify: Notify = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
@@ -392,6 +399,7 @@ impl App {
             paste_pending: false,
             running: None,
             cjk,
+            cjk_font,
             message: None,
             confirm: None,
             allow_close: false,
@@ -1056,6 +1064,22 @@ impl App {
                 self.set_theme_mode(ui.ctx(), mode);
             }
             ui.add_space(4.0);
+            ui.label("语言 / Language");
+            let mut picked_language = None;
+            ui.horizontal(|ui| {
+                // 各用本语言写名字，切错了也认得出来
+                for (language, label) in [(Language::Zh, "中文"), (Language::En, "English")] {
+                    let usable = language == Language::En || self.cjk_font;
+                    let selected = self.cjk == (language == Language::Zh);
+                    if ui.add_enabled(usable, egui::Button::selectable(selected, if usable { label } else { "Chinese (no CJK font)" })).clicked() && !selected {
+                        picked_language = Some(language);
+                    }
+                }
+            });
+            if let Some(language) = picked_language {
+                self.set_language(language);
+            }
+            ui.add_space(4.0);
             ui.label(l_name);
             ui.add(egui::TextEdit::singleline(&mut self.draft.device_name).desired_width(f32::INFINITY));
             ui.label(RichText::new(self.t(
@@ -1158,6 +1182,21 @@ impl App {
         }
     }
 
+    /// 立即切换界面语言并写回配置；和主题一样不重启宿主机。
+    fn set_language(&mut self, language: Language) {
+        self.saved.language = language;
+        self.draft.language = language;
+        self.cjk = language.use_zh(self.cjk_font);
+        rd_workbench::lang::set_zh(self.cjk);
+        self.wb.set_cjk(self.cjk);
+        if let Some(tray) = &self.tray {
+            tray.retitle();
+        }
+        if let Err(e) = self.saved.save(&self.dir) {
+            self.message = Some((format!("{e:#}"), true));
+        }
+    }
+
     /// 校验并保存草稿；正在运行就按新配置重启。`confirmed`：用户已经在确认框里同意结束正在运行的任务。
     /// 没确认时，要在**保存成功之后、真正停止之前**原子地确认空闲并封闭创建入口——保存要写磁盘，耗时没有上界，
     /// 开始时的“空闲”检查到这里早就过期了；保存失败则一直没有封闭，宿主机照常可用。
@@ -1181,7 +1220,13 @@ impl App {
             let was = self.saved.auto_launch;
             if d.auto_launch {
                 if let Err(e) = crate::autostart::set(true) {
-                    self.message = Some((format!("开机自启设置失败：{e:#}"), true));
+                    self.message = Some((
+                        rd_workbench::tf!(
+                            "开机自启设置失败：{e:#}",
+                            "Failed to set launch at sign-in: {e:#}"
+                        ),
+                        true,
+                    ));
                 }
             } else if was {
                 let _ = crate::autostart::set(false);
@@ -1340,8 +1385,13 @@ impl App {
                     Confirm::KillSession { id, .. } => {
                         if let Some(host) = self.running.as_ref().map(|r| r.state.clone()) {
                             if let Some(e) = self.terms.close(id, &host) {
-                                self.message =
-                                    Some((format!("结束会话失败，记录已保留：{e}"), true));
+                                self.message = Some((
+                                    rd_workbench::tf!(
+                                        "结束会话失败，记录已保留：{e}",
+                                        "Failed to end the session, record kept: {e}"
+                                    ),
+                                    true,
+                                ));
                             }
                         }
                     }
@@ -1818,7 +1868,13 @@ impl App {
                     other_attached,
                 });
             } else if let Some(e) = self.terms.close(id, &host) {
-                self.message = Some((format!("关闭会话失败，记录已保留：{e}"), true));
+                self.message = Some((
+                    rd_workbench::tf!(
+                        "关闭会话失败，记录已保留：{e}",
+                        "Failed to close the session, record kept: {e}"
+                    ),
+                    true,
+                ));
             }
         }
 
@@ -2236,7 +2292,11 @@ impl App {
         });
         self.update_check = Some(rx);
         self.message = Some((
-            format!("正在检查新版本…（当前 {}）", crate::update::CURRENT_VERSION),
+            rd_workbench::tf!(
+                "正在检查新版本…（当前 {}）",
+                "Checking for updates… (current {})",
+                crate::update::CURRENT_VERSION
+            ),
             false,
         ));
     }
@@ -2246,7 +2306,11 @@ impl App {
             Some(rx) => match rx.try_recv() {
                 Ok(r) => Some(r),
                 Err(mpsc::TryRecvError::Disconnected) => Some(crate::update::CheckResult::Failed(
-                    "检查线程意外结束".into(),
+                    rd_workbench::lang::t(
+                        "检查线程意外结束",
+                        "The update check thread stopped unexpectedly",
+                    )
+                    .into(),
                 )),
                 Err(mpsc::TryRecvError::Empty) => None,
             },
@@ -2257,21 +2321,29 @@ impl App {
             match result {
                 crate::update::CheckResult::UpToDate => {
                     self.message = Some((
-                        format!("已是最新版本（{}）", crate::update::CURRENT_VERSION),
+                        rd_workbench::tf!(
+                            "已是最新版本（{}）",
+                            "Up to date ({})",
+                            crate::update::CURRENT_VERSION
+                        ),
                         false,
                     ));
                 }
                 crate::update::CheckResult::Available { tag, url } => {
                     self.message = Some((
-                        format!(
+                        rd_workbench::tf!(
                             "有新版本 {tag}（当前 {}），下载地址：{url}",
+                            "New version {tag} (current {}): {url}",
                             crate::update::CURRENT_VERSION
                         ),
                         false,
                     ));
                 }
                 crate::update::CheckResult::Failed(e) => {
-                    self.message = Some((format!("检查新版本失败：{e}"), true));
+                    self.message = Some((
+                        rd_workbench::tf!("检查新版本失败：{e}", "Update check failed: {e}"),
+                        true,
+                    ));
                 }
             }
         }
@@ -3419,6 +3491,9 @@ impl App {
         // 取在后面就看不出这次切换，“切换项目要清掉的状态”（确认框、查找、预览请求…）就留到新项目上了
         let mut active_seen = self.wb.active_project_id().map(str::to_string);
         self.wb.tick();
+        // 远程项目的工作台是后建的，语言在这里跟上
+        let cjk = self.cjk;
+        self.view().0.set_cjk(cjk);
         // 手机或别的桌面端在这台宿主机上打开 / 关闭了项目：写回配置，重启后还在
         self.persist_projects();
         self.poll_legacy_import();
@@ -3458,10 +3533,18 @@ impl App {
             }
             // tooltip 随状态更新；与缓存相同就不动
             let tip = match status.as_ref().map(|s| &s.link) {
-                None => "RustDev 宿主机：未运行",
-                Some(LinkState::Connecting) => "RustDev 宿主机：正在连接…",
-                Some(LinkState::Connected) => "RustDev 宿主机：已连接，后台运行中",
-                Some(LinkState::Offline { .. }) => "RustDev 宿主机：离线，后台运行中",
+                None => rd_workbench::lang::t("RustDev 宿主机：未运行", "RustDev: not running"),
+                Some(LinkState::Connecting) => {
+                    rd_workbench::lang::t("RustDev 宿主机：正在连接…", "RustDev: connecting…")
+                }
+                Some(LinkState::Connected) => rd_workbench::lang::t(
+                    "RustDev 宿主机：已连接，后台运行中",
+                    "RustDev: connected, running in background",
+                ),
+                Some(LinkState::Offline { .. }) => rd_workbench::lang::t(
+                    "RustDev 宿主机：离线，后台运行中",
+                    "RustDev: offline, running in background",
+                ),
             };
             if self.tooltip_cache != tip {
                 if let Some(t) = &self.tray {
@@ -3560,8 +3643,13 @@ impl App {
                             }
                         }
                         Err(e) => {
-                            self.message =
-                                Some((format!("接管成功，但打开项目目录失败：{e}"), true));
+                            self.message = Some((
+                                rd_workbench::tf!(
+                                    "接管成功，但打开项目目录失败：{e}",
+                                    "Taken over, but opening the project folder failed: {e}"
+                                ),
+                                true,
+                            ));
                         }
                     }
                 }

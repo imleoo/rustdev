@@ -1,5 +1,6 @@
 //! 界面的配置：存成 TOML，和宿主机身份密钥放在同一个目录里。
 
+use crate::lang::Language;
 use anyhow::{bail, Context, Result};
 use rd_core::account::clean_device_name;
 use rd_host::projects::SavedProject;
@@ -53,6 +54,8 @@ pub struct Settings {
     pub auto_launch: bool,
     /// 桌面端外观主题（跟随系统 / 浅色 / 深色）
     pub theme: ThemeMode,
+    /// 界面语言
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -69,6 +72,7 @@ impl Default for Settings {
             auto_save: false,
             auto_launch: false,
             theme: ThemeMode::System,
+            language: Language::Zh,
         }
     }
 }
@@ -130,8 +134,13 @@ impl Settings {
         let path = settings_path(dir);
         match std::fs::read_to_string(&path) {
             Ok(text) => {
-                let mut s: Self = toml::from_str(&text)
-                    .with_context(|| format!("配置文件格式不对：{}", path.display()))?;
+                let mut s: Self = toml::from_str(&text).with_context(|| {
+                    crate::tf!(
+                        "配置文件格式不对：{}",
+                        "Invalid config file: {}",
+                        path.display()
+                    )
+                })?;
                 let legacy = toml::from_str::<toml::Value>(&text).ok();
                 if s.projects.is_empty() {
                     if let Some(t) = legacy.as_ref().and_then(|v| v.as_table()) {
@@ -172,13 +181,15 @@ impl Settings {
                 Ok(s)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("读取 {} 失败", path.display())),
+            Err(e) => Err(e)
+                .with_context(|| crate::tf!("读取 {} 失败", "failed to read {}", path.display())),
         }
     }
 
     /// 先写临时文件再改名，避免写到一半断电留下半个配置。
     pub fn save(&self, dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(dir).with_context(|| format!("创建 {} 失败", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| crate::tf!("创建 {} 失败", "failed to create {}", dir.display()))?;
         let path = settings_path(dir);
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
@@ -190,16 +201,30 @@ impl Settings {
     pub fn validate(&mut self) -> Result<()> {
         self.server = self.server.trim().to_string();
         if !(self.server.starts_with("ws://") || self.server.starts_with("wss://")) {
-            bail!("服务器地址要以 ws:// 或 wss:// 开头");
+            bail!(
+                "{}",
+                crate::lang::t(
+                    "服务器地址要以 ws:// 或 wss:// 开头",
+                    "The server URL must start with ws:// or wss://"
+                )
+            );
         }
         self.pin = self.pin.trim().to_ascii_lowercase();
         let pin_ok = self.pin.is_empty()
             || (self.pin.len() == 64 && self.pin.bytes().all(|b| b.is_ascii_hexdigit()));
         if !pin_ok {
-            bail!("服务器指纹应是 64 位十六进制，或留空");
+            bail!(
+                "{}",
+                crate::lang::t(
+                    "服务器指纹应是 64 位十六进制，或留空",
+                    "The server fingerprint must be 64 hex characters, or empty"
+                )
+            );
         }
-        self.device_name =
-            clean_device_name(&self.device_name).context("设备名要 1–64 个字符，不能含控制字符")?;
+        self.device_name = clean_device_name(&self.device_name).context(crate::lang::t(
+            "设备名要 1–64 个字符，不能含控制字符",
+            "The device name must be 1–64 characters without control characters",
+        ))?;
         self.projects
             .retain(|p| !p.id.trim().is_empty() && !p.path.trim().is_empty());
         self.scan_roots = self
@@ -286,6 +311,17 @@ mod tests {
         let legacy = Settings::load(&d).unwrap();
         assert!(!legacy.auto_launch, "缺字段回落 default");
         assert_eq!(legacy.theme, ThemeMode::System, "缺 theme 回落 System");
+        assert_eq!(legacy.language, Language::Zh, "缺 language 回落中文");
+        let en = Settings {
+            language: Language::En,
+            ..Settings::default()
+        };
+        let text = toml::to_string(&en).unwrap();
+        assert!(text.contains("language = \"en\""), "{text}");
+        assert_eq!(
+            toml::from_str::<Settings>(&text).unwrap().language,
+            Language::En
+        );
         assert!(
             !settings_path(&d).with_extension("toml.tmp").exists(),
             "不留临时文件"

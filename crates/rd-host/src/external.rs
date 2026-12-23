@@ -719,7 +719,7 @@ impl External {
             .unwrap_or_default();
         list.into_iter()
             .find(|i| i.pid == pid && i.started == started)
-            .ok_or_else(|| "not found: 进程已退出、已被替换，或不是可接管的工具".to_string())
+            .ok_or_else(|| format!("not found: {}", rd_core::msg!(TakeGone)).to_string())
     }
 
     /// 接管：校验 → 预检能否建会话 → 结束原进程并确认已退出 → 在 host 的 PTY 里 resume。
@@ -760,7 +760,7 @@ impl External {
         let _claim = {
             let mut set = self.taking.lock().unwrap_or_else(|e| e.into_inner());
             if !set.insert((pid, started)) {
-                return Err("busy: 这个进程正在被另一个客户端接管".into());
+                return Err(format!("busy: {}", rd_core::msg!(TakeInProgress)));
             }
             TakeClaim {
                 set: self.taking.clone(),
@@ -775,45 +775,59 @@ impl External {
                 || e.cwd != info.cwd
                 || info.session_id.as_deref() != Some(e.session_id.as_str())
             {
-                return Err(format!("changed: 这个进程现在对应的是 {} 在 {} 的会话 {}，和你确认的不一样；没有动原进程，请刷新列表后重新确认", info.tool, info.cwd, info.session_id.as_deref().unwrap_or("（无）")));
+                let session = match info.session_id.as_deref() {
+                    Some(id) => id.to_string(),
+                    None => rd_core::msg!(TakeNone),
+                };
+                return Err(format!(
+                    "changed: {}",
+                    rd_core::msg!(TakeChanged, info.tool, info.cwd, session)
+                ));
             }
         }
         let id = info
             .session_id
             .clone()
-            .ok_or("no session id: 无法确定要恢复的会话")?;
+            .ok_or(format!("no session id: {}", rd_core::msg!(TakeNoSession)))?;
         let args = resume_args(&info.tool, &id)
             .filter(|_| valid_session_id(&id))
-            .ok_or("unsupported: 这个工具暂不支持接管")?;
+            .ok_or(format!("unsupported: {}", rd_core::msg!(TakeUnsupported)))?;
         if !info.confirmed && !force {
-            return Err("unconfirmed: 会话是推测出来的，需要确认后再接管".into());
+            return Err(format!("unconfirmed: {}", rd_core::msg!(TakeUnconfirmed)));
         }
         if !force && info.status != ExternalStatus::Idle {
             let what = if info.status == ExternalStatus::Busy {
-                "正在工作"
+                rd_core::msg!(TakeWorking)
             } else {
-                "状态未知"
+                rd_core::msg!(TakeStateUnknown)
             };
-            return Err(format!(
-                "busy: 原进程{what}，现在结束会丢失进行中的内容；确认要接管请带上 force"
-            ));
+            return Err(format!("busy: {}", rd_core::msg!(TakeBusy, what)));
         }
         let cwd = PathBuf::from(&info.cwd);
         if !cwd.is_dir() {
-            return Err(format!("cwd missing: 原工作目录 {} 已不存在", info.cwd));
+            return Err(format!(
+                "cwd missing: {}",
+                rd_core::msg!(TakeCwdMissing, info.cwd)
+            ));
         }
         // 先拿到创建许可（工具已登记、宿主机没在关闭、没到上限），再去结束原进程；
         // 拿不到就不动原进程，否则建不出会话，用户就白丢了一个进程
         let reservation = reserve_session(mgr, tools, &info.tool)?;
         // 结束原进程是不可恢复的：拿到许可之后宿主机才开始关闭的话，在这里再看一眼，赶得上就放弃
         if mgr.is_closed() {
-            return Err("host is shutting down: 宿主机正在关闭，没有动原进程".into());
+            return Err(format!(
+                "host is shutting down: {}",
+                rd_core::msg!(TakeShutdownUntouched)
+            ));
         }
 
         self.stop(info.pid, info.started).await?;
         // 等原进程退出期间宿主机开始关闭：不再启动新会话
         if mgr.is_closed() {
-            return Err(format!("host is shutting down: 原进程已结束，宿主机正在关闭所以没有启动新会话。可手动执行 `{} {}` 继续该对话", info.tool, args.join(" ")));
+            return Err(format!(
+                "host is shutting down: {}",
+                rd_core::msg!(TakeShutdownKilled, info.tool, args.join(" "))
+            ));
         }
 
         create_session_reserved(
@@ -826,13 +840,7 @@ impl External {
             rows,
             cols,
         )
-        .map_err(|e| {
-            format!(
-                "原进程已结束，但重新启动失败：{e}。可在宿主机上手动执行 `{} {}` 继续该对话",
-                info.tool,
-                args.join(" ")
-            )
-        })
+        .map_err(|e| rd_core::msg!(TakeRestartFailed, e, info.tool, args.join(" ")))
     }
 
     /// 结束进程并等它真的退出。超时返回错误，不会强杀。
@@ -842,7 +850,7 @@ impl External {
             .await
             .map_err(|e| e.to_string())?;
         if let Err(e) = sent {
-            return Err(format!("无法结束原进程：{e}"));
+            return Err(rd_core::msg!(TakeKillFailed, e));
         }
         let deadline = tokio::time::Instant::now() + self.grace;
         loop {
@@ -856,13 +864,13 @@ impl External {
             }
             if tokio::time::Instant::now() >= deadline {
                 let why = if state == Liveness::Unknown {
-                    "没能确认原进程是否已经退出"
+                    rd_core::msg!(TakeExitUnconfirmed)
                 } else {
-                    "原进程没有退出"
+                    rd_core::msg!(TakeStillRunning)
                 };
                 return Err(format!(
-                    "timeout: {why}（{} 秒内），未恢复会话，也没有强制结束它",
-                    self.grace.as_secs()
+                    "timeout: {}",
+                    rd_core::msg!(TakeTimeout, why, self.grace.as_secs())
                 ));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1242,7 +1250,10 @@ mod unix {
                 return Err(Error::new(ErrorKind::InvalidInput, "invalid pid"));
             }
             if self.process(pid).is_none_or(|p| p.started != started) {
-                return Err(Error::new(ErrorKind::NotFound, "进程已不存在或已被替换"));
+                return Err(Error::new(
+                    ErrorKind::NotFound,
+                    rd_core::msg!(ProcessReplaced),
+                ));
             }
             // SAFETY: pid 已限定在 2..=i32::MAX，不会触及进程组；发送 SIGTERM 无内存安全问题。
             if unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
@@ -2021,6 +2032,7 @@ mod tests {
             .err()
             .expect("must refuse");
         assert!(e.starts_with("host is shutting down:"), "{e}");
+        let e = rd_core::msg::render(&e.to_string(), true);
         assert!(
             e.contains(&format!("claude --resume {SID}")),
             "手动恢复命令要和工具的真实参数一致：{e}"
@@ -2067,6 +2079,7 @@ mod tests {
             .await
             .err()
             .expect("must refuse");
+        let e = rd_core::msg::render(&e.to_string(), true);
         assert!(e.starts_with("timeout:") && e.contains("没能确认"), "{e}");
         assert_eq!(fake.terminated(), vec![100]);
         assert!(
@@ -2211,6 +2224,7 @@ mod tests {
             .await
             .err()
             .expect("must fail");
+        let e = rd_core::msg::render(&e.to_string(), true);
         assert!(
             e.contains("原进程已结束") && e.contains(&format!("--resume {SID}")),
             "{e}"

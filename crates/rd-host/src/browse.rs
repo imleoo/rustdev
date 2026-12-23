@@ -38,13 +38,13 @@ fn resolve(path: &str) -> Result<PathBuf> {
         PathBuf::from(path)
     };
     if !raw.is_absolute() {
-        bail!("需要绝对路径：{path}");
+        bail!("{}", rd_core::msg!(NeedAbsolutePath, path));
     }
     let dir = raw
         .canonicalize()
-        .with_context(|| format!("目录不存在或无法访问：{}", raw.display()))?;
+        .with_context(|| rd_core::msg!(DirUnavailable, raw.display()))?;
     if !dir.is_dir() {
-        bail!("不是目录：{}", raw.display());
+        bail!("{}", rd_core::msg!(NotADirectory, raw.display()));
     }
     Ok(dir)
 }
@@ -54,7 +54,7 @@ pub fn browse(path: &str, show_hidden: bool) -> Result<BrowseListing> {
     let mut dirs: Vec<BrowseEntry> = vec![];
     let mut truncated = false;
     for entry in std::fs::read_dir(&dir)
-        .with_context(|| format!("无法读取目录：{}", dir.display()))?
+        .with_context(|| rd_core::msg!(DirUnreadable, dir.display()))?
         .flatten()
     {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -95,7 +95,7 @@ fn clean_name(name: &str) -> Result<&str> {
         || n.contains(['/', '\\', '\0'])
         || n.chars().any(char::is_control)
     {
-        bail!("目录名不合法：不能为空，不能含 / \\ 或控制字符，也不能是 . 和 ..");
+        bail!("{}", rd_core::msg!(BadDirName));
     }
     Ok(n)
 }
@@ -106,8 +106,8 @@ pub fn create_dir(parent: &str, name: &str) -> Result<BrowseListing> {
     let name = clean_name(name)?;
     let target = parent.join(name);
     std::fs::create_dir(&target).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => anyhow!("已存在同名的文件或目录：{name}"),
-        _ => anyhow!("无法创建目录 {name}：{e}"),
+        std::io::ErrorKind::AlreadyExists => anyhow!("{}", rd_core::msg!(NameExists, name)),
+        _ => anyhow!("{}", rd_core::msg!(CreateDirFailed, name, e)),
     })?;
     browse(&s(&parent), true)
 }
@@ -123,11 +123,11 @@ pub fn open_project(registry: &ProjectRegistry, path: &str, init_git: bool) -> R
             .stdin(Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let out = cmd.output().context("无法运行 git")?;
+        let out = cmd.output().context(rd_core::msg!(GitNotRunnable))?;
         if !out.status.success() {
             bail!(
-                "git init 失败：{}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                "{}",
+                rd_core::msg!(GitInitFailed, String::from_utf8_lossy(&out.stderr).trim())
             );
         }
     }
@@ -189,10 +189,11 @@ mod tests {
         let d = scratch("mk");
         let l = create_dir(&s(&d), " new-project ").unwrap();
         assert!(l.dirs.iter().any(|e| e.name == "new-project") && d.join("new-project").is_dir());
-        assert!(create_dir(&s(&d), "new-project")
-            .unwrap_err()
-            .to_string()
-            .contains("已存在"));
+        assert!(rd_core::msg::render(
+            &create_dir(&s(&d), "new-project").unwrap_err().to_string(),
+            true
+        )
+        .contains("已存在"));
         for bad in [
             "",
             "  ",

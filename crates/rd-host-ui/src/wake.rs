@@ -13,7 +13,7 @@ enum Wake {
 fn report(result: anyhow::Result<Wake>) -> bool {
     match result {
         Ok(Wake::Woke) => {
-            println!("RustDev 宿主机已在后台运行，已请求它显示界面。");
+            println!("RustDev 已在后台运行，已请求它显示界面。");
             true
         }
         Ok(Wake::Headless) => {

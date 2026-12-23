@@ -540,7 +540,7 @@ pub fn project_tabs(
         .map(|(i, p)| {
             let id = p.id.clone();
             let tip = if p.missing() {
-                format!("{}（目录不存在）", p.dir.display())
+                rd_workbench::tf!("{}（目录不存在）", "{} (folder not found)", p.dir.display())
             } else {
                 p.dir.display().to_string()
             };

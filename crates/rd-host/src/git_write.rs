@@ -103,7 +103,7 @@ pub async fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Out> 
     }
     let out = tokio::time::timeout(TIMEOUT, child.wait_with_output())
         .await
-        .map_err(|_| anyhow!("git 超过 {} 秒没有结束，已中止", TIMEOUT.as_secs()))?
+        .map_err(|_| anyhow!("{}", rd_core::msg!(GitTimeout, TIMEOUT.as_secs())))?
         .context("wait git")?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -133,7 +133,7 @@ async fn run_ok(dir: &Path, args: &[&str]) -> Result<String> {
         bail!(
             "{}",
             if o.text.is_empty() {
-                format!("git {} 失败", args.first().copied().unwrap_or(""))
+                rd_core::msg!(GitFailed, args.first().copied().unwrap_or(""))
             } else {
                 o.text
             }
@@ -175,7 +175,7 @@ pub async fn unstage_all(dir: &Path) -> Result<Out> {
 pub async fn commit(dir: &Path, message: &str) -> Result<Out> {
     let msg = message.trim();
     if msg.is_empty() {
-        bail!("提交说明不能为空");
+        bail!("{}", rd_core::msg!(EmptyCommitMessage));
     }
     run(dir, &["commit", "-F", "-"], Some(&format!("{msg}\n"))).await
 }
@@ -205,13 +205,13 @@ pub async fn commit_expecting(dir: &Path, message: &str, expect: &CommitBase) ->
     let now = commit_base(dir).await?;
     if now != *expect {
         let what = if now.branch != expect.branch {
-            "分支"
+            rd_core::msg!(WordBranch)
         } else if now.head != expect.head {
-            "HEAD"
+            "HEAD".to_string()
         } else {
-            "暂存区"
+            rd_core::msg!(WordIndex)
         };
-        bail!("写提交说明期间{what}被别处改了，没有提交；请重新检查已暂存的内容后再提交");
+        bail!("{}", rd_core::msg!(ChangedWhileCommitting, what));
     }
     commit(dir, message).await
 }
@@ -263,16 +263,16 @@ async fn push_urls(dir: &Path, remote: &str) -> Result<Vec<String>> {
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let o = cmd.output().await.context("spawn git")?;
     if !o.status.success() {
-        bail!("远端 {remote} 不存在");
+        bail!("{}", rd_core::msg!(NoSuchRemote, remote));
     }
     if o.stdout.len() > OUTPUT_CAP {
         bail!(
-            "远端 {remote} 的推送地址列表太长（超过 {} KiB），不能逐个确认",
-            OUTPUT_CAP / 1024
+            "{}",
+            rd_core::msg!(TooManyPushUrls, remote, OUTPUT_CAP / 1024)
         );
     }
     let text = String::from_utf8(o.stdout)
-        .map_err(|_| anyhow!("远端 {remote} 的推送地址不是有效的 UTF-8"))?;
+        .map_err(|_| anyhow!("{}", rd_core::msg!(PushUrlNotUtf8, remote)))?;
     let urls: Vec<String> = text
         .strip_suffix('\n')
         .unwrap_or(&text)
@@ -280,7 +280,7 @@ async fn push_urls(dir: &Path, remote: &str) -> Result<Vec<String>> {
         .map(str::to_string)
         .collect();
     if urls.iter().any(String::is_empty) {
-        bail!("远端 {remote} 的推送地址是空的，不知道该推到哪里");
+        bail!("{}", rd_core::msg!(EmptyPushUrl, remote));
     }
     Ok(urls)
 }
@@ -304,7 +304,7 @@ pub fn mask_url(url: &str) -> String {
 pub async fn push_plan(dir: &Path) -> Result<PushPlan> {
     let branch = run_ok(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
         .await
-        .map_err(|_| anyhow!("当前不在任何分支上（detached HEAD），不能推送"))?;
+        .map_err(|_| anyhow!("{}", rd_core::msg!(DetachedHead)))?;
     let upstream = run(
         dir,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
@@ -315,7 +315,7 @@ pub async fn push_plan(dir: &Path) -> Result<PushPlan> {
         if upstream.ok && !upstream.text.is_empty() {
             let remote = config(dir, &format!("branch.{branch}.remote"))
                 .await
-                .ok_or_else(|| anyhow!("找不到分支 {branch} 的远端"))?;
+                .ok_or_else(|| anyhow!("{}", rd_core::msg!(NoBranchRemote, branch)))?;
             let merge = config(dir, &format!("branch.{branch}.merge"))
                 .await
                 .unwrap_or_else(|| format!("refs/heads/{branch}"));
@@ -340,7 +340,7 @@ pub async fn push_plan(dir: &Path) -> Result<PushPlan> {
                         .or(list.first())
                         .map(|r| r.to_string())
                 })
-                .ok_or_else(|| anyhow!("没有配置远端：先 `git remote add origin <地址>`"))?;
+                .ok_or_else(|| anyhow!("{}", rd_core::msg!(NoRemote)))?;
             (
                 remote.clone(),
                 branch.clone(),
@@ -388,23 +388,23 @@ pub async fn push(dir: &Path, plan: &PushPlan) -> Result<Out> {
         .await
         .unwrap_or_default();
     if now != plan.branch {
-        bail!("当前分支已经不是 {}，请重新推送", plan.branch);
+        bail!("{}", rd_core::msg!(BranchSwitched, plan.branch));
     }
     let head_now = run_ok(dir, &["rev-parse", "HEAD"])
         .await
         .unwrap_or_default();
     if head_now.trim() != plan.head {
         bail!(
-            "分支 {} 上有了新的提交（确认的是 {}），请重新推送",
-            plan.branch,
-            plan.head.chars().take(8).collect::<String>()
+            "{}",
+            rd_core::msg!(
+                BranchMoved,
+                plan.branch,
+                plan.head.chars().take(8).collect::<String>()
+            )
         );
     }
     if push_urls(dir, &plan.remote).await? != plan.push_urls {
-        bail!(
-            "远端 {} 的推送地址已经变了，请重新推送确认地址",
-            plan.remote
-        );
+        bail!("{}", rd_core::msg!(PushUrlChanged, plan.remote));
     }
     let refspec = format!(
         "refs/heads/{}:refs/heads/{}",
@@ -571,7 +571,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(e.contains("暂存区"), "{e}");
+        assert!(rd_core::msg::render(&e, true).contains("暂存区"), "{e}");
         assert_eq!(head(&d), first, "暂存区变了，不能产生提交");
         assert_eq!(sh(&d, &["diff", "--cached", "--name-only"]), "a.txt\nb.txt");
 
@@ -582,7 +582,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(e.contains("分支"), "{e}");
+        assert!(rd_core::msg::render(&e, true).contains("分支"), "{e}");
         assert_eq!(head(&d), first);
 
         // 3. HEAD 变了（同一分支上别处多了提交）
@@ -595,6 +595,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
+        let e = rd_core::msg::render(&e, true);
         assert!(e.contains("HEAD") || e.contains("暂存区"), "{e}");
         assert_eq!(sh(&d, &["log", "--format=%s"]), "elsewhere\nfirst");
     }
@@ -641,11 +642,10 @@ mod tests {
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-q", "-m", "one"]);
 
-        assert!(push_plan(&d)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("没有配置远端"));
+        assert!(
+            rd_core::msg::render(&push_plan(&d).await.unwrap_err().to_string(), true)
+                .contains("没有配置远端")
+        );
         sh(
             &d,
             &["remote", "add", "origin", &local_remote_path(&remote)],
@@ -709,11 +709,10 @@ mod tests {
 
         // 确认之后又切了分支：拒绝
         sh(&d, &["checkout", "-q", "-b", "other"]);
-        assert!(push(&d, &plan)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("已经不是"));
+        assert!(
+            rd_core::msg::render(&push(&d, &plan).await.unwrap_err().to_string(), true)
+                .contains("已经不是")
+        );
     }
 
     /// 确认的是“把提交 A 推到某个地址”。确认之后同一分支又多了提交 B（正常快进，git 自己不会拦），
@@ -776,7 +775,7 @@ mod tests {
             sh(&d, &["config", "--add", "remote.origin.pushurl", &url]);
         }
         let err = push_plan(&d).await.unwrap_err().to_string();
-        assert!(err.contains("太长"), "{err}");
+        assert!(rd_core::msg::render(&err, true).contains("太长"), "{err}");
     }
 
     #[tokio::test]
@@ -807,7 +806,10 @@ mod tests {
         std::fs::write(d.join("a.txt"), "2\n").unwrap();
         sh(&d, &["commit", "-qam", "two"]);
         let e = push(&d, &plan).await.unwrap_err().to_string();
-        assert!(e.contains("新的提交") || e.contains("重新"), "{e}");
+        assert!(
+            rd_core::msg::render(&e, true).contains("新的提交") || e.contains("重新"),
+            "{e}"
+        );
         assert!(
             sh(&remote, &["branch", "--list"]).is_empty(),
             "什么都没推出去"
@@ -824,7 +826,10 @@ mod tests {
             ],
         );
         let e = push(&d, &plan).await.unwrap_err().to_string();
-        assert!(e.contains("地址") || e.contains("重新"), "{e}");
+        assert!(
+            rd_core::msg::render(&e, true).contains("地址") || e.contains("重新"),
+            "{e}"
+        );
         assert!(
             sh(&other_remote, &["branch", "--list"]).is_empty()
                 && sh(&remote, &["branch", "--list"]).is_empty()
@@ -851,10 +856,9 @@ mod tests {
         sh(&d, &["add", "."]);
         sh(&d, &["commit", "-qm", "x"]);
         sh(&d, &["checkout", "-q", "--detach"]);
-        assert!(push_plan(&d)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("detached"));
+        assert!(
+            rd_core::msg::render(&push_plan(&d).await.unwrap_err().to_string(), true)
+                .contains("detached")
+        );
     }
 }

@@ -245,7 +245,10 @@ pub fn show(
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut st.find_query)
                     .desired_width(180.0)
-                    .hint_text("查找终端历史…"),
+                    .hint_text(rd_workbench::lang::t(
+                        "查找终端历史…",
+                        "Search terminal history…",
+                    )),
             );
             if resp.changed() {
                 query_changed = true;
@@ -307,8 +310,8 @@ pub fn show(
         let (seq, msg) = (refusal.seq, refusal.why);
         egui::Frame::new().fill(Color32::from_rgb(70, 45, 10)).inner_margin(4.0).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(Color32::from_rgb(255, 190, 90), format!("⚠ 输入被拒绝（{msg}），刚才的输入可能不完整，输入已暂停。按 Ctrl-C 清掉这一行，或"));
-                if ui.small_button("我已检查，继续").clicked() {
+                ui.colored_label(Color32::from_rgb(255, 190, 90), rd_workbench::tf!("⚠ 输入被拒绝（{msg}），刚才的输入可能不完整，输入已暂停。按 Ctrl-C 清掉这一行，或", "⚠ Input rejected ({msg}); it may be incomplete and input is paused. Press Ctrl-C to clear the line, or"));
+                if ui.small_button(rd_workbench::lang::t("我已检查，继续", "I checked, continue")).clicked() {
                     term.ack_input_refused(seq);
                 }
             });
@@ -328,28 +331,40 @@ pub fn show(
         crate::widgets::dialog(
             ui.ctx(),
             "paste_confirm",
-            "确认多行粘贴",
+            rd_workbench::lang::t("确认多行粘贴", "Confirm multi-line paste"),
             440.0,
             |ui| {
-                ui.label(format!(
+                ui.label(rd_workbench::tf!(
                     "即将向未启用括号粘贴的终端发送 {} 行内容：",
+                    "About to send {} lines to a terminal without bracketed paste:",
                     lines.len()
                 ));
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.label(egui::RichText::new(&preview).monospace().small());
                     if lines.len() > 6 {
                         ui.label(
-                            egui::RichText::new(format!("… 共 {} 行", lines.len()))
-                                .small()
-                                .color(crate::panes::weak_color()),
+                            egui::RichText::new(rd_workbench::tf!(
+                                "… 共 {} 行",
+                                "… {} lines in total",
+                                lines.len()
+                            ))
+                            .small()
+                            .color(crate::panes::weak_color()),
                         );
                     }
                 });
                 crate::widgets::dialog_actions(ui, |ui| {
-                    if crate::widgets::danger_button(ui, "粘贴并发送").clicked() {
+                    if crate::widgets::danger_button(
+                        ui,
+                        rd_workbench::lang::t("粘贴并发送", "Paste and send"),
+                    )
+                    .clicked()
+                    {
                         decision = Some(true);
                     }
-                    if crate::widgets::secondary_button(ui, "取消").clicked() {
+                    if crate::widgets::secondary_button(ui, rd_workbench::lang::t("取消", "Cancel"))
+                        .clicked()
+                    {
                         decision = Some(false);
                     }
                 });
@@ -494,9 +509,13 @@ pub fn show(
     let mut overlay_y = rect.top() + 4.0;
     if term.scrollback() > 0 {
         let label = if term.unseen_output() {
-            format!("↓ 有新输出 (↑{})", term.scrollback())
+            rd_workbench::tf!("↓ 有新输出 (↑{})", "↓ New output (↑{})", term.scrollback())
         } else {
-            format!("↓ 回到最新 (↑{})", term.scrollback())
+            rd_workbench::tf!(
+                "↓ 回到最新 (↑{})",
+                "↓ Back to latest (↑{})",
+                term.scrollback()
+            )
         };
         let btn_rect = Rect::from_min_size(
             Pos2::new((rect.right() - 150.0).max(rect.left() + 4.0), overlay_y),
@@ -511,8 +530,9 @@ pub fn show(
     if let Some((prows, pcols)) = panel_size {
         let (trows, tcols) = term.size();
         if (trows, tcols) != (prows, pcols) && term.exited.is_none() {
-            let label = format!("{tcols}×{trows} · 适配窗口");
-            let tip = format!("当前终端尺寸为 {tcols}×{trows}（通常由手机等其他端调整）；点击适配回本机窗口 {pcols}×{prows}");
+            let label =
+                rd_workbench::tf!("{tcols}×{trows} · 适配窗口", "{tcols}×{trows} · Fit window");
+            let tip = rd_workbench::tf!("当前终端尺寸为 {tcols}×{trows}（通常由手机等其他端调整）；点击适配回本机窗口 {pcols}×{prows}", "Terminal size is {tcols}×{trows} (usually set by another device); click to fit this window {pcols}×{prows}");
             let w = 136.0;
             let btn_rect = Rect::from_min_size(
                 Pos2::new((rect.right() - w - 4.0).max(rect.left() + 4.0), overlay_y),
@@ -811,8 +831,10 @@ fn paint(
 
     if let Some(code) = term.exited {
         let msg = match code {
-            Some(c) => format!("会话已结束（退出码 {c}）"),
-            None => "会话已结束".to_string(),
+            Some(c) => {
+                rd_workbench::tf!("会话已结束（退出码 {c}）", "Session ended (exit code {c})")
+            }
+            None => rd_workbench::lang::t("会话已结束", "Session ended").to_string(),
         };
         let bar = Rect::from_min_size(
             Pos2::new(rect.min.x, rect.max.y - 24.0),

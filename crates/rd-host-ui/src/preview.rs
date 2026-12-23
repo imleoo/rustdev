@@ -156,7 +156,7 @@ pub fn resolve_local_asset(
 ) -> Result<String, &'static str> {
     let h = href.trim();
     if h.is_empty() {
-        return Err("空路径");
+        return Err(rd_workbench::lang::t("空路径", "Empty path"));
     }
     let low = h.to_lowercase();
     if low.starts_with("http://")
@@ -164,15 +164,21 @@ pub fn resolve_local_asset(
         || low.starts_with("javascript:")
         || low.starts_with("data:")
     {
-        return Err("禁止外部或脚本资源");
+        return Err(rd_workbench::lang::t(
+            "禁止外部或脚本资源",
+            "External or script resources are blocked",
+        ));
     }
     let base_dir = Path::new(doc_rel).parent().unwrap_or_else(|| Path::new(""));
     let joined = base_dir.join(h);
     let rel_str = joined.to_string_lossy().replace('\\', "/");
     match rd_host::files::safe_join(project_dir, &rel_str) {
         Ok(abs) if abs.exists() => Ok(rel_str),
-        Ok(_) => Err("资源不存在"),
-        Err(_) => Err("越界资源已拦截"),
+        Ok(_) => Err(rd_workbench::lang::t("资源不存在", "Resource not found")),
+        Err(_) => Err(rd_workbench::lang::t(
+            "越界资源已拦截",
+            "Resource outside the project blocked",
+        )),
     }
 }
 
@@ -810,7 +816,7 @@ pub fn reserve_pane(
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            format!("预览不可用：{err}\n请切回“源码”查看；Linux 需要 XWayland，Windows 需要 WebView2 Runtime"),
+            rd_workbench::tf!("预览不可用：{err}\n请切回“源码”查看；Linux 需要 XWayland，Windows 需要 WebView2 Runtime", "Preview unavailable: {err}\nSwitch to Source view. Linux needs XWayland, Windows needs WebView2 Runtime"),
             egui::FontId::proportional(14.0),
             fg,
         );
@@ -1015,7 +1021,7 @@ pub(crate) fn ensure_gtk() -> Result<(), String> {
     if gtk::is_initialized() {
         return Ok(());
     }
-    gtk::init().map_err(|e| format!("GTK 初始化失败：{e}"))
+    gtk::init().map_err(|e| rd_workbench::tf!("GTK 初始化失败：{e}", "GTK init failed: {e}"))
 }
 
 /// Linux 下 GTK 需要与主事件循环共用线程：驱动一次非阻塞的 GTK 主迭代，
@@ -1064,8 +1070,17 @@ impl WebPreview {
         {
             let Some(frame) = frame else { return };
             if std::env::var_os("RD_PREVIEW_UNAVAILABLE").is_some() {
-                set_preview_error("当前桌面没有可用的 XWayland");
-                self.init_error = Some("当前桌面没有可用的 XWayland".into());
+                set_preview_error(rd_workbench::lang::t(
+                    "当前桌面没有可用的 XWayland",
+                    "No usable XWayland on this desktop",
+                ));
+                self.init_error = Some(
+                    rd_workbench::lang::t(
+                        "当前桌面没有可用的 XWayland",
+                        "No usable XWayland on this desktop",
+                    )
+                    .into(),
+                );
                 return;
             }
             // 懒创建原生子 WebView
@@ -1073,7 +1088,10 @@ impl WebPreview {
                 // wry 在 Linux 上走 X11 + WebKitGTK，文档要求先初始化 GTK，否则首次创建就会 panic。
                 #[cfg(target_os = "linux")]
                 if let Err(e) = ensure_gtk() {
-                    self.init_error = Some(format!("WebView 初始化失败：{e}"));
+                    self.init_error = Some(rd_workbench::tf!(
+                        "WebView 初始化失败：{e}",
+                        "WebView init failed: {e}"
+                    ));
                     return;
                 }
                 let shared = self.shared.clone();
@@ -1150,7 +1168,10 @@ impl WebPreview {
                 match builder.build_as_child(frame) {
                     Ok(wv) => self.webview = Some(wv),
                     Err(e) => {
-                        let msg = format!("WebView 初始化失败：{e}");
+                        let msg = rd_workbench::tf!(
+                            "WebView 初始化失败：{e}",
+                            "WebView init failed: {e}"
+                        );
                         set_preview_error(msg.clone());
                         self.init_error = Some(msg);
                         return;

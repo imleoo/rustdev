@@ -94,7 +94,9 @@ fn real_main() -> anyhow::Result<()> {
             println!("  在手机 App 的会话列表下拉刷新即可看到并接管。");
             Ok(())
         }
-        HostReply::Spawn(SpawnReply::Err { message }) => anyhow::bail!("创建失败：{message}"),
+        HostReply::Spawn(SpawnReply::Err { message }) => {
+            anyhow::bail!("创建失败：{}", rd_core::msg::render(&message, true))
+        }
         HostReply::Ok | HostReply::NoUi => anyhow::bail!("宿主机返回了意外的应答"),
     }
 }

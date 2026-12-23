@@ -9,6 +9,7 @@ pub mod engine;
 pub mod env_path;
 pub use rd_host::git_write;
 pub mod highlight;
+pub mod lang;
 pub mod layout;
 pub mod live;
 pub mod remote;
