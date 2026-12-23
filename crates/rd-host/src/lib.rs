@@ -319,6 +319,11 @@ impl HostState {
         Arc::new(s)
     }
 
+    /// 同账号的新设备是否不经确认直接放行。
+    pub fn auto_confirm(&self) -> bool {
+        self.auto_confirm
+    }
+
     /// 这个设备是否已经在宿主机上确认过。
     fn is_confirmed(&self, fingerprint: &str) -> bool {
         self.confirmed.lock().unwrap().contains(fingerprint)

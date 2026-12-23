@@ -66,7 +66,7 @@ In future the X25519 private key can be generated and kept inside Android Keysto
 |---|---|---|
 | Relay compromised | Can record traffic metadata, replay or tamper with ciphertext frames, impersonate the server | Compare device public key fingerprints by hand; wss/TLS; automatic pin prompting could be added. |
 | Device private key leaked | Attacker can impersonate that device | Key kept only in private storage; excluded from backup; later moved into Keystore. |
-| Account directory tampered with | Server can register a forged device on an account | A device's first connection must be confirmed on the host (done in 0.2.0); fingerprint comparison. |
+| Account directory tampered with | Server can register a forged device on an account | Only the `rd-host` command line still confirms a device's first connection (unless `--auto-confirm`); desktop and terminal hosts admit account devices directly. Fingerprint comparison. |
 | Man in the middle (no pin) | If the user enters no server pin, Noise_XX authenticates only the relay, not who is behind it | Release builds compile in `RD_SERVER`/`RD_PIN`; the app compares the pin on connect and shows the relay public key under "Account and devices". |
 
 ## 6. Verifiability
