@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Added
 
+- **PDF preview** in the phone app and the desktop UI, for local and remote projects. The phone renders with PDFium (read-only, up to 32 MB; password-protected files are not supported). The desktop UI uses the system web view's PDF viewer; remote files are limited to 32 MB.
 - **Syntax highlighting in the phone app** for code files and fenced code blocks in Markdown. Files over 64 Ki characters stay plain text.
 - **Remote hosts in the desktop UI now work like local projects**: copy paths, gray ignored entries, new / rename / delete, edit any text file, stage / commit / push, the bottom shell panel, ⌘/Ctrl+click on a terminal path to open the file, and in-app Open and Save As dialogs that browse the host (Save As never overwrites). The desktop UI draws remote projects with the same code as local ones, so they also get multiple file tabs, Markdown / HTML / image preview, find and replace, quick open, project search and auto save.
 - **Interface language setting** (中文 / English) in the desktop host; it applies immediately, without restarting the host. Messages from the host service follow the language of the device showing them (the phone app is Chinese-only for now).

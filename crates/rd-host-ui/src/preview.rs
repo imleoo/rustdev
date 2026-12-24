@@ -36,12 +36,13 @@ pub enum DocKind {
     Image,
     Video,
     Audio,
+    Pdf,
 }
 
 impl DocKind {
-    /// 纯二进制媒体（图片/视频/音频）：打开即直接预览，无需源码视图（SVG 除外，SVG 可同时编辑源码）。
+    /// 纯二进制媒体（图片/视频/音频/PDF）：打开即直接预览，无需源码视图（SVG 除外，SVG 可同时编辑源码）。
     pub fn is_media(self) -> bool {
-        matches!(self, Self::Image | Self::Video | Self::Audio)
+        matches!(self, Self::Image | Self::Video | Self::Audio | Self::Pdf)
     }
 }
 
@@ -51,6 +52,8 @@ pub fn doc_kind(rel: &str) -> Option<DocKind> {
         Some(DocKind::Markdown)
     } else if lower.ends_with(".html") || lower.ends_with(".htm") {
         Some(DocKind::Html)
+    } else if lower.ends_with(".pdf") {
+        Some(DocKind::Pdf)
     } else if [
         ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif",
     ]
@@ -126,7 +129,8 @@ pub fn referenced_assets(doc_rel: &str, content: &str) -> Vec<String> {
                 continue;
             }
             let kind = doc_kind(href);
-            if !kind.is_some_and(DocKind::is_media) {
+            // 文档里指向 PDF 的是链接而不是内嵌资源，不提前下载
+            if !kind.is_some_and(|k| k.is_media() && k != DocKind::Pdf) {
                 continue;
             }
             let mut parts: Vec<&str> = dir.split('/').filter(|c| !c.is_empty()).collect();
@@ -681,6 +685,15 @@ img.addEventListener('click', function() {{ img.classList.toggle('fit'); }});
         DocKind::Audio => format!(
             r#"<div class="stage"><div class="audio-card"><div class="audio-title">🎵 {name}</div><div class="audio-sub">{rel_esc}</div><audio controls preload="metadata" src="{raw_url}"></audio></div></div>"#
         ),
+        // 只在文件还读不到时用到（远程项目正在下载）；读得到就直接交给系统的 PDF 阅读器
+        DocKind::Pdf => {
+            let hint = if cjk {
+                "正在读取 PDF… 远程项目里超过 32 MB 的文件无法预览"
+            } else {
+                "Loading PDF… remote files over 32 MB can't be previewed"
+            };
+            format!(r#"<div class="stage">{hint}</div>"#)
+        }
         _ => String::new(),
     };
 
@@ -902,6 +915,8 @@ fn mime_for(path: &str) -> &'static str {
         "image/x-icon"
     } else if lower.ends_with(".avif") {
         "image/avif"
+    } else if lower.ends_with(".pdf") {
+        "application/pdf"
     } else if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
         "video/mp4"
     } else if lower.ends_with(".webm") {
@@ -1001,6 +1016,19 @@ fn serve_local_file(
         .status(500)
         .body(Cow::Borrowed(&b"IO Error"[..]))
         .unwrap()
+}
+
+/// PDF 要让 WebView 直接打开文件本身，系统阅读器才会接手；其余类型打开生成的页面。
+fn preview_route(req: &PreviewRequest) -> &'static str {
+    let readable = req.kind == DocKind::Pdf
+        && req.project_dir.as_ref().is_some_and(|dir| {
+            rd_host::files::safe_join(dir, &req.doc_rel).is_ok_and(|p| p.is_file())
+        });
+    if readable {
+        "__raw__"
+    } else {
+        "__doc__"
+    }
 }
 
 fn content_hash(req: &PreviewRequest) -> u64 {
@@ -1227,14 +1255,13 @@ impl WebPreview {
                     g.doc_rel = req.doc_rel.clone();
                 }
                 let enc_rel = percent_encode_path(&req.doc_rel);
-                let url = if cfg!(target_os = "windows") {
-                    format!(
-                        "http://rdasset.localhost/__doc__/{enc_rel}?v={}",
-                        self.version
-                    )
+                let origin = if cfg!(target_os = "windows") {
+                    "http://rdasset.localhost"
                 } else {
-                    format!("rdasset://localhost/__doc__/{enc_rel}?v={}", self.version)
+                    "rdasset://localhost"
                 };
+                let route = preview_route(req);
+                let url = format!("{origin}/{route}/{enc_rel}?v={}", self.version);
                 let _ = wv.load_url(&url);
             }
 
@@ -1311,6 +1338,8 @@ flowchart LR
 
     #[test]
     fn media_files_are_detected_and_render_native_players() {
+        assert_eq!(doc_kind("docs/Paper.PDF"), Some(DocKind::Pdf));
+        assert!(DocKind::Pdf.is_media());
         assert_eq!(doc_kind("assets/logo.png"), Some(DocKind::Image));
         assert_eq!(doc_kind("assets/icon.svg"), Some(DocKind::Image));
         assert_eq!(doc_kind("demo/clip.mp4"), Some(DocKind::Video));
@@ -1408,5 +1437,34 @@ flowchart LR
         );
         let far = Rect::from_min_size(egui::pos2(0.0, 600.0), egui::vec2(100.0, 50.0));
         assert!(!overlay_intersects(&ctx, far), "弹窗没碰到的区域不避让");
+    }
+
+    #[test]
+    fn pdf_opens_the_file_itself_once_it_is_readable() {
+        let dir = std::env::temp_dir().join(format!("rd-pdf-route-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut req = PreviewRequest {
+            rect: Rect::ZERO,
+            kind: DocKind::Pdf,
+            doc_rel: "a.pdf".into(),
+            project_dir: Some(dir.clone()),
+            content: String::new(),
+            dark: false,
+            cjk: false,
+            assets: 0,
+        };
+        // 远程项目还没下载完：停在提示页
+        assert_eq!(preview_route(&req), "__doc__");
+        std::fs::write(dir.join("a.pdf"), b"%PDF-1.4").unwrap();
+        assert_eq!(preview_route(&req), "__raw__");
+        req.kind = DocKind::Image;
+        assert_eq!(preview_route(&req), "__doc__");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_to_a_pdf_is_not_prefetched() {
+        let got = referenced_assets("readme.md", "![a](a.png) [b](b.pdf)");
+        assert_eq!(got, vec!["a.png".to_string()]);
     }
 }

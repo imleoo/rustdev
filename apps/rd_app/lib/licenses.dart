@@ -40,6 +40,11 @@ void registerRustLicenses({AssetBundle? bundle}) {
   LicenseRegistry.addLicense(() async* {
     yield const LicenseEntryWithLineBreaks(['highlight.js'], _highlightJsLicense);
   });
+  // PDFium 是构建时下载的原生库，不是 pub 包，声明同样不会自动汇总；升级 pdfrx 时要跟着更新
+  LicenseRegistry.addLicense(() async* {
+    final raw = await (bundle ?? rootBundle).loadString('assets/licenses/pdfium.txt');
+    yield LicenseEntryWithLineBreaks(const ['PDFium'], raw);
+  });
   LicenseRegistry.addLicense(() async* {
     final raw = await (bundle ?? rootBundle).loadString(
       'assets/licenses/rust-third-party.txt',

@@ -41,6 +41,7 @@ void main() {
       names.addAll(e.packages);
     }
     expect(names.any((n) => n.startsWith('snow ')), isTrue);
+    expect(names, contains('PDFium'));
   });
 }
 
@@ -51,6 +52,7 @@ class _FakeBundle extends CachingAssetBundle {
   Future<ByteData> load(String key) async => throw UnimplementedError();
   @override
   Future<String> loadString(String key, {bool cache = true}) async {
+    if (key == 'assets/licenses/pdfium.txt') return File(key).readAsStringSync();
     expect(key, 'assets/licenses/rust-third-party.txt');
     return text;
   }

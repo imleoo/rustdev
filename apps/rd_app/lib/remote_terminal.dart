@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
@@ -278,7 +279,7 @@ class RemoteTerminal {
         // 骨架的 git 字段为空不代表“干净”，不能拿它覆盖已经显示出来的分支与改动标记，
         // 否则下拉刷新时它们会闪空。只在新值 git 字段全空而旧值非空时沿用旧值。
         projects.value = _mergeProjects(projects.value, list);
-      case HostEvent_Dir() || HostEvent_File() || HostEvent_Written() || HostEvent_GitStatus() || HostEvent_GitDiff():
+      case HostEvent_Dir() || HostEvent_File() || HostEvent_Written() || HostEvent_Bytes() || HostEvent_GitStatus() || HostEvent_GitDiff():
         _browse.add(e);
       case HostEvent_Error(:final message):
         _errors.add(message);
@@ -543,6 +544,31 @@ class RemoteTerminal {
 
   Future<HostEvent_File> readFile(String project, String path) =>
       _ask<HostEvent_File>((c) => c.readFile(project: project, path: path), (e) => e.project == project && e.path == path);
+
+  /// 分块读出整个文件的原始字节（PDF 预览用）。单个文件的上限由宿主机限制。
+  ///
+  /// [cancelled]：页面已经退出就不再要下一块。
+  Future<Uint8List> readBytes(String project, String path, {void Function(int got, int total)? onProgress, bool Function()? cancelled}) async {
+    const changed = '文件在读取时被改动，请重试';
+    final out = BytesBuilder(copy: false);
+    int? total;
+    do {
+      final offset = BigInt.from(out.length);
+      final chunk = await _ask<HostEvent_Bytes>(
+        (c) => c.readBytes(project: project, path: path, offset: offset),
+        (e) => e.project == project && e.path == path && e.offset == offset,
+        cancelled: cancelled,
+      );
+      final size = chunk.total.toInt();
+      if (total != null && size != total) throw changed;
+      total = size;
+      // 没读够却拿到空块：文件变短了。不拦下来会一直原地请求
+      if (chunk.data.isEmpty && out.length < size) throw changed;
+      out.add(chunk.data);
+      onProgress?.call(out.length, size);
+    } while (out.length < total);
+    return out.takeBytes();
+  }
 
   /// 覆盖保存已存在的 Markdown 文件。[baseRev] 是读取时拿到的版本号；宿主机上的文件之后被改过，
   /// 会抛出以 `conflict` 开头的错误。

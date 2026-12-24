@@ -951,7 +951,9 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         doc_kind_cur = (t.kind == TabKind::File)
             .then(|| preview::doc_kind(&rel))
             .flatten();
-        let is_binary_media = doc_kind_cur.is_some_and(|k| k.is_media() && !t.editable());
+        // 纯文本写成的 PDF 能通过 UTF-8 检查，但它仍然只该预览
+        let is_binary_media = doc_kind_cur
+            .is_some_and(|k| k == preview::DocKind::Pdf || (k.is_media() && !t.editable()));
         let has_view_toggle =
             doc_kind_cur.is_some_and(|k| !is_binary_media && (k.is_media() || t.note.is_none()));
         if let Some(dk) = doc_kind_cur {
@@ -1210,7 +1212,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         let wanted: Vec<String> = wb
             .active_tab()
             .map(|t| {
-                if dk.is_media() && !t.editable() {
+                if dk == preview::DocKind::Pdf || (dk.is_media() && !t.editable()) {
                     vec![t.rel.clone()]
                 } else {
                     let text = t
