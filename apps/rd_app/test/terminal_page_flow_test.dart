@@ -187,9 +187,9 @@ void main() {
     await finish(t);
   });
 
-  testWidgets('快捷键栏顺序：Esc、Tab、方向键、回车、翻页在前，CLI 相关按键在后', (t) async {
+  testWidgets('快捷键栏顺序：Esc、Tab、方向键、/、回车、翻页在前，CLI 相关按键在后', (t) async {
     await openFrom(t, attach: 5);
-    const order = ['Esc', 'Tab', '↑', '↓', '←', '→', 'Enter', 'PgUp', 'PgDn', 'Ctrl', '^C', '^D', 'y', 'n', '/', '-', '|', '~'];
+    const order = ['Esc', 'Tab', '↑', '↓', '←', '→', '/', 'Enter', 'PgUp', 'PgDn', 'Ctrl', '^C', '^D', 'y', 'n', '-', '|', '~'];
     final xs = [for (final label in order) t.getTopLeft(find.text(label)).dx];
     expect(xs, [...xs]..sort(), reason: '从左到右应与约定顺序一致');
     await finish(t);

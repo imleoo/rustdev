@@ -194,13 +194,14 @@ class _TerminalPageState extends State<TerminalPage> {
               tooltip: '项目文件',
               onPressed: () => _openFiles(),
             ),
-            // 软键盘会占掉大半屏幕：需要通读输出时收起，要输入时再唤出
+            // 软键盘会占掉大半屏幕：默认不自动弹出，只在这里手动唤出 / 收起
             IconButton(
               icon: const Icon(Icons.keyboard),
               tooltip: '收起 / 唤出键盘',
               onPressed: () {
-                if (_focus.hasFocus) {
-                  _focus.unfocus();
+                // 系统返回键收起键盘后焦点可能还在终端上，不能只看 _focus.hasFocus
+                if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+                  FocusManager.instance.primaryFocus?.unfocus();
                 } else {
                   _focus.requestFocus();
                 }
@@ -253,7 +254,6 @@ class _TerminalPageState extends State<TerminalPage> {
                     key: _view,
                     controller: _controller,
                     focusNode: _focus,
-                    autofocus: true,
                     deleteDetection: true,
                     textStyle: TerminalStyle(fontSize: _fontSize),
                   ),
@@ -277,7 +277,6 @@ class _TerminalPageState extends State<TerminalPage> {
                   onSend: (text) {
                     widget.remote.sendComposer(text);
                     _composerController.clear();
-                    _focus.requestFocus();
                   },
                 ),
               _ShortcutBar(remote: r),
@@ -361,7 +360,7 @@ class _Composer extends StatelessWidget {
   }
 }
 
-/// 手机软键盘没有的按键。顺序：Esc、Tab、方向键、回车、翻页在前，CLI 工具相关的组合键与字符在后。
+/// 手机软键盘没有的按键。顺序：Esc、Tab、方向键、/、回车、翻页在前，CLI 工具相关的组合键与字符在后。
 class _ShortcutBar extends StatelessWidget {
   const _ShortcutBar({required this.remote});
   final RemoteTerminal remote;
@@ -400,6 +399,7 @@ class _ShortcutBar extends StatelessWidget {
             _btn('↓', () => r.key(TerminalKey.arrowDown)),
             _btn('←', () => r.key(TerminalKey.arrowLeft)),
             _btn('→', () => r.key(TerminalKey.arrowRight)),
+            _btn('/', () => r.sendText('/')),
             _btn('Enter', () => r.key(TerminalKey.enter)),
             _btn('PgUp', () => r.key(TerminalKey.pageUp)),
             _btn('PgDn', () => r.key(TerminalKey.pageDown)),
@@ -408,7 +408,6 @@ class _ShortcutBar extends StatelessWidget {
             _btn('^D', () => r.key(TerminalKey.keyD, ctrl: true)),
             _btn('y', () => r.sendText('y')),
             _btn('n', () => r.sendText('n')),
-            _btn('/', () => r.sendText('/')),
             _btn('-', () => r.sendText('-')),
             _btn('|', () => r.sendText('|')),
             _btn('~', () => r.sendText('~')),
