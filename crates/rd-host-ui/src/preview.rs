@@ -78,7 +78,7 @@ pub fn doc_kind(rel: &str) -> Option<DocKind> {
     }
 }
 
-fn percent_encode_path(rel: &str) -> String {
+pub(crate) fn percent_encode_path(rel: &str) -> String {
     let mut out = String::with_capacity(rel.len());
     for b in rel.bytes() {
         match b {

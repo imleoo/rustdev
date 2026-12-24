@@ -630,6 +630,7 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             pid: pid.as_deref(),
             root: root.as_deref(),
             cjk: wb.cjk(),
+            local: !wb.is_remote(),
         },
         &mut st.tree_edit,
         &mut st.tree_edit_focus,
@@ -641,6 +642,16 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             TreeAction::Open { rel, pinned: true } => wb.open_file(&rel),
             TreeAction::Open { rel, pinned: false } => wb.open_file_preview(&rel),
             TreeAction::Commit(edit, name) => apply_tree_edit(wb, st, edit, name),
+            TreeAction::Reveal(rel) => {
+                let Some(mut path) = wb.project_dir() else {
+                    continue;
+                };
+                // 逐段拼：Windows 的 explorer 不认正斜杠
+                path.extend(rel.split('/'));
+                if let Err(e) = crate::reveal::reveal(&rd_host::simplified_path(path)) {
+                    st.notice = Some((format!("{rel}: {e}"), true));
+                }
+            }
             TreeAction::Delete { rel, name } => {
                 st.confirm = Some(Confirm::DeleteEntry {
                     ident: wb.entry_identity(&rel).ok(),

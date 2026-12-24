@@ -30,6 +30,8 @@ pub struct Tree<'a> {
     /// 项目目录的绝对路径；`None` 时不提供“复制完整路径”（旧宿主机不告诉）
     pub root: Option<&'a str>,
     pub cjk: bool,
+    /// 项目文件就在这台机器上：才能在系统的文件管理器里打开
+    pub local: bool,
 }
 
 pub enum TreeAction {
@@ -45,6 +47,8 @@ pub enum TreeAction {
         rel: String,
         name: String,
     },
+    /// 在系统的文件管理器里定位
+    Reveal(String),
 }
 
 fn t(cjk: bool, zh: &'static str, en: &'static str) -> &'static str {
@@ -77,7 +81,7 @@ pub fn delete_body(name: &str, cjk: bool) -> String {
 }
 
 /// 整行可点，文件夹有折叠箭头和缩进线，文件带 Git 状态字母，含改动的文件夹显示圆点，忽略项变灰。
-/// 行上右键：新建 / 复制路径 / 重命名 / 删除；新建与重命名在树里内联输入，回车或点别处提交，Esc 取消。
+/// 行上右键：新建 / 在文件管理器中显示（仅本机）/ 复制路径 / 重命名 / 删除；新建与重命名在树里内联输入，回车或点别处提交，Esc 取消。
 pub fn show(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -153,6 +157,10 @@ pub fn show(
                         ui.close();
                     }
                     ui.separator();
+                    if tree.local && ui.button(crate::reveal::label(cjk)).clicked() {
+                        out.push(TreeAction::Reveal(r.rel.clone()));
+                        ui.close();
+                    }
                     if tree.root.is_some()
                         && ui.button(t(cjk, "复制完整路径", "Copy Path")).clicked()
                     {
