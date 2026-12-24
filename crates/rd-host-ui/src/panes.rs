@@ -21,6 +21,8 @@ use std::collections::HashMap;
 pub struct UiState {
     pub commit_msg: String,
     commits_seen: u64,
+    /// 源代码管理里的分支列表是否展开
+    branches_open: bool,
     confirm: Option<Confirm>,
     /// 保存冲突：(发起时的项目 id, 文件相对路径)。“覆盖 / 重新载入”只对这个文件生效，不是“当前标签”。
     conflict: Option<(Option<String>, String)>,
@@ -703,6 +705,8 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         st.commits_seen = wb.commits_made;
         st.commit_msg.clear(); // 上一次提交成功了：清空说明
     }
+    // 每帧同步：切换项目后新项目的工作区也要知道列表是不是开着
+    wb.show_branches(st.branches_open);
     let (staged, unstaged) = wb.change_groups();
     let selected = wb.active_tab().map(|t| {
         let staged = match t.kind {
@@ -729,6 +733,11 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             selected: selected.as_ref().map(|(r, s)| (r.as_str(), *s)),
             all_changes: Some(all_changes),
             cjk: wb.cjk(),
+            branches: wb.branches().map(|list| git_view::Branches {
+                current: wb.branch(),
+                open: st.branches_open,
+                list,
+            }),
         },
         &mut st.commit_msg,
         &mut st.collapsed,
@@ -758,6 +767,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 wb.request_push_plan();
             }
             GitAction::ClearOp => wb.clear_last_op(),
+            GitAction::ToggleBranches => st.branches_open = !st.branches_open,
         }
     }
 }
