@@ -30,7 +30,7 @@
 <section class="hero">
   <div class="wrap">
     <div>
-      <span class="tag">Open source preview · MIT OR Apache-2.0</span>
+      <span class="tag">Open source preview · Apache-2.0</span>
       <h1>Step away from the desk.<br>Your AI session keeps going.</h1>
       <p class="lead">Your phone takes over the command-line AI tools running on your computer (claude, codex, codebuddy, agy), end-to-end encrypted through a relay server. Check progress, reply once, review the diff, then pick it up again at your desk. The server only forwards ciphertext.</p>
       <div class="cta">
@@ -132,7 +132,7 @@
         <tr><th scope="row">Transport and data</th><td data-label="RustDev">End-to-end encrypted (Noise); the relay forwards ciphertext only</td><td data-label="Orca">README does not describe encryption</td><td data-label="Claude (official Remote Control)">TLS via the Anthropic API; the session transcript is stored on Anthropic servers</td><td data-label="Codex (official, ChatGPT app)">The official page does not describe the transport path or encryption</td></tr>
         <tr><th scope="row">Self-hosting</th><td data-label="RustDev">Yes, run your own relay</td><td data-label="Orca">Can connect to a Remote Orca Server you run</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
         <tr><th scope="row">Cost</th><td data-label="RustDev">Free; self-hosting needs a server</td><td data-label="Orca">Free and open source (MIT); bring your own AI subscription</td><td data-label="Claude (official Remote Control)">Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise)</td><td data-label="Codex (official, ChatGPT app)">Requires a ChatGPT account with Codex access</td></tr>
-        <tr><th scope="row">Phone app open source</th><td data-label="RustDev">Yes (MIT OR Apache-2.0)</td><td data-label="Orca">Yes (MIT)</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
+        <tr><th scope="row">Phone app open source</th><td data-label="RustDev">Yes (Apache-2.0)</td><td data-label="Orca">Yes (MIT)</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
         <tr><th scope="row">Push notifications</th><td data-label="RustDev">Local notifications only, while the app stays connected; no server push</td><td data-label="Orca">Yes (pings you when an agent needs you)</td><td data-label="Claude (official Remote Control)">Yes (pushed when a task finishes or needs a decision)</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
         <tr><th scope="row">Maturity</th><td data-label="RustDev">0.4.0 preview; real-device verification incomplete; no iOS</td><td data-label="Orca">About 200k GitHub stars; phone app is in the stores</td><td data-label="Claude (official Remote Control)">Official feature</td><td data-label="Codex (official, ChatGPT app)">Official feature; Remote reached general availability on 2026-06-25</td></tr>
       </tbody>
@@ -214,7 +214,7 @@ cargo build --release -p rd-host-tui        # or -p rd-host-ui for the desktop U
 
 <footer>
   <div class="wrap">
-    <div>RustDev · source under <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-APACHE">Apache-2.0</a>, at your option</div>
+    <div>RustDev · source under <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-APACHE">Apache-2.0</a></div>
     <div class="links">
       <a href="https://github.com/imleoo/rustdev">GitHub</a>
       <a href="https://github.com/imleoo/rustdev/security/policy">Report a vulnerability</a>

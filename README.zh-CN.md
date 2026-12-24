@@ -61,7 +61,7 @@ Orca，以及 Claude、Codex 的官方手机端。
 | **传输与数据** | 端到端加密（Noise），中继只转发密文 | README 未说明加密方式 | 经 Anthropic API 走 TLS；会话记录存放在 Anthropic 服务器 | 官方页面未说明传输路径与加密方式 |
 | **能否自建服务器** | 可以，自建中继 | 可连接自己运行的 Remote Orca Server | 否 | 否 |
 | **费用** | 免费；自建需要一台服务器 | 免费开源（MIT）；AI 订阅自备 | 需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise） | 需要有 Codex 权限的 ChatGPT 账号 |
-| **手机端开源** | 是（MIT OR Apache-2.0） | 是（MIT） | 否 | 否 |
+| **手机端开源** | 是（Apache-2.0） | 是（MIT） | 否 | 否 |
 | **推送通知** | 仅本地通知：App 与宿主机保持连接时提醒，没有服务端推送 | 有（agent 需要你时提醒） | 有（任务完成、需要决策时推送） | — |
 | **成熟度** | 0.4.0 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
 
@@ -121,4 +121,4 @@ cargo test --workspace
 
 ## 许可证与安全
 
-**MIT OR Apache-2.0** 双许可证，任选其一：[`LICENSE-MIT`](LICENSE-MIT)、[`LICENSE-APACHE`](LICENSE-APACHE)。第三方依赖声明见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。漏洞请按 [`SECURITY.md`](SECURITY.md) 私下上报，不要开公开 Issue。
+**Apache-2.0** 许可证：[`LICENSE-APACHE`](LICENSE-APACHE)。第三方依赖声明见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。漏洞请按 [`SECURITY.md`](SECURITY.md) 私下上报，不要开公开 Issue。

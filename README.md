@@ -61,7 +61,7 @@ Orca, and the official Claude and Codex phone apps.
 | **Transport and data** | End-to-end encrypted (Noise); the relay forwards ciphertext only | README does not describe encryption | TLS via the Anthropic API; the session transcript is stored on Anthropic servers | The official page does not describe the transport path or encryption |
 | **Self-hosting** | Yes, run your own relay | Can connect to a Remote Orca Server you run | No | No |
 | **Cost** | Free; self-hosting needs a server | Free and open source (MIT); bring your own AI subscription | Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise) | Requires a ChatGPT account with Codex access |
-| **Phone app open source** | Yes (MIT OR Apache-2.0) | Yes (MIT) | No | No |
+| **Phone app open source** | Yes (Apache-2.0) | Yes (MIT) | No | No |
 | **Push notifications** | Local notifications only, while the app stays connected; no server push | Yes (pings you when an agent needs you) | Yes (pushed when a task finishes or needs a decision) | — |
 | **Maturity** | 0.4.0 preview; real-device verification incomplete; no iOS | About 200k GitHub stars; phone app is in the stores | Official feature | Official feature; Remote reached general availability on 2026-06-25 |
 
@@ -121,4 +121,4 @@ Sources are in [`docs/`](docs); start at [`docs/Home.md`](docs/Home.md). Pages l
 
 ## License and security
 
-Dual-licensed under **MIT OR Apache-2.0**, at your option: [`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE). Third-party notices are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md), not in public issues.
+Licensed under **Apache-2.0**: [`LICENSE-APACHE`](LICENSE-APACHE). Third-party notices are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md), not in public issues.

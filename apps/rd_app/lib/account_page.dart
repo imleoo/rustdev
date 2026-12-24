@@ -200,7 +200,7 @@ class _AccountPageState extends State<AccountPage> {
             onPressed: () => showLicensePage(
               context: context,
               applicationName: 'RustDev',
-              applicationLegalese: 'MIT OR Apache-2.0',
+              applicationLegalese: 'Apache-2.0',
             ),
             icon: const Icon(Icons.description_outlined),
             label: const Text('开源许可'),

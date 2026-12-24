@@ -1,6 +1,6 @@
 # Third-party notices
 
-This file ships with the source and installers. RustDev itself is licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`); below are the third-party software distributed with release artifacts and their licenses.
+This file ships with the source and installers. RustDev itself is licensed under **Apache-2.0** (see `LICENSE-APACHE`); below are the third-party software distributed with release artifacts and their licenses.
 
 | Part | Scope | Source |
 |---|---|---|

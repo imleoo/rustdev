@@ -30,7 +30,7 @@
 <section class="hero">
   <div class="wrap">
     <div>
-      <span class="tag">开源预览版 · MIT OR Apache-2.0</span>
+      <span class="tag">开源预览版 · Apache-2.0</span>
       <h1>离开电脑，<br>AI 编程会话还在继续</h1>
       <p class="lead">手机经中继服务器，端到端加密地接管电脑上正在跑的 claude、codex、codebuddy、agy 等命令行 AI 工具。在手机上看进度、回复一句、检查改动，回到电脑前接着干。服务器只转发密文。</p>
       <div class="cta">
@@ -132,7 +132,7 @@
         <tr><th scope="row">传输与数据</th><td data-label="RustDev">端到端加密（Noise），中继只转发密文</td><td data-label="Orca">README 未说明加密方式</td><td data-label="Claude（官方 Remote Control）">经 Anthropic API 走 TLS；会话记录存放在 Anthropic 服务器</td><td data-label="Codex（官方，ChatGPT 手机端）">官方页面未说明传输路径与加密方式</td></tr>
         <tr><th scope="row">能否自建服务器</th><td data-label="RustDev">可以，自建中继</td><td data-label="Orca">可连接自己运行的 Remote Orca Server</td><td data-label="Claude（官方 Remote Control）">否</td><td data-label="Codex（官方，ChatGPT 手机端）">否</td></tr>
         <tr><th scope="row">费用</th><td data-label="RustDev">免费；自建需要一台服务器</td><td data-label="Orca">免费开源（MIT）；AI 订阅自备</td><td data-label="Claude（官方 Remote Control）">需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise）</td><td data-label="Codex（官方，ChatGPT 手机端）">需要有 Codex 权限的 ChatGPT 账号</td></tr>
-        <tr><th scope="row">手机端开源</th><td data-label="RustDev">是（MIT OR Apache-2.0）</td><td data-label="Orca">是（MIT）</td><td data-label="Claude（官方 Remote Control）">否</td><td data-label="Codex（官方，ChatGPT 手机端）">否</td></tr>
+        <tr><th scope="row">手机端开源</th><td data-label="RustDev">是（Apache-2.0）</td><td data-label="Orca">是（MIT）</td><td data-label="Claude（官方 Remote Control）">否</td><td data-label="Codex（官方，ChatGPT 手机端）">否</td></tr>
         <tr><th scope="row">推送通知</th><td data-label="RustDev">仅本地通知：App 与宿主机保持连接时提醒，没有服务端推送</td><td data-label="Orca">有（agent 需要你时提醒）</td><td data-label="Claude（官方 Remote Control）">有（任务完成、需要决策时推送）</td><td data-label="Codex（官方，ChatGPT 手机端）">—</td></tr>
         <tr><th scope="row">成熟度</th><td data-label="RustDev">0.4.0 预览版；真机验证不完整；没有 iOS</td><td data-label="Orca">GitHub 约 20 万星标；手机端已上架商店</td><td data-label="Claude（官方 Remote Control）">官方功能</td><td data-label="Codex（官方，ChatGPT 手机端）">官方功能；Remote 于 2026-06-25 正式可用</td></tr>
       </tbody>
@@ -214,7 +214,7 @@ cargo build --release -p rd-host-tui        # 或 -p rd-host-ui（桌面界面�
 
 <footer>
   <div class="wrap">
-    <div>RustDev · 源码以 <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-APACHE">Apache-2.0</a> 发布，任选其一</div>
+    <div>RustDev · 源码以 <a href="https://github.com/imleoo/rustdev/blob/main/LICENSE-APACHE">Apache-2.0</a> 发布</div>
     <div class="links">
       <a href="https://github.com/imleoo/rustdev">GitHub</a>
       <a href="https://github.com/imleoo/rustdev/security/policy">安全问题上报</a>
