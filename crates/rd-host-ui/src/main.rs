@@ -7,6 +7,7 @@ mod ai_panel;
 mod app;
 mod autostart;
 mod file_dialog;
+mod find_bar;
 mod fonts;
 mod git_view;
 mod panes;

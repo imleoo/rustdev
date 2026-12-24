@@ -143,7 +143,7 @@ pub fn show(
                             .strong()
                             .color(tone),
                     );
-                    if ui.small_button("✕").clicked() {
+                    if widgets::glyph_button(ui, widgets::Glyph::Close, true).clicked() {
                         out.push(GitAction::ClearOp);
                     }
                 });

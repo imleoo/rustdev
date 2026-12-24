@@ -274,13 +274,13 @@ pub fn show(
                     .small()
                     .color(Color32::GRAY),
             );
-            if ui.small_button("↑").clicked() {
+            if crate::widgets::glyph_button(ui, crate::widgets::Glyph::Up, total > 0).clicked() {
                 jump_delta = -1;
             }
-            if ui.small_button("↓").clicked() {
+            if crate::widgets::glyph_button(ui, crate::widgets::Glyph::Down, total > 0).clicked() {
                 jump_delta = 1;
             }
-            if ui.small_button("✕").clicked() {
+            if crate::widgets::glyph_button(ui, crate::widgets::Glyph::Close, true).clicked() {
                 close_find = true;
             }
         });

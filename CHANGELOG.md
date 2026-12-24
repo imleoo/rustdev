@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Fixed
 
+- Close and arrow buttons in the desktop UI could show as empty boxes when the font had no such symbol.
 - The desktop UI kept showing “Signed in” and an old host list after this computer had been removed from the account, and connecting failed with only `server: not allowed`. It now re-checks the account and asks you to sign in again.
 - The phone app’s session list did not show which project each session belongs to; each entry now shows the project folder name and path.
 - Local session tabs in the desktop and terminal hosts showed the 19-digit internal session ID instead of the short session number.
@@ -32,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Changed
 
+- **Find and replace in the desktop editor was redesigned**: matches are highlighted and counted, Enter / Shift+Enter jump between them, case-insensitive by default with a match-case toggle, the replace row is collapsible, and Replace acts on the current match instead of the first one in the file.
 - **License: Apache-2.0 only** (was MIT OR Apache-2.0). Versions already published keep their original terms.
 
 - **Breaking: protocol 10.** The host sends message codes and arguments instead of Chinese text, and each client renders them; host, desktop and phone app must be upgraded together.
