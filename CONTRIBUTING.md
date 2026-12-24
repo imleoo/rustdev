@@ -36,7 +36,7 @@ Documentation is written in English. The README and website also have a Chinese 
 
 ## License
 
-Code contributed to this repository is licensed under **MIT OR Apache-2.0**, the same as the project.
+Code contributed to this repository is licensed under **Apache-2.0**, the same as the project.
 
 ## Maintainers: syncing docs to the GitHub wiki
 

@@ -100,7 +100,7 @@ The binaries are not Authenticode-signed yet; SmartScreen may warn on first run.
 [System.IO.File]::WriteAllText((Join-Path $Stage 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($false)))
 Copy-Item (Join-Path $Root 'scripts/windows/install.ps1') (Join-Path $Stage 'install.ps1') -Force
 
-foreach ($notice in @('LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md')) {
+foreach ($notice in @('LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md')) {
     Copy-Item (Join-Path $Root $notice) (Join-Path $Stage $notice) -Force
 }
 

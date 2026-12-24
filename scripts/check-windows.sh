@@ -25,7 +25,7 @@ members = ["crates/rd-core", "crates/rd-host", "crates/rd-workbench", "crates/rd
 [workspace.package]
 edition = "2021"
 version = "$VERSION"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 TOML
 python3 - "$W" <<'PY'
 import sys

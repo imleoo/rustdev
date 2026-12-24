@@ -32,6 +32,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Changed
 
+- **License: Apache-2.0 only** (was MIT OR Apache-2.0). Versions already published keep their original terms.
+
 - **Breaking: protocol 10.** The host sends message codes and arguments instead of Chinese text, and each client renders them; host, desktop and phone app must be upgraded together.
 - **Breaking: protocol 9, no compatibility with earlier versions.** Upgrade host, desktop and phone app together; 0.4.0 hosts and apps cannot connect to this version. The server does not need an upgrade.
 - **Desktop and terminal hosts no longer ask before admitting a new device**: any device signed in to the same account connects directly. Anyone who can sign in to the account can open a terminal on the host. The `rd-host` command line is unchanged (`--auto-confirm` opts in).

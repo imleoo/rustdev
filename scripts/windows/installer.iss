@@ -54,7 +54,6 @@ Source: "{#StageDir}\rd-host-tui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\rd-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\rd-spawn.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#StageDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 

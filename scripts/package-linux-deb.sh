@@ -32,7 +32,7 @@ for b in rd-host rd-host-ui rd-host-tui rd-cli; do
   cp "$TARGET/release/$b" "$OUT/$b"
 done
 mkdir -p "$PKG/DEBIAN" "$PKG/usr/share/applications"
-for notice in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md; do
+for notice in LICENSE-APACHE THIRD-PARTY-NOTICES.md; do
   install -Dm644 "$ROOT/$notice" "$PKG/usr/share/doc/rustdev-host/$notice"
   install -m644 "$ROOT/$notice" "$OUT/$notice"
 done
