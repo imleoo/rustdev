@@ -1033,6 +1033,66 @@ fn paint_document(p: &egui::Painter, c: Pos2, name: &str) {
     }
 }
 
+/// 用线条画的小按钮图标：界面字体里不一定有 ✕ ↑ ↓ 这些符号，缺了就是一个方块。
+#[derive(Clone, Copy)]
+pub enum Glyph {
+    Up,
+    Down,
+    Close,
+    Collapsed,
+    Expanded,
+}
+
+pub const GLYPH_BUTTON: f32 = 22.0;
+
+pub fn glyph_button(ui: &mut Ui, glyph: Glyph, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_BUTTON), sense);
+    let visuals = ui.visuals();
+    if enabled && response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 5.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    let color = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color().gamma_multiply(0.5)
+    };
+    let stroke = Stroke::new(1.6, color);
+    let c = rect.center();
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let lines: &[[Pos2; 2]] = &match glyph {
+        Glyph::Up => [
+            [at(-4.5, 2.0), at(0.0, -2.5)],
+            [at(0.0, -2.5), at(4.5, 2.0)],
+        ],
+        Glyph::Down => [
+            [at(-4.5, -2.0), at(0.0, 2.5)],
+            [at(0.0, 2.5), at(4.5, -2.0)],
+        ],
+        Glyph::Close => [
+            [at(-4.0, -4.0), at(4.0, 4.0)],
+            [at(4.0, -4.0), at(-4.0, 4.0)],
+        ],
+        Glyph::Collapsed => [
+            [at(-2.0, -4.5), at(2.5, 0.0)],
+            [at(2.5, 0.0), at(-2.0, 4.5)],
+        ],
+        Glyph::Expanded => [
+            [at(-4.5, -2.0), at(0.0, 2.5)],
+            [at(0.0, 2.5), at(4.5, -2.0)],
+        ],
+    };
+    for line in lines {
+        ui.painter().line_segment(*line, stroke);
+    }
+    response
+}
+
 /// 资源管理器：两页叠着的文件。
 pub fn paint_files_icon(p: &egui::Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.6, color);

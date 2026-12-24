@@ -2,6 +2,7 @@
 
 pub use crate::tree_view::{TreeEdit, TreeEditKind};
 use crate::{
+    find_bar,
     git_view::{self, GitAction, PushInfo, PushState},
     tree_view::{self, TreeAction},
 };
@@ -31,9 +32,9 @@ pub struct UiState {
     /// 源代码管理里“暂存的更改 / 更改”两组是否折叠
     collapsed: [bool; 2],
     /// 文件内查找与替换
-    pub find_open: bool,
-    pub find_query: String,
-    pub replace_query: String,
+    pub find: find_bar::Find,
+    /// 上一帧画出来的编辑框（单栏与分栏视图的 id 不同），查找从它读光标
+    editor: Option<egui::Id>,
     /// Markdown / HTML 每个文件记住的视图模式（源码 / 预览 / 分栏）
     doc_views: HashMap<String, DocViewMode>,
     /// 分栏视图里源码占的比例（0 表示还没拖过，用默认 0.5）
@@ -105,7 +106,7 @@ impl UiState {
         self.confirm = None;
         self.conflict = None;
         self.msg = None;
-        self.find_open = false;
+        self.find.open = false;
         self.doc_views.clear();
         self.diff_hunk = 0;
         self.nav_push = None;
@@ -950,9 +951,23 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         let _ = wb.begin_edit();
     }
 
-    // ⌘F / Ctrl+F 打开文件内查找替换条
-    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-        st.find_open = !st.find_open;
+    // ⌘F / Ctrl+F 查找，⌥⌘F / Ctrl+H 连同替换一起打开。带修饰键的先认：consume_key 会忽略多按的 Alt
+    let replace_key = if cfg!(target_os = "macos") {
+        (
+            egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+            egui::Key::F,
+        )
+    } else {
+        (egui::Modifiers::COMMAND, egui::Key::H)
+    };
+    let open_replace = ui.input_mut(|i| i.consume_key(replace_key.0, replace_key.1));
+    if open_replace || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        let selected = wb.active_tab().and_then(|t| {
+            let (lo, hi) = char_range_at(ui.ctx(), st.editor?)?;
+            let text = &t.edit.as_ref()?.text;
+            Some(text.chars().skip(lo).take(hi - lo).collect::<String>())
+        });
+        st.find.show_with(selected.as_deref(), open_replace);
     }
 
     // 面包屑与工具栏：文档视图切换（Markdown/HTML）、Diff 改动块跳转、查找、换行、在 VS Code 中打开、保存
@@ -1017,7 +1032,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             wb.t("打开源码", "Open Source"),
         );
         let wrap_on = st.wrap_lines;
-        let find_on = st.find_open;
+        let find_on = st.find.open;
         let hunk_count = hunks.len();
 
         egui::containers::Sides::new().shrink_left().show(
@@ -1099,7 +1114,11 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         );
 
         if toggle_find {
-            st.find_open = !st.find_open;
+            if st.find.open {
+                st.find.open = false;
+            } else {
+                st.find.show_with(None, false);
+            }
         }
         if toggle_wrap {
             st.wrap_lines = !st.wrap_lines;
@@ -1151,80 +1170,8 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     }
 
     // 文件内查找替换条
-    if st.find_open && wb.active_tab().is_some_and(|t| t.edit.is_some()) {
-        let mut do_replace_one = false;
-        let mut do_replace_all = false;
-        let mut close_find = false;
-        let count = wb
-            .active_tab()
-            .and_then(|t| t.edit.as_ref())
-            .map(|e| {
-                if st.find_query.is_empty() {
-                    0
-                } else {
-                    e.text.matches(&st.find_query).count()
-                }
-            })
-            .unwrap_or(0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(
-                egui::TextEdit::singleline(&mut st.find_query)
-                    .desired_width(150.0)
-                    .hint_text(wb.t("查找…", "Find…")),
-            );
-            ui.label(
-                RichText::new(format!("{count}"))
-                    .small()
-                    .color(weak_color()),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut st.replace_query)
-                    .desired_width(130.0)
-                    .hint_text(wb.t("替换为…", "Replace…")),
-            );
-            if ui
-                .add_enabled(
-                    count > 0,
-                    egui::Button::new(wb.t("替换", "Replace")).small(),
-                )
-                .clicked()
-            {
-                do_replace_one = true;
-            }
-            if ui
-                .add_enabled(
-                    count > 0,
-                    egui::Button::new(wb.t("全部替换", "All")).small(),
-                )
-                .clicked()
-            {
-                do_replace_all = true;
-            }
-            if ui.small_button("✕").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                close_find = true;
-            }
-        });
-        if (do_replace_one || do_replace_all) && !st.find_query.is_empty() {
-            let active = wb.active();
-            if let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) {
-                let replaced = edit.replace(&st.find_query, &st.replace_query, do_replace_all);
-                edit.live
-                    .on_change(edit.text.split('\n').map(str::to_string).collect());
-                st.notice = Some((
-                    if wb.cjk {
-                        format!("已替换 {replaced} 处（⌘Z 可撤销）")
-                    } else {
-                        format!("Replaced {replaced} (⌘Z to undo)")
-                    },
-                    false,
-                ));
-                wb.pin_tab(active);
-            }
-        }
-        if close_find {
-            st.find_open = false;
-        }
+    if st.find.open {
+        find_in_editor(wb, st, ui);
     }
 
     let active = wb.active();
@@ -1301,13 +1248,18 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 let (changed, cursor, scroll) = code_editor_with_gutter(
                     &mut left_ui,
                     edit,
-                    egui::Id::unique(("edit_split", rel.as_str())),
+                    {
+                        let id = egui::Id::unique(("edit_split", rel.as_str()));
+                        st.editor = Some(id);
+                        id
+                    },
                     &font,
                     dark,
                     base,
                     wrap_lines,
                     None,
                     restore,
+                    st.find.marks(),
                 );
                 if changed {
                     pinned = true;
@@ -1374,13 +1326,18 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             let (changed, cursor, scroll) = code_editor_with_gutter(
                 ui,
                 edit,
-                egui::Id::unique(("edit", rel.as_str())),
+                {
+                    let id = egui::Id::unique(("edit", rel.as_str()));
+                    st.editor = Some(id);
+                    id
+                },
                 &font,
                 dark,
                 base,
                 wrap_lines,
                 goto,
                 restore,
+                st.find.marks(),
             );
             if changed {
                 pinned = true;
@@ -1398,6 +1355,51 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     }
     let is_diff = matches!(tab.kind, TabKind::Diff { .. });
     lines_view(ui, ("view", active), &tab.lines, &tab.hl, is_diff);
+}
+
+fn find_in_editor(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
+    let (cjk, active) = (wb.cjk, wb.active());
+    let Some(id) = st.editor else { return };
+    let Some(edit) = wb.active_tab().and_then(|t| t.edit.as_ref()) else {
+        return;
+    };
+    let cursor = char_range_at(ui.ctx(), id).map_or(0, |(lo, _)| {
+        edit.text
+            .char_indices()
+            .nth(lo)
+            .map_or(edit.text.len(), |(i, _)| i)
+    });
+    match st.find.show(ui, &edit.text, cursor, cjk) {
+        Some(find_bar::FindAction::Close(current)) => {
+            // 关掉后回到编辑器，停在刚才看的那一处
+            if let Some(m) = current {
+                let lo = edit.text[..m.start].chars().count();
+                let hi = lo + edit.text[m].chars().count();
+                set_char_range(ui.ctx(), id, lo, hi);
+            }
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        Some(find_bar::FindAction::Replace(ranges, with)) => {
+            let Some(edit) = wb.active_tab_mut().and_then(|t| t.edit.as_mut()) else {
+                return;
+            };
+            let resume_at = ranges.first().map_or(0, |r| r.start + with.len());
+            let replaced = edit.replace_ranges(&ranges, &with);
+            edit.live
+                .on_change(edit.text.split('\n').map(str::to_string).collect());
+            st.find.after_replace(&edit.text, resume_at);
+            st.notice = Some((
+                if cjk {
+                    format!("已替换 {replaced} 处（⌘Z 可撤销）")
+                } else {
+                    format!("Replaced {replaced} (⌘Z to undo)")
+                },
+                false,
+            ));
+            wb.pin_tab(active);
+        }
+        None => {}
+    }
 }
 
 /// 只读的逐行代码 / diff 视图：行号 + 语法着色；diff 按 `+` `-` `@@` 上底色。本机标签与远程宿主机共用。
@@ -1603,6 +1605,7 @@ pub(crate) fn code_editor_with_gutter(
     wrap_lines: bool,
     goto_line: Option<usize>,
     restore_view: Option<(Option<(usize, usize)>, f32)>,
+    marks: Option<find_bar::Marks>,
 ) -> (bool, Option<(usize, usize)>, f32) {
     let runs = edit.live.runs();
     let row_h = font.size * EDITOR_LINE_SPACING;
@@ -1613,6 +1616,9 @@ pub(crate) fn code_editor_with_gutter(
 
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
         let mut job = highlight_job(text.as_str(), &runs, font, dark, base);
+        if let Some(m) = &marks {
+            m.paint(&mut job, dark);
+        }
         if wrap_lines {
             job.wrap.max_width = wrap;
         }
@@ -1657,6 +1663,16 @@ pub(crate) fn code_editor_with_gutter(
                 .desired_width(f32::INFINITY)
                 .desired_rows(30)
                 .show(ui);
+
+            if let Some(m) = marks.as_ref().filter(|m| m.reveal) {
+                if let Some(at) = m.current_char(&edit.text) {
+                    let rect = output
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(at))
+                        .translate(output.galley_pos.to_vec2());
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                }
+            }
 
             // 计算当前光标所在的 1-based 逻辑行号（用于高亮当前行号）
             let active_line = output.cursor_range.map(|cr| {

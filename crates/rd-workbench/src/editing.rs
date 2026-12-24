@@ -182,9 +182,54 @@ pub fn tab_key(text: &str, unit: &str, start: usize, end: usize, shift: bool) ->
     }
 }
 
+/// `text` 里所有匹配 `query` 的字节范围，从左到右、互不重叠。不区分大小写时按单个字符折叠，
+/// 所以返回的范围总是落在原文的字符边界上。
+pub fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    if case_sensitive {
+        return text
+            .match_indices(query)
+            .map(|(i, m)| i..i + m.len())
+            .collect();
+    }
+    let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let needle: Vec<char> = query.chars().map(fold).collect();
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for (start, first) in text.char_indices() {
+        if fold(first) != needle[0] || out.last().is_some_and(|m| start < m.end) {
+            continue;
+        }
+        let mut rest = text[start..].chars();
+        let mut len = 0;
+        let whole = needle.iter().all(|&want| {
+            rest.next().is_some_and(|c| {
+                len += c.len_utf8();
+                fold(c) == want
+            })
+        });
+        if whole {
+            out.push(start..start + len);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)] // 期望值就是“只有一处匹配”
+    fn find_matches_folds_case_on_character_boundaries_without_overlaps() {
+        assert_eq!(find_matches("Ab aB ab", "ab", false), [0..2, 3..5, 6..8]);
+        assert_eq!(find_matches("Ab aB ab", "ab", true), [6..8]);
+        assert_eq!(find_matches("aaaa", "aa", false), [0..2, 2..4]);
+        assert_eq!(find_matches("中文 ÉCOLE", "école", false), [7..13]);
+        assert!(find_matches("abc", "", false).is_empty());
+        assert!(find_matches("ab", "abc", false).is_empty());
+    }
 
     fn caret(t: &str, u: &str, at: usize) -> Edited {
         enter_key(t, u, at, at)

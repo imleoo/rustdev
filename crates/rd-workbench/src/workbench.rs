@@ -174,25 +174,17 @@ impl EditState {
         self.redo.clear();
     }
 
-    /// 查找替换：`all` 为假只换第一处。替换前先压入撤销栈（⌘Z 能整体撤销）；返回替换了几处。
-    pub fn replace(&mut self, find: &str, with: &str, all: bool) -> usize {
-        if find.is_empty() {
-            return 0;
-        }
-        let count = if all {
-            self.text.matches(find).count()
-        } else {
-            usize::from(self.text.contains(find))
-        };
-        if count == 0 {
-            return 0;
-        }
+    /// 把这些字节范围（从左到右、互不重叠）换成 `with`，整体记一步撤销。返回实际换了几处。
+    pub fn replace_ranges(&mut self, ranges: &[std::ops::Range<usize>], with: &str) -> usize {
         let before = self.text.clone();
-        self.text = if all {
-            self.text.replace(find, with)
-        } else {
-            self.text.replacen(find, with, 1)
-        };
+        let mut count = 0;
+        // 从后往前换，前面的下标不受影响
+        for r in ranges.iter().rev() {
+            if self.text.get(r.clone()).is_some() {
+                self.text.replace_range(r.clone(), with);
+                count += 1;
+            }
+        }
         if self.text != before {
             self.record(before, None, false);
         }
@@ -2715,12 +2707,14 @@ mod tests {
             redo: Vec::new(),
             last_record: None,
         };
-        assert_eq!(e.replace("a", "x", false), 1);
+        let all = |e: &EditState, q: &str| crate::editing::find_matches(&e.text, q, false);
+        let first = all(&e, "a")[..1].to_vec();
+        assert_eq!(e.replace_ranges(&first, "x"), 1);
         assert_eq!(e.text, "x b a b a\n");
-        assert_eq!(e.replace("a", "y", true), 2);
-        assert_eq!(e.text, "x b y b y\n");
-        assert_eq!(e.replace("zzz", "q", true), 0, "没有匹配不动文本也不压栈");
-        assert_eq!(e.replace("", "q", true), 0);
+        let rest = all(&e, "A");
+        assert_eq!(e.replace_ranges(&rest, "yy"), 2);
+        assert_eq!(e.text, "x b yy b yy\n");
+        assert_eq!(e.replace_ranges(&[], "q"), 0, "没有匹配不动文本也不压栈");
         // 每次替换单独一条撤销，⌘Z 逐步回到原文
         e.undo(None);
         assert_eq!(e.text, "x b a b a\n");
