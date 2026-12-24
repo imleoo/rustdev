@@ -5,7 +5,7 @@ use crate::{
     widgets::{self, Row},
 };
 use eframe::egui::{self, RichText};
-use rd_host::git::Change;
+use rd_host::git::{Branch, Change};
 use rd_workbench::workbench::{status_of, OpResult, Tone};
 
 pub struct Git<'a> {
@@ -24,10 +24,20 @@ pub struct Git<'a> {
     /// `Some(选中了吗)`：列表顶上给一个“全部改动”入口
     pub all_changes: Option<bool>,
     pub cjk: bool,
+    /// `None`：这个项目看不了分支（远程）
+    pub branches: Option<Branches<'a>>,
+}
+
+pub struct Branches<'a> {
+    /// 当前分支名；游离状态是 `HEAD`
+    pub current: Option<&'a str>,
+    pub open: bool,
+    pub list: &'a [Branch],
 }
 
 #[derive(Debug)]
 pub enum GitAction {
+    ToggleBranches,
     Open(Change, bool),
     OpenAll,
     Stage(Vec<String>),
@@ -159,6 +169,9 @@ pub fn show(
                 let tone = tone_color(if *err { Tone::Conflict } else { Tone::Added });
                 ui.add(egui::Label::new(RichText::new(m).small().color(tone)).wrap());
             }
+            if let Some(b) = &git.branches {
+                branch_section(ui, b, cjk, &mut out);
+            }
             if git.staged.is_empty() && git.unstaged.is_empty() && git.error.is_none() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(t(cjk, "没有改动", "No changes")).color(weak_color()));
@@ -246,6 +259,69 @@ pub fn show(
             }
         });
     out
+}
+
+/// 只读的分支列表：标题行显示当前分支，展开后分本地、远端两组。
+fn branch_section(ui: &mut egui::Ui, b: &Branches, cjk: bool, out: &mut Vec<GitAction>) {
+    let current = match b.current {
+        Some("HEAD") => t(cjk, "游离 HEAD", "detached HEAD"),
+        Some(name) => name,
+        None => "",
+    };
+    let mut head = Row::new(t(cjk, "分支", "Branches"));
+    head.chevron = Some(b.open);
+    head.strong = true;
+    head.guides = false;
+    head.hint = Some(current);
+    let row = widgets::row(ui, &head, &[]);
+    if row.response.clicked() {
+        out.push(GitAction::ToggleBranches);
+    }
+    if !b.open {
+        return;
+    }
+    if b.list.is_empty() {
+        ui.label(RichText::new(t(cjk, "没有分支", "No branches")).color(weak_color()));
+    }
+    for (title, remote) in [
+        (t(cjk, "本地", "Local"), false),
+        (t(cjk, "远端", "Remote"), true),
+    ] {
+        if !b.list.iter().any(|x| x.remote == remote) {
+            continue;
+        }
+        ui.label(RichText::new(title).small().color(weak_color()));
+        for branch in b.list.iter().filter(|x| x.remote == remote) {
+            let track = branch_track(branch, cjk);
+            let mut item = Row::new(&branch.name);
+            item.guides = false;
+            item.strong = branch.current;
+            item.selected = branch.current;
+            item.right = (!track.is_empty()).then(|| (track.as_str(), weak_color()));
+            let upstream = branch
+                .upstream
+                .as_deref()
+                .map(|u| format!("\n→ {u}"))
+                .unwrap_or_default();
+            widgets::row(ui, &item, &[])
+                .response
+                .on_hover_text(format!("{}\n{}{upstream}", branch.name, branch.last_commit));
+        }
+    }
+    ui.add_space(4.0);
+}
+
+/// 与上游的差距：`↑2 ↓1`。
+fn branch_track(b: &Branch, cjk: bool) -> String {
+    if b.gone {
+        return t(cjk, "上游已删除", "upstream gone").to_string();
+    }
+    [("↑", b.ahead), ("↓", b.behind)]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(arrow, n)| format!("{arrow}{n}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub struct PushInfo<'a> {

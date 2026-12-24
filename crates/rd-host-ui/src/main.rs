@@ -13,6 +13,7 @@ mod panes;
 mod preview;
 mod quota;
 mod remote_ui;
+mod reveal;
 mod shell_panel;
 mod terminal;
 mod theme;

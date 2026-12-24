@@ -123,6 +123,78 @@ pub async fn info(dir: &Path) -> Info {
     info
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    /// 远端跟踪分支（`origin/main`）
+    pub remote: bool,
+    /// 当前检出的分支
+    pub current: bool,
+    pub upstream: Option<String>,
+    /// 相对上游多出、落后的提交数
+    pub ahead: usize,
+    pub behind: usize,
+    /// 配了上游但它已经不在了（远端分支被删）
+    pub gone: bool,
+    /// `短哈希 提交说明`
+    pub last_commit: String,
+}
+
+/// 本地与远端跟踪分支，最近提交过的排在前面。还没有任何提交的仓库返回空列表。
+/// 分支极多时只取得到前面一部分。
+pub async fn branches(dir: &Path) -> Result<Vec<Branch>> {
+    let o = run(
+        dir,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(HEAD)%00%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(objectname:short) %(subject)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+        MAX_OUTPUT,
+    )
+    .await?;
+    if !o.success {
+        return Err(anyhow!("git for-each-ref failed"));
+    }
+    let mut lines: Vec<&str> = o.text.lines().collect();
+    if o.truncated {
+        lines.pop(); // 最后一行可能只有半截
+    }
+    Ok(lines.into_iter().filter_map(parse_branch).collect())
+}
+
+fn parse_branch(line: &str) -> Option<Branch> {
+    let mut f = line.splitn(5, '\0');
+    let (head, full, upstream, track, last) =
+        (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+    let (name, remote) = match full.strip_prefix("refs/heads/") {
+        Some(n) => (n, false),
+        None => (full.strip_prefix("refs/remotes/")?, true),
+    };
+    // `origin/HEAD` 只是指向默认分支的别名
+    if remote && name.ends_with("/HEAD") {
+        return None;
+    }
+    let count = |word: &str| {
+        track
+            .split(", ")
+            .find_map(|part| part.strip_prefix(word)?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    Some(Branch {
+        name: name.to_string(),
+        remote,
+        current: head == "*",
+        upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
+        ahead: count("ahead "),
+        behind: count("behind "),
+        gone: track == "gone",
+        last_commit: last.to_string(),
+    })
+}
+
 /// 被忽略规则挡在版本库外的路径，相对项目目录；整个目录被忽略时只给一条、以 `/` 结尾。
 /// 已经被跟踪的文件即使匹配 `.gitignore` 也不算忽略（和 git、VS Code 的判定一致）。
 pub async fn ignored(dir: &Path) -> Result<Vec<String>> {
@@ -574,6 +646,49 @@ mod tests {
         );
         assert!(work.contains("+three") && !work.contains("+two"), "{work}");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn branches_report_current_upstream_and_divergence() {
+        let d = repo("branches");
+        sh(&d, &["branch", "base"]);
+        sh(&d, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        sh(
+            &d,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        sh(&d, &["checkout", "-q", "-b", "feature/x"]);
+        sh(&d, &["branch", "-q", "--set-upstream-to=base"]);
+        sh(
+            &d,
+            &["commit", "-q", "--allow-empty", "-m", "带\t制表符 的说明"],
+        );
+
+        let got = branches(&d).await.unwrap();
+        let find = |n: &str| got.iter().find(|b| b.name == n).unwrap();
+        let x = find("feature/x");
+        assert!(x.current && !x.remote);
+        assert_eq!(x.upstream.as_deref(), Some("base"));
+        assert_eq!((x.ahead, x.behind, x.gone), (1, 0, false));
+        assert!(x.last_commit.ends_with("的说明"), "{}", x.last_commit);
+        assert!(!find("main").current);
+        assert!(find("origin/main").remote);
+        assert!(got.iter().all(|b| b.name != "origin/HEAD"), "{got:?}");
+
+        sh(&d, &["branch", "-q", "-D", "base"]);
+        let got = branches(&d).await.unwrap();
+        assert!(got.iter().any(|b| b.name == "feature/x" && b.gone));
+        rmdir_retry(&d);
+    }
+
+    #[test]
+    fn a_branch_that_is_both_ahead_and_behind_reports_both() {
+        let b = parse_branch(" \0refs/heads/a\0origin/a\0ahead 12, behind 3\0abc x").unwrap();
+        assert_eq!((b.ahead, b.behind), (12, 3));
     }
 
     #[tokio::test]

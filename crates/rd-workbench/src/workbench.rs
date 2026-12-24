@@ -36,7 +36,12 @@ const FILE_POLL: Duration = Duration::from_secs(1);
 /// 后台高亮结果；内容已过期时为 `None`。
 type HighlightResult = Option<Vec<Vec<Run>>>;
 /// 一次 Git 轮询的结果：改动列表与分支信息。
-type GitPoll = (Result<Vec<Change>, String>, git::Info, HashSet<String>);
+type GitPoll = (
+    Result<Vec<Change>, String>,
+    git::Info,
+    HashSet<String>,
+    Option<Vec<git::Branch>>,
+);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
@@ -377,6 +382,8 @@ struct GitState {
     /// `git::ignored` 的结果：目录项带结尾的 `/`
     ignored: HashSet<String>,
     branch: Option<String>,
+    /// 只在界面要看时读（`want_branches`）
+    branches: Vec<git::Branch>,
     error: Option<String>,
     version: u64,
     last_poll: Option<Instant>,
@@ -606,6 +613,8 @@ pub struct Workbench {
     // 当前激活项目的工作区字段（其余项目在 `inactive` 里）
     expanded: HashSet<String>,
     listings: HashMap<String, Vec<DirEntry>>,
+    /// 分支列表展开着：git 轮询时顺带读分支
+    want_branches: bool,
     git: GitState,
     tabs: Vec<Tab>,
     active: usize,
@@ -688,6 +697,7 @@ impl Workbench {
             expanded: HashSet::new(),
             listings: HashMap::new(),
             git: GitState::default(),
+            want_branches: false,
             tabs: vec![],
             active: 0,
             last_file_poll: Instant::now(),
@@ -1201,12 +1211,15 @@ impl Workbench {
             return;
         };
         if let Some((d, rx)) = &self.git.inflight {
-            if let Ok((res, info, ignored)) = rx.try_recv() {
+            if let Ok((res, info, ignored, branches)) = rx.try_recv() {
                 let same = *d == dir;
                 self.git.inflight = None;
                 if same {
                     self.git.branch = info.branch;
                     self.git.ignored = ignored;
+                    if let Some(b) = branches {
+                        self.git.branches = b;
+                    }
                     match res {
                         Ok(mut c) => {
                             c.retain(|c| !is_transient(&c.path));
@@ -1225,14 +1238,22 @@ impl Workbench {
         if self.git.last_poll.is_none_or(|t| t.elapsed() >= GIT_POLL) {
             self.git.last_poll = Some(Instant::now());
             let d = dir.clone();
+            let want_branches = self.want_branches;
             let rx = background(&self.notify, async move {
                 let info = git::info(&d).await;
+                let branches = if want_branches {
+                    // 读不出来和“没有分支”一样处理：原因已经由改动列表那一路报告
+                    Some(git::branches(&d).await.unwrap_or_default())
+                } else {
+                    None
+                };
                 // 不是仓库时读不出来：当作没有忽略项，错误已经由改动列表那一路报告
                 let ignored = git::ignored(&d).await.unwrap_or_default();
                 (
                     git::changes(&d).await.map_err(|e| crate::lang::error(&e)),
                     info,
                     ignored.into_iter().collect(),
+                    branches,
                 )
             });
             self.git.inflight = Some((dir, rx));
@@ -2333,6 +2354,19 @@ impl Workbench {
 
     pub fn branch(&self) -> Option<&str> {
         self.git.branch.as_deref()
+    }
+
+    /// 界面展开 / 收起分支列表。刚展开时马上读一次。
+    pub fn show_branches(&mut self, show: bool) {
+        if show && !self.want_branches {
+            self.git.last_poll = None;
+        }
+        self.want_branches = show;
+    }
+
+    /// 本机项目的分支；远程项目读不到，返回 `None`。
+    pub fn branches(&self) -> Option<&[git::Branch]> {
+        (!self.is_remote()).then_some(self.git.branches.as_slice())
     }
 
     pub fn git_error(&self) -> Option<&str> {
@@ -3496,5 +3530,39 @@ mod tests {
         w.select(Some(1));
         assert!(w.tabs().is_empty() && w.change_count() == 0);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn branches_are_read_only_while_the_list_is_open() {
+        let repo = std::env::temp_dir().join(format!("rd-wb-branches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+        ] {
+            let st = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.branch() == Some("main"));
+        assert_eq!(w.branches(), Some(&[][..]), "没展开就不读");
+
+        w.show_branches(true);
+        wait(&mut w, |w| w.branches().is_some_and(|b| !b.is_empty()));
+        assert_eq!(w.branches().unwrap()[0].name, "main");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

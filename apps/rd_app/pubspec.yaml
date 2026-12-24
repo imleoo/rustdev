@@ -46,6 +46,7 @@ dependencies:
   flutter_local_notifications: ^19.0.0
   flutter_secure_storage: ^11.2.0
   re_highlight: ^0.0.3
+  pdfrx: ^2.2.24
 
 dev_dependencies:
   flutter_test:
@@ -75,6 +76,7 @@ flutter:
 
   assets:
     - assets/licenses/rust-third-party.txt
+    - assets/licenses/pdfium.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:

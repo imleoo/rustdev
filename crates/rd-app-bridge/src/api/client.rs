@@ -268,6 +268,14 @@ pub enum HostEvent {
         size: u64,
         rev: String,
     },
+    /// `read_bytes` 的应答：从 `offset` 起的一段原始字节，`total` 是文件总大小
+    Bytes {
+        project: String,
+        path: String,
+        offset: u64,
+        data: Vec<u8>,
+        total: u64,
+    },
     GitStatus {
         project: String,
         text: String,
@@ -378,6 +386,20 @@ fn project_event(req: ProjectRequest, result: ProjectResult) -> Option<HostEvent
             path,
             size: data.len() as u64,
             rev,
+        },
+        (
+            ProjectRequest::ReadBytes {
+                project,
+                path,
+                offset,
+            },
+            ProjectResult::Bytes { data, total },
+        ) => HostEvent::Bytes {
+            project,
+            path,
+            offset,
+            data,
+            total,
         },
         _ => return None,
     })
@@ -641,6 +663,17 @@ impl RdClient {
         self.send(ClientMsg::ReadFile { project, path })
     }
 
+    /// 从 `offset` 起读一段原始字节（PDF 预览用），应答是 `HostEvent::Bytes`。
+    /// 单次与整份文件的上限由宿主机限制。
+    #[frb(sync)]
+    pub fn read_bytes(&self, project: String, path: String, offset: u64) -> Result<()> {
+        self.project(ProjectRequest::ReadBytes {
+            project,
+            path,
+            offset,
+        })
+    }
+
     /// 覆盖保存一个已存在的 Markdown 文件。`base_rev` 取自读取时的 `HostEvent::File.rev`；
     /// 宿主机上的文件之后被改过会返回以 `conflict` 开头的错误。
     #[frb(sync)]
@@ -808,6 +841,30 @@ mod tests {
             result: ProjectResult::Failed("not a repo".into()),
         });
         assert!(matches!(ev, Some(HostEvent::Error { message }) if message == "not a repo"));
+    }
+
+    #[test]
+    fn a_byte_range_reply_reaches_dart_with_the_offset_it_was_asked_for() {
+        let mut b = Bridge::default();
+        let ClientMsg::ProjectReq { id, .. } = b.request(ProjectRequest::ReadBytes {
+            project: "p".into(),
+            path: "a.pdf".into(),
+            offset: 7,
+        }) else {
+            panic!("expected a project request");
+        };
+        let (ev, _) = b.on_message(HostMsg::ProjectReply {
+            id,
+            result: ProjectResult::Bytes {
+                data: vec![1, 2],
+                total: 9,
+            },
+        });
+        assert!(matches!(
+            ev,
+            Some(HostEvent::Bytes { path, offset: 7, total: 9, data, .. })
+                if path == "a.pdf" && data == [1, 2]
+        ));
     }
 
     /// 换会话后摘除旧订阅；旧会话在路上的输出不能画进新终端。

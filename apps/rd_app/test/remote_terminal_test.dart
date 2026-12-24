@@ -51,6 +51,8 @@ class FakeClient implements RdClient {
   @override
   void readFile({required String project, required String path}) => calls.add('readFile:$path');
   @override
+  void readBytes({required String project, required String path, required BigInt offset}) => calls.add('readBytes:$path:$offset');
+  @override
   void writeFile({required String project, required String path, required List<int> data, required String baseRev}) => calls.add('writeFile:$path');
   @override
   void input({required int session, required List<int> data}) => inputs.add((session, data));

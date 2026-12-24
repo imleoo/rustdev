@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart';
 
 import 'code_highlight.dart';
 import 'markdown_page.dart';
+import 'pdf_page.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
@@ -257,6 +258,9 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
 
 /// 带行号的 Markdown 链接也按源码定位，避免预览排版改变行号。
 Widget projectFilePage(RemoteTerminal remote, String project, String path, {int? line, int? column}) {
+  if (isPdfName(path)) {
+    return PdfPage(remote: remote, project: project, path: path);
+  }
   if (line == null && isMarkdownName(path)) {
     return MarkdownPage(remote: remote, project: project, path: path);
   }

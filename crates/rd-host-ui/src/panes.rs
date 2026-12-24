@@ -21,6 +21,8 @@ use std::collections::HashMap;
 pub struct UiState {
     pub commit_msg: String,
     commits_seen: u64,
+    /// 源代码管理里的分支列表是否展开
+    branches_open: bool,
     confirm: Option<Confirm>,
     /// 保存冲突：(发起时的项目 id, 文件相对路径)。“覆盖 / 重新载入”只对这个文件生效，不是“当前标签”。
     conflict: Option<(Option<String>, String)>,
@@ -630,6 +632,7 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             pid: pid.as_deref(),
             root: root.as_deref(),
             cjk: wb.cjk(),
+            local: !wb.is_remote(),
         },
         &mut st.tree_edit,
         &mut st.tree_edit_focus,
@@ -641,6 +644,16 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             TreeAction::Open { rel, pinned: true } => wb.open_file(&rel),
             TreeAction::Open { rel, pinned: false } => wb.open_file_preview(&rel),
             TreeAction::Commit(edit, name) => apply_tree_edit(wb, st, edit, name),
+            TreeAction::Reveal(rel) => {
+                let Some(mut path) = wb.project_dir() else {
+                    continue;
+                };
+                // 逐段拼：Windows 的 explorer 不认正斜杠
+                path.extend(rel.split('/'));
+                if let Err(e) = crate::reveal::reveal(&rd_host::simplified_path(path)) {
+                    st.notice = Some((format!("{rel}: {e}"), true));
+                }
+            }
             TreeAction::Delete { rel, name } => {
                 st.confirm = Some(Confirm::DeleteEntry {
                     ident: wb.entry_identity(&rel).ok(),
@@ -692,6 +705,8 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         st.commits_seen = wb.commits_made;
         st.commit_msg.clear(); // 上一次提交成功了：清空说明
     }
+    // 每帧同步：切换项目后新项目的工作区也要知道列表是不是开着
+    wb.show_branches(st.branches_open);
     let (staged, unstaged) = wb.change_groups();
     let selected = wb.active_tab().map(|t| {
         let staged = match t.kind {
@@ -718,6 +733,11 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             selected: selected.as_ref().map(|(r, s)| (r.as_str(), *s)),
             all_changes: Some(all_changes),
             cjk: wb.cjk(),
+            branches: wb.branches().map(|list| git_view::Branches {
+                current: wb.branch(),
+                open: st.branches_open,
+                list,
+            }),
         },
         &mut st.commit_msg,
         &mut st.collapsed,
@@ -747,6 +767,7 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 wb.request_push_plan();
             }
             GitAction::ClearOp => wb.clear_last_op(),
+            GitAction::ToggleBranches => st.branches_open = !st.branches_open,
         }
     }
 }
@@ -951,7 +972,9 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         doc_kind_cur = (t.kind == TabKind::File)
             .then(|| preview::doc_kind(&rel))
             .flatten();
-        let is_binary_media = doc_kind_cur.is_some_and(|k| k.is_media() && !t.editable());
+        // 纯文本写成的 PDF 能通过 UTF-8 检查，但它仍然只该预览
+        let is_binary_media = doc_kind_cur
+            .is_some_and(|k| k == preview::DocKind::Pdf || (k.is_media() && !t.editable()));
         let has_view_toggle =
             doc_kind_cur.is_some_and(|k| !is_binary_media && (k.is_media() || t.note.is_none()));
         if let Some(dk) = doc_kind_cur {
@@ -1210,7 +1233,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         let wanted: Vec<String> = wb
             .active_tab()
             .map(|t| {
-                if dk.is_media() && !t.editable() {
+                if dk == preview::DocKind::Pdf || (dk.is_media() && !t.editable()) {
                     vec![t.rel.clone()]
                 } else {
                     let text = t

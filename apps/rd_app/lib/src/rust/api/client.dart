@@ -88,6 +88,14 @@ abstract class RdClient implements RustOpaqueInterface {
     required int cols,
   });
 
+  /// 从 `offset` 起读一段原始字节（PDF 预览用），应答是 `HostEvent::Bytes`。
+  /// 单次与整份文件的上限由宿主机限制。
+  void readBytes({
+    required String project,
+    required String path,
+    required BigInt offset,
+  });
+
   void readFile({required String project, required String path});
 
   void resize({
@@ -312,6 +320,15 @@ sealed class HostEvent with _$HostEvent {
     required BigInt size,
     required String rev,
   }) = HostEvent_Written;
+
+  /// `read_bytes` 的应答：从 `offset` 起的一段原始字节，`total` 是文件总大小
+  const factory HostEvent.bytes({
+    required String project,
+    required String path,
+    required BigInt offset,
+    required Uint8List data,
+    required BigInt total,
+  }) = HostEvent_Bytes;
   const factory HostEvent.gitStatus({
     required String project,
     required String text,
