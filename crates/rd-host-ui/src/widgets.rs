@@ -470,6 +470,9 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
 
 // ───────────── 会话标签（右侧 AI 栏 / 底部终端）─────────────
 
+/// “需要处理”的提醒色
+pub const ATTENTION: Color32 = Color32::from_rgb(245, 140, 30);
+
 pub const SESSION_TAB_H: f32 = 32.0;
 const SESSION_TAB_MIN_W: f32 = 84.0;
 const SESSION_TAB_MAX_W: f32 = 190.0;
@@ -482,6 +485,8 @@ pub struct SessionTab<'a> {
     pub active: bool,
     /// 进程还在跑：标签左侧的小圆点是绿色，否则是灰色
     pub running: bool,
+    /// 干完活停下来了、用户还没看过：圆点变成橙色
+    pub attention: bool,
 }
 
 #[derive(Default)]
@@ -550,12 +555,19 @@ pub fn session_tabs(
                     } else {
                         visuals.text_color().gamma_multiply(0.7)
                     };
-                    let dot = if t.running {
+                    let dot = if t.attention {
+                        ATTENTION
+                    } else if t.running {
                         REMOTE_ACCENT
                     } else {
                         visuals.text_color().gamma_multiply(0.35)
                     };
-                    painter.circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.5, dot);
+                    let radius = if t.attention { 4.5 } else { 3.5 };
+                    painter.circle_filled(
+                        Pos2::new(rect.left() + 14.0, rect.center().y),
+                        radius,
+                        dot,
+                    );
                     let g = one_line(ui, w - 50.0, &[(t.title, body_font(ui), color)]);
                     painter.galley(
                         Pos2::new(rect.left() + 26.0, rect.center().y - g.size().y / 2.0),
@@ -742,6 +754,8 @@ pub struct ProjectTab<'a> {
     pub missing: bool,
     /// 远程宿主机标签：带显示器图标，激活线用绿色
     pub remote: bool,
+    /// 项目里有 AI 会话需要处理：标题前画橙点
+    pub attention: bool,
 }
 
 #[derive(Default)]
@@ -792,7 +806,8 @@ pub fn project_tabs(
             )
             .size()
             .x + 56.0
-                + if t.remote { 16.0 } else { 0.0 })
+                + if t.remote { 16.0 } else { 0.0 }
+                + if t.attention { 14.0 } else { 0.0 })
             .clamp(110.0, 236.0)
         })
         .collect();
@@ -862,7 +877,11 @@ pub fn project_tabs(
             );
             let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
             let text_right = rect.right() - if w >= 72.0 { 30.0 } else { 8.0 };
-            let text_left = rect.left() + if t.remote { 32.0 } else { 14.0 };
+            let mut text_left = rect.left() + if t.remote { 32.0 } else { 14.0 };
+            if t.attention {
+                painter.circle_filled(Pos2::new(text_left + 3.0, rect.center().y), 4.5, ATTENTION);
+                text_left += 14.0;
+            }
             if t.remote {
                 paint_monitor(
                     &painter,
@@ -1388,6 +1407,7 @@ mod tests {
                     tooltip: t,
                     active: *id == 11,
                     running: *id != 33,
+                    attention: false,
                 })
                 .collect();
             session_tabs(ui, "t", &specs, |_, _| {})
@@ -1448,6 +1468,7 @@ mod tests {
                     tooltip: t,
                     active: i == 9,
                     running: i % 2 == 0,
+                    attention: false,
                 })
                 .collect();
             let top = ui.min_rect().top();
@@ -1504,6 +1525,7 @@ mod tests {
                 tooltip: "s",
                 active,
                 running: true,
+                attention: false,
             });
             session_tabs(ui, "close", &specs, |_, _| {});
         });
@@ -1515,6 +1537,7 @@ mod tests {
                 dirty: false,
                 missing: false,
                 remote: false,
+                attention: false,
             });
             project_tabs(ui, &specs, "+", "+", "r");
         });

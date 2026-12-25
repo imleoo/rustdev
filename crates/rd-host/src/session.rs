@@ -150,6 +150,8 @@ struct State {
     /// 最近一次收到输出的时刻。Windows 上据此判断子进程退出后输出是否已经结束。
     #[cfg_attr(not(windows), allow(dead_code))]
     last_output: Instant,
+    /// 最近一段连续输出（间隔不超过 [`ATTENTION_QUIET`]）的起点
+    burst_start: Instant,
     /// 写 PTY 的有界队列的发送端，由独立的写线程消费：程序不读输入、内核缓冲写满时 `write_all` 会一直阻塞，
     /// 不能让它卡住连接的消息循环（输出、摘除、结束会话、文件回执都在那里）。读取线程的启动查询代答也走这里。
     /// 进程退出时置空（[`record_exit`]）：之后拒绝输入，发送端释放，写线程随之结束，已结束但仍保留历史的会话不占线程。
@@ -189,6 +191,19 @@ struct State {
     /// 挂接时补发给手机，让它能向上翻到断开期间的输出。上限 [`HISTORY_LIMIT`]，超过丢弃最前面的字节。
     /// vt100 0.18 的 scrollback 只暴露行数、取不了内容（`visible_rows` 被 `take` 限制在可见屏），所以自己存一份。
     history: Vec<u8>,
+}
+
+/// 输出安静这么久，认为这一段工作停下来了。
+const ATTENTION_QUIET: Duration = Duration::from_secs(3);
+/// 连续输出至少这么久才算“干过活”：启动画面、改尺寸重绘、按键回显都远短于它。
+const ATTENTION_WORK: Duration = Duration::from_secs(3);
+
+/// AI 工具干活时会持续刷新画面，做完或停下来等确认时安静下来。
+/// `start`/`last` 是最近一段连续输出的起止，`seen` 是用户最后一次看着这个会话的时刻。
+fn needs_attention(start: Instant, last: Instant, seen: Option<Instant>, now: Instant) -> bool {
+    last.duration_since(start) >= ATTENTION_WORK
+        && now.duration_since(last) >= ATTENTION_QUIET
+        && seen.is_none_or(|seen| last > seen)
 }
 
 /// 滚动历史的上限（字节）。500 行输出约几十 KB，2 MiB 足够覆盖断开期间的输出；超过丢弃最前面的。
@@ -432,6 +447,7 @@ impl Session {
             exit: None,
             size: (rows, cols),
             last_output: Instant::now(),
+            burst_start: Instant::now(),
             input: Some(input),
             queued: queued.clone(),
             refused: None,
@@ -495,7 +511,11 @@ impl Session {
                             return;
                         }
                         s.parser.process(chunk);
-                        s.last_output = Instant::now();
+                        let now = Instant::now();
+                        if now.duration_since(s.last_output) >= ATTENTION_QUIET {
+                            s.burst_start = now;
+                        }
+                        s.last_output = now;
                         // 滚动历史补取（0.2.0 #8）：累积输出字节，挂接时补发给手机。
                         // 超上限丢弃最前面的字节（保留最近的）。
                         s.history.extend_from_slice(chunk);
@@ -631,6 +651,12 @@ impl Session {
             exited,
             events,
         })
+    }
+
+    /// 这个会话干完一段活停下来了，而用户在 `seen` 之后还没看过。
+    pub fn needs_attention(&self, seen: Option<Instant>) -> bool {
+        let s = self.state.lock().unwrap();
+        needs_attention(s.burst_start, s.last_output, seen, Instant::now())
     }
 
     pub fn detach(&self, sub_id: u64) {
@@ -1591,6 +1617,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn attention_means_sustained_output_then_quiet_and_unseen() {
+        let t = Instant::now();
+        let at = |secs| t + Duration::from_secs(secs);
+        assert!(needs_attention(at(0), at(10), None, at(13)));
+        assert!(
+            needs_attention(at(0), at(10), Some(at(5)), at(13)),
+            "看过之后才做完"
+        );
+        assert!(!needs_attention(at(0), at(10), None, at(12)), "还没安静够");
+        assert!(
+            !needs_attention(at(0), at(2), None, at(60)),
+            "启动画面、重绘这类短输出"
+        );
+        assert!(
+            !needs_attention(at(0), at(10), Some(at(11)), at(60)),
+            "已经看过"
+        );
+    }
+
     /// 手工搭一个只有状态、没有真实 PTY 的会话状态。
     #[cfg(unix)]
     fn bare_state(pid: Option<u32>) -> Arc<Mutex<State>> {
@@ -1601,6 +1647,7 @@ mod tests {
             exit: None,
             size: (24, 80),
             last_output: Instant::now(),
+            burst_start: Instant::now(),
             input: None,
             queued: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             refused: None,
