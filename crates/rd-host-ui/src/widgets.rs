@@ -376,7 +376,7 @@ pub struct TabsOut {
     pub close: Option<usize>,
 }
 
-/// 编辑区上方的标签页：激活的有顶部强调线，关闭按钮悬停或激活时出现，未保存的显示圆点。
+/// 编辑区上方的标签页：激活的有顶部强调线，关闭按钮常驻（和 Chrome 一样），未保存的显示圆点。
 pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
     let mut out = TabsOut::default();
     let visuals = ui.visuals().clone();
@@ -445,7 +445,7 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
                     }
                     if t.dirty && !close.hovered() {
                         painter.circle_filled(close_rect.center(), 4.0, color);
-                    } else if t.active || hover || close.hovered() {
+                    } else {
                         for dy in [-3.5, 3.5] {
                             let d = Vec2::new(3.5, dy);
                             painter.line_segment(
@@ -570,7 +570,7 @@ pub fn session_tabs(
                     if close.hovered() {
                         painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
                     }
-                    if t.active || hover || close.hovered() {
+                    {
                         for dy in [-3.5, 3.5] {
                             let d = Vec2::new(3.5, dy);
                             painter.line_segment(
@@ -754,7 +754,7 @@ pub struct ProjectTabsOut {
 }
 
 /// 窗口顶部的项目标签栏：激活的标签与下方顶栏同色相连，其余标签放在底色条上；
-/// 标签放不下时整体等比变窄（最窄 56 点），关闭按钮在悬停或激活时出现，中键也能关闭；
+/// 标签放不下时整体等比变窄（最窄 56 点），关闭按钮常驻（窄于 72 点时不画），中键也能关闭；
 /// 末尾的 ＋ 打开目录，没有任何项目时 ＋ 旁边带文字提示。
 pub fn project_tabs(
     ui: &mut Ui,
@@ -856,7 +856,6 @@ pub fn project_tabs(
             } else {
                 base.gamma_multiply(0.62)
             };
-            let show_close = w >= 72.0 && (t.active || hover);
             let close_rect = Rect::from_center_size(
                 Pos2::new(rect.right() - 16.0, rect.center().y),
                 Vec2::splat(18.0),
@@ -887,7 +886,7 @@ pub fn project_tabs(
                 }
                 if t.dirty && !close.hovered() {
                     painter.circle_filled(close_rect.center(), 4.0, color);
-                } else if show_close || close.hovered() {
+                } else {
                     for dy in [-3.5, 3.5] {
                         let d = Vec2::new(3.5, dy);
                         painter.line_segment(
@@ -1462,6 +1461,64 @@ mod tests {
                 ui.min_rect().width()
             );
         });
+    }
+
+    /// 画一帧（指针不在界面上），数出关闭按钮 × 的笔画数。
+    fn close_strokes(draw: &mut dyn FnMut(&mut Ui)) -> usize {
+        fn count(s: &egui::Shape) -> usize {
+            match s {
+                egui::Shape::Vec(v) => v.iter().map(count).sum(),
+                // 只数斜线：＋ 和分隔线都是横平竖直的
+                egui::Shape::LineSegment { points: [a, b], .. } => {
+                    usize::from(a.x != b.x && a.y != b.y)
+                }
+                _ => 0,
+            }
+        }
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| draw(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().map(|c| count(&c.shape)).sum()
+    }
+
+    #[test]
+    fn inactive_tabs_keep_their_close_button() {
+        // 两个标签、第一个激活：两个 ×，每个两笔
+        let editor = close_strokes(&mut |ui| {
+            let specs = [true, false].map(|active| TabSpec {
+                title: "a.rs",
+                tooltip: "a.rs",
+                active,
+                dirty: false,
+            });
+            tabs(ui, &specs);
+        });
+        let session = close_strokes(&mut |ui| {
+            let specs = [(1, true), (2, false)].map(|(id, active)| SessionTab {
+                id,
+                title: "s",
+                tooltip: "s",
+                active,
+                running: true,
+            });
+            session_tabs(ui, "close", &specs, |_, _| {});
+        });
+        let project = close_strokes(&mut |ui| {
+            let specs = [true, false].map(|active| ProjectTab {
+                title: "p",
+                tooltip: "p",
+                active,
+                dirty: false,
+                missing: false,
+                remote: false,
+            });
+            project_tabs(ui, &specs, "+", "+", "r");
+        });
+        assert_eq!((editor, session, project), (4, 4, 4));
     }
 
     #[test]
