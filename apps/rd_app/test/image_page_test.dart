@@ -59,7 +59,7 @@ void main() {
     expect(resolveMarkdownImagePath('docs/a.md', Uri.parse('../img/b.png')), 'img/b.png');
     expect(resolveMarkdownImagePath('docs/a.md', Uri.parse('./c%20d.png')), 'docs/c d.png');
     expect(resolveMarkdownImagePath('docs/a.md', Uri.parse('../../x.png')), isNull);
-    expect(resolveMarkdownImagePath('docs/a.md', Uri.parse(r'..\x.png')), isNull);
+    expect(resolveMarkdownImagePath('docs/a.md', Uri.parse('..%5Cx.png')), isNull);
     expect(resolveMarkdownImagePath('docs/a.md', Uri.parse('/x.png')), isNull);
     expect(resolveMarkdownImagePath('docs/a.md', Uri.parse('https://example.com/x.png')), isNull);
     expect(resolveMarkdownImagePath('docs/a.md', Uri.parse('data:image/png;base64,AA')), isNull);

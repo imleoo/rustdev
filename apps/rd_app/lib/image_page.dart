@@ -22,7 +22,7 @@ bool isImageName(String name) {
 String? resolveMarkdownImagePath(String documentPath, Uri uri) {
   if (uri.hasScheme || uri.hasAuthority) return null;
   final raw = uri.path;
-  if (raw.isEmpty || raw.startsWith('/') || raw.contains('\')) return null;
+  if (raw.isEmpty || raw.startsWith('/') || raw.contains('\\')) return null;
   final parts = documentPath.split('/')..removeLast();
   for (final segment in uri.pathSegments) {
     if (segment.contains('\\')) return null;
