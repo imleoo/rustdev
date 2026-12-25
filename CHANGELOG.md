@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ## Unreleased
 
+## 0.4.1 (preview, 2026-12-25)
+
+**Protocol 10: not compatible with 0.4.0.** Upgrade the desktop host and the phone app together.
+
 ### Added
 
 - **PDF preview** in the phone app and the desktop UI, for local and remote projects. The phone renders with PDFium (read-only, up to 32 MB; password-protected files are not supported). The desktop UI uses the system web view's PDF viewer; remote files are limited to 32 MB.
