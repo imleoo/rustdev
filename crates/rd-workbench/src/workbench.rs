@@ -14,6 +14,7 @@ use rd_host::{
     files,
     git::{self, Change},
     projects::{Project, ProjectRegistry, SavedProject},
+    workspace::{is_workspace_file, ProjectRoots},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -473,6 +474,17 @@ pub fn resolve_terminal_path(
     index: &[String],
     raw: &str,
 ) -> PathResolution {
+    let roots = ProjectRoots::single(project_dir.to_path_buf());
+    resolve_in_roots(&roots, session_cwd, index, raw)
+}
+
+/// [`resolve_terminal_path`] 的多根版本：结果是虚拟路径。
+fn resolve_in_roots(
+    roots: &ProjectRoots,
+    session_cwd: Option<&std::path::Path>,
+    index: &[String],
+    raw: &str,
+) -> PathResolution {
     use std::path::Path;
     let mut s = raw.trim().replace('\\', "/");
     if let Some(r) = s.strip_prefix("file://") {
@@ -484,48 +496,38 @@ pub fn resolve_terminal_path(
     if s.is_empty() {
         return PathResolution::NotFound;
     }
-    let root = project_dir
-        .canonicalize()
-        .unwrap_or_else(|_| project_dir.to_path_buf());
-    let to_rel = |p: &Path| p.to_string_lossy().replace('\\', "/");
-    let usable = |rel: &str| {
-        !rel.is_empty() && files::safe_join(project_dir, rel).is_ok_and(|p| p.is_file())
-    };
+    let usable = |rel: &str| !rel.is_empty() && roots.resolve(rel).is_ok_and(|p| p.is_file());
 
     let is_abs =
         s.starts_with('/') || (s.len() >= 3 && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/');
     if is_abs {
-        let full = Path::new(&s);
-        // 先按字面前缀，再按规范化路径（macOS 的 /var 与 /private/var）
-        let rel = full.strip_prefix(project_dir).ok().map(to_rel).or_else(|| {
-            full.canonicalize()
-                .ok()
-                .and_then(|c| c.strip_prefix(&root).ok().map(to_rel))
-        });
-        return match rel {
+        return match roots.virtual_of(Path::new(&s)) {
             Some(r) if usable(&r) => PathResolution::Open(r),
             Some(_) => PathResolution::NotFound,
             None => PathResolution::Outside,
         };
     }
 
-    // 会话启动目录相对项目根的位置；不在项目内时忽略
-    let cwd_rel = session_cwd.and_then(|c| {
-        c.strip_prefix(project_dir).ok().map(to_rel).or_else(|| {
-            c.canonicalize()
-                .ok()
-                .and_then(|cc| cc.strip_prefix(&root).ok().map(to_rel))
-        })
-    });
+    // 会话启动目录在项目里的位置；不在项目内时忽略
+    let cwd_rel = session_cwd.and_then(|c| roots.virtual_of(c));
     let mut bases: Vec<String> = Vec::new();
-    if let Some(c) = cwd_rel {
-        bases.push(c);
-    }
-    if !bases.iter().any(|b| b.is_empty()) {
+    bases.extend(cwd_rel);
+    if roots.is_workspace() {
+        bases.extend(roots.all().iter().map(|r| r.name.clone()));
+    } else if !bases.iter().any(|b| b.is_empty()) {
         bases.push(String::new());
     }
     for base in &bases {
-        if let Some(rel) = join_norm(base, &s) {
+        // 工作区里 `..` 要按磁盘上的位置算，虚拟路径里相邻的文件夹在磁盘上未必相邻
+        let rel = if roots.is_workspace() {
+            roots
+                .absolute(base)
+                .and_then(|d| d.join(&s).canonicalize().ok())
+                .and_then(|p| roots.virtual_of(&p))
+        } else {
+            join_norm(base, &s)
+        };
+        if let Some(rel) = rel {
             if usable(&rel) {
                 return PathResolution::Open(rel);
             }
@@ -797,7 +799,11 @@ impl Workbench {
 
     /// 打开一个目录并切换过去；已在列表里则直接聚焦已有项目。
     pub fn open_dir(&mut self, dir: &std::path::Path) -> anyhow::Result<Project> {
-        let p = self.registry.open(dir)?;
+        let p = if is_workspace_file(dir) {
+            self.registry.open_workspace(dir)?
+        } else {
+            self.registry.open(dir)?
+        };
         self.sync_projects();
         if let Some(i) = self.projects.iter().position(|x| x.id == p.id) {
             self.select(Some(i));
@@ -915,7 +921,53 @@ impl Workbench {
         }
         self.selected
             .and_then(|i| self.projects.get(i))
-            .map(|p| p.dir.clone())
+            .map(|p| p.dir().to_path_buf())
+    }
+
+    /// 本机当前项目的根；远程项目恒为 `None`。
+    pub fn roots(&self) -> Option<&ProjectRoots> {
+        if self.remote.is_some() {
+            return None;
+        }
+        self.selected
+            .and_then(|i| self.projects.get(i))
+            .map(|p| &p.roots)
+    }
+
+    /// 项目内路径 ->（磁盘上的根目录，根内路径）。
+    fn locate(&self, rel: &str) -> Result<(PathBuf, String), String> {
+        let Some(roots) = self.roots() else {
+            return Err(crate::lang::t("没有选择项目", "No project selected").into());
+        };
+        roots
+            .locate(rel)
+            .map(|(dir, inner)| (dir.to_path_buf(), inner))
+            .map_err(|e| crate::lang::error(&e))
+    }
+
+    /// 同 [`locate`](Self::locate)，用于增删改名：工作区的顶层和文件夹本身不能动。
+    fn locate_entry(&self, rel: &str) -> Result<(PathBuf, String), String> {
+        if self.roots().is_some_and(ProjectRoots::is_workspace)
+            && !rel.trim_matches('/').contains('/')
+        {
+            return Err(crate::lang::t(
+                "工作区顶层只放它的文件夹，这里不能新建、改名或删除",
+                "The workspace top level only holds its folders; nothing can be created, renamed or deleted here",
+            )
+            .into());
+        }
+        self.locate(rel)
+    }
+
+    /// 文档预览用：读图片等资源的根目录，以及文档在这个根里的路径。
+    pub fn preview_doc(&self, rel: &str) -> (Option<PathBuf>, String) {
+        if self.remote.is_some() {
+            return (self.preview_root(), rel.to_string());
+        }
+        match self.locate(rel) {
+            Ok((dir, inner)) => (Some(dir), inner),
+            Err(_) => (None, rel.to_string()),
+        }
     }
 
     /// 切换激活项目：把当前工作区整份收进 `inactive`，换出目标工作区（没有就新建）。
@@ -941,10 +993,8 @@ impl Workbench {
                 self.install_workspace(ws);
                 fresh = false;
             }
-            if let Some(dir) = self.project_dir() {
-                if fresh {
-                    self.start_file_index(dir);
-                }
+            if fresh {
+                self.start_file_index();
             }
         }
     }
@@ -982,14 +1032,21 @@ impl Workbench {
             self.remote_rescan();
             return;
         }
+        // 工作区文件可能改过：重新读一遍。读不出来时保留原来的根
+        let workspace = self
+            .selected
+            .and_then(|i| self.projects.get(i))
+            .filter(|p| p.roots.is_workspace())
+            .map(|p| p.source.clone());
+        if let Some(file) = workspace {
+            let _ = self.registry.open_workspace(&file);
+        }
         self.sync_projects();
         self.listings.clear();
         self.git.last_poll = None;
         self.last_file_poll = Instant::now() - FILE_POLL;
         self.file_index.clear();
-        if let Some(dir) = self.project_dir() {
-            self.start_file_index(dir);
-        }
+        self.start_file_index();
     }
 
     /// 界面每帧回报当前编辑器的（光标区间，纵向滚动偏移）；切项目时随快照带走，切回来恢复。
@@ -997,15 +1054,14 @@ impl Workbench {
         self.views.insert(rel.to_string(), (cursor, scroll_y));
     }
 
-    fn start_file_index(&mut self, dir: PathBuf) {
+    fn start_file_index(&mut self) {
+        let (Some(dir), Some(roots)) = (self.project_dir(), self.roots().cloned()) else {
+            return;
+        };
         let (tx, rx) = channel();
         let notify = self.notify.clone();
-        let d = dir.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(rd_host::search::project_files(
-                &d,
-                rd_host::search::FILE_LIMIT,
-            ));
+            let _ = tx.send(roots.files(rd_host::search::FILE_LIMIT));
             notify();
         });
         self.index_rx = Some((dir, rx));
@@ -1021,8 +1077,8 @@ impl Workbench {
         session_cwd: Option<&std::path::Path>,
         raw: &str,
     ) -> PathResolution {
-        match self.project_dir() {
-            Some(dir) => resolve_terminal_path(&dir, session_cwd, &self.file_index, raw),
+        match self.roots() {
+            Some(roots) => resolve_in_roots(roots, session_cwd, &self.file_index, raw),
             None => match &self.remote {
                 Some(r) => source::resolve_in_index(
                     r.root(),
@@ -1089,10 +1145,11 @@ impl Workbench {
         if self.remote.is_some() {
             return self.remote_search(query, limit);
         }
-        let Some(dir) = self.project_dir() else {
+        let Some(roots) = self.roots() else {
             return vec![];
         };
-        rd_host::search::search(&dir, &self.file_index, query, limit)
+        roots
+            .search(&self.file_index, query, limit)
             .into_iter()
             .map(SearchHit::from)
             .collect()
@@ -1230,6 +1287,9 @@ impl Workbench {
         if self.git.last_poll.is_none_or(|t| t.elapsed() >= GIT_POLL) {
             self.git.last_poll = Some(Instant::now());
             let d = dir.clone();
+            let Some(roots) = self.roots().cloned() else {
+                return;
+            };
             let want_branches = self.want_branches;
             let rx = background(&self.notify, async move {
                 let info = git::info(&d).await;
@@ -1239,12 +1299,25 @@ impl Workbench {
                 } else {
                     None
                 };
-                // 不是仓库时读不出来：当作没有忽略项，错误已经由改动列表那一路报告
-                let ignored = git::ignored(&d).await.unwrap_or_default();
+                // 改动路径换成项目内路径，忽略清单合并所有文件夹
+                let primary = roots.primary();
+                let changes = git::changes(&d).await.map(|mut list| {
+                    for c in &mut list {
+                        c.path = roots.join(primary, &c.path);
+                        c.orig = c.orig.take().map(|o| roots.join(primary, &o));
+                    }
+                    list
+                });
+                let mut ignored = HashSet::new();
+                for r in roots.all() {
+                    // 不是仓库时读不出来：当作没有忽略项，错误已经由改动列表那一路报告
+                    let found = git::ignored(&r.dir).await.unwrap_or_default();
+                    ignored.extend(found.into_iter().map(|p| roots.join(r, &p)));
+                }
                 (
-                    git::changes(&d).await.map_err(|e| crate::lang::error(&e)),
+                    changes.map_err(|e| crate::lang::error(&e)),
                     info,
-                    ignored.into_iter().collect(),
+                    ignored,
                     branches,
                 )
             });
@@ -1258,8 +1331,7 @@ impl Workbench {
     }
 
     fn mtime_of(&self, rel: &str) -> Option<SystemTime> {
-        let dir = self.project_dir()?;
-        std::fs::metadata(dir.join(rel))
+        std::fs::metadata(self.roots()?.absolute(rel)?)
             .and_then(|m| m.modified())
             .ok()
     }
@@ -1287,7 +1359,7 @@ impl Workbench {
             self.remote_load_tab(i);
             return;
         }
-        let Some(dir) = self.project_dir() else {
+        let Some(roots) = self.roots().cloned() else {
             return;
         };
         let (rel, kind) = (self.tabs[i].rel.clone(), self.tabs[i].kind);
@@ -1296,7 +1368,8 @@ impl Workbench {
         match kind {
             TabKind::File => {
                 let cjk = self.cjk;
-                let (lines, note, rev, source) = match files::safe_join(&dir, &rel)
+                let (lines, note, rev, source) = match roots
+                    .resolve(&rel)
                     .and_then(|p| files::read_file(&p, files::MAX_READ))
                 {
                     Ok(f) if f.binary => (
@@ -1350,10 +1423,17 @@ impl Workbench {
             TabKind::Diff { staged } => {
                 let rx = background(&self.notify, async move {
                     // 空路径是“全部改动”：整个项目相对 HEAD 的差异
+                    let dir = &roots.primary().dir;
                     let diff = if rel.is_empty() {
-                        git::diff(&dir, None).await
+                        git::diff(dir, None).await
                     } else {
-                        git::diff_file(&dir, &rel, staged).await
+                        match roots.in_primary(&rel) {
+                            Ok(inner) => git::diff_file(dir, &inner, staged).await,
+                            Err(_) => Err(anyhow::anyhow!(crate::lang::t(
+                                "源代码管理目前只覆盖工作区的第一个文件夹",
+                                "Source control covers only the first workspace folder"
+                            ))),
+                        }
                     };
                     diff.map_err(|e| crate::lang::error(&e))
                 });
@@ -1603,8 +1683,14 @@ impl Workbench {
         if self.remote.is_some() {
             return self.remote_save(force);
         }
-        let Some(dir) = self.project_dir() else {
-            return SaveResult::Error(crate::lang::t("没有项目", "No project").into());
+        let Some((dir, inner)) = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| self.locate(&t.rel).ok())
+        else {
+            return SaveResult::Error(
+                crate::lang::t("没有可保存的项目文件", "No project file to save").into(),
+            );
         };
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return SaveResult::Error(crate::lang::t("没有打开的文件", "No open file").into());
@@ -1612,7 +1698,7 @@ impl Workbench {
         let Some(edit) = tab.edit.as_mut() else {
             return SaveResult::Error(crate::lang::t("没有在编辑", "Not editing").into());
         };
-        let path = match files::safe_join(&dir, &tab.rel) {
+        let path = match files::safe_join(&dir, &inner) {
             Ok(p) => p,
             Err(e) => return SaveResult::Error(crate::lang::error(&e)),
         };
@@ -1654,7 +1740,7 @@ impl Workbench {
         } else {
             edit.base_rev.clone()
         };
-        match files::save_local(&dir, &tab.rel, out.as_bytes(), &base) {
+        match files::save_local(&dir, &inner, out.as_bytes(), &base) {
             Ok((_, rev)) => {
                 edit.orig = edit.text.clone();
                 edit.base_rev = rev.clone();
@@ -1779,8 +1865,9 @@ impl Workbench {
         if self.remote.is_some() {
             return self.remote_save_as(rel);
         }
-        let Some(dir) = self.project_dir() else {
-            return SaveResult::Error(crate::lang::t("没有项目", "No project").into());
+        let (dir, inner) = match self.locate(rel) {
+            Ok(v) => v,
+            Err(e) => return SaveResult::Error(e),
         };
         let out = {
             let Some(tab) = self.tabs.get(self.active) else {
@@ -1818,7 +1905,7 @@ impl Workbench {
             );
         }
         // 已存在的目标按磁盘现状校验（不覆盖别人的改动）；不存在的是新文件：先建出来，以空内容为基准
-        let base = match files::safe_join(&dir, rel) {
+        let base = match files::safe_join(&dir, &inner) {
             Ok(target) => match files::read_file(&target, files::MAX_READ) {
                 Ok(f) if !f.binary && !f.truncated => f.rev,
                 Ok(_) => {
@@ -1832,12 +1919,12 @@ impl Workbench {
                 }
                 Err(e) => return SaveResult::Error(crate::lang::error(&e)),
             },
-            Err(_) => match files::create_file(&dir, rel) {
+            Err(_) => match files::create_file(&dir, &inner) {
                 Ok(_) => files::rev_of(b""),
                 Err(e) => return SaveResult::Error(crate::lang::error(&e)),
             },
         };
-        let write_res = files::save_local(&dir, rel, out.as_bytes(), &base);
+        let write_res = files::save_local(&dir, &inner, out.as_bytes(), &base);
         match write_res {
             Ok((_, rev)) => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -1849,7 +1936,7 @@ impl Workbench {
                     }
                     tab.rev = rev;
                     tab.source = Some(out);
-                    tab.mtime = files::safe_join(&dir, rel)
+                    tab.mtime = files::safe_join(&dir, &inner)
                         .ok()
                         .and_then(|t| std::fs::metadata(t).ok())
                         .and_then(|m| m.modified().ok());
@@ -1919,9 +2006,24 @@ impl Workbench {
         true
     }
 
+    /// 项目内路径 -> 仓库内路径；不属于第一个文件夹的丢掉。
+    fn repo_paths(&self, paths: Vec<String>) -> Vec<String> {
+        let Some(roots) = self.roots() else {
+            return vec![];
+        };
+        paths
+            .iter()
+            .filter_map(|p| roots.in_primary(p).ok())
+            .collect()
+    }
+
     pub fn git_stage(&mut self, paths: Vec<String>) -> bool {
         if self.remote.is_some() {
             return self.remote_start_op("stage", RemoteOp::Stage(paths));
+        }
+        let paths = self.repo_paths(paths);
+        if paths.is_empty() {
+            return false;
         }
         self.start_op(
             "stage",
@@ -1932,6 +2034,10 @@ impl Workbench {
     pub fn git_unstage(&mut self, paths: Vec<String>) -> bool {
         if self.remote.is_some() {
             return self.remote_start_op("unstage", RemoteOp::Unstage(paths));
+        }
+        let paths = self.repo_paths(paths);
+        if paths.is_empty() {
+            return false;
         }
         self.start_op("unstage", |d| async move {
             git_write::unstage(&d, &paths).await
@@ -2091,17 +2197,10 @@ impl Workbench {
             return self.remote_listing(rel);
         }
         if !self.listings.contains_key(rel) {
-            let list = match self.project_dir() {
-                None => vec![],
-                Some(dir) => {
-                    let path = if rel.is_empty() {
-                        Ok(dir)
-                    } else {
-                        files::safe_join(&dir, rel)
-                    };
-                    path.and_then(|p| files::list_dir(&p)).unwrap_or_default()
-                }
-            };
+            let list = self
+                .roots()
+                .and_then(|r| r.list_dir(rel).ok())
+                .unwrap_or_default();
             self.listings.insert(
                 rel.to_string(),
                 list.into_iter()
@@ -2136,10 +2235,8 @@ impl Workbench {
         } else {
             format!("{parent_rel}/{name}")
         };
-        let Some(dir) = self.project_dir() else {
-            return Err(crate::lang::t("没有选择项目", "No project selected").into());
-        };
-        files::create_file(&dir, &rel).map_err(|e| crate::lang::error(&e))?;
+        let (dir, inner) = self.locate_entry(&rel)?;
+        files::create_file(&dir, &inner).map_err(|e| crate::lang::error(&e))?;
         self.listings.remove(parent_rel);
         Ok(rel)
     }
@@ -2154,10 +2251,8 @@ impl Workbench {
         } else {
             format!("{parent_rel}/{name}")
         };
-        let Some(dir) = self.project_dir() else {
-            return Err(crate::lang::t("没有选择项目", "No project selected").into());
-        };
-        files::create_dir(&dir, &rel).map_err(|e| crate::lang::error(&e))?;
+        let (dir, inner) = self.locate_entry(&rel)?;
+        files::create_dir(&dir, &inner).map_err(|e| crate::lang::error(&e))?;
         self.listings.remove(parent_rel);
         Ok(rel)
     }
@@ -2167,9 +2262,7 @@ impl Workbench {
         if self.remote.is_some() {
             return self.remote_rename(rel, new_name);
         }
-        let Some(dir) = self.project_dir() else {
-            return Err(crate::lang::t("没有选择项目", "No project selected").into());
-        };
+        let (dir, inner) = self.locate_entry(rel)?;
         let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
         let new_rel = if parent.is_empty() {
             new_name.to_string()
@@ -2190,7 +2283,7 @@ impl Workbench {
                 "{new_rel} has unsaved edits in another tab; save or close it first"
             ));
         }
-        files::rename_entry(&dir, rel, new_name).map_err(|e| crate::lang::error(&e))?;
+        files::rename_entry(&dir, &inner, new_name).map_err(|e| crate::lang::error(&e))?;
         self.apply_rename(rel, &new_rel);
         self.listings.clear();
         Ok(new_rel)
@@ -2244,10 +2337,8 @@ impl Workbench {
             self.remote_identify(rel);
             return Err(String::new());
         }
-        let Some(dir) = self.project_dir() else {
-            return Err(crate::lang::t("没有选择项目", "No project selected").into());
-        };
-        files::entry_identity(&dir, rel).map_err(|e| crate::lang::error(&e))
+        let (dir, inner) = self.locate_entry(rel)?;
+        files::entry_identity(&dir, &inner).map_err(|e| crate::lang::error(&e))
     }
 
     /// 删除。`expect` 是确认时记下的对象：现在这个路径上已经是别的对象就拒绝（`None` 表示没有确认环节，不核对）。
@@ -2271,12 +2362,10 @@ impl Workbench {
         if self.remote.is_some() {
             return self.remote_delete(rel);
         }
-        let Some(dir) = self.project_dir() else {
-            return Err(crate::lang::t("没有选择项目", "No project selected").into());
-        };
+        let (dir, inner) = self.locate_entry(rel)?;
         match expect {
-            Some(e) => files::delete_entry_expecting(&dir, rel, e),
-            None => files::delete_entry(&dir, rel),
+            Some(e) => files::delete_entry_expecting(&dir, &inner, e),
+            None => files::delete_entry(&dir, &inner),
         }
         .map_err(|e| crate::lang::error(&e))?;
         self.apply_delete(rel);
@@ -2692,6 +2781,104 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         panic!("等待超时");
+    }
+
+    #[test]
+    fn a_workspace_file_opens_as_one_project_with_every_folder_usable() {
+        let base = tmp("workspace");
+        for d in ["a", "b"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(base.join("a"))
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(base.join("a/one.txt"), "needle one\n").unwrap();
+        std::fs::write(base.join("b/two.txt"), "needle two\n").unwrap();
+        let file = base.join("demo.code-workspace");
+        std::fs::write(
+            &file,
+            r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#,
+        )
+        .unwrap();
+
+        let mut w = Workbench::with_dirs(vec![], false, Arc::new(|| {}));
+        assert_eq!(w.open_dir(&file).unwrap().name, "demo");
+        wait(&mut w, |w| w.file_index().len() == 2);
+
+        let names = |w: &mut Workbench, rel: &str| -> Vec<String> {
+            w.listing(rel).into_iter().map(|e| e.name).collect()
+        };
+        assert_eq!(names(&mut w, ""), ["a", "b"]);
+        assert_eq!(names(&mut w, "b"), ["two.txt"]);
+        assert_eq!(w.search_in_project("needle", 10).len(), 2);
+
+        // 第二个文件夹里的文件：打开、编辑、保存写到它自己的位置
+        w.open_file("b/two.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "changed\n".into();
+        assert!(matches!(w.save_edit(false), SaveResult::Saved));
+        assert_eq!(
+            std::fs::read_to_string(base.join("b/two.txt")).unwrap(),
+            "changed\n"
+        );
+        assert!(matches!(w.save_edit_as("b/copy.txt"), SaveResult::Saved));
+        assert!(base.join("b/copy.txt").is_file());
+        assert_eq!(
+            w.preview_doc("b/copy.txt"),
+            (Some(base.join("b")), "copy.txt".to_string())
+        );
+
+        // 增删改名只在文件夹里面；顶层和文件夹本身不能动
+        assert_eq!(w.create_file("b", "new.txt").unwrap(), "b/new.txt");
+        assert_eq!(
+            w.rename_entry("b/new.txt", "kept.txt").unwrap(),
+            "b/kept.txt"
+        );
+        assert!(base.join("b/kept.txt").is_file());
+        w.delete_entry("b/kept.txt", None).unwrap();
+        assert!(!base.join("b/kept.txt").exists());
+        assert!(w.create_file("", "stray.txt").is_err());
+        assert!(w.create_dir("", "stray").is_err());
+        assert!(w.rename_entry("b", "c").is_err());
+        assert!(w.delete_entry("b", None).is_err());
+        assert!(base.join("b/two.txt").is_file());
+
+        // 终端里点到的路径
+        let open = |r: &str| PathResolution::Open(r.into());
+        let abs = base.join("b/two.txt").display().to_string();
+        assert_eq!(w.resolve_terminal_path(None, &abs), open("b/two.txt"));
+        let cwd = base.join("b");
+        assert_eq!(
+            w.resolve_terminal_path(Some(&cwd), "two.txt"),
+            open("b/two.txt")
+        );
+        assert_eq!(
+            w.resolve_terminal_path(Some(&cwd), "../a/one.txt"),
+            open("a/one.txt")
+        );
+
+        // 源代码管理：第一个文件夹的改动带上文件夹名，暂存时换回仓库内路径
+        w.refresh_git();
+        wait(&mut w, |w| w.change_groups().1.len() == 1);
+        assert_eq!(w.change_groups().1[0].path, "a/one.txt");
+        assert!(w.git_stage(vec!["a/one.txt".into()]));
+        wait(&mut w, |w| w.change_groups().0.len() == 1);
+        assert!(!w.git_stage(vec!["b/two.txt".into()]));
+
+        // 改了工作区文件，刷新后生效
+        std::fs::write(&file, r#"{ "folders": [{ "path": "b" }] }"#).unwrap();
+        w.rescan();
+        assert_eq!(names(&mut w, ""), ["b"]);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

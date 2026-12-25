@@ -8,6 +8,7 @@ use super::*;
 use rd_core::proto::{
     CommitBase, EntryToken, ProjectMeta, ProjectRequest, ProjectResult, MAX_PREVIEW_BYTES,
 };
+use rd_host::workspace::ProjectRoots;
 use std::{
     collections::VecDeque,
     sync::atomic::{AtomicU64, Ordering},
@@ -142,7 +143,8 @@ impl Workbench {
             id: id.to_string(),
             name: name.to_string(),
             rel: ".".into(),
-            dir: PathBuf::new(),
+            source: PathBuf::new(),
+            roots: ProjectRoots::single(PathBuf::new()),
         }];
         w.selected = Some(0);
         w.active_id = Some(id.to_string());

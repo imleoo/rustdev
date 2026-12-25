@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ## Unreleased
 
+### Added
+
+- **VS Code workspaces**: open a `.code-workspace` file as one project tab with several root folders, in the desktop UI and the terminal host. The tree, editor, save, search, preview and terminal path links cover every folder. On macOS "Open Folder…" also accepts workspace files; the command palette has "Open Workspace File…". Phone and remote desktop can browse and edit a workspace already open on the host, but cannot open one.
+- Limits for now: Source Control covers only the first folder, and new terminals and AI sessions start there.
+
 ## 0.4.1 (preview, 2026-12-25)
 
 **Protocol 10: not compatible with 0.4.0.** Upgrade the desktop host and the phone app together.

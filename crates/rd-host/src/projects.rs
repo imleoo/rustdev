@@ -5,7 +5,10 @@
 //!
 //! 旧版按根目录递归扫描（[`scan`]）只保留给配置迁移使用，运行时不扫描。
 
-use crate::git;
+use crate::{
+    git,
+    workspace::{self, ProjectRoots},
+};
 use anyhow::{anyhow, bail, Context, Result};
 use rd_core::proto::ProjectInfo;
 use serde::{Deserialize, Serialize};
@@ -103,19 +106,36 @@ fn is_link_dir(path: &Path) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     pub id: String,
     pub name: String,
     /// 给远端界面看的显示路径；直接打开的目录固定为 `.`，不泄露绝对路径。
     pub rel: String,
-    pub dir: PathBuf,
+    /// 打开时给的路径：目录，或 `.code-workspace` 文件。去重与持久化都用它。
+    pub source: PathBuf,
+    pub roots: ProjectRoots,
 }
 
 impl Project {
+    /// 主目录：终端与会话的起始处。单目录项目就是项目目录本身。
+    pub fn dir(&self) -> &Path {
+        &self.roots.primary().dir
+    }
+
     /// 目录已经不存在（仅本地界面会展示这种条目，远端列表不返回）。
     pub fn missing(&self) -> bool {
-        !self.dir.is_dir()
+        !self.dir().is_dir()
+    }
+
+    fn folder(id: String, name: String, rel: String, dir: PathBuf) -> Self {
+        Self {
+            id,
+            name,
+            rel,
+            source: dir.clone(),
+            roots: ProjectRoots::single(dir),
+        }
     }
 }
 
@@ -153,6 +173,16 @@ fn name_of(dir: &Path) -> String {
         .unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
+fn project_name(source: &Path) -> String {
+    match source.extension() {
+        Some(e) if e == workspace::EXTENSION => source
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name_of(source)),
+        _ => name_of(source),
+    }
+}
+
 /// 共享的已打开项目注册表。桌面界面、控制台界面与宿主机进程共用同一份。
 #[derive(Debug, Default)]
 pub struct ProjectRegistry {
@@ -176,18 +206,24 @@ impl ProjectRegistry {
                 continue;
             }
             let raw = PathBuf::from(&s.path);
-            let dir = raw.canonicalize().unwrap_or(raw);
+            let source = raw.canonicalize().unwrap_or(raw);
             if list
                 .iter()
-                .any(|p| p.id == s.id || dir_key(&p.dir) == dir_key(&dir))
+                .any(|p| p.id == s.id || dir_key(&p.source) == dir_key(&source))
             {
                 continue;
             }
+            // 读不出来的工作区按单个路径保留：它不是目录，于是显示为缺失
+            let roots = ProjectRoots::load(&source)
+                .ok()
+                .filter(|_| workspace::is_workspace_file(&source))
+                .unwrap_or_else(|| ProjectRoots::single(source.clone()));
             list.push(Project {
                 id: s.id.clone(),
-                name: name_of(&dir),
+                name: project_name(&source),
                 rel: ".".into(),
-                dir,
+                source,
+                roots,
             });
         }
         Arc::new(Self {
@@ -241,7 +277,7 @@ impl ProjectRegistry {
             .into_iter()
             .map(|p| SavedProject {
                 id: p.id,
-                path: p.dir.to_string_lossy().into_owned(),
+                path: p.source.to_string_lossy().into_owned(),
             })
             .collect()
     }
@@ -254,20 +290,31 @@ impl ProjectRegistry {
         if !dir.is_dir() {
             bail!("not a directory: {}", path.display());
         }
-        {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| anyhow!("project registry poisoned"))?;
-            if let Some(existing) = guard.iter().find(|p| dir_key(&p.dir) == dir_key(&dir)) {
-                return Ok(existing.clone());
-            }
+        self.insert(dir.clone(), ProjectRoots::single(dir))
+    }
+
+    /// 把一个 `.code-workspace` 文件作为一个多根项目打开；再次打开会重读文件夹列表。
+    pub fn open_workspace(&self, path: &Path) -> Result<Project> {
+        let file = path
+            .canonicalize()
+            .with_context(|| format!("workspace file {}", path.display()))?;
+        if !workspace::is_workspace_file(&file) {
+            bail!("not a .{} file: {}", workspace::EXTENSION, path.display());
         }
+        let roots = ProjectRoots::load(&file)?;
+        self.insert(file, roots)
+    }
+
+    fn insert(&self, source: PathBuf, roots: ProjectRoots) -> Result<Project> {
         let mut guard = self
             .inner
             .write()
             .map_err(|_| anyhow!("project registry poisoned"))?;
-        if let Some(existing) = guard.iter().find(|p| dir_key(&p.dir) == dir_key(&dir)) {
+        if let Some(existing) = guard
+            .iter_mut()
+            .find(|p| dir_key(&p.source) == dir_key(&source))
+        {
+            existing.roots = roots;
             return Ok(existing.clone());
         }
         let mut id = new_id()?;
@@ -276,9 +323,10 @@ impl ProjectRegistry {
         }
         let project = Project {
             id,
-            name: name_of(&dir),
+            name: project_name(&source),
             rel: ".".into(),
-            dir,
+            source,
+            roots,
         };
         guard.push(project.clone());
         Ok(project)
@@ -324,6 +372,11 @@ impl ProjectRegistry {
     /// 把客户端回传的不透明 ID 解析成当前仍存在的项目目录。
     /// \`d:根序号:相对路径\` 是自动发现的 git 仓库；其余是显式打开的项目 ID。
     pub fn resolve(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.resolve_roots(id)?.primary().dir.clone())
+    }
+
+    /// 同 [`resolve`](Self::resolve)，但给出项目的全部根目录。
+    pub fn resolve_roots(&self, id: &str) -> Result<ProjectRoots> {
         if let Some(rest) = id.strip_prefix("d:") {
             let (ri, rel) = rest
                 .split_once(':')
@@ -345,13 +398,13 @@ impl ProjectRegistry {
             if !real.starts_with(&root_real) || !is_repo(&real) {
                 bail!("unknown project");
             }
-            return Ok(real);
+            return Ok(ProjectRoots::single(real));
         }
         let p = self.get(id).ok_or_else(|| anyhow!("unknown project"))?;
-        if !p.dir.is_dir() {
+        if p.missing() {
             bail!("unknown project");
         }
-        Ok(p.dir)
+        Ok(p.roots)
     }
 }
 
@@ -376,12 +429,7 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Project> {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| rel_s.clone());
-                out.push(Project {
-                    id: format!("{ri}:{rel_s}"),
-                    name,
-                    rel: rel_s,
-                    dir,
-                });
+                out.push(Project::folder(format!("{ri}:{rel_s}"), name, rel_s, dir));
                 continue;
             }
             if depth >= MAX_DEPTH {
@@ -418,15 +466,13 @@ fn collect(registry: &ProjectRegistry) -> Vec<Project> {
     let roots = registry.discovery_roots();
     let mut projects = opened;
     if !roots.is_empty() {
-        let mut seen: HashSet<String> = projects.iter().map(|p| dir_key(&p.dir)).collect();
+        let mut seen: HashSet<String> = projects.iter().map(|p| dir_key(&p.source)).collect();
         let scanned = scan(&roots);
         for p in scanned {
-            if seen.insert(dir_key(&p.dir)) {
+            if seen.insert(dir_key(&p.source)) {
                 projects.push(Project {
                     id: format!("d:{}", p.id),
-                    name: p.name,
-                    rel: p.rel,
-                    dir: p.dir,
+                    ..p
                 });
             }
         }
@@ -469,7 +515,7 @@ pub async fn list_full(projects: Vec<Project>) -> Vec<ProjectInfo> {
         let gate = gate.clone();
         set.spawn(async move {
             let _permit = gate.acquire().await;
-            let info = git::info(&p.dir).await;
+            let info = git::info(p.dir()).await;
             ProjectInfo {
                 id: p.id,
                 name: p.name,
@@ -594,7 +640,7 @@ mod tests {
         let saved = reg.saved();
         assert_eq!(saved.len(), 1);
         let reg2 = ProjectRegistry::from_saved(&saved);
-        assert_eq!(reg2.get(&p.id).unwrap().dir, app.canonicalize().unwrap());
+        assert_eq!(reg2.get(&p.id).unwrap().dir(), app.canonicalize().unwrap());
         assert_eq!(reg2.saved(), saved);
 
         assert!(reg.remove(&p.id).is_some());
@@ -671,5 +717,39 @@ mod tests {
         assert!(!is_skipped_dir("my-project", true));
         assert!(is_skipped_dir(".hidden", true) && is_skipped_dir(".hidden", false));
         assert!(is_skipped_dir("node_modules", true) && is_skipped_dir("node_modules", false));
+    }
+
+    #[test]
+    fn a_workspace_is_one_project_that_survives_restart_and_reloads_on_reopen() {
+        let d = tmp("workspace");
+        for p in ["api", "web"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        let file = d.join("shop.code-workspace");
+        std::fs::write(&file, r#"{"folders":[{"path":"api"}]}"#).unwrap();
+        let reg = ProjectRegistry::new();
+        assert!(
+            reg.open(&file).is_err(),
+            "界面还没接入工作区：按目录打开不接受文件"
+        );
+        let p = reg.open_workspace(&file).unwrap();
+        assert_eq!(p.dir(), d.join("api").canonicalize().unwrap());
+
+        std::fs::write(&file, r#"{"folders":[{"path":"api"},{"path":"web"}]}"#).unwrap();
+        let again = reg.open_workspace(&file).unwrap();
+        assert_eq!(again.id, p.id);
+        assert_eq!(again.roots.all().len(), 2);
+
+        let restored = ProjectRegistry::from_saved(&reg.saved());
+        assert_eq!(restored.resolve_roots(&p.id).unwrap(), again.roots);
+
+        std::fs::write(&file, "{").unwrap();
+        let broken = ProjectRegistry::from_saved(&reg.saved());
+        assert!(
+            broken.get(&p.id).unwrap().missing(),
+            "读不出来：保留条目并标为缺失"
+        );
+        assert!(broken.resolve(&p.id).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

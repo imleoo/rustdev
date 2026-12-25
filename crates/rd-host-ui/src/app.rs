@@ -4,6 +4,10 @@ use crate::{
 use eframe::egui::{self, Color32, RichText};
 use rd_core::account::format_device_code;
 use rd_core::proto::{ExternalInfo, ExternalStatus};
+fn workspace_dialog() -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new().add_filter("VS Code Workspace", &[rd_host::workspace::EXTENSION])
+}
+
 #[cfg(test)]
 use rd_host::projects::SavedProject;
 use rd_host::projects::{Project, ProjectRegistry};
@@ -2433,7 +2437,16 @@ impl App {
 
     /// 「打开目录…」：显式打开一个项目目录（不要求是 Git 仓库），立即对宿主机和手机生效。
     fn open_folder_dialog(&mut self, ctx: &egui::Context) {
+        // macOS 的对话框能同时选文件夹和工作区文件；别的系统走单独的“打开工作区文件”
+        #[cfg(target_os = "macos")]
+        let dialog = workspace_dialog().pick_file_or_folder();
+        #[cfg(not(target_os = "macos"))]
         let dialog = rfd::AsyncFileDialog::new().pick_folder();
+        self.pick(ctx, Picking::OpenFolder, dialog);
+    }
+
+    fn open_workspace_dialog(&mut self, ctx: &egui::Context) {
+        let dialog = workspace_dialog().pick_file();
         self.pick(ctx, Picking::OpenFolder, dialog);
     }
 
@@ -2442,9 +2455,9 @@ impl App {
         if self.wb.project_dir().as_deref() != Some(dir) {
             return;
         }
-        match p.strip_prefix(dir) {
-            Ok(rel) => self.wb.open_file(&rel.to_string_lossy()),
-            Err(_) => {
+        match self.wb.roots().and_then(|r| r.virtual_of(&p)) {
+            Some(rel) => self.wb.open_file(&rel),
+            None => {
                 let msg = format!(
                     "{}：{}",
                     self.t(
@@ -2632,8 +2645,8 @@ impl App {
         if let Some(list) = done {
             let mut dirs: Vec<PathBuf> = Vec::new();
             for p in list {
-                if !dirs.contains(&p.dir) {
-                    dirs.push(p.dir);
+                if !dirs.iter().any(|d| d == p.dir()) {
+                    dirs.push(p.dir().to_path_buf());
                 }
             }
             self.legacy_import = Some(LegacyImport::Ready(
@@ -2806,11 +2819,7 @@ impl App {
             self.message = Some((msg.into(), true));
             return;
         }
-        let Some(rel) = p
-            .strip_prefix(dir)
-            .ok()
-            .map(|r| r.to_string_lossy().into_owned())
-        else {
+        let Some(rel) = self.wb.roots().and_then(|r| r.virtual_of(&p)) else {
             let msg = format!(
                 "{}：{}",
                 self.t(
@@ -2962,7 +2971,7 @@ impl App {
 
     /// 快速打开 / 命令面板浮层（输入 `>` 切换命令模式）。
     /// 命令面板里的命令：（中文，英文，编号）。
-    const PALETTE: [(&'static str, &'static str, u8); 10] = [
+    const PALETTE: [(&'static str, &'static str, u8); 11] = [
         ("显示/隐藏左侧栏", "Toggle Left Sidebar", 1),
         ("显示/隐藏底部 Shell 终端", "Toggle Bottom Shell", 2),
         ("显示/隐藏右侧 AI 栏", "Toggle Right AI Panel", 3),
@@ -2975,6 +2984,7 @@ impl App {
         ("打开宿主机与设备设置", "Open Host & Device Settings", 6),
         ("打开文件…", "Open File…", 7),
         ("打开文件夹…", "Open Folder…", 8),
+        ("打开工作区文件…", "Open Workspace File…", 11),
         ("另存为…", "Save As…", 9),
         ("切换自动保存", "Toggle Auto Save", 10),
     ];
@@ -3028,6 +3038,7 @@ impl App {
             6 => self.show_host = true,
             7 => self.open_file_dialog(ctx),
             8 => self.open_folder_dialog(ctx),
+            11 => self.open_workspace_dialog(ctx),
             9 => self.save_as_dialog(ctx),
             10 => self.toggle_auto_save(),
             _ => {}
@@ -4728,7 +4739,7 @@ mod tests {
         app.quick_query = ">".into();
         frame(&ctx, &mut app, 1400.0, 900.0);
         press(&ctx, &mut app, egui::Key::ArrowUp);
-        assert_eq!(app.quick_sel, 9);
+        assert_eq!(app.quick_sel, 10);
         app.quick_query = "> sidebar".into();
         frame(&ctx, &mut app, 1400.0, 900.0);
         assert_eq!(app.quick_sel, 0, "输入变了回到第一项");

@@ -23,10 +23,12 @@ use rd_workbench::{
 };
 use std::path::PathBuf;
 
-/// 终端里的目录浏览器：0 是“打开当前目录”，1 是上级目录，后面是子目录。
+/// 终端里的目录浏览器：0 是“打开当前目录”，1 是上级目录，后面是子目录，最后是工作区文件。
 pub struct DirBrowser {
     pub dir: PathBuf,
     pub dirs: Vec<PathBuf>,
+    /// 本目录里的 `.code-workspace` 文件
+    pub workspaces: Vec<PathBuf>,
     pub sel: usize,
 }
 
@@ -39,6 +41,7 @@ impl DirBrowser {
             return Err(format!("not a directory: {}", dir.display()));
         }
         let mut dirs = Vec::new();
+        let mut workspaces = Vec::new();
         let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -47,14 +50,22 @@ impl DirBrowser {
             }
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(e.path());
+            } else if rd_host::workspace::is_workspace_file(&e.path()) {
+                workspaces.push(e.path());
             }
         }
+        workspaces.sort();
         dirs.sort_by_key(|d| {
             d.file_name()
                 .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default()
         });
-        Ok(Self { dir, dirs, sel: 0 })
+        Ok(Self {
+            dir,
+            dirs,
+            workspaces,
+            sel: 0,
+        })
     }
 
     pub fn parent(&self) -> Option<PathBuf> {
@@ -70,7 +81,7 @@ impl DirBrowser {
     }
 
     pub fn len(&self) -> usize {
-        self.offset() + self.dirs.len()
+        self.offset() + self.dirs.len() + self.workspaces.len()
     }
 }
 
@@ -186,7 +197,7 @@ impl App {
                 .filter(|p| p.is_dir())
                 .collect();
             for p in rd_host::projects::scan(&roots) {
-                let _ = registry.open(&p.dir);
+                let _ = registry.open(p.dir());
             }
             settings.projects = registry.saved();
             settings.legacy_roots.clear();
@@ -738,6 +749,8 @@ impl App {
                             nav = parent.clone();
                         } else if let Some(d) = b.dirs.get(b.sel - offset) {
                             nav = Some(d.clone());
+                        } else {
+                            choose = b.workspaces.get(b.sel - offset - b.dirs.len()).cloned();
                         }
                     }
                     KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => {

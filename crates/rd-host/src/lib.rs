@@ -18,6 +18,7 @@ pub mod session;
 pub mod status;
 #[cfg(windows)]
 pub mod win_proc;
+pub mod workspace;
 
 /// 把 Windows 的 `\\?\` 扩展路径还原成普通路径。
 ///

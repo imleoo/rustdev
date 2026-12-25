@@ -543,9 +543,21 @@ pub fn project_tabs(
         .map(|(i, p)| {
             let id = p.id.clone();
             let tip = if p.missing() {
-                rd_workbench::tf!("{}（目录不存在）", "{} (folder not found)", p.dir.display())
+                rd_workbench::tf!(
+                    "{}（目录不存在）",
+                    "{} (folder not found)",
+                    p.source.display()
+                )
+            } else if p.roots.is_workspace() {
+                // 工作区文件可以指向任何目录：打开后要能看到它实际指向哪里
+                p.roots
+                    .all()
+                    .iter()
+                    .fold(p.source.display().to_string(), |t, r| {
+                        format!("{t}\n  {}: {}", r.name, r.dir.display())
+                    })
             } else {
-                p.dir.display().to_string()
+                p.source.display().to_string()
             };
             (
                 id.clone(),
@@ -624,6 +636,7 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     let pid = wb.active_project_id().map(str::to_string);
     let root = wb.root_display();
     let rows = wb.tree_rows();
+    let folders = wb.roots().filter(|r| r.is_workspace()).cloned();
     let actions = tree_view::show(
         ui,
         "tree",
@@ -632,6 +645,7 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             selected: active.as_deref(),
             pid: pid.as_deref(),
             root: root.as_deref(),
+            folders: folders.as_ref(),
             cjk: wb.cjk(),
             local: !wb.is_remote(),
         },
@@ -646,11 +660,10 @@ fn tree(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             TreeAction::Open { rel, pinned: false } => wb.open_file_preview(&rel),
             TreeAction::Commit(edit, name) => apply_tree_edit(wb, st, edit, name),
             TreeAction::Reveal(rel) => {
-                let Some(mut path) = wb.project_dir() else {
+                // `absolute` 是逐段拼的：Windows 的 explorer 不认正斜杠
+                let Some(path) = wb.roots().and_then(|r| r.absolute(&rel)) else {
                     continue;
                 };
-                // 逐段拼：Windows 的 explorer 不认正斜杠
-                path.extend(rel.split('/'));
                 if let Err(e) = crate::reveal::reveal(&rd_host::simplified_path(path)) {
                     st.notice = Some((format!("{rel}: {e}"), true));
                 }
@@ -705,6 +718,16 @@ fn git_panel(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     if wb.commits_made != st.commits_seen {
         st.commits_seen = wb.commits_made;
         st.commit_msg.clear(); // 上一次提交成功了：清空说明
+    }
+    if wb.roots().is_some_and(|r| r.is_workspace()) {
+        let name = wb
+            .roots()
+            .map(|r| r.primary().name.clone())
+            .unwrap_or_default();
+        ui.weak(format!(
+            "{}{name}",
+            wb.t("仅显示第一个文件夹：", "First folder only: ")
+        ));
     }
     // 每帧同步：切换项目后新项目的工作区也要知道列表是不是开着
     wb.show_branches(st.branches_open);
@@ -1196,7 +1219,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             wb.want_asset(&rel);
         }
     }
-    let project_dir = wb.preview_root();
+    let (project_dir, doc_rel) = wb.preview_doc(wb.active_tab().map_or("", |t| t.rel.as_str()));
     let assets = wb.asset_version();
     let cjk = wb.cjk;
     let wrap_lines = st.wrap_lines;
@@ -1209,19 +1232,16 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             view_mode
         };
         if effective_mode == DocViewMode::Preview {
-            let (rel, buf) = wb
+            let buf = wb
                 .active_tab()
                 .map(|t| {
-                    (
-                        t.rel.clone(),
-                        t.edit
-                            .as_ref()
-                            .map(|e| e.text.clone())
-                            .unwrap_or_else(|| t.lines.join("\n")),
-                    )
+                    t.edit
+                        .as_ref()
+                        .map(|e| e.text.clone())
+                        .unwrap_or_else(|| t.lines.join("\n"))
                 })
                 .unwrap_or_default();
-            let mut req = preview::reserve_pane(ui, dk, &buf, project_dir, &rel, cjk);
+            let mut req = preview::reserve_pane(ui, dk, &buf, project_dir, &doc_rel, cjk);
             req.assets = assets;
             st.preview_req = Some(req);
             return;
@@ -1300,7 +1320,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                 .unwrap_or_default();
             let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect));
             let mut req =
-                preview::reserve_pane(&mut right_ui, dk, &buf, project_dir.clone(), &rel, cjk);
+                preview::reserve_pane(&mut right_ui, dk, &buf, project_dir.clone(), &doc_rel, cjk);
             req.assets = assets;
             let req = Some(req);
             if let Some((cursor, scroll)) = view {
