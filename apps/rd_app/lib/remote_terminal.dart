@@ -38,6 +38,8 @@ class RemoteTerminal {
   })  : terminal = Terminal(maxLines: maxScrollback),
         _connector = connector ?? ((p) => RdClient.connect(params: p)) {
     terminal.onOutput = (data) {
+      // 回放历史、快照时终端模型对里面查询序列的自动应答：不是用户输入，查询也早已过时，静默丢弃
+      if (_replaying) return;
       var out = data;
       // 粘滞 Ctrl：点一下 Ctrl，再输入的下一个字母变成控制字符（手机键盘没有 Ctrl 键）
       if (ctrlArmed.value) {
@@ -126,6 +128,18 @@ class RemoteTerminal {
   /// 解码器按字节流持续解码，避免一个多字节字符被分片截断时出现乱码。
   late ByteConversionSink _utf8 = _newDecoder();
   ByteConversionSink _newDecoder() => const Utf8Decoder(allowMalformed: true).startChunkedConversion(_TermSink(terminal));
+
+  /// 正在把宿主机回放的内容（滚动历史、整屏快照）写进终端模型。写入是同步的，自动应答在写入期间产生。
+  bool _replaying = false;
+
+  void _feed(List<int> data, {required bool replay}) {
+    _replaying = replay;
+    try {
+      _utf8.add(data);
+    } finally {
+      _replaying = false;
+    }
+  }
 
   /// 首次连接。失败会抛出，不进入自动重连。
   Future<void> connect() async {
@@ -283,7 +297,7 @@ class RemoteTerminal {
         if (_flow.onSnapshot()) {
           _utf8.close();
           _utf8 = _newDecoder(); // 快照是一个全新的起点，丢弃残留的半个字符
-          _utf8.add(data);
+          _feed(data, replay: true);
           // 挂接期间终端布局可能已经变了（首次布局、键盘、旋转），那时的改尺寸因为没有目标被丢弃；这里按最新尺寸补发一次
           final shown = _flow.shown;
           if (_flow.live && shown != null) {
@@ -294,7 +308,8 @@ class RemoteTerminal {
         }
         _publishFlow();
       case HostEvent_Output(:final data):
-        _utf8.add(data);
+        // 输入还没放开时到达的输出是挂接时补发的历史
+        _feed(data, replay: !_flow.live);
       case HostEvent_Exited(:final session, :final code):
         _markWaiting(session, false);
         if (session == _flow.want) exitCode.value = code ?? -1;

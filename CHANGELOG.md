@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 - **Image preview in the phone app**: open `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.bmp` files from a project's file tree with pinch zoom (up to 32 MB). The Markdown preview now loads images stored in the same project (relative to the document); network and out-of-project images remain placeholders.
 - **Paste an image into a phone session**: with the compose bar open, tap the image button to send the image in the phone clipboard. The host puts it into the host clipboard and sends Ctrl+V, so the AI CLI's own paste-image support receives it. Requires a graphical clipboard on the host and a tool that supports pasted images.
 
+### Fixed
+
+- Phone app: entering or reattaching to a session no longer shows a false "disconnected, input not sent" message. Terminal queries in the replayed history and snapshot are no longer answered.
+
 ## 0.4.2 (preview, 2026-12-25)
 
 Same protocol (10) as 0.4.1: desktop, phone and relay can be upgraded in any order.
