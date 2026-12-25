@@ -4881,7 +4881,7 @@ dependencies = [
 
 [[package]]
 name = "rd-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -4892,7 +4892,7 @@ dependencies = [
 
 [[package]]
 name = "rd-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -4908,7 +4908,7 @@ dependencies = [
 
 [[package]]
 name = "rd-host"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -4933,7 +4933,7 @@ dependencies = [
 
 [[package]]
 name = "rd-host-tui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "ratatui",
@@ -4948,7 +4948,7 @@ dependencies = [
 
 [[package]]
 name = "rd-host-ui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -4969,7 +4969,7 @@ dependencies = [
 
 [[package]]
 name = "rd-server"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -4993,7 +4993,7 @@ dependencies = [
 
 [[package]]
 name = "rd-workbench"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "hex",
@@ -5013,7 +5013,7 @@ dependencies = [
 
 [[package]]
 name = "rd_app_bridge"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "flutter_rust_bridge",

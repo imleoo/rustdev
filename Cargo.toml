@@ -4,5 +4,5 @@ members = ["crates/rd-core", "crates/rd-server", "crates/rd-host", "crates/rd-cl
 
 [workspace.package]
 edition = "2021"
-version = "0.4.1"
+version = "0.4.2"
 license = "Apache-2.0"
