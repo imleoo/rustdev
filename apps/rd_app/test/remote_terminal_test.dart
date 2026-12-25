@@ -148,6 +148,54 @@ void main() {
     expect(r.inputDropped.value, 2);
   });
 
+  // 终端查询：DA1、DA2、DSR、光标位置。终端模型收到后会自动经 onOutput 应答
+  final queries = Uint8List.fromList('\x1B[c\x1B[>c\x1B[5n\x1B[6n'.codeUnits);
+
+  rtest('回放历史和快照里的终端查询：不应答，也不提示输入丢失', (t) async {
+    await r.connect();
+    r.attach(1);
+    await t.pump();
+    net.current.emit(attached(1));
+    net.current.emit(HostEvent.output(data: queries));
+    net.current.emit(HostEvent.snapshot(data: queries));
+    await t.pump();
+    expect(r.inputReady, isTrue);
+    expect(r.inputDropped.value, 0, reason: '自动应答不是用户输入');
+    expect(net.current.inputs, isEmpty, reason: '过去的查询不能把应答发进会话');
+
+    // 断线重连回同一会话，历史再补发一遍
+    net.current.emit(const HostEvent.closed(reason: 'lock screen'));
+    await t.pump(const Duration(seconds: 2));
+    net.current.emit(attached(1));
+    net.current.emit(HostEvent.output(data: queries));
+    net.current.emit(snapshot());
+    await t.pump();
+    expect(r.inputDropped.value, 0);
+    expect(net.current.inputs, isEmpty);
+  });
+
+  rtest('挂接好之后的实时查询照常应答；回放不消耗粘滞 Ctrl，也不挡住用户输入的提示', (t) async {
+    await connectAndAttach(t, 1);
+    net.current.emit(HostEvent.output(data: queries));
+    await t.pump();
+    expect(net.current.inputs, hasLength(4));
+    expect(net.current.inputs.every((i) => i.$1 == 1), isTrue);
+
+    r.toggleCtrl();
+    net.current.emit(HostEvent.snapshot(data: queries)); // 慢连接的重同步快照
+    await t.pump();
+    expect(net.current.inputs, hasLength(4));
+    expect(r.ctrlArmed.value, isTrue);
+
+    r.attach(2);
+    await t.pump();
+    net.current.emit(attached(2));
+    net.current.emit(HostEvent.output(data: queries));
+    await t.pump();
+    type('x'); // 回放期间用户按键：仍然要提示
+    expect(r.inputDropped.value, 1);
+  });
+
   rtest('粘滞 Ctrl：A 会话点亮后退出，B 会话的第一个字母是原样字母（R11-03）', (t) async {
     await connectAndAttach(t, 1);
     r.toggleCtrl();
