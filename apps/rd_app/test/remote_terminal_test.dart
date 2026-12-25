@@ -1,5 +1,6 @@
 // RemoteTerminal 的连接生命周期、会话切换与输入绑定：用假连接驱动真实的状态机，不需要原生库和网络。
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -227,21 +228,64 @@ void main() {
     r.isForeground = () => foreground;
     await connectAndAttach(t, 1);
 
-    // 前台、正看着会话 1：不打扰
+    // 前台、正看着会话 1：不打扰，也不算待确认
     net.current.emit(const HostEvent.sessionWaiting(session: 1, tool: 'claude', cwd: '/p'));
     await t.pump();
     expect(shown, isEmpty);
-    // 同一会话但 App 在后台：弹
+    expect(r.waitingSessions.value, isEmpty);
+    // 同一会话但 App 在后台：弹，并记下等待提醒
     foreground = false;
     net.current.emit(const HostEvent.sessionWaiting(session: 1, tool: 'claude', cwd: '/p'));
     await t.pump();
     expect(shown, ['claude']);
-    // 前台但是别的会话、或外部终端里的进程（没有会话号）：弹
+    expect(r.waitingSessions.value, {1});
+    // 前台但是别的会话、或外部终端里的进程（没有会话号）：弹；只有带会话号的能进列表
     foreground = true;
     net.current.emit(const HostEvent.sessionWaiting(session: 2, tool: 'codex', cwd: '/p'));
     net.current.emit(const HostEvent.sessionWaiting(tool: 'claude', cwd: '/q'));
     await t.pump();
     expect(shown, ['claude', 'codex', 'claude']);
+    expect(r.waitingSessions.value, {1, 2});
+  });
+
+  rtest('会话在等你：列表按会话号记下等待提醒，进入、结束或消失就清掉', (t) async {
+    r.notifyWaiting = ({required String tool}) async {};
+    await r.connect();
+    net.current.emit(const HostEvent.sessionWaiting(session: 2, tool: 'claude', cwd: '/p'));
+    net.current.emit(const HostEvent.sessionWaiting(session: 3, tool: 'codex', cwd: '/q'));
+    await t.pump();
+    expect(r.waitingSessions.value, {2, 3});
+
+    // 进入会话 2：它的提醒立刻清掉，其他会话保留
+    r.attach(2);
+    await t.pump();
+    expect(r.waitingSessions.value, {3});
+
+    // 会话 3 结束：不用再确认
+    net.current.emit(const HostEvent.exited(session: 3, code: 0));
+    await t.pump();
+    expect(r.waitingSessions.value, isEmpty);
+
+    // 会话从宿主机列表里消失（被清理 / 宿主机重启）也不再保留
+    net.current.emit(const HostEvent.sessionWaiting(session: 4, tool: 'claude', cwd: '/p'));
+    await t.pump();
+    expect(r.waitingSessions.value, {4});
+    net.current.emit(const HostEvent.sessions(list: [
+      SessionInfo(id: 1, name: 'claude', rows: 24, cols: 80, running: true, attached: 0, cwd: '/p'),
+    ]));
+    await t.pump();
+    expect(r.waitingSessions.value, isEmpty);
+  });
+
+  rtest('粘贴图片：带保留前缀发到当前会话；未挂接时丢弃', (t) async {
+    expect(r.pasteImage([1, 2, 3]), isFalse);
+    expect(r.inputDropped.value, 1);
+    await connectAndAttach(t, 1);
+    expect(r.pasteImage(const []), isFalse, reason: '空图片不发');
+    expect(r.pasteImage([1, 2, 3]), isTrue);
+    final sent = net.current.inputs.single;
+    expect(sent.$1, 1);
+    expect(sent.$2, [...utf8.encode(pasteImagePrefix), 1, 2, 3]);
   });
 
   rtest('粘滞 Ctrl：断线、会话退出都会清掉', (t) async {

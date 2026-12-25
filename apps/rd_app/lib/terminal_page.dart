@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
+import 'clipboard_image.dart';
 import 'projects_page.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
@@ -18,7 +19,7 @@ class TerminalPage extends StatefulWidget {
   State<TerminalPage> createState() => _TerminalPageState();
 }
 
-class _TerminalPageState extends State<TerminalPage> {
+class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver {
   static const _prefFontSize = 'terminal_font_size';
   static const double _defaultFontSize = 12.0;
   static const double _minFontSize = 8.0;
@@ -90,6 +91,7 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadFontSize();
     widget.remote.inputDropped.addListener(_onInputDropped);
     // 这一页是为最近一次“进入会话”的请求打开的；只认领它自己的失败，别的页面、已经放弃的请求的失败与它无关
@@ -161,7 +163,14 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 回到前台时正看着的会话已经算看过了，清掉它在列表里的待确认标记
+    if (state == AppLifecycleState.resumed) widget.remote.markShownSeen();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.remote.inputDropped.removeListener(_onInputDropped);
     widget.remote.flowFailures.removeListener(_onFlowFailure);
     _controller.dispose();
@@ -174,6 +183,32 @@ class _TerminalPageState extends State<TerminalPage> {
   Future<bool> _leave() async {
     widget.remote.detach(); // 只摘除，会话在宿主机上继续运行
     return true;
+  }
+
+  void _snack(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+  }
+
+  /// 读取手机剪贴板里的图片，发给宿主机放进剪贴板并对当前会话按 Ctrl+V。
+  Future<void> _pasteImage() async {
+    try {
+      final bytes = await ClipboardImage.read();
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        _snack('剪贴板里没有图片');
+        return;
+      }
+      if (!widget.remote.pasteImage(bytes)) {
+        _snack('连接未就绪，图片没有发送');
+        return;
+      }
+      _snack('图片已发送，等待宿主机粘贴');
+    } catch (e) {
+      if (!mounted) return;
+      _snack('读取剪贴板图片失败：$e');
+    }
   }
 
   @override
@@ -278,6 +313,7 @@ class _TerminalPageState extends State<TerminalPage> {
                     widget.remote.sendComposer(text);
                     _composerController.clear();
                   },
+                  onPasteImage: _pasteImage,
                 ),
               _ShortcutBar(remote: r),
             ],
@@ -312,10 +348,11 @@ class _StateDot extends StatelessWidget {
 /// 发送时整段一次写入终端（bracketed paste 包裹），再回车。与 xterm 的逐键输入共存：
 /// 点终端任意处回到逐键输入，点撰写栏的发送按钮整段提交。
 class _Composer extends StatelessWidget {
-  const _Composer({required this.controller, required this.focusNode, required this.onSend});
+  const _Composer({required this.controller, required this.focusNode, required this.onSend, required this.onPasteImage});
   final TextEditingController controller;
   final FocusNode focusNode;
   final void Function(String text) onSend;
+  final VoidCallback onPasteImage;
 
   @override
   Widget build(BuildContext context) {
@@ -343,7 +380,16 @@ class _Composer extends StatelessWidget {
               },
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: IconButton(
+              onPressed: onPasteImage,
+              icon: const Icon(Icons.image_outlined),
+              tooltip: '粘贴图片',
+            ),
+          ),
+          const SizedBox(width: 4),
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: FilledButton(

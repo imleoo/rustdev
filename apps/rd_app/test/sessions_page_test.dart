@@ -28,4 +28,19 @@ void main() {
     expect(find.text(''), findsNothing);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets('等用户确认的会话在列表里单独标出，提醒清掉后消失', (t) async {
+    final r = RemoteTerminal(params: params, connector: FakeNet().connect);
+    r.sessions.value = [session(1, '/home/me/a'), session(2, '/home/me/b')];
+    r.sessionsLoaded.value = true;
+    r.waitingSessions.value = {2};
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    expect(find.text('需要确认'), findsOneWidget);
+    final tile2 = find.ancestor(of: find.text('claude  #2'), matching: find.byType(ListTile));
+    expect(find.descendant(of: tile2, matching: find.text('需要确认')), findsOneWidget);
+
+    r.waitingSessions.value = {};
+    await t.pump();
+    expect(find.text('需要确认'), findsNothing);
+  });
 }

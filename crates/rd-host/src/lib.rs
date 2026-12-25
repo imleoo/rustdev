@@ -9,6 +9,7 @@ pub mod ipc;
 pub mod local;
 pub mod local_client;
 pub mod notify;
+pub mod paste_image;
 pub mod project_ops;
 pub mod projects;
 #[cfg(unix)]

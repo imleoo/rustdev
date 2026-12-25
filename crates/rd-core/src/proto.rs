@@ -8,7 +8,11 @@ use anyhow::{anyhow, bail, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// 协议版本。项目还在早期，不做新旧兼容：两端版本必须完全相同，改了任何消息就加一。
-pub const PROTO_VERSION: u16 = 10;
+pub const PROTO_VERSION: u16 = 11;
+
+/// 手机端贴图输入的前缀：`Input` 数据以它开头时，后面是图片文件字节，
+/// 宿主机把图片放进剪贴板并向会话发送 Ctrl+V，而不是把字节写进终端。
+pub const PASTE_IMAGE_PREFIX: &[u8] = b"\x1b]5522;rd-paste-image\x07";
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
 pub const MAX_MSG: usize = 4 * 1024 * 1024;
 

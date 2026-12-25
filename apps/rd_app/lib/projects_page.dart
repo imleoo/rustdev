@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import 'code_highlight.dart';
+import 'image_page.dart';
 import 'markdown_page.dart';
 import 'pdf_page.dart';
 import 'remote_terminal.dart';
@@ -237,7 +238,7 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
             final e = list[i];
             return ListTile(
               dense: true,
-              leading: Icon(e.isDir ? Icons.folder : Icons.description_outlined, color: e.isDir ? Colors.amberAccent : null),
+              leading: Icon(e.isDir ? Icons.folder : isImageName(e.name) ? Icons.image_outlined : Icons.description_outlined, color: e.isDir ? Colors.amberAccent : null),
               title: Text(e.name),
               trailing: e.isDir ? null : Text(_size(e.size.toInt()), style: const TextStyle(fontSize: 12)),
               onTap: () {
@@ -260,6 +261,9 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
 Widget projectFilePage(RemoteTerminal remote, String project, String path, {int? line, int? column}) {
   if (isPdfName(path)) {
     return PdfPage(remote: remote, project: project, path: path);
+  }
+  if (isImageName(path)) {
+    return ImagePage(remote: remote, project: project, path: path);
   }
   if (line == null && isMarkdownName(path)) {
     return MarkdownPage(remote: remote, project: project, path: path);

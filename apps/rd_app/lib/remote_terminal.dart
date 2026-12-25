@@ -23,6 +23,10 @@ String shortError(Object e) {
   return s.length > 160 ? '${s.substring(0, 160)}…' : s;
 }
 
+/// 手机端贴图输入的前缀：后面直接跟图片文件字节。宿主机识别后把图片放进宿主机剪贴板，
+/// 再向会话发送 Ctrl+V，让 AI CLI 自己的粘贴图片功能接收。与 rd-core 的 `PASTE_IMAGE_PREFIX` 一致。
+const pasteImagePrefix = '\x1b]5522;rd-paste-image\x07';
+
 /// 一个到宿主机的远程终端：把宿主机事件喂给 xterm 的 [Terminal]，把键盘输入与尺寸变化回传，
 /// 连接意外断开后自动重连并重新挂接到原会话（宿主机上的进程一直在运行）。
 class RemoteTerminal {
@@ -83,6 +87,9 @@ class RemoteTerminal {
   final ValueNotifier<bool> sessionsLoaded = ValueNotifier(false);
   final ValueNotifier<bool> toolsLoaded = ValueNotifier(false);
   final ValueNotifier<int?> attachedSession = ValueNotifier(null);
+  /// 正在等用户确认（收到“会话在等你”）的会话号；用户进入会话后清掉。
+  /// 外部终端里的进程没有会话号，只弹系统通知，不进这张表。
+  final ValueNotifier<Set<int>> waitingSessions = ValueNotifier(const <int>{});
   final ValueNotifier<String?> lastError = ValueNotifier(null);
   final ValueNotifier<int?> exitCode = ValueNotifier(null);
   final ValueNotifier<bool> ctrlArmed = ValueNotifier(false);
@@ -223,6 +230,24 @@ class RemoteTerminal {
   /// 最近一次“进入会话”（挂接/新建）请求的编号。终端页创建时记下它，之后只认领自己这一次的失败。
   int get lastEnterId => _flow.lastEnterId;
 
+  void _markWaiting(int session, bool waiting) {
+    final cur = waitingSessions.value;
+    if (waiting ? cur.contains(session) : !cur.contains(session)) return;
+    final next = {...cur};
+    if (waiting) {
+      next.add(session);
+    } else {
+      next.remove(session);
+    }
+    waitingSessions.value = next;
+  }
+
+  /// 用户回到前台、正看着当前显示的会话：它的提醒已经送达，清掉。
+  void markShownSeen() {
+    final shown = _flow.shown;
+    if (shown != null) _markWaiting(shown, false);
+  }
+
   /// 编号为 [id] 的请求失败的原因；没失败为 `null`。
   String? failureFor(int id) => _flow.failures[id];
 
@@ -231,11 +256,18 @@ class RemoteTerminal {
       case HostEvent_Sessions(:final list):
         sessionsLoaded.value = true;
         sessions.value = list;
+        // 已经结束或从列表里消失的会话不再提醒（宿主机重启、会话被清理）
+        final alive = {for (final s in list) if (s.running) s.id};
+        final waiting = waitingSessions.value;
+        if (waiting.any((id) => !alive.contains(id))) {
+          waitingSessions.value = {...waiting.where(alive.contains)};
+        }
       case HostEvent_Tools(:final names):
         toolsLoaded.value = true;
         tools.value = names;
       case HostEvent_Attached(:final session):
         if (_flow.onAttached(session)) {
+          _markWaiting(session, false);
           // 宿主机紧接着会把这个会话的滚动历史整段补发（Snapshot 之前的 Output），所以不管是切到另一个会话
           // 还是重连回同一个会话，都先清掉本地遗留的屏幕与滚动历史：重连回同一会话时若保留，
           // 补发的历史会和本地已有的那份叠在一起，向上翻到的是重复内容。
@@ -264,6 +296,7 @@ class RemoteTerminal {
       case HostEvent_Output(:final data):
         _utf8.add(data);
       case HostEvent_Exited(:final session, :final code):
+        _markWaiting(session, false);
         if (session == _flow.want) exitCode.value = code ?? -1;
         _flow.onExited(session);
         _publishFlow();
@@ -296,10 +329,12 @@ class RemoteTerminal {
       case HostEvent_Closed(:final reason):
         _onClosed(reason);
       case HostEvent_SessionWaiting(:final session, :final tool):
-        // “会话在等你”（推送第 0 步）：弹本地通知。session 是宿主机自己的会话号（外部终端里的进程为 null）。
+        // “会话在等你”（推送第 0 步）：弹本地通知，并在会话列表里标出是哪一个。
+        // session 是宿主机自己的会话号（外部终端里的进程为 null）。
         // 用户正开着 App、看着的就是这个会话时不打扰他。
         final watching = session != null && session == _flow.shown && isForeground();
         if (!watching) notifyWaiting(tool: tool);
+        if (session != null) _markWaiting(session, !watching);
       case HostEvent_Externals(:final list):
         externals.value = list;
         externalsLoaded.value = true;
@@ -399,6 +434,7 @@ class RemoteTerminal {
   }
 
   void attach(int session) {
+    _markWaiting(session, false); // 用户正在进入这个会话
     _flow.request(FlowOp.attach(session, send: () => _sendAttach(session)));
     _publishFlow();
   }
@@ -493,6 +529,20 @@ class RemoteTerminal {
         ? '\x1B[200~$text\x1B[201~'
         : text.replaceAll('\r\n', '\n').replaceAll('\n', '\r');
     _sendInput(utf8.encode('$body\r'));
+  }
+
+  /// 把一张图片发给宿主机放进剪贴板，并向当前会话发送 Ctrl+V。
+  /// 返回 `false` 表示连接已断开、还没有挂接好或图片为空，没有发送。
+  bool pasteImage(List<int> bytes) {
+    if (bytes.isEmpty) return false;
+    final c = _client;
+    final shown = _flow.shown;
+    if (c == null || !_flow.live || shown == null) {
+      inputDropped.value++;
+      return false;
+    }
+    c.input(session: shown, data: [...utf8.encode(pasteImagePrefix), ...bytes]);
+    return true;
   }
 
   /// 队尾：下一个请求等它结束再发。第一个请求没有前驱，在调用时才创建已完成的 Future（而不是在字段初始化时——

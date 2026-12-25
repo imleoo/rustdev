@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import 'code_highlight.dart';
+import 'image_page.dart';
 import 'remote_terminal.dart';
 
 bool isMarkdownName(String name) {
@@ -42,6 +44,8 @@ class _MarkdownPageState extends State<MarkdownPage> {
   String? _loadError;
   /// 只读的原因：被截断、不是 UTF-8 等。为空表示可编辑。
   String? _readOnlyReason;
+  /// 预览里项目内本地图片的读取结果，按项目内路径缓存，避免每次重建预览都重新下载。
+  final _imageCache = <String, Future<Uint8List>>{};
 
   /// 上次保存结果未知时也算有未保存的内容：此时即使改回了原文，也要留住保存按钮与退出提示。
   /// 保存还在途中同样算：此时把文字改回原文，迟到的写入仍会把已撤销的内容写到宿主机，不能当作干净而直接退出。
@@ -74,6 +78,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
 
   Future<void> _load() async {
     _unknownText = null; // 重新载入就以宿主机上的内容为准
+    _imageCache.clear();
     setState(() {
       _loading = true;
       _loadError = null;
@@ -236,6 +241,49 @@ class _MarkdownPageState extends State<MarkdownPage> {
   Widget _banner(String text, Color color) =>
       Container(width: double.infinity, color: color, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: Text(text));
 
+  Widget _imagePlaceholder(String text, {IconData icon = Icons.image_not_supported_outlined}) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(border: Border.all(color: Colors.grey), borderRadius: BorderRadius.circular(4)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 16),
+          const SizedBox(width: 6),
+          Flexible(child: Text(text, style: const TextStyle(fontSize: 12))),
+        ]),
+      );
+
+  Widget _markdownImage(Uri uri, String? alt) {
+    final label = alt == null || alt.isEmpty ? '图片' : '图片：$alt';
+    final path = resolveMarkdownImagePath(widget.path, uri);
+    if (path == null) {
+      final reason = uri.hasScheme || uri.hasAuthority ? '不加载' : '不在项目内';
+      return _imagePlaceholder('$label（$reason）');
+    }
+    final future = _imageCache.putIfAbsent(
+      path,
+      () => widget.remote.readBytes(widget.project, path, cancelled: () => !mounted),
+    );
+    return FutureBuilder<Uint8List>(
+      future: future,
+      builder: (context, snap) {
+        if (snap.hasError) return _imagePlaceholder('$label 加载失败：${shortError(snap.error!)}');
+        final data = snap.data;
+        if (data == null) return _imagePlaceholder('$label 正在加载…', icon: Icons.image_outlined);
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: LayoutBuilder(
+            builder: (context, c) => Image.memory(
+              data,
+              width: c.hasBoundedWidth ? c.maxWidth : null,
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              errorBuilder: (_, error, _) => _imagePlaceholder('$label 无法显示：$error'),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _previewView() {
     final theme = Theme.of(context);
     final sheet = MarkdownStyleSheet.fromTheme(theme).copyWith(
@@ -253,16 +301,8 @@ class _MarkdownPageState extends State<MarkdownPage> {
           styleSheet: sheet,
           extensionSet: md.ExtensionSet.gitHubFlavored,
           builders: {'pre': CodeBlockBuilder(style: sheet.code, padding: sheet.codeblockPadding)},
-          // 不加载任何图片：远程地址会泄露阅读行为，相对路径在手机上也取不到
-          imageBuilder: (uri, title, alt) => Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(border: Border.all(color: Colors.grey), borderRadius: BorderRadius.circular(4)),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              const Icon(Icons.image_not_supported_outlined, size: 16),
-              const SizedBox(width: 6),
-              Flexible(child: Text(alt == null || alt.isEmpty ? '图片（不加载）' : '图片：$alt（不加载）', style: const TextStyle(fontSize: 12))),
-            ]),
-          ),
+          // 只加载当前项目内的相对路径图片；网络地址不加载，避免泄露阅读行为
+          imageBuilder: (uri, title, alt) => _markdownImage(uri, alt),
           // 不直接打开链接，只显示出来，避免误点跳到别处
           onTapLink: (text, href, title) {
             if (href == null) return;

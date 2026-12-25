@@ -199,7 +199,7 @@ class _SessionsPageState extends State<SessionsPage> {
         ],
       ),
       body: ListenableBuilder(
-        listenable: Listenable.merge([r.sessions, r.sessionsLoaded]),
+        listenable: Listenable.merge([r.sessions, r.sessionsLoaded, r.waitingSessions]),
         builder: (_, _) {
           final list = r.sessions.value;
           // 第一份列表到达之前，空只表示还没拿到，不能说“没有会话”
@@ -213,9 +213,29 @@ class _SessionsPageState extends State<SessionsPage> {
                 separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (_, i) {
                   final s = list[i];
+                  final waiting = r.waitingSessions.value.contains(s.id);
                   return ListTile(
                     leading: Icon(s.running ? Icons.play_circle : Icons.stop_circle, color: s.running ? Colors.green : Colors.grey),
-                    title: Text('${s.name}  #${s.id % 0x1000000}'),
+                    title: Row(
+                      children: [
+                        Flexible(child: Text('${s.name}  #${s.id % 0x1000000}', overflow: TextOverflow.ellipsis)),
+                        if (waiting) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(8)),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.notifications_active, size: 13, color: Colors.orange.shade900),
+                                const SizedBox(width: 2),
+                                Text('需要确认', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.orange.shade900)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                     subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

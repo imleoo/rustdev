@@ -2,11 +2,14 @@
 
 use crate::project_ops;
 use crate::session::{Reservation, Session, SessionEvent, SessionManager, SpawnSpec};
-use crate::{browse, config::ToolRegistry, external::External, files, notify, projects};
+use crate::{
+    browse, config::ToolRegistry, external::External, files, notify, paste_image, projects,
+};
 use anyhow::{bail, Result};
 use rd_core::proto::DirEntry;
 use rd_core::proto::{
-    ClientMsg, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo, PROTO_VERSION,
+    ClientMsg, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo, PASTE_IMAGE_PREFIX,
+    PROTO_VERSION,
 };
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, task::Poll};
 
@@ -470,7 +473,12 @@ async fn handle(
         }
         ClientMsg::Input { session, data } => match attached.get(&session) {
             Some(c) => {
-                if let Err(e) = c.session.write_input(&data) {
+                if let Some(image) = data.strip_prefix(PASTE_IMAGE_PREFIX) {
+                    // 手机贴图：宿主机放进剪贴板并按 Ctrl+V，由控制台自己的粘贴图片功能接收
+                    if let Err(e) = paste_image::paste_image(c.session.clone(), image).await {
+                        conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
+                    }
+                } else if let Err(e) = c.session.write_input(&data) {
                     conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
                 }
             }

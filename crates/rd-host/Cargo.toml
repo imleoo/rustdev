@@ -6,9 +6,11 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
+arboard = "3.7.0"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 hex = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 portable-pty = "0.9.0"
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 rd-core = { version = "0.4.2", path = "../rd-core", features = ["tls"] }

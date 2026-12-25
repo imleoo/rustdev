@@ -3095,6 +3095,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4911,10 +4913,12 @@ name = "rd-host"
 version = "0.4.2"
 dependencies = [
  "anyhow",
+ "arboard",
  "crossterm",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
+ "image",
  "libc",
  "portable-pty",
  "postcard",
