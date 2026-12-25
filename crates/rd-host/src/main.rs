@@ -276,7 +276,7 @@ async fn main() -> Result<()> {
             "opened projects: {}",
             projects
                 .iter()
-                .map(|p| p.dir.display().to_string())
+                .map(|p| p.source.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         );

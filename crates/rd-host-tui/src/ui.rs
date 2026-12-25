@@ -304,11 +304,20 @@ fn draw_footer(app: &App, f: &mut Frame, r: Rect) {
 fn draw_explorer(app: &mut App, f: &mut Frame, r: Rect) {
     let title = match app.side {
         Side::Files => format!(" {} ", app.t("文件", "Files")),
-        Side::Git => format!(
-            " {} {} ",
-            app.t("源代码管理", "Source Control"),
-            app.wb.change_count()
-        ),
+        Side::Git => {
+            // 工作区里源代码管理只覆盖第一个文件夹，标题里写明是哪个
+            let folder = app
+                .wb
+                .roots()
+                .filter(|r| r.is_workspace())
+                .map(|r| format!("[{}] ", r.primary().name))
+                .unwrap_or_default();
+            format!(
+                " {} {folder}{} ",
+                app.t("源代码管理", "Source Control"),
+                app.wb.change_count()
+            )
+        }
     };
     let block = pane_block(app, Pane::Explorer, title);
     let inner = block.inner(r);
@@ -957,6 +966,11 @@ fn draw_popup(app: &mut App, f: &mut Frame, area: Rect) -> bool {
                 push(&mut v, i, format!("{name}/"));
                 i += 1;
             }
+            for w in &b.workspaces {
+                let name = w.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                push(&mut v, i, name);
+                i += 1;
+            }
             (app.t("打开项目目录", "Open Project Folder").into(), v)
         }
         Popup::OpenProject(input) => {
@@ -1182,7 +1196,7 @@ mod tests {
         let reg = rd_host::projects::ProjectRegistry::new();
         for root in &roots {
             for p in rd_host::projects::scan(&[PathBuf::from(root)]) {
-                let _ = reg.open(&p.dir);
+                let _ = reg.open(p.dir());
             }
         }
         let s = Settings {
@@ -1194,6 +1208,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn the_folder_browser_offers_workspace_files() {
+        let base = std::env::temp_dir().join(format!("rd-tui-ws-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(base.join("x.code-workspace"), "{}").unwrap();
+        std::fs::write(base.join("notes.txt"), "").unwrap();
+        let b = crate::app::DirBrowser::new(&base).unwrap();
+        assert_eq!(b.workspaces.len(), 1);
+        assert_eq!(b.len(), b.offset() + 2);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     #[test]
     fn switching_projects_follows_ai_session_and_new_session_starts_at_pane_size() {
         use rd_host::session::SpawnSpec;
@@ -2568,7 +2594,7 @@ mod tests {
             .projects()
             .iter()
             .position(|p| {
-                std::path::Path::new(&p.dir).canonicalize().ok() == p2.canonicalize().ok()
+                std::path::Path::new(&p.dir()).canonicalize().ok() == p2.canonicalize().ok()
             })
             .expect("two 在列表里");
         for _ in 0..app.wb.projects().len() {
@@ -2602,7 +2628,7 @@ mod tests {
             .projects()
             .iter()
             .position(|p| {
-                std::path::Path::new(&p.dir).canonicalize().ok() == p2.canonicalize().ok()
+                std::path::Path::new(&p.dir()).canonicalize().ok() == p2.canonicalize().ok()
             })
             .unwrap();
         app.wb.select(Some(two)); // 工作台切到另一个项目，旧编辑缓冲还留在界面上
@@ -2789,7 +2815,7 @@ mod tests {
             .projects()
             .iter()
             .position(|p| {
-                std::path::Path::new(&p.dir).canonicalize().ok() == p2b.canonicalize().ok()
+                std::path::Path::new(&p.dir()).canonicalize().ok() == p2b.canonicalize().ok()
             })
             .unwrap();
         app.wb.select(Some(two));
@@ -2831,7 +2857,7 @@ mod tests {
                 .projects()
                 .iter()
                 .position(|p| {
-                    std::path::Path::new(&p.dir).canonicalize().ok() == p2.canonicalize().ok()
+                    std::path::Path::new(&p.dir()).canonicalize().ok() == p2.canonicalize().ok()
                 })
                 .unwrap();
             app.wb.select(Some(two));

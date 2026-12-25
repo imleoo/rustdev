@@ -1,12 +1,19 @@
 //! 协议 8 的项目请求（[`ProjectRequest`]）：项目元数据、文件操作、文本写入、git 读写。
 //! 路径一律走 `files` 的防线（项目内、非敏感）；git 写操作走 [`crate::git_write`]。
 
-use crate::{files, git, git_write, projects::ProjectRegistry, search, simplified_path};
+use crate::{
+    files, git, git_write, projects::ProjectRegistry, search, simplified_path,
+    workspace::ProjectRoots,
+};
 use anyhow::{anyhow, bail, Result};
 use rd_core::proto::{
-    ProjectMeta, ProjectRequest, ProjectResult, PushPreview, BYTES_CHUNK, MAX_PREVIEW_BYTES,
+    ProjectMeta, ProjectRequest, ProjectResult, PushPreview, SearchHit, BYTES_CHUNK,
+    MAX_PREVIEW_BYTES,
 };
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// 等用户确认中的推送计划：每条连接各一份。计划里有带口令的推送地址，不下发给客户端。
 #[derive(Default)]
@@ -22,11 +29,11 @@ pub async fn handle(
 ) -> ProjectResult {
     // 自动发现的项目要扫根目录才能定位，放到阻塞线程池
     let (registry, id) = (projects.clone(), req.project().to_string());
-    let dir = match blocking(move || registry.resolve(&id)).await {
-        Ok(d) => d,
+    let roots = match blocking(move || registry.resolve_roots(&id)).await {
+        Ok(r) => r,
         Err(e) => return ProjectResult::Failed(format!("{e:#}")),
     };
-    run(&dir, plans, req)
+    run(&roots, plans, req)
         .await
         .unwrap_or_else(|e| ProjectResult::Failed(format!("{e:#}")))
 }
@@ -53,37 +60,53 @@ fn hidden(path: &str) -> bool {
         .any(files::is_sensitive)
 }
 
-async fn run(dir: &Path, plans: &mut Plans, req: ProjectRequest) -> Result<ProjectResult> {
+/// 虚拟路径换成 (根, 根内路径) 的自有副本，好交给阻塞线程。
+fn at(roots: &ProjectRoots, rel: &str) -> Result<(PathBuf, String)> {
+    let (dir, inner) = roots.locate(rel)?;
+    Ok((dir.to_path_buf(), inner))
+}
+
+async fn run(
+    roots: &ProjectRoots,
+    plans: &mut Plans,
+    req: ProjectRequest,
+) -> Result<ProjectResult> {
     use ProjectRequest as Q;
     use ProjectResult as R;
+    let dir = roots.primary().dir.as_path();
     let owned = dir.to_path_buf();
     Ok(match req {
-        Q::Meta { .. } => R::Meta(meta(dir).await),
+        Q::Meta { .. } => R::Meta(workspace_meta(roots).await),
         Q::CreateFile { parent, name, .. } => {
             let rel = child(&parent, &name);
             let out = rel.clone();
-            blocking(move || files::create_file(&owned, &rel).map(drop)).await?;
+            let (d, rel) = at(roots, &rel)?;
+            blocking(move || files::create_file(&d, &rel).map(drop)).await?;
             R::Path(out)
         }
         Q::CreateDir { parent, name, .. } => {
             let rel = child(&parent, &name);
             let out = rel.clone();
-            blocking(move || files::create_dir(&owned, &rel).map(drop)).await?;
+            let (d, rel) = at(roots, &rel)?;
+            blocking(move || files::create_dir(&d, &rel).map(drop)).await?;
             R::Path(out)
         }
         Q::Rename { path, new_name, .. } => {
             let parent = path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
             let out = child(parent, &new_name);
-            blocking(move || files::rename_entry(&owned, &path, &new_name).map(drop)).await?;
+            let (d, path) = at(roots, &path)?;
+            blocking(move || files::rename_entry(&d, &path, &new_name).map(drop)).await?;
             R::Path(out)
         }
         Q::Identify { path, .. } => {
-            let id = blocking(move || files::entry_identity(&owned, &path)).await?;
+            let (d, path) = at(roots, &path)?;
+            let id = blocking(move || files::entry_identity(&d, &path)).await?;
             R::Identity(id.to_token())
         }
         Q::Delete { path, expect, .. } => {
             let id = files::EntryId::from_token(expect);
-            blocking(move || files::delete_entry_expecting(&owned, &path, &id)).await?;
+            let (d, path) = at(roots, &path)?;
+            blocking(move || files::delete_entry_expecting(&d, &path, &id)).await?;
             R::Deleted
         }
         Q::WriteText {
@@ -92,12 +115,12 @@ async fn run(dir: &Path, plans: &mut Plans, req: ProjectRequest) -> Result<Proje
             base_rev,
             ..
         } => {
-            let (_, rev) =
-                blocking(move || files::save_local(&owned, &path, &data, &base_rev)).await?;
+            let (d, path) = at(roots, &path)?;
+            let (_, rev) = blocking(move || files::save_local(&d, &path, &data, &base_rev)).await?;
             R::Written { rev }
         }
         Q::Diff { path, staged, .. } => {
-            let path = files::clean_rel(&path)?;
+            let path = files::clean_rel(&roots.in_primary(&path)?)?;
             let untracked = !staged
                 && git::changes(dir)
                     .await?
@@ -111,8 +134,8 @@ async fn run(dir: &Path, plans: &mut Plans, req: ProjectRequest) -> Result<Proje
             };
             R::Diff { text, truncated }
         }
-        Q::Stage { paths, .. } => op(git_write::stage(dir, &clean_all(&paths)?).await?),
-        Q::Unstage { paths, .. } => op(git_write::unstage(dir, &clean_all(&paths)?).await?),
+        Q::Stage { paths, .. } => op(git_write::stage(dir, &repo_paths(roots, &paths)?).await?),
+        Q::Unstage { paths, .. } => op(git_write::unstage(dir, &repo_paths(roots, &paths)?).await?),
         // 只暂存界面上看得到的改动：`add -A .` 会把没被忽略的 `.env` 一起暂存进去
         Q::StageAll { .. } => {
             let paths: Vec<String> = visible_changes(dir)
@@ -166,24 +189,22 @@ async fn run(dir: &Path, plans: &mut Plans, req: ProjectRequest) -> Result<Proje
             }
             _ => bail!("the push confirmation expired; check the plan again"),
         },
-        Q::Files { .. } => R::Files(blocking(move || Ok(visible_files(&owned))).await?),
-        Q::Search { query, limit, .. } => R::Hits(
-            blocking(move || {
-                let index = visible_files(&owned);
-                Ok(search::search(
-                    &owned,
-                    &index,
-                    &query,
-                    (limit as usize).min(MAX_HITS),
-                ))
-            })
-            .await?,
-        ),
+        Q::Files { .. } => {
+            let roots = roots.clone();
+            R::Files(blocking(move || Ok(all_files(&roots))).await?)
+        }
+        Q::Search { query, limit, .. } => {
+            let roots = roots.clone();
+            let limit = (limit as usize).min(MAX_HITS);
+            R::Hits(blocking(move || Ok(search_all(&roots, &query, limit))).await?)
+        }
         Q::ReadBytes { path, offset, .. } => {
-            blocking(move || read_bytes(&owned, &path, offset)).await?
+            let (d, path) = at(roots, &path)?;
+            blocking(move || read_bytes(&d, &path, offset)).await?
         }
         Q::Status { .. } => ProjectResult::Status(git::status(&owned).await?),
         Q::DiffHead { path, .. } => {
+            let path = path.map(|p| roots.in_primary(&p)).transpose()?;
             let (text, truncated) = diff_head(&owned, path).await?;
             ProjectResult::Diff { text, truncated }
         }
@@ -217,15 +238,44 @@ const MAX_HITS: usize = 500;
 const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
 
 fn visible_files(root: &Path) -> Vec<String> {
-    let mut used = 0;
     search::project_files(root, search::FILE_LIMIT)
         .into_iter()
         .filter(|p| !hidden(p))
+        .collect()
+}
+
+/// 所有根的文件清单（虚拟路径），数量和总字节数按整个项目限制。
+fn all_files(roots: &ProjectRoots) -> Vec<String> {
+    let mut used = 0;
+    roots
+        .all()
+        .iter()
+        .flat_map(|r| {
+            visible_files(&r.dir)
+                .into_iter()
+                .map(move |p| roots.join(r, &p))
+        })
+        .take(search::FILE_LIMIT)
         .take_while(|p| {
             used += p.len() + 4;
             used <= MAX_LIST_BYTES
         })
         .collect()
+}
+
+fn search_all(roots: &ProjectRoots, query: &str, limit: usize) -> Vec<SearchHit> {
+    let mut hits: Vec<SearchHit> = Vec::new();
+    for r in roots.all() {
+        let found = search::search(&r.dir, &visible_files(&r.dir), query, limit - hits.len());
+        hits.extend(found.into_iter().map(|mut h| {
+            h.rel = roots.join(r, &h.rel);
+            h
+        }));
+        if hits.len() >= limit {
+            break;
+        }
+    }
+    hits
 }
 
 fn read_bytes(root: &Path, path: &str, offset: u64) -> Result<ProjectResult> {
@@ -255,17 +305,45 @@ fn op(o: git_write::Out) -> ProjectResult {
     }
 }
 
-fn clean_all(paths: &[String]) -> Result<Vec<String>> {
+fn repo_paths(roots: &ProjectRoots, paths: &[String]) -> Result<Vec<String>> {
     if paths.is_empty() {
         bail!("no paths");
     }
-    paths.iter().map(|p| files::clean_rel(p)).collect()
+    paths
+        .iter()
+        .map(|p| files::clean_rel(&roots.in_primary(p)?))
+        .collect()
 }
 
 async fn visible_changes(dir: &Path) -> Result<Vec<git::Change>> {
     let mut c = git::changes(dir).await?;
     c.retain(|c| !hidden(&c.path) && !c.orig.as_deref().is_some_and(hidden));
     Ok(c)
+}
+
+/// 主目录的 git 状态（改动路径换成虚拟路径），忽略清单合并所有根。
+async fn workspace_meta(roots: &ProjectRoots) -> ProjectMeta {
+    let primary = roots.primary();
+    let mut m = meta(&primary.dir).await;
+    if !roots.is_workspace() {
+        return m;
+    }
+    for c in &mut m.changes {
+        c.path = roots.join(primary, &c.path);
+        c.orig = c.orig.take().map(|o| roots.join(primary, &o));
+    }
+    let mut ignored = Vec::new();
+    for r in roots.all() {
+        let found = git::ignored(&r.dir).await.unwrap_or_default();
+        ignored.extend(
+            found
+                .into_iter()
+                .filter(|p| !hidden(p))
+                .map(|p| roots.join(r, &p)),
+        );
+    }
+    m.ignored = ignored;
+    m
 }
 
 async fn meta(dir: &Path) -> ProjectMeta {
@@ -435,5 +513,104 @@ mod tests {
             "没确认过的推送：{r:?}"
         );
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_workspace_addresses_files_of_every_folder_by_folder_name() {
+        let d = std::env::temp_dir().join(format!("rd-ops-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for p in ["api", "web"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        sh(&d.join("api"), &["init", "-q", "-b", "main"]);
+        std::fs::write(d.join("api/a.rs"), "needle one\n").unwrap();
+        std::fs::write(d.join("web/b.ts"), "needle two\n").unwrap();
+        std::fs::write(d.join("web/.env"), "needle secret\n").unwrap();
+        let file = d.join("shop.code-workspace");
+        std::fs::write(&file, r#"{"folders":[{"path":"api"},{"path":"web"}]}"#).unwrap();
+        let reg = ProjectRegistry::new();
+        let p = reg.open_workspace(&file).unwrap();
+        assert_eq!(p.name, "shop");
+        let project = || p.id.clone();
+
+        let ProjectResult::Files(mut files) =
+            ask(&reg, ProjectRequest::Files { project: project() }).await
+        else {
+            panic!("files")
+        };
+        files.sort();
+        assert_eq!(files, ["api/a.rs", "web/b.ts"]);
+
+        let ProjectResult::Hits(hits) = ask(
+            &reg,
+            ProjectRequest::Search {
+                project: project(),
+                query: "needle".into(),
+                limit: 10,
+            },
+        )
+        .await
+        else {
+            panic!("search")
+        };
+        let found: Vec<_> = hits.iter().map(|h| h.rel.as_str()).collect();
+        assert_eq!(found, ["api/a.rs", "web/b.ts"]);
+
+        let create = |parent: &str, name: &str| ProjectRequest::CreateFile {
+            project: project(),
+            parent: parent.into(),
+            name: name.into(),
+        };
+        assert!(matches!(
+            ask(&reg, create("web", "new.ts")).await,
+            ProjectResult::Path(path) if path == "web/new.ts"
+        ));
+        assert!(d.join("web/new.ts").is_file());
+        for (parent, name) in [("", "top.txt"), ("web/../api", "x"), ("nope", "x")] {
+            assert!(
+                matches!(
+                    ask(&reg, create(parent, name)).await,
+                    ProjectResult::Failed(_)
+                ),
+                "{parent}/{name}"
+            );
+        }
+
+        // 顶层的文件夹本身不能改名、删除
+        for req in [
+            ProjectRequest::Rename {
+                project: project(),
+                path: "web".into(),
+                new_name: "w2".into(),
+            },
+            ProjectRequest::Identify {
+                project: project(),
+                path: "web".into(),
+            },
+        ] {
+            assert!(matches!(ask(&reg, req).await, ProjectResult::Failed(_)));
+        }
+        assert!(d.join("web").is_dir());
+
+        // git 只作用于第一个文件夹，改动路径带文件夹名
+        let ProjectResult::Meta(m) = ask(&reg, ProjectRequest::Meta { project: project() }).await
+        else {
+            panic!("meta")
+        };
+        assert_eq!(m.changes.len(), 1);
+        assert_eq!(m.changes[0].path, "api/a.rs");
+        let stage = |path: &str| ProjectRequest::Stage {
+            project: project(),
+            paths: vec![path.into()],
+        };
+        assert!(matches!(
+            ask(&reg, stage("api/a.rs")).await,
+            ProjectResult::GitOp { ok: true, .. }
+        ));
+        assert!(matches!(
+            ask(&reg, stage("web/b.ts")).await,
+            ProjectResult::Failed(_)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

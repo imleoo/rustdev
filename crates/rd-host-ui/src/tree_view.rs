@@ -5,6 +5,7 @@ use crate::{
     widgets::{self, Row},
 };
 use eframe::egui::{self, RichText};
+use rd_host::workspace::ProjectRoots;
 use rd_workbench::workbench::{Tone, TreeRow};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +30,8 @@ pub struct Tree<'a> {
     pub pid: Option<&'a str>,
     /// 项目目录的绝对路径；`None` 时不提供“复制完整路径”（旧宿主机不告诉）
     pub root: Option<&'a str>,
+    /// 本机工作区：完整路径按每个文件夹各自的位置给
+    pub folders: Option<&'a ProjectRoots>,
     pub cjk: bool,
     /// 项目文件就在这台机器上：才能在系统的文件管理器里打开
     pub local: bool,
@@ -164,7 +167,13 @@ pub fn show(
                     if tree.root.is_some()
                         && ui.button(t(cjk, "复制完整路径", "Copy Path")).clicked()
                     {
-                        ui.ctx().copy_text(display_path(tree.root, &r.rel, true));
+                        let full = tree
+                            .folders
+                            .and_then(|f| f.absolute(&r.rel))
+                            .map(|p| rd_host::simplified_path(p).display().to_string());
+                        ui.ctx().copy_text(
+                            full.unwrap_or_else(|| display_path(tree.root, &r.rel, true)),
+                        );
                         ui.close();
                     }
                     if ui

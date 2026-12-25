@@ -4,6 +4,7 @@ use crate::project_ops;
 use crate::session::{Reservation, Session, SessionEvent, SessionManager, SpawnSpec};
 use crate::{browse, config::ToolRegistry, external::External, files, notify, projects};
 use anyhow::{bail, Result};
+use rd_core::proto::DirEntry;
 use rd_core::proto::{
     ClientMsg, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo, PROTO_VERSION,
 };
@@ -573,14 +574,11 @@ async fn handle_slow(
             vec![HostMsg::ProjectReply { id, result }]
         }
         ClientMsg::ListDir { project, path } => {
-            vec![match project_path(projects, &project, &path).await {
-                Ok((_, real)) => match blocking(move || files::list_dir(&real)).await {
-                    Ok(entries) => HostMsg::Dir {
-                        project,
-                        path,
-                        entries,
-                    },
-                    Err(e) => failure(e),
+            vec![match list_project_dir(projects, &project, &path).await {
+                Ok(entries) => HostMsg::Dir {
+                    project,
+                    path,
+                    entries,
                 },
                 Err(e) => failure(e),
             }]
@@ -666,6 +664,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|e| anyhow::anyhow!("task failed: {e}"))?
 }
 
+/// 列项目内的一层目录。工作区的顶层是它的各个文件夹。
+async fn list_project_dir(
+    registry: &Arc<projects::ProjectRegistry>,
+    project: &str,
+    path: &str,
+) -> Result<Vec<DirEntry>> {
+    let (registry, project, path) = (registry.clone(), project.to_string(), path.to_string());
+    blocking(move || registry.resolve_roots(&project)?.list_dir(&path)).await
+}
+
 /// 项目 ID 加相对路径 -> 项目内的真实路径。
 async fn project_path(
     registry: &Arc<projects::ProjectRegistry>,
@@ -674,9 +682,10 @@ async fn project_path(
 ) -> Result<(PathBuf, PathBuf)> {
     let (registry, project, path) = (registry.clone(), project.to_string(), path.to_string());
     blocking(move || {
-        let dir = registry.resolve(&project)?;
-        let real = files::safe_join(&dir, &path)?;
-        Ok((dir, real))
+        let roots = registry.resolve_roots(&project)?;
+        let (dir, inner) = roots.locate(&path)?;
+        let real = files::safe_join(dir, &inner)?;
+        Ok((dir.to_path_buf(), real))
     })
     .await
 }
@@ -971,5 +980,33 @@ mod fill_tests {
         assert!(cancelled(rx).await, "CloseProject 必须取消还在跑的补全");
         assert!(fill.lock().unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod workspace_listing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_top_level_lists_folders_and_below_it_their_files() {
+        let d = std::env::temp_dir().join(format!("rd-list-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for p in ["api", "web"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        std::fs::write(d.join("web/b.ts"), "x").unwrap();
+        let file = d.join("a.code-workspace");
+        std::fs::write(&file, r#"{"folders":[{"path":"web"},{"path":"api"}]}"#).unwrap();
+        let reg = projects::ProjectRegistry::new();
+        let id = reg.open_workspace(&file).unwrap().id;
+        let names = |v: Vec<DirEntry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let top = list_project_dir(&reg, &id, "").await.unwrap();
+        assert_eq!(names(top), ["web", "api"], "按工作区文件里的顺序");
+        let web = list_project_dir(&reg, &id, "web").await.unwrap();
+        assert_eq!(names(web), ["b.ts"]);
+        assert!(list_project_dir(&reg, &id, "web/..").await.is_err());
+        let (_, real) = project_path(&reg, &id, "web/b.ts").await.unwrap();
+        assert!(real.ends_with("web/b.ts"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
