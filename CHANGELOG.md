@@ -19,6 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protoc
 
 ### Fixed
 
+- **The desktop window could not be brought back after closing it to the tray**: “Show window”, “Quit” and starting the app a second time did nothing while the window was hidden.
+- Projects opened or closed from the phone while the desktop window was hidden or fully covered were not written to the settings until the window was shown again.
 - Close and arrow buttons in the desktop UI could show as empty boxes when the font had no such symbol.
 - The desktop UI kept showing “Signed in” and an old host list after this computer had been removed from the account, and connecting failed with only `server: not allowed`. It now re-checks the account and asks you to sign in again.
 - The phone app’s session list did not show which project each session belongs to; each entry now shows the project folder name and path.
