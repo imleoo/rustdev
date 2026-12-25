@@ -41,6 +41,11 @@ pub fn install_handlers(repaint: impl Fn() + Send + Sync + 'static) {
     })));
 }
 
+#[cfg(test)]
+pub fn push_event(ev: TrayEvent) {
+    events().lock().unwrap().push(ev);
+}
+
 pub fn take_events() -> Vec<TrayEvent> {
     std::mem::take(&mut *events().lock().unwrap())
 }

@@ -1250,6 +1250,7 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 
     /// 托盘菜单「退出宿主机」：有人用时（或有未保存的修改）先亮窗，复用现有确认框。
@@ -3450,12 +3451,78 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_tray(ctx);
+        // 看得见时这些在 `layout` 里做；隐藏时没有 ui 帧，手机端打开 / 关闭的项目照样要写回配置
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            let mut active_seen = self.wb.active_project_id().map(str::to_string);
+            self.wb.tick();
+            self.persist_projects();
+            self.note_project_switch(&mut active_seen);
+        }
+        // 唤醒请求没有事件通知，隐藏时靠这个定时轮询
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.layout(ui, Some(frame));
     }
 }
 
 impl App {
+    /// 托盘事件、单实例唤醒和托盘提示。必须从 `App::logic` 走：窗口隐藏时 eframe 不调用 `App::ui`。
+    fn poll_tray(&mut self, ctx: &egui::Context) {
+        let status = self.running.as_ref().map(|r| r.status());
+        // 第二次启动的进程经本地 IPC 请求显示窗口
+        if let Some(st) = &status {
+            if st.show_requests != self.seen_show_requests {
+                self.seen_show_requests = st.show_requests;
+                self.show_window(ctx);
+            }
+        }
+        for ev in crate::tray::take_events() {
+            match ev {
+                // 托盘单击 / 双击 = 打开界面
+                crate::tray::TrayEvent::Icon(ev) => {
+                    if crate::tray::is_open_click(&ev) {
+                        self.show_window(ctx);
+                    }
+                }
+                // 托盘菜单
+                crate::tray::TrayEvent::Menu(ev) => {
+                    let action = self.tray.as_ref().and_then(|t| t.action_for(&ev));
+                    match action {
+                        Some(crate::tray::TrayAction::Show) => self.show_window(ctx),
+                        Some(crate::tray::TrayAction::Quit) => self.quit_from_tray(ctx),
+                        None => {}
+                    }
+                }
+            }
+        }
+        // tooltip 随状态更新；与缓存相同就不动
+        let tip = match status.as_ref().map(|s| &s.link) {
+            None => rd_workbench::lang::t("RustDev 宿主机：未运行", "RustDev: not running"),
+            Some(LinkState::Connecting) => {
+                rd_workbench::lang::t("RustDev 宿主机：正在连接…", "RustDev: connecting…")
+            }
+            Some(LinkState::Connected) => rd_workbench::lang::t(
+                "RustDev 宿主机：已连接，后台运行中",
+                "RustDev: connected, running in background",
+            ),
+            Some(LinkState::Offline { .. }) => rd_workbench::lang::t(
+                "RustDev 宿主机：离线，后台运行中",
+                "RustDev: offline, running in background",
+            ),
+        };
+        if self.tooltip_cache != tip {
+            if let Some(t) = &self.tray {
+                if t.set_tooltip(tip).is_ok() {
+                    self.tooltip_cache = tip.to_string();
+                }
+            }
+        }
+    }
+
     fn layout(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
         #[cfg(target_os = "linux")]
         crate::preview::pump_gtk();
@@ -3503,57 +3570,6 @@ impl App {
         self.note_project_switch(&mut active_seen);
 
         let status = self.running.as_ref().map(|r| r.status());
-        // 托盘与单实例唤醒（三端通用）
-        {
-            // 第二次启动的进程经本地 IPC 请求显示窗口
-            if let Some(st) = &status {
-                if st.show_requests != self.seen_show_requests {
-                    self.seen_show_requests = st.show_requests;
-                    self.show_window(&ctx);
-                }
-            }
-            for ev in crate::tray::take_events() {
-                match ev {
-                    // 托盘单击 / 双击 = 打开界面
-                    crate::tray::TrayEvent::Icon(ev) => {
-                        if crate::tray::is_open_click(&ev) {
-                            self.show_window(&ctx);
-                        }
-                    }
-                    // 托盘菜单
-                    crate::tray::TrayEvent::Menu(ev) => {
-                        let action = self.tray.as_ref().and_then(|t| t.action_for(&ev));
-                        match action {
-                            Some(crate::tray::TrayAction::Show) => self.show_window(&ctx),
-                            Some(crate::tray::TrayAction::Quit) => self.quit_from_tray(&ctx),
-                            None => {}
-                        }
-                    }
-                }
-            }
-            // tooltip 随状态更新；与缓存相同就不动
-            let tip = match status.as_ref().map(|s| &s.link) {
-                None => rd_workbench::lang::t("RustDev 宿主机：未运行", "RustDev: not running"),
-                Some(LinkState::Connecting) => {
-                    rd_workbench::lang::t("RustDev 宿主机：正在连接…", "RustDev: connecting…")
-                }
-                Some(LinkState::Connected) => rd_workbench::lang::t(
-                    "RustDev 宿主机：已连接，后台运行中",
-                    "RustDev: connected, running in background",
-                ),
-                Some(LinkState::Offline { .. }) => rd_workbench::lang::t(
-                    "RustDev 宿主机：离线，后台运行中",
-                    "RustDev: offline, running in background",
-                ),
-            };
-            if self.tooltip_cache != tip {
-                if let Some(t) = &self.tray {
-                    if t.set_tooltip(tip).is_ok() {
-                        self.tooltip_cache = tip.to_string();
-                    }
-                }
-            }
-        }
         self.remote_ui.set_cfg(self.remote_cfg());
         self.remote_ui.pump();
         self.remote_ui.update(&ctx);
@@ -3954,6 +3970,62 @@ impl Drop for App {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// 窗口隐藏期间手机端打开的项目也要写回配置，否则进程一退出记录就丢了。
+    #[test]
+    fn hidden_window_still_persists_projects() {
+        let dir =
+            std::env::temp_dir().join(format!("rd-gui-{}-hidden-persist", std::process::id()));
+        let project = dir.join("opened-by-phone");
+        std::fs::create_dir_all(&project).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_dir(&ctx, dir.clone());
+        app.projects.open(&project).unwrap();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .occluded = Some(true);
+        let _ = ctx.run_logic(&input, |ctx| {
+            eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
+        });
+        let saved = settings::Settings::load(&dir).unwrap();
+        assert!(
+            saved
+                .projects
+                .iter()
+                .any(|p| p.path.ends_with("opened-by-phone")),
+            "隐藏状态下打开的项目要落盘"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 窗口隐藏后 eframe 只调 `logic`：点托盘“打开界面”必须在这条路径上生效。
+    #[test]
+    fn tray_click_shows_window_while_hidden() {
+        let dir = std::env::temp_dir().join(format!("rd-gui-{}-tray-hidden", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_dir(&ctx, dir.clone());
+        crate::tray::push_event(crate::tray::TrayEvent::Icon(
+            tray_icon::TrayIconEvent::DoubleClick {
+                id: tray_icon::TrayIconId::new("t"),
+                position: Default::default(),
+                rect: Default::default(),
+                button: tray_icon::MouseButton::Left,
+            },
+        ));
+        let out = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
+        });
+        let shown = out
+            .viewport_commands
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|c| c.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(shown, "隐藏状态下收到托盘点击要显示窗口");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn frame(ctx: &egui::Context, app: &mut App, w: f32, h: f32) {
         let input = egui::RawInput {
