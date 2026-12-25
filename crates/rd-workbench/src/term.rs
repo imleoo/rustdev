@@ -65,6 +65,8 @@ impl TermCore {
         let att = session.attach(info.rows, info.cols)?;
         let (rows, cols) = att.size;
         let mut parser = vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK);
+        // 先重放历史进滚动缓冲，再用快照覆盖当前屏（手机端同样的顺序）
+        parser.process(&att.history);
         parser.process(&att.snapshot);
         let (tx, rx) = mpsc::channel();
         let mut events = att.events;
@@ -330,6 +332,45 @@ impl TermCore {
 
     pub fn scrollback(&self) -> usize {
         self.parser.screen().scrollback()
+    }
+
+    /// 滚动缓冲里一共有多少行；备用屏幕没有滚动历史。
+    pub fn history_len(&self) -> usize {
+        self.parser.screen().scrollback_len()
+    }
+
+    /// 在视口 (`row`, `col`) 处滚轮滚了 `lines` 行（正数向上），和常见终端一样分三种：
+    /// 程序开了鼠标上报就把滚轮发给它；全屏程序没开鼠标就换成方向键；否则翻本地的滚动历史。
+    pub fn wheel(&mut self, lines: i64, row: u16, col: u16) {
+        use vt100::{MouseProtocolEncoding as Encoding, MouseProtocolMode as Mode};
+        let screen = self.parser.screen();
+        let one: Vec<u8> = if matches!(
+            screen.mouse_protocol_mode(),
+            Mode::PressRelease | Mode::ButtonMotion | Mode::AnyMotion
+        ) {
+            let button = if lines > 0 { 64 } else { 65 };
+            let (x, y) = (col + 1, row + 1);
+            if screen.mouse_protocol_encoding() == Encoding::Sgr {
+                format!("\x1b[<{button};{x};{y}M").into_bytes()
+            } else {
+                // 传统编码每个值占一个字节，超出范围的坐标只能截到边界
+                let byte = |v: u16| (v + 32).min(255) as u8;
+                vec![0x1b, b'[', b'M', byte(button), byte(x), byte(y)]
+            }
+        } else if screen.alternate_screen() {
+            let intro = if screen.application_cursor() {
+                b'O'
+            } else {
+                b'['
+            };
+            vec![0x1b, intro, if lines > 0 { b'A' } else { b'B' }]
+        } else {
+            self.scroll(lines);
+            return;
+        };
+        if lines != 0 {
+            self.send(&one.repeat(lines.unsigned_abs() as usize));
+        }
     }
 
     /// 视口行号转逻辑行号。
@@ -722,6 +763,34 @@ mod tests {
             "确认记在会话上，两个面板同时生效"
         );
         let _ = session.kill_with_grace(std::time::Duration::from_millis(100));
+    }
+
+    /// 重新挂接（订阅被丢、切回后台会话）之后，之前的输出必须还能向上翻到。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn attaching_to_a_session_with_output_keeps_its_scrollback() {
+        let mgr = SessionManager::new();
+        let mut spec = idle_spec();
+        spec.args = vec![
+            "-c".into(),
+            "i=1; while [ $i -le 200 ]; do echo line-$i; i=$((i+1)); done; echo DONE; sleep 5"
+                .into(),
+        ];
+        let session = mgr.create("history", spec).unwrap();
+        let notify: Notify = Arc::new(|| {});
+        let mut probe = TermCore::attach(session.clone(), notify.clone()).unwrap();
+        for _ in 0..200 {
+            probe.pump();
+            if probe.screen().contents().contains("DONE") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut pane = TermCore::attach(session.clone(), notify).unwrap();
+        pane.scroll(10_000);
+        let top = pane.screen().contents();
+        assert!(top.starts_with("line-1\n"), "{top:?}");
+        let _ = session.kill();
     }
 
     #[tokio::test]

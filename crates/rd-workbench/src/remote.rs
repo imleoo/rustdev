@@ -522,6 +522,8 @@ struct Pane {
     term_tx: Option<Sender<SessionEvent>>,
     /// 等快照的会话：`Attached` 先到，整屏快照紧随其后
     pending_attach: Option<(u64, u16, u16)>,
+    /// 宿主机在首次挂接的快照之前补发的滚动历史，建终端时一起喂进去
+    history: Vec<u8>,
     /// 最近一次会话列表报告的挂接数。即使最终尺寸没变，中途的重排也需要整屏校正。
     viewers: Option<u32>,
     /// 上一次看到的本端终端尺寸；变化说明本端刚 fit 过并发出 Resize。
@@ -1096,13 +1098,23 @@ impl RemoteHost {
                 };
                 // 换了会话：旧终端丢掉（不结束会话），等紧随其后的快照
                 self.drop_pane(slot, Some(session));
-                self.panes[index(slot)].pending_attach = Some((session, rows, cols));
+                let pane = &mut self.panes[index(slot)];
+                pane.pending_attach = Some((session, rows, cols));
+                pane.history.clear();
             }
             HostMsg::Snapshot { session, data } => self.on_snapshot(session, &data),
             HostMsg::Output { session, data } => {
-                // 挂接应答（Attached）与快照（Snapshot）之间的 Output 是宿主机补发的滚动历史（给手机翻看用）。
-                // 桌面终端靠快照还原整屏、自己保留滚动，不用这份历史；刷新同一会话时终端还在，
-                // 放行的话每次刷新都会把整段历史追加进现有的滚动缓冲里。
+                // 挂接应答（Attached）与快照（Snapshot）之间的 Output 是宿主机补发的滚动历史。
+                // 首次挂接先存着，建终端时放进滚动缓冲；刷新同一会话时终端还在、历史已经有了，
+                // 放行的话每次刷新都会把整段历史再追加一遍。
+                if let Some(p) = self
+                    .panes
+                    .iter_mut()
+                    .find(|p| p.term.is_none() && p.pending_attach.is_some_and(|a| a.0 == session))
+                {
+                    p.history.extend_from_slice(&data);
+                    return;
+                }
                 for p in self.panes.iter().filter(|p| p.pending_attach.is_none()) {
                     if p.id() == Some(session) {
                         if let Some(tx) = &p.term_tx {
@@ -1170,17 +1182,23 @@ impl RemoteHost {
                 (rows, cols)
             }
             // 没有在途的挂接却来了快照：宿主机因为本连接消费太慢丢弃了订阅，重新挂接后单独下发的整屏快照
-            // （协议上它不带 Attached）。不应用的话，之后的增量输出叠在一个已经缺了内容的画面上。
-            // 用新快照重建终端：尺寸沿用当前的，之后的输出走新的通道。
-            None => match &pane.term {
-                Some(t) => t.size(),
-                None => return,
-            },
+            // （协议上它不带 Attached）。覆盖当前屏，保留滚动历史，之后的增量输出沿用原通道。
+            None => {
+                if let Some(t) = pane.term.as_mut() {
+                    let (rows, cols) = t.size();
+                    t.restore_remote(rows, cols, data);
+                }
+                return;
+            }
         };
         let fresh = pane.term.is_none();
         let (tx, rx) = mpsc::channel();
         let io = Arc::new(ConnIo { tx: conn, session });
-        pane.term = Some(TermCore::remote(session, rows, cols, data, io, rx, notify));
+        let mut screen = std::mem::take(&mut pane.history);
+        screen.extend_from_slice(data);
+        pane.term = Some(TermCore::remote(
+            session, rows, cols, &screen, io, rx, notify,
+        ));
         pane.term_tx = Some(tx);
         if fresh {
             pane.viewers = None;
@@ -1321,6 +1339,48 @@ mod tests {
             attached,
             cwd: String::new(),
         }
+    }
+
+    fn numbered(n: usize) -> Vec<u8> {
+        (1..=n)
+            .map(|i| format!("line-{i}\r\n"))
+            .collect::<String>()
+            .into_bytes()
+    }
+
+    fn top_of_history(f: &mut Fake) -> String {
+        let t = f.h.term_mut(TermSlot::Ai).unwrap();
+        t.pump();
+        t.scroll(10_000);
+        t.screen().contents()
+    }
+
+    /// 首次挂接：宿主机补发的历史要进滚动缓冲；之后宿主机因丢订阅重发快照时，缓冲不能清空。
+    #[test]
+    fn remote_scrollback_survives_first_attach_and_a_resent_snapshot() {
+        let mut f = Fake::new();
+        f.h.apply(HostMsg::Attached {
+            session: 7,
+            rows: 5,
+            cols: 20,
+        });
+        f.h.apply(HostMsg::Output {
+            session: 7,
+            data: numbered(50),
+        });
+        f.h.apply(HostMsg::Snapshot {
+            session: 7,
+            data: b"\x1b[H\x1b[Jnow".to_vec(),
+        });
+        let top = top_of_history(&mut f);
+        assert!(top.starts_with("line-1\n"), "首次挂接：{top:?}");
+
+        f.h.apply(HostMsg::Snapshot {
+            session: 7,
+            data: b"\x1b[H\x1b[Jlater".to_vec(),
+        });
+        let top = top_of_history(&mut f);
+        assert!(top.starts_with("line-1\n"), "重发快照之后：{top:?}");
     }
 
     /// 重新挂接同一个会话（刷新）时，宿主机在快照之前补发滚动历史。桌面终端还在，
