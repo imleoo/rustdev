@@ -6,7 +6,7 @@
 
 <p align="center">
   用手机接着操控电脑上的 CLI AI 编程会话 · Continue your CLI AI coding sessions from your phone<br>
-  <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.0">下载 / Download</a> ·
+  <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.1">下载 / Download</a> ·
   <a href="https://b517.com/">网站 / Website</a> ·
   <a href="README.md">English</a>
 </p>
@@ -15,7 +15,7 @@
 
 离开电脑后，用手机接着操控电脑上正在跑的 CLI AI 编程会话（claude / codex / codebuddy / agy），查看项目与 Git 改动，编辑 Markdown。手机与电脑之间经中继服务器端到端加密，**服务器只转发密文，看不到终端内容**。
 
-> **预览版 `0.4.0`。** 手机端目前只有 Android。安装包**没有经过完整的真机验收，也没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
+> **预览版 `0.4.1`。** 手机端目前只有 Android。安装包**没有经过完整的真机验收，也没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
 
 | 手机：会话 | 手机：终端 | 桌面宿主机 |
 |---|---|---|
@@ -25,14 +25,14 @@
 
 ## 下载
 
-到 **[Releases · v0.4.0](https://github.com/imleoo/rustdev/releases/tag/v0.4.0)** 下载，每个文件都附 SHA-256（`SHA256SUMS`）。
+到 **[Releases · v0.4.1](https://github.com/imleoo/rustdev/releases/tag/v0.4.1)** 下载，每个文件都附 SHA-256（`SHA256SUMS`）。
 
 | 平台 | 文件 | 安装与注意 |
 |---|---|---|
-| Android 手机 | `RustDev-Android-0.4.0.apk` | 允许“安装未知来源应用”后安装。仅 arm64 真机；**不是 Google Play 版本** |
+| Android 手机 | `RustDev-Android-0.4.1.apk` | 允许“安装未知来源应用”后安装。仅 arm64 真机；**不是 Google Play 版本** |
 | macOS（Apple 芯片） | `RustDev-Host-macos-arm64.zip` | 解压得到 `RustDev Host.app`。仅 ad-hoc 签名、未公证：首次**右键 → 打开**，或在“系统设置 → 隐私与安全性”里放行 |
 | Windows 10/11 x64 | `RustDev-Host-setup.exe`（向导安装）或 `rd-host-windows-x86_64.zip` | 未做 Authenticode 签名，SmartScreen 会提示“未知发布者”，选“更多信息 → 仍要运行” |
-| Linux x86_64 | `rustdev-host_0.4.0-1_amd64.deb` 或 `RustDev-Host-linux-x86_64.tar.gz` | **Ubuntu 24.04 及以上**（需要 libc6 ≥ 2.39）；`sudo apt install ./rustdev-host_0.4.0-1_amd64.deb` |
+| Linux x86_64 | `rustdev-host_0.4.1-1_amd64.deb` 或 `RustDev-Host-linux-x86_64.tar.gz` | **Ubuntu 24.04 及以上**（需要 libc6 ≥ 2.39）；`sudo apt install ./rustdev-host_0.4.1-1_amd64.deb` |
 
 校验：下载 `SHA256SUMS` 后 `shasum -a 256 -c SHA256SUMS --ignore-missing`（Linux 用 `sha256sum -c --ignore-missing`）；Windows 用 `Get-FileHash <文件> -Algorithm SHA256` 对照。
 
@@ -63,7 +63,7 @@ Orca，以及 Claude、Codex 的官方手机端。
 | **费用** | 免费；自建需要一台服务器 | 免费开源（MIT）；AI 订阅自备 | 需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise） | 需要有 Codex 权限的 ChatGPT 账号 |
 | **手机端开源** | 是（Apache-2.0） | 是（MIT） | 否 | 否 |
 | **推送通知** | 仅本地通知：App 与宿主机保持连接时提醒，没有服务端推送 | 有（agent 需要你时提醒） | 有（任务完成、需要决策时推送） | — |
-| **成熟度** | 0.4.0 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
+| **成熟度** | 0.4.1 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
 
 **怎么选**
 
