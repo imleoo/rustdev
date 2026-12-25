@@ -12,7 +12,7 @@ getrandom = "0.4.3"
 hex = "0.4.3"
 hmac = "0.13.0"
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
-rd-core = { version = "0.4.1", path = "../rd-core" }
+rd-core = { version = "0.4.2", path = "../rd-core" }
 redb = "5.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
