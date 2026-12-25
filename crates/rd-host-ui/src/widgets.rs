@@ -376,7 +376,7 @@ pub struct TabsOut {
     pub close: Option<usize>,
 }
 
-/// 编辑区上方的标签页：激活的有顶部强调线，关闭按钮悬停或激活时出现，未保存的显示圆点。
+/// 编辑区上方的标签页：激活的有顶部强调线，关闭按钮常驻（和 Chrome 一样），未保存的显示圆点。
 pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
     let mut out = TabsOut::default();
     let visuals = ui.visuals().clone();
@@ -445,7 +445,7 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
                     }
                     if t.dirty && !close.hovered() {
                         painter.circle_filled(close_rect.center(), 4.0, color);
-                    } else if t.active || hover || close.hovered() {
+                    } else {
                         for dy in [-3.5, 3.5] {
                             let d = Vec2::new(3.5, dy);
                             painter.line_segment(
@@ -470,6 +470,9 @@ pub fn tabs(ui: &mut Ui, specs: &[TabSpec]) -> TabsOut {
 
 // ───────────── 会话标签（右侧 AI 栏 / 底部终端）─────────────
 
+/// “需要处理”的提醒色
+pub const ATTENTION: Color32 = Color32::from_rgb(245, 140, 30);
+
 pub const SESSION_TAB_H: f32 = 32.0;
 const SESSION_TAB_MIN_W: f32 = 84.0;
 const SESSION_TAB_MAX_W: f32 = 190.0;
@@ -482,6 +485,8 @@ pub struct SessionTab<'a> {
     pub active: bool,
     /// 进程还在跑：标签左侧的小圆点是绿色，否则是灰色
     pub running: bool,
+    /// 干完活停下来了、用户还没看过：圆点变成橙色
+    pub attention: bool,
 }
 
 #[derive(Default)]
@@ -550,12 +555,19 @@ pub fn session_tabs(
                     } else {
                         visuals.text_color().gamma_multiply(0.7)
                     };
-                    let dot = if t.running {
+                    let dot = if t.attention {
+                        ATTENTION
+                    } else if t.running {
                         REMOTE_ACCENT
                     } else {
                         visuals.text_color().gamma_multiply(0.35)
                     };
-                    painter.circle_filled(Pos2::new(rect.left() + 14.0, rect.center().y), 3.5, dot);
+                    let radius = if t.attention { 4.5 } else { 3.5 };
+                    painter.circle_filled(
+                        Pos2::new(rect.left() + 14.0, rect.center().y),
+                        radius,
+                        dot,
+                    );
                     let g = one_line(ui, w - 50.0, &[(t.title, body_font(ui), color)]);
                     painter.galley(
                         Pos2::new(rect.left() + 26.0, rect.center().y - g.size().y / 2.0),
@@ -570,7 +582,7 @@ pub fn session_tabs(
                     if close.hovered() {
                         painter.rect_filled(close_rect, 3.0, visuals.widgets.hovered.bg_fill);
                     }
-                    if t.active || hover || close.hovered() {
+                    {
                         for dy in [-3.5, 3.5] {
                             let d = Vec2::new(3.5, dy);
                             painter.line_segment(
@@ -742,6 +754,8 @@ pub struct ProjectTab<'a> {
     pub missing: bool,
     /// 远程宿主机标签：带显示器图标，激活线用绿色
     pub remote: bool,
+    /// 项目里有 AI 会话需要处理：标题前画橙点
+    pub attention: bool,
 }
 
 #[derive(Default)]
@@ -754,7 +768,7 @@ pub struct ProjectTabsOut {
 }
 
 /// 窗口顶部的项目标签栏：激活的标签与下方顶栏同色相连，其余标签放在底色条上；
-/// 标签放不下时整体等比变窄（最窄 56 点），关闭按钮在悬停或激活时出现，中键也能关闭；
+/// 标签放不下时整体等比变窄（最窄 56 点），关闭按钮常驻（窄于 72 点时不画），中键也能关闭；
 /// 末尾的 ＋ 打开目录，没有任何项目时 ＋ 旁边带文字提示。
 pub fn project_tabs(
     ui: &mut Ui,
@@ -792,7 +806,8 @@ pub fn project_tabs(
             )
             .size()
             .x + 56.0
-                + if t.remote { 16.0 } else { 0.0 })
+                + if t.remote { 16.0 } else { 0.0 }
+                + if t.attention { 14.0 } else { 0.0 })
             .clamp(110.0, 236.0)
         })
         .collect();
@@ -856,14 +871,17 @@ pub fn project_tabs(
             } else {
                 base.gamma_multiply(0.62)
             };
-            let show_close = w >= 72.0 && (t.active || hover);
             let close_rect = Rect::from_center_size(
                 Pos2::new(rect.right() - 16.0, rect.center().y),
                 Vec2::splat(18.0),
             );
             let close = ui.interact(close_rect, resp.id.with("close"), Sense::click());
             let text_right = rect.right() - if w >= 72.0 { 30.0 } else { 8.0 };
-            let text_left = rect.left() + if t.remote { 32.0 } else { 14.0 };
+            let mut text_left = rect.left() + if t.remote { 32.0 } else { 14.0 };
+            if t.attention {
+                painter.circle_filled(Pos2::new(text_left + 3.0, rect.center().y), 4.5, ATTENTION);
+                text_left += 14.0;
+            }
             if t.remote {
                 paint_monitor(
                     &painter,
@@ -887,7 +905,7 @@ pub fn project_tabs(
                 }
                 if t.dirty && !close.hovered() {
                     painter.circle_filled(close_rect.center(), 4.0, color);
-                } else if show_close || close.hovered() {
+                } else {
                     for dy in [-3.5, 3.5] {
                         let d = Vec2::new(3.5, dy);
                         painter.line_segment(
@@ -1389,6 +1407,7 @@ mod tests {
                     tooltip: t,
                     active: *id == 11,
                     running: *id != 33,
+                    attention: false,
                 })
                 .collect();
             session_tabs(ui, "t", &specs, |_, _| {})
@@ -1449,6 +1468,7 @@ mod tests {
                     tooltip: t,
                     active: i == 9,
                     running: i % 2 == 0,
+                    attention: false,
                 })
                 .collect();
             let top = ui.min_rect().top();
@@ -1462,6 +1482,66 @@ mod tests {
                 ui.min_rect().width()
             );
         });
+    }
+
+    /// 画一帧（指针不在界面上），数出关闭按钮 × 的笔画数。
+    fn close_strokes(draw: &mut dyn FnMut(&mut Ui)) -> usize {
+        fn count(s: &egui::Shape) -> usize {
+            match s {
+                egui::Shape::Vec(v) => v.iter().map(count).sum(),
+                // 只数斜线：＋ 和分隔线都是横平竖直的
+                egui::Shape::LineSegment { points: [a, b], .. } => {
+                    usize::from(a.x != b.x && a.y != b.y)
+                }
+                _ => 0,
+            }
+        }
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| draw(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().map(|c| count(&c.shape)).sum()
+    }
+
+    #[test]
+    fn inactive_tabs_keep_their_close_button() {
+        // 两个标签、第一个激活：两个 ×，每个两笔
+        let editor = close_strokes(&mut |ui| {
+            let specs = [true, false].map(|active| TabSpec {
+                title: "a.rs",
+                tooltip: "a.rs",
+                active,
+                dirty: false,
+            });
+            tabs(ui, &specs);
+        });
+        let session = close_strokes(&mut |ui| {
+            let specs = [(1, true), (2, false)].map(|(id, active)| SessionTab {
+                id,
+                title: "s",
+                tooltip: "s",
+                active,
+                running: true,
+                attention: false,
+            });
+            session_tabs(ui, "close", &specs, |_, _| {});
+        });
+        let project = close_strokes(&mut |ui| {
+            let specs = [true, false].map(|active| ProjectTab {
+                title: "p",
+                tooltip: "p",
+                active,
+                dirty: false,
+                missing: false,
+                remote: false,
+                attention: false,
+            });
+            project_tabs(ui, &specs, "+", "+", "r");
+        });
+        assert_eq!((editor, session, project), (4, 4, 4));
     }
 
     #[test]

@@ -457,7 +457,9 @@ pub fn show(
                 *a -= lines as f32 * ch;
                 lines
             });
-            term.scroll(acc);
+            let at = ui.input(|i| i.pointer.hover_pos());
+            let (r, c) = cell_at(term, rect, at.unwrap_or(rect.min), cw, ch);
+            term.wheel(acc, r, c);
         }
     }
     handle_selection(term, &resp, rect, cw, ch);
@@ -505,6 +507,8 @@ pub fn show(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
+    scrollbar(term, ui, rect, id);
+
     // 右上角浮层提示：历史回滚“回到最新”、PTY 尺寸与本机面板不一致时的“适配窗口”
     let mut overlay_y = rect.top() + 4.0;
     if term.scrollback() > 0 {
@@ -547,6 +551,44 @@ pub fn show(
 
     ui.data_mut(|d| d.insert_temp(state_id, st));
     TermOutput { clicked, open_path }
+}
+
+const SCROLLBAR_W: f32 = 10.0;
+
+/// 右侧滚动条：有滚动历史时出现，点击或拖动直接跳到对应位置（历史很长时靠滚轮翻不过来）。
+fn scrollbar(term: &mut TermCore, ui: &mut egui::Ui, rect: Rect, id: egui::Id) {
+    let history = term.history_len();
+    if history == 0 || term.alternate_screen() {
+        return;
+    }
+    let track = Rect::from_min_max(Pos2::new(rect.right() - SCROLLBAR_W, rect.top()), rect.max);
+    let resp = ui.interact(track, id.with("scrollbar"), Sense::click_and_drag());
+    let rows = term.size().0 as f32;
+    let thumb_h = (track.height() * rows / (history as f32 + rows)).max(24.0);
+    let travel = (track.height() - thumb_h).max(1.0);
+    if let Some(p) = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.clicked() || resp.dragged())
+    {
+        let from_top = ((p.y - track.top() - thumb_h / 2.0) / travel).clamp(0.0, 1.0);
+        let target = ((1.0 - from_top) * history as f32).round() as i64;
+        term.scroll(target - term.scrollback() as i64);
+    }
+    let from_top = 1.0 - term.scrollback() as f32 / history as f32;
+    let thumb = Rect::from_min_size(
+        Pos2::new(track.left() + 2.0, track.top() + from_top * travel),
+        Vec2::new(SCROLLBAR_W - 4.0, thumb_h),
+    );
+    let strength = if resp.hovered() || resp.dragged() {
+        0.55
+    } else {
+        0.3
+    };
+    ui.painter_at(rect).rect_filled(
+        thumb,
+        3.0,
+        ui.visuals().text_color().gamma_multiply(strength),
+    );
 }
 
 fn cell_at(term: &TermCore, rect: Rect, pos: Pos2, cw: f32, ch: f32) -> (u16, u16) {
@@ -986,6 +1028,133 @@ fn key_bytes(key: egui::Key, m: egui::Modifiers, app_cursor: bool) -> Option<Vec
 mod tests {
     use super::*;
     use egui::{Key, Modifiers};
+
+    #[derive(Default)]
+    struct Sent(std::sync::Mutex<Vec<u8>>);
+    impl rd_workbench::term::RemoteIo for Sent {
+        fn write_input(&self, bytes: &[u8]) -> bool {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            true
+        }
+        fn resize(&self, _: u16, _: u16) {}
+        fn kill(&self) {}
+    }
+
+    /// 在终端上向上滚一格滚轮，返回（发给程序的字节，回看行数）。
+    fn wheel_up(setup: &[u8]) -> (Vec<u8>, usize) {
+        let sent = std::sync::Arc::new(Sent::default());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut screen = setup.to_vec();
+        screen.extend((0..100).flat_map(|i| format!("{i}\r\n").into_bytes()));
+        let mut term = TermCore::remote(
+            1,
+            24,
+            80,
+            &screen,
+            sent.clone(),
+            rx,
+            std::sync::Arc::new(|| {}),
+        );
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(14.0);
+        let at = Pos2::new(100.0, 100.0);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 3.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut t = 0.0;
+        for events in [vec![egui::Event::PointerMoved(at)], vec![wheel]]
+            .into_iter()
+            .chain(std::iter::repeat_n(vec![], 30))
+        {
+            t += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(input, |ui| {
+                show(&mut term, ui, &font, false);
+            });
+            o.textures_delta.clear();
+        }
+        let bytes = sent.0.lock().unwrap().clone();
+        (bytes, term.scrollback())
+    }
+
+    #[test]
+    fn wheel_goes_to_full_screen_programs_and_scrolls_history_otherwise() {
+        // Codex：备用屏幕 + SGR 鼠标上报
+        let (bytes, _) = wheel_up(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        assert!(
+            bytes.starts_with(b"\x1b[<64;"),
+            "{:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        // less 之类：备用屏幕、没开鼠标，换成方向键
+        let (bytes, _) = wheel_up(b"\x1b[?1049h");
+        assert!(
+            bytes.starts_with(b"\x1b[A"),
+            "{:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        // 主屏幕：本地回看，什么都不发
+        let (bytes, back) = wheel_up(b"");
+        assert!(bytes.is_empty() && back > 0, "{bytes:?} {back}");
+    }
+
+    #[test]
+    fn dragging_the_scrollbar_to_the_top_shows_the_oldest_line() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let screen: Vec<u8> = (0..5000)
+            .flat_map(|i| format!("{i}\r\n").into_bytes())
+            .collect();
+        let mut term = TermCore::remote(
+            1,
+            24,
+            80,
+            &screen,
+            std::sync::Arc::new(Sent::default()),
+            rx,
+            std::sync::Arc::new(|| {}),
+        );
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(14.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (from, to) = (Pos2::new(895.0, 480.0), Pos2::new(895.0, 0.0));
+        for (i, events) in [
+            vec![],
+            vec![egui::Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                time: Some(i as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(input, |ui| {
+                show(&mut term, ui, &font, false);
+            });
+            o.textures_delta.clear();
+        }
+        assert_eq!(term.scrollback(), term.history_len());
+        assert!(term.screen().contents().starts_with("0\n"));
+    }
 
     /// 多行粘贴需要确认时，同一批里排在它后面的输入不能越过确认框进程序。真实 PTY：`cat` 把收到的都写进文件。
     /// 依赖 sh / stty，只在 Unix 上运行。

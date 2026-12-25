@@ -289,6 +289,8 @@ pub struct App {
     /// 用户布局偏好（窗口临时缩窄/变矮时不修改）
     pref_left_open: bool,
     pref_right_open: bool,
+    /// 需要用户处理的 AI 会话，每帧更新
+    attention: std::collections::HashSet<u64>,
     pref_bottom_open: bool,
     bottom_maximized: bool,
     show_host: bool,
@@ -416,6 +418,7 @@ impl App {
             prev_focus: DesktopFocus::Editor,
             pref_left_open: true,
             pref_right_open: true,
+            attention: Default::default(),
             pref_bottom_open: false,
             bottom_maximized: false,
             show_host,
@@ -1781,11 +1784,18 @@ impl App {
                     .meta(s.id)
                     .and_then(|m| m.custom_name.clone())
                     .unwrap_or_default();
+                let attention = self.attention.contains(&s.id);
+                let wait = if attention {
+                    self.t(" · 需要处理", " · needs you")
+                } else {
+                    ""
+                };
                 ai_panel::AiTab {
                     id: s.id,
                     title: format!("{name}{badge}"),
-                    tooltip: format!("{name}{proj_tag}"),
+                    tooltip: format!("{name}{proj_tag}{wait}"),
                     running: s.running,
+                    attention,
                     name,
                     custom,
                     other,
@@ -3611,6 +3621,21 @@ impl App {
             self.bottom_maximized,
             self.focus,
         );
+
+        // 哪些 AI 会话需要处理。窗口在前台且 AI 栏里正显示着的那个算看过
+        let watching = ctx.input(|i| i.focused)
+            && !self.remote_ui.is_active()
+            && (eff.show_right || (eff.compact && self.focus == DesktopFocus::RightAi));
+        let watching = self.terms.active_id_in(TermSlot::Ai).filter(|_| watching);
+        self.attention = match self.running.as_ref() {
+            Some(r) => self.terms.attention(&r.state, watching),
+            None => Default::default(),
+        };
+        self.ui_state.attention_projects = self
+            .attention
+            .iter()
+            .filter_map(|id| self.terms.meta(*id)?.project_id.clone())
+            .collect();
 
         egui::Panel::top("project_tabs")
             .frame(egui::Frame::NONE.fill(widgets::project_strip_fill(ui.visuals())))

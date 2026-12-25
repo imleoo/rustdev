@@ -9,7 +9,7 @@ use rd_host::{
     HostState,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         mpsc::{channel, Receiver},
@@ -123,6 +123,8 @@ pub struct Terminals {
     initial_size: [(u16, u16); 2],
     /// 每个项目里右侧 AI 栏最后挂接的会话：切走再切回项目时挂回它，而不是项目里最新的那个
     last_ai: HashMap<String, u64>,
+    /// 用户最后一次看着某个会话的时刻
+    seen: HashMap<u64, Instant>,
 }
 
 impl Terminals {
@@ -146,6 +148,7 @@ impl Terminals {
             failures: Arc::default(),
             initial_size: [(30, 100); 2],
             last_ai: HashMap::new(),
+            seen: HashMap::new(),
         }
     }
 
@@ -206,6 +209,21 @@ impl Terminals {
                     TermSlot::Shell => is_sh,
                 }
             })
+            .collect()
+    }
+
+    /// 需要用户处理的 AI 会话。`watching` 是用户此刻正看着的会话，它记为已看过。
+    pub fn attention(&mut self, host: &HostState, watching: Option<u64>) -> HashSet<u64> {
+        if let Some(id) = watching {
+            self.seen.insert(id, Instant::now());
+        }
+        self.sessions_for(host, TermSlot::Ai)
+            .into_iter()
+            .filter(|s| {
+                let seen = self.seen.get(&s.id).copied();
+                host.mgr.get(s.id).is_some_and(|x| x.needs_attention(seen))
+            })
+            .map(|s| s.id)
             .collect()
     }
 
@@ -729,6 +747,36 @@ mod tests {
         assert!(got.contains("#1") && got.contains("#2"), "{got}");
         assert_eq!(t.error.as_deref(), Some(got.as_str()));
         assert_eq!(t.poll(None, false), None, "同一批失败不重复返回");
+    }
+
+    /// 干活（持续输出几秒）后停下来的会话要提醒；看过之后不再提醒。
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_stops_after_working_needs_attention_until_watched() {
+        let host = HostState::new(
+            Arc::new(Identity::generate().unwrap()),
+            Arc::new(ToolRegistry::from_tools([])),
+            rd_host::projects::ProjectRegistry::new(),
+        );
+        let spec = rd_host::session::SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "i=0; while [ $i -lt 8 ]; do echo working; i=$((i+1)); sleep 0.5; done; sleep 30"
+                    .into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+        };
+        let id = host.mgr.create("worker", spec).unwrap().id;
+        let mut t = Terminals::new(Arc::new(|| {}));
+        assert!(t.attention(&host, None).is_empty(), "刚启动不提醒");
+        wait(|| t.attention(&host, None).contains(&id).then_some(()));
+        assert!(t.attention(&host, Some(id)).is_empty(), "正看着就清掉");
+        assert!(t.attention(&host, None).is_empty(), "看过之后不再提醒");
+        t.close(id, &host);
     }
 
     #[test]

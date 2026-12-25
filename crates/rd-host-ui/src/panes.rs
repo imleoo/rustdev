@@ -22,6 +22,8 @@ use std::collections::HashMap;
 pub struct UiState {
     pub commit_msg: String,
     commits_seen: u64,
+    /// 有 AI 会话需要处理的项目 id
+    pub attention_projects: std::collections::HashSet<String>,
     /// 源代码管理里的分支列表是否展开
     branches_open: bool,
     confirm: Option<Confirm>,
@@ -573,13 +575,14 @@ pub fn project_tabs(
     let mut specs: Vec<widgets::ProjectTab> = rows
         .iter()
         .map(
-            |(_, name, missing, selected, dirty, tip)| widgets::ProjectTab {
+            |(id, name, missing, selected, dirty, tip)| widgets::ProjectTab {
                 title: name,
                 tooltip: tip,
                 active: *selected,
                 dirty: *dirty,
                 missing: *missing,
                 remote: false,
+                attention: st.attention_projects.contains(id),
             },
         )
         .collect();
@@ -590,6 +593,7 @@ pub fn project_tabs(
         dirty: t.dirty,
         missing: false,
         remote: true,
+        attention: false,
     }));
     let out = widgets::project_tabs(
         ui,

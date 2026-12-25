@@ -59,6 +59,8 @@ pub struct AiTab {
     pub tooltip: String,
     /// 进程还在跑
     pub running: bool,
+    /// 需要用户处理
+    pub attention: bool,
     /// 会话显示名，结束确认里用
     pub name: String,
     /// 用户自定义的名字，重命名对话框的初值
@@ -121,6 +123,7 @@ pub fn header(ui: &mut Ui, h: &AiHeader, tool: &mut String, extra: impl FnOnce(&
             tooltip: &t.tooltip,
             active: h.active == Some(t.id),
             running: t.running,
+            attention: t.attention,
         })
         .collect();
     let mut tab_out = widgets::SessionTabsOut::default();
@@ -277,6 +280,7 @@ mod tests {
             title: format!("{long}{name}"),
             tooltip: name.into(),
             running: true,
+            attention: false,
             name: name.into(),
             custom: format!("custom-{id}"),
             other,

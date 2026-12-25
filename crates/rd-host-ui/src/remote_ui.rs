@@ -2020,6 +2020,7 @@ fn ai_pane(
         .map(|s| {
             let running = s.running && !(active == Some(s.id) && active_exited);
             ai_panel::AiTab {
+                attention: false,
                 id: s.id,
                 title: if s.attached > 0 {
                     format!("{} +{}", s.name, s.attached)
