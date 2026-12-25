@@ -63,8 +63,8 @@ ROWS = [
   ['仅本地通知：App 与宿主机保持连接时提醒，没有服务端推送', '有（agent 需要你时提醒）', '有（任务完成、需要决策时推送）', '—'],
   ['Local notifications only, while the app stays connected; no server push', 'Yes (pings you when an agent needs you)', 'Yes (pushed when a task finishes or needs a decision)', '—']),
  ('成熟度', 'Maturity',
-  ['0.4.1 预览版；真机验证不完整；没有 iOS', 'GitHub 约 20 万星标；手机端已上架商店', '官方功能', '官方功能；Remote 于 2026-06-25 正式可用'],
-  ['0.4.1 preview; real-device verification incomplete; no iOS', 'About 200k GitHub stars; phone app is in the stores', 'Official feature', 'Official feature; Remote reached general availability on 2026-06-25']),
+  ['0.4.2 预览版；真机验证不完整；没有 iOS', 'GitHub 约 20 万星标；手机端已上架商店', '官方功能', '官方功能；Remote 于 2026-06-25 正式可用'],
+  ['0.4.2 preview; real-device verification incomplete; no iOS', 'About 200k GitHub stars; phone app is in the stores', 'Official feature', 'Official feature; Remote reached general availability on 2026-06-25']),
 ]
 
 SRC = [

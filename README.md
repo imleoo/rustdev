@@ -6,7 +6,7 @@
 
 <p align="center">
   Continue your CLI AI coding sessions from your phone<br>
-  <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.1">Download</a> ·
+  <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.2">Download</a> ·
   <a href="https://b517.com/">Website</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
@@ -15,7 +15,7 @@ English | [简体中文](README.zh-CN.md)
 
 Step away from your computer and keep driving the CLI AI coding session running on it (claude / codex / codebuddy / agy) from your phone, review the project and its Git changes, and edit Markdown. Traffic between phone and computer is end-to-end encrypted through a relay server, which **only forwards ciphertext and cannot see terminal content**.
 
-> **Preview `0.4.1`.** The phone client is Android only. The packages have **not been fully verified on real devices and are not code-signed or notarized**, so treat them as a trial. See [Known limits](docs/Remote-Dev-Known-Limits.md).
+> **Preview `0.4.2`.** The phone client is Android only. The packages have **not been fully verified on real devices and are not code-signed or notarized**, so treat them as a trial. See [Known limits](docs/Remote-Dev-Known-Limits.md).
 
 | Phone: sessions | Phone: terminal | Desktop host |
 |---|---|---|
@@ -25,14 +25,14 @@ The screenshots show demo data. Phone screenshots are rendered from the real app
 
 ## Download
 
-Get the packages from **[Releases · v0.4.1](https://github.com/imleoo/rustdev/releases/tag/v0.4.1)**. Each file has a SHA-256 in `SHA256SUMS`.
+Get the packages from **[Releases · v0.4.2](https://github.com/imleoo/rustdev/releases/tag/v0.4.2)**. Each file has a SHA-256 in `SHA256SUMS`.
 
 | Platform | File | Install notes |
 |---|---|---|
-| Android phone | `RustDev-Android-0.4.1.apk` | Allow “install unknown apps”. arm64 devices only; **not a Google Play build** |
+| Android phone | `RustDev-Android-0.4.2.apk` | Allow “install unknown apps”. arm64 devices only; **not a Google Play build** |
 | macOS (Apple silicon) | `RustDev-Host-macos-arm64.zip` | Unzip to `RustDev Host.app`. Ad-hoc signed, not notarized: first launch via **right-click → Open**, or allow it in System Settings → Privacy & Security |
 | Windows 10/11 x64 | `RustDev-Host-setup.exe` (installer) or `rd-host-windows-x86_64.zip` | No Authenticode signature; SmartScreen warns “unknown publisher”: More info → Run anyway |
-| Linux x86_64 | `rustdev-host_0.4.1-1_amd64.deb` or `RustDev-Host-linux-x86_64.tar.gz` | **Ubuntu 24.04 or newer** (libc6 ≥ 2.39); `sudo apt install ./rustdev-host_0.4.1-1_amd64.deb` |
+| Linux x86_64 | `rustdev-host_0.4.2-1_amd64.deb` or `RustDev-Host-linux-x86_64.tar.gz` | **Ubuntu 24.04 or newer** (libc6 ≥ 2.39); `sudo apt install ./rustdev-host_0.4.2-1_amd64.deb` |
 
 Verify: download `SHA256SUMS`, then `shasum -a 256 -c SHA256SUMS --ignore-missing` (Linux: `sha256sum -c --ignore-missing`); on Windows compare with `Get-FileHash <file> -Algorithm SHA256`.
 
@@ -63,7 +63,7 @@ Orca, and the official Claude and Codex phone apps.
 | **Cost** | Free; self-hosting needs a server | Free and open source (MIT); bring your own AI subscription | Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise) | Requires a ChatGPT account with Codex access |
 | **Phone app open source** | Yes (Apache-2.0) | Yes (MIT) | No | No |
 | **Push notifications** | Local notifications only, while the app stays connected; no server push | Yes (pings you when an agent needs you) | Yes (pushed when a task finishes or needs a decision) | — |
-| **Maturity** | 0.4.1 preview; real-device verification incomplete; no iOS | About 200k GitHub stars; phone app is in the stores | Official feature | Official feature; Remote reached general availability on 2026-06-25 |
+| **Maturity** | 0.4.2 preview; real-device verification incomplete; no iOS | About 200k GitHub stars; phone app is in the stores | Official feature | Official feature; Remote reached general availability on 2026-06-25 |
 
 **Which to pick**
 
