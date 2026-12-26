@@ -49,7 +49,7 @@ fn euid() -> u32 {
 /// 确保 socket 所在目录存在，且只有当前用户能进入：不存在就以 0700 创建；
 /// 已存在则必须是真实目录（不是符号链接）、属于当前用户、组和其他人没有任何权限，否则拒绝。
 #[cfg(unix)]
-fn prepare_dir(dir: &Path) -> Result<()> {
+pub(crate) fn prepare_dir(dir: &Path) -> Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) => {
             if !m.is_dir() {
@@ -463,6 +463,9 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         // 项目、文件、git 只经远端通道提供，本机通道不开放
         ClientMsg::ListProjects
         | ClientMsg::ProjectReq { .. }
+        | ClientMsg::UploadImage { .. }
+        | ClientMsg::GithubRepos { .. }
+        | ClientMsg::CloneRepo { .. }
         | ClientMsg::ListDir { .. }
         | ClientMsg::ReadFile { .. }
         | ClientMsg::NewSessionInProject { .. }

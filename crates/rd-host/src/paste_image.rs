@@ -57,7 +57,7 @@ fn worker() -> &'static Mutex<mpsc::Sender<Job>> {
 }
 
 /// 解码手机发来的 PNG/JPEG，转成剪贴板需要的 RGBA。
-fn decode(data: &[u8]) -> Result<arboard::ImageData<'static>> {
+pub(crate) fn decode(data: &[u8]) -> Result<arboard::ImageData<'static>> {
     if data.is_empty() {
         anyhow::bail!("没有图片数据");
     }

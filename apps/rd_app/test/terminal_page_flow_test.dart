@@ -1,6 +1,8 @@
 // 终端页与会话切换状态机的衔接：失败只认领自己的、被别的页面压住时不误弹、输入丢弃要提示。
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:rd_app/clipboard_image.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/remote_terminal.dart';
 import 'package:rd_app/terminal_page.dart';
@@ -84,6 +86,27 @@ void main() {
     nav.pop(); // 关掉文件页，终端页重新成为最上层
     await t.pumpAndSettle();
     expect(onHome(t), isTrue, reason: '回到最上层后补做退出');
+    await finish(t);
+  });
+
+  testWidgets('从相册传图：路径按光标位置填进撰写栏，不自动发送', (t) async {
+    ClipboardImage.picker = () async => Uint8List.fromList([1, 2, 3]);
+    addTearDown(() => ClipboardImage.picker = null);
+    await openFrom(t, attach: 3);
+    net.current.emit(attached(3));
+    net.current.emit(snapshot());
+    await t.pump();
+    await t.tap(find.byTooltip('展开撰写栏'));
+    await t.pump();
+    await t.enterText(find.byType(TextField), '看一下');
+    await t.tap(find.byTooltip('从相册上传图片'));
+    await t.pump();
+    expect(net.current.uploads.single.$2, [1, 2, 3]);
+    net.current.emit(HostEvent.imageUploaded(id: net.current.uploads.single.$1, path: r'C:\Users\A B\img-1.png'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(t.widget<TextField>(find.byType(TextField)).controller!.text, r'看一下 "C:\Users\A B\img-1.png" ');
+    expect(net.current.inputs, isEmpty, reason: '由用户补充文字后自己发送');
     await finish(t);
   });
 

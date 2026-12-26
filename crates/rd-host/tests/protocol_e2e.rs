@@ -11,7 +11,7 @@ use rd_core::{
     e2e::{self, Conn},
     link::Link,
     noise::Identity,
-    proto::{ClientMsg, HostMsg, MsgConn, PROTO_VERSION},
+    proto::{ClientMsg, ClonedRepo, HostMsg, MsgConn, PROTO_VERSION},
     proto::{ProjectRequest, ProjectResult},
     wire::{Frame, FrameType},
 };
@@ -510,18 +510,45 @@ async fn bad_requests_get_errors_not_crashes() {
     }
 }
 
-/// 两端版本必须完全一致：比当前新的和旧的都拒绝。
+/// 大版本不同才拒绝。
 #[tokio::test]
-async fn wrong_protocol_version_is_refused() {
-    refused(PROTO_VERSION + 1).await;
-    refused(PROTO_VERSION - 1).await;
+async fn another_major_protocol_version_is_refused() {
+    refused(9).await;
+    refused(1100).await;
+}
+
+/// 同一大版本：旧客户端拿回自己的版本号（它要求完全一致），更新的客户端拿到宿主机的版本。
+#[tokio::test]
+async fn the_same_major_version_is_served_at_the_lower_minor() {
+    for (offer, agreed) in [(10, 10), (11, 11), (PROTO_VERSION + 1, PROTO_VERSION)] {
+        let client = Identity::generate().unwrap();
+        let stack = start(&[&client]).await;
+        let mut m = handshake(&stack, &client, offer).await;
+        assert_eq!(
+            timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(),
+            HostMsg::Hello { version: agreed }
+        );
+        m.send(&ClientMsg::ListTools).await.unwrap();
+        assert!(matches!(
+            timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap(),
+            HostMsg::Tools(_)
+        ));
+    }
 }
 
 async fn refused(version: u16) {
     let client = Identity::generate().unwrap();
     let stack = start(&[&client]).await;
-    // 手工走握手，发送错误版本
-    let mut link = Link::connect(&stack.url, &client, None).await.unwrap();
+    let mut m = handshake(&stack, &client, version).await;
+    match timeout(T, m.recv::<HostMsg>()).await.unwrap() {
+        Ok(HostMsg::Error(_)) | Err(_) => {}
+        other => panic!("版本不符必须被拒绝：{other:?}"),
+    }
+}
+
+/// 手工走握手，发送指定版本号。
+async fn handshake(stack: &Stack, client: &Identity, version: u16) -> MsgConn {
+    let mut link = Link::connect(&stack.url, client, None).await.unwrap();
     link.tx
         .send(Frame::new(FrameType::Route, 0, stack.host_pub.clone()))
         .await
@@ -533,12 +560,55 @@ async fn refused(version: u16) {
         }
     };
     let conn = Conn::opened(opened, link.tx.clone(), link.rx).unwrap();
-    let mut m = MsgConn::new(e2e::initiate(conn, &client, &stack.host_pub).await.unwrap());
+    let mut m = MsgConn::new(e2e::initiate(conn, client, &stack.host_pub).await.unwrap());
     m.send(&ClientMsg::Hello { version }).await.unwrap();
-    match timeout(T, m.recv::<HostMsg>()).await.unwrap() {
-        Ok(HostMsg::Error(_)) | Err(_) => {}
-        other => panic!("版本不符必须被拒绝：{other:?}"),
+    m
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_uploaded_image_lands_in_a_host_file_and_bad_data_is_refused_by_id() {
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    // 1×1 的合法 PNG
+    let png = hex::decode(concat!(
+        "89504e470d0a1a0a0000000d4948445200000001000000010806000000",
+        "1f15c4890000000d4944415478da63fcffff3f030008fc02fe712f12ca",
+        "0000000049454e44ae426082"
+    ))
+    .unwrap();
+    async fn reply(m: &mut MsgConn) -> (u64, Result<String, String>) {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                if let HostMsg::ImageUploaded { id, result } = m.recv().await.unwrap() {
+                    return (id, result);
+                }
+            }
+        })
+        .await
+        .expect("no upload reply")
     }
+    m.send(&ClientMsg::UploadImage {
+        id: 1,
+        data: png.clone(),
+    })
+    .await
+    .unwrap();
+    let (id, path) = reply(&mut m).await;
+    let path = std::path::PathBuf::from(path.expect("upload failed"));
+    assert_eq!(id, 1);
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+    std::fs::remove_file(path).unwrap();
+
+    m.send(&ClientMsg::UploadImage {
+        id: 2,
+        data: b"not an image".to_vec(),
+    })
+    .await
+    .unwrap();
+    let (id, result) = reply(&mut m).await;
+    assert_eq!(id, 2);
+    assert!(result.is_err());
 }
 
 #[tokio::test]
@@ -1959,4 +2029,122 @@ fn diff(project: &str, path: &str) -> ClientMsg {
             path: Some(path.into()),
         },
     }
+}
+
+/// 本地仓库当远端，不需要网络。
+fn source_repo(tag: &str) -> (std::path::PathBuf, String) {
+    let root = std::env::temp_dir().join(format!("rd-clone-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let origin = root.join("origin");
+    std::fs::create_dir_all(&origin).unwrap();
+    std::fs::create_dir_all(root.join("into")).unwrap();
+    std::fs::write(origin.join("a.txt"), "hello").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "a.txt"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "x",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&origin)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "git {args:?}");
+    }
+    let url = format!("file://{}", origin.display());
+    (root, url)
+}
+
+async fn clone_reply(
+    m: &mut MsgConn,
+    id: u64,
+    source: &str,
+    parent: &std::path::Path,
+) -> Result<ClonedRepo, String> {
+    m.send(&ClientMsg::CloneRepo {
+        id,
+        source: source.into(),
+        parent: parent.to_string_lossy().into_owned(),
+    })
+    .await
+    .unwrap();
+    match timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+        HostMsg::Cloned { id: got, result } => {
+            assert_eq!(got, id);
+            result
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_opens_a_project_and_a_failed_one_leaves_nothing_behind() {
+    let (root, url) = source_repo("ok");
+    let into = root.join("into");
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+
+    let cloned = clone_reply(&mut m, 1, &url, &into).await.unwrap();
+    assert!(cloned.path.ends_with("origin") && !cloned.project.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(into.join("origin/a.txt")).unwrap(),
+        "hello"
+    );
+
+    // 目标已存在：拒绝，原目录不动
+    assert!(clone_reply(&mut m, 2, &url, &into).await.is_err());
+    assert!(into.join("origin/a.txt").exists());
+
+    // 远端不存在：报错，不留下半个目录
+    let missing = format!("file://{}/nothing", root.display());
+    assert!(clone_reply(&mut m, 3, &missing, &into).await.is_err());
+    assert!(!into.join("nothing").exists());
+
+    assert!(clone_reply(&mut m, 4, "ext::sh -c id", &into)
+        .await
+        .is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_goes_on_after_the_client_disconnects() {
+    let (root, url) = source_repo("gone");
+    let target = root.join("into/origin/a.txt");
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    m.send(&ClientMsg::CloneRepo {
+        id: 1,
+        source: url,
+        parent: root.join("into").to_string_lossy().into_owned(),
+    })
+    .await
+    .unwrap();
+    // 一个后续请求的应答到了，说明宿主机已经收下克隆请求
+    m.send(&ClientMsg::ListTools).await.unwrap();
+    loop {
+        if let HostMsg::Tools(_) = timeout(T, m.recv::<HostMsg>()).await.unwrap().unwrap() {
+            break;
+        }
+    }
+    m.close().await;
+    timeout(T, async {
+        while !target.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("断线后克隆没有完成");
+    let _ = std::fs::remove_dir_all(root);
 }

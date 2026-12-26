@@ -26,6 +26,12 @@ catalog! {
     CreateDirFailed => "无法创建目录 {0}：{1}", "Cannot create folder {0}: {1}";
     GitNotRunnable => "无法运行 git", "Cannot run git";
     GitInitFailed => "git init 失败：{0}", "git init failed: {0}";
+    CloneBadSource => "不认识的仓库地址：请填 owner/name 或 https / ssh 地址", "Unrecognized repository address: use owner/name or an https / ssh URL";
+    CloneFailed => "克隆失败：{0}", "Clone failed: {0}";
+    CloneBusy => "宿主机上正在进行的克隆太多，请稍后再试", "Too many clones are running on the host; try again later";
+    GhMissing => "宿主机没有安装 GitHub CLI（gh），无法列出仓库；仍可直接填写仓库地址", "GitHub CLI (gh) is not installed on the host, so repositories cannot be listed; you can still enter an address";
+    GhNotLoggedIn => "宿主机还没有登录 GitHub：在宿主机的 shell 会话里运行 gh auth login，然后重试", "The host is not signed in to GitHub: run gh auth login in a shell session on the host, then retry";
+    GhFailed => "读取 GitHub 仓库失败：{0}", "Cannot read GitHub repositories: {0}";
     TakeGone => "进程已退出、已被替换，或不是可接管的工具", "the process has exited, was replaced, or is not a tool that can be taken over";
     TakeInProgress => "这个进程正在被另一个客户端接管", "another client is taking over this process";
     TakeChanged => "这个进程现在对应的是 {0} 在 {1} 的会话 {2}，和你确认的不一样；没有动原进程，请刷新列表后重新确认", "this process now holds session {2} of {0} in {1}, not the one you confirmed; it was left untouched, refresh the list and confirm again";

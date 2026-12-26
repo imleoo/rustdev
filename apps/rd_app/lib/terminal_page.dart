@@ -211,6 +211,41 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
     }
   }
 
+  bool _uploading = false;
+
+  /// 从相册选图，传到宿主机，把文件路径填进撰写栏，由用户补充文字后发送。
+  Future<void> _uploadImage() async {
+    if (_uploading) return;
+    _uploading = true;
+    try {
+      final bytes = await ClipboardImage.pick();
+      if (!mounted || bytes == null || bytes.isEmpty) return;
+      _snack('正在上传图片…');
+      final path = await widget.remote.uploadImage(bytes);
+      if (!mounted) return;
+      _insertPath(path);
+      _snack('图片已上传，路径已填入撰写栏');
+    } catch (e) {
+      if (!mounted) return;
+      _snack('图片上传失败：$e');
+    } finally {
+      _uploading = false;
+    }
+  }
+
+  /// 在光标处插入路径（含空白时加引号），两侧与已有文字隔开。
+  void _insertPath(String path) {
+    final value = _composerController.value;
+    final at = value.selection.isValid ? value.selection : TextSelection.collapsed(offset: value.text.length);
+    final before = value.text.substring(0, at.start);
+    final quoted = path.contains(RegExp(r'\s')) ? '"$path"' : path;
+    final inserted = '${before.isEmpty || before.endsWith(' ') || before.endsWith('\n') ? '' : ' '}$quoted ';
+    _composerController.value = TextEditingValue(
+      text: value.text.replaceRange(at.start, at.end, inserted),
+      selection: TextSelection.collapsed(offset: at.start + inserted.length),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = widget.remote;
@@ -306,14 +341,18 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
                       ),
               ),
               if (_composerOpen)
-                _Composer(
-                  controller: _composerController,
-                  focusNode: _composerFocus,
-                  onSend: (text) {
-                    widget.remote.sendComposer(text);
-                    _composerController.clear();
-                  },
-                  onPasteImage: _pasteImage,
+                ValueListenableBuilder<int>(
+                  valueListenable: widget.remote.hostMinor,
+                  builder: (_, _, _) => _Composer(
+                    controller: _composerController,
+                    focusNode: _composerFocus,
+                    onSend: (text) {
+                      widget.remote.sendComposer(text);
+                      _composerController.clear();
+                    },
+                    onPasteImage: widget.remote.canPasteImage ? _pasteImage : null,
+                    onUploadImage: widget.remote.canUploadOrClone ? _uploadImage : null,
+                  ),
                 ),
               _ShortcutBar(remote: r),
             ],
@@ -348,11 +387,13 @@ class _StateDot extends StatelessWidget {
 /// 发送时整段一次写入终端（bracketed paste 包裹），再回车。与 xterm 的逐键输入共存：
 /// 点终端任意处回到逐键输入，点撰写栏的发送按钮整段提交。
 class _Composer extends StatelessWidget {
-  const _Composer({required this.controller, required this.focusNode, required this.onSend, required this.onPasteImage});
+  const _Composer({required this.controller, required this.focusNode, required this.onSend, required this.onPasteImage, required this.onUploadImage});
   final TextEditingController controller;
   final FocusNode focusNode;
   final void Function(String text) onSend;
-  final VoidCallback onPasteImage;
+  /// 为空表示宿主机版本不支持，不显示按钮
+  final VoidCallback? onPasteImage;
+  final VoidCallback? onUploadImage;
 
   @override
   Widget build(BuildContext context) {
@@ -381,7 +422,15 @@ class _Composer extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
-          Padding(
+          if (onUploadImage != null) Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: IconButton(
+              onPressed: onUploadImage,
+              icon: const Icon(Icons.add_photo_alternate_outlined),
+              tooltip: '从相册上传图片',
+            ),
+          ),
+          if (onPasteImage != null) Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: IconButton(
               onPressed: onPasteImage,

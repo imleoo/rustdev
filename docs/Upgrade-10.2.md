@@ -1,28 +1,19 @@
-# Upgrading to protocol 11
+# Upgrading to protocol 10.2
 
-Protocol 11 (unreleased, on `main` since `bcb130f`) does not work with protocol 10 (0.4.1 and 0.4.2). Host and phone app must be upgraded together. The relay does not check this version and needs no upgrade.
+10.2 (unreleased) works with 10.0 (0.4.1 and 0.4.2) and 10.1 (builds from `main`): host and phone app can be upgraded in either order. A new feature is available once both ends have it. The relay needs no upgrade. Rules: [Protocol-Compatibility.md](Protocol-Compatibility.md).
 
-## What to upgrade
+| Host | Phone app | Image paste | Gallery upload, clone |
+|---|---|---|---|
+| 10.2 | 10.2 | yes | yes |
+| 10.2 | 10.0 / 10.1 | if the app has it | no |
+| 10.0 | 10.2 | hidden | hidden |
+| 10.1 | 10.2 | yes | hidden |
 
-| Component | Upgrade | Note |
-|---|---|---|
-| Desktop host (`rd-host-ui`, `rd-host`, `rd-host-tui`) | Yes | Restart it after installing |
-| `rd-cli` | Yes | |
-| Android app | Yes | Same signing key as the installed app |
-| Relay (`rd-server`) | No | |
-
-## Order
-
-```mermaid
-flowchart LR
-  A[Build host and APK] --> B[Install host] --> C[Install APK] --> D[Quit and reopen host] --> E[Verify]
-```
-
-The phone cannot connect between steps C and D. Do this at the computer: restarting the host ends every CLI session running in it, and it cannot be done from the phone once the app is upgraded.
+Restarting the host ends every CLI session running in it, so do step 5 when that is acceptable.
 
 ## Steps (macOS host, Android phone)
 
-Build from a commit newer than `bcb130f`: the phone app at `bcb130f` itself does not compile.
+Build the host and the app from the same commit.
 
 1. Build and package the host. The relay address and pin come from `server.yaml` or `RD_SERVER` / `RD_PIN`.
 
@@ -60,17 +51,20 @@ Linux and Windows hosts: package with `scripts/package-linux-deb.sh` or `scripts
 
 | Check | Expected |
 |---|---|
-| Connect from the phone | Session list opens, no protocol mismatch message |
+| Install the APK before restarting the host, then connect | Session list opens; gallery and clone buttons are hidden |
+| Connect after the restart | The gallery button and the clone button on the projects page appear |
+| Projects page, clone button, pick a GitHub repository | It appears in the project list |
 | Tap an image in a project | Preview opens, pinch zoom works |
 | Open a Markdown file with a local image | Image is shown |
 | Copy an image on the phone, open the compose bar, tap the image button | The AI CLI receives the image |
+| Open the compose bar, tap the gallery button, pick a photo | A host file path appears in the compose bar; after sending, the AI CLI can read the image |
 | Leave an AI CLI waiting for confirmation | The session is marked in the list |
 
-A protocol mismatch message means one side is still old, usually a host that was not restarted.
+A protocol mismatch message means the major versions differ.
 
 ## Rollback
 
-Roll back both sides.
+Either side can be rolled back on its own.
 
 1. Quit the host, move the previous app back to `/Applications`, open it.
 2. Install the 0.4.2 APK from the GitHub release with `adb install -r --user 0`. It must be signed with the same key as the installed app. Not tested.

@@ -10,7 +10,7 @@ part 'client.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `decode_key`, `load_identity_from_params`, `on_message`, `project_event`, `project`, `request`, `rt`, `run`, `send`, `to_event`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Bridge`, `Cmd`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// 生成一把新的设备密钥，返回两行 hex（私钥、公钥）。不落盘：由 Dart 侧写进 Android Keystore 保护的安全存储。
@@ -38,6 +38,16 @@ abstract class RdClient implements RustOpaqueInterface {
     required int cols,
   });
 
+  /// 列出宿主机上某个目录的子目录，空串是主目录；应答是 `Browse`。
+  void browseDir({required String path});
+
+  /// 把仓库克隆到宿主机的 `parent` 目录下；应答是带同一个 `id` 的 `Cloned`。
+  void cloneRepo({
+    required PlatformInt64 id,
+    required String source,
+    required String parent,
+  });
+
   /// 主动关闭连接。会话在宿主机上继续运行。
   void close();
 
@@ -55,6 +65,9 @@ abstract class RdClient implements RustOpaqueInterface {
   void gitDiff({required String project, String? path});
 
   void gitStatus({required String project});
+
+  /// 列出宿主机上 `gh` 账号的 GitHub 仓库；应答是带同一个 `id` 的 `GithubRepos`。
+  void githubRepos({required PlatformInt64 id});
 
   /// 写入输入。`session` 是产生这次输入时界面上显示的会话：宿主机当前挂的不是它（刚切走）就丢弃，不会写进新会话。
   /// 目标必须由 Dart 在产生输入时给出：在 Rust 侧出队时再绑定，会把旧画面上敲的字标成新会话的。
@@ -88,6 +101,9 @@ abstract class RdClient implements RustOpaqueInterface {
     required int cols,
   });
 
+  /// 协商出的小版本号：界面据此隐藏旧宿主机不支持的功能。
+  int protocolMinor();
+
   /// 从 `offset` 起读一段原始字节（PDF 预览用），应答是 `HostEvent::Bytes`。
   /// 单次与整份文件的上限由宿主机限制。
   void readBytes({
@@ -117,6 +133,9 @@ abstract class RdClient implements RustOpaqueInterface {
     required String cwd,
     required String sessionId,
   });
+
+  /// 传一张图片到宿主机临时目录；应答是带同一个 `id` 的 `ImageUploaded`。
+  void uploadImage({required PlatformInt64 id, required List<int> data});
 
   /// 覆盖保存一个已存在的 Markdown 文件。`base_rev` 取自读取时的 `HostEvent::File.rev`；
   /// 宿主机上的文件之后被改过会返回以 `conflict` 开头的错误。
@@ -264,6 +283,32 @@ class ExternalInfo {
 /// 本机进程里工具自己报告的状态。只有明确报告 `Idle` 才算空闲，其余一律按「可能正在工作」处理。
 enum ExternalStatus { idle, busy, unknown }
 
+class GithubRepo {
+  /// `owner/name`
+  final String fullName;
+  final String description;
+  final bool private;
+
+  const GithubRepo({
+    required this.fullName,
+    required this.description,
+    required this.private,
+  });
+
+  @override
+  int get hashCode =>
+      fullName.hashCode ^ description.hashCode ^ private.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GithubRepo &&
+          runtimeType == other.runtimeType &&
+          fullName == other.fullName &&
+          description == other.description &&
+          private == other.private;
+}
+
 @freezed
 sealed class HostEvent with _$HostEvent {
   const HostEvent._();
@@ -294,6 +339,35 @@ sealed class HostEvent with _$HostEvent {
   /// 挂接、新建、接管会话失败。与 `Error` 分开，让界面确定是自己的切换请求失败了。
   const factory HostEvent.switchFailed({required String message}) =
       HostEvent_SwitchFailed;
+
+  /// `github_repos` 的应答：`error` 非空时 `repos` 为空。
+  const factory HostEvent.githubRepos({
+    required PlatformInt64 id,
+    required List<GithubRepo> repos,
+    String? error,
+  }) = HostEvent_GithubRepos;
+
+  /// `clone_repo` 的应答：`path` 与 `error` 恰有一个非空。
+  const factory HostEvent.cloned({
+    required PlatformInt64 id,
+    String? path,
+    String? error,
+  }) = HostEvent_Cloned;
+
+  /// `browse_dir` 的应答：宿主机上一个目录的子目录。
+  const factory HostEvent.browse({
+    required String path,
+    String? parent,
+    required List<String> dirs,
+    required bool truncated,
+  }) = HostEvent_Browse;
+
+  /// `upload_image` 的应答：`path` 与 `error` 恰有一个非空。
+  const factory HostEvent.imageUploaded({
+    required PlatformInt64 id,
+    String? path,
+    String? error,
+  }) = HostEvent_ImageUploaded;
   const factory HostEvent.projects({required List<ProjectInfo> list}) =
       HostEvent_Projects;
   const factory HostEvent.dir({

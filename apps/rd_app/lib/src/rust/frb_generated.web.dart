@@ -95,6 +95,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExternalStatus dco_decode_external_status(dynamic raw);
 
   @protected
+  GithubRepo dco_decode_github_repo(dynamic raw);
+
+  @protected
   HostEvent dco_decode_host_event(dynamic raw);
 
   @protected
@@ -114,6 +117,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ExternalInfo> dco_decode_list_external_info(dynamic raw);
+
+  @protected
+  List<GithubRepo> dco_decode_list_github_repo(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -242,6 +248,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExternalStatus sse_decode_external_status(SseDeserializer deserializer);
 
   @protected
+  GithubRepo sse_decode_github_repo(SseDeserializer deserializer);
+
+  @protected
   HostEvent sse_decode_host_event(SseDeserializer deserializer);
 
   @protected
@@ -265,6 +274,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ExternalInfo> sse_decode_list_external_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<GithubRepo> sse_decode_list_github_repo(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -413,6 +425,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_github_repo(GithubRepo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_host_event(HostEvent self, SseSerializer serializer);
 
   @protected
@@ -436,6 +451,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_external_info(
     List<ExternalInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_github_repo(
+    List<GithubRepo> self,
     SseSerializer serializer,
   );
 

@@ -200,6 +200,14 @@ impl From<rd_core::proto::ProjectInfo> for ProjectInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct GithubRepo {
+    /// `owner/name`
+    pub full_name: String,
+    pub description: String,
+    pub private: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct DirEntry {
     pub name: String,
     pub is_dir: bool,
@@ -242,6 +250,31 @@ pub enum HostEvent {
     /// 挂接、新建、接管会话失败。与 `Error` 分开，让界面确定是自己的切换请求失败了。
     SwitchFailed {
         message: String,
+    },
+    /// `github_repos` 的应答：`error` 非空时 `repos` 为空。
+    GithubRepos {
+        id: i64,
+        repos: Vec<GithubRepo>,
+        error: Option<String>,
+    },
+    /// `clone_repo` 的应答：`path` 与 `error` 恰有一个非空。
+    Cloned {
+        id: i64,
+        path: Option<String>,
+        error: Option<String>,
+    },
+    /// `browse_dir` 的应答：宿主机上一个目录的子目录。
+    Browse {
+        path: String,
+        parent: Option<String>,
+        dirs: Vec<String>,
+        truncated: bool,
+    },
+    /// `upload_image` 的应答：`path` 与 `error` 恰有一个非空。
+    ImageUploaded {
+        id: i64,
+        path: Option<String>,
+        error: Option<String>,
     },
     Projects {
         list: Vec<ProjectInfo>,
@@ -419,6 +452,17 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::Detached => HostEvent::Detached,
         HostMsg::Error(message) => HostEvent::Error { message },
         HostMsg::SwitchFailed(message) => HostEvent::SwitchFailed { message },
+        HostMsg::ImageUploaded { id, result } => {
+            let (path, error) = match result {
+                Ok(path) => (Some(path), None),
+                Err(error) => (None, Some(error)),
+            };
+            HostEvent::ImageUploaded {
+                id: id as i64,
+                path,
+                error,
+            }
+        }
         HostMsg::Projects(l) => HostEvent::Projects {
             list: l.into_iter().map(Into::into).collect(),
         },
@@ -464,9 +508,43 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         HostMsg::External(list) => HostEvent::Externals {
             list: list.into_iter().map(Into::into).collect(),
         },
-        // Browse/Opened 在 App 侧暂不用；带状态的几种在 [`Bridge::on_message`] 里处理
-        HostMsg::Browse(_)
-        | HostMsg::Opened { .. }
+        HostMsg::GithubRepos { id, result } => {
+            let (repos, error) = match result {
+                Ok(repos) => (repos, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            HostEvent::GithubRepos {
+                id: id as i64,
+                repos: repos
+                    .into_iter()
+                    .map(|r| GithubRepo {
+                        full_name: r.full_name,
+                        description: r.description,
+                        private: r.private,
+                    })
+                    .collect(),
+                error,
+            }
+        }
+        HostMsg::Cloned { id, result } => {
+            let (path, error) = match result {
+                Ok(cloned) => (Some(cloned.path), None),
+                Err(error) => (None, Some(error)),
+            };
+            HostEvent::Cloned {
+                id: id as i64,
+                path,
+                error,
+            }
+        }
+        HostMsg::Browse(l) => HostEvent::Browse {
+            path: l.path,
+            parent: l.parent,
+            dirs: l.dirs.into_iter().map(|d| d.name).collect(),
+            truncated: l.truncated,
+        },
+        // Opened 在 App 侧暂不用；带状态的几种在 [`Bridge::on_message`] 里处理
+        HostMsg::Opened { .. }
         | HostMsg::Attached { .. }
         | HostMsg::Snapshot { .. }
         | HostMsg::Output { .. }
@@ -483,6 +561,7 @@ enum Cmd {
 #[frb(opaque)]
 pub struct RdClient {
     tx: UnboundedSender<Cmd>,
+    minor: u16,
     /// 已握手的连接与命令队列，等 Dart 取走事件流时才开始收发；在此之前发出的命令会排队，不会丢。
     pending: Mutex<Option<(MsgConn, UnboundedReceiver<Cmd>)>>,
 }
@@ -520,6 +599,7 @@ impl RdClient {
         let (tx, rx) = unbounded_channel();
         Ok(RdClient {
             tx,
+            minor: conn.peer.minor,
             pending: Mutex::new(Some((conn, rx))),
         })
     }
@@ -629,6 +709,46 @@ impl RdClient {
         self.send(ClientMsg::Input {
             session: session as u64,
             data,
+        })
+    }
+
+    /// 传一张图片到宿主机临时目录；应答是带同一个 `id` 的 `ImageUploaded`。
+    #[frb(sync)]
+    pub fn upload_image(&self, id: i64, data: Vec<u8>) -> Result<()> {
+        self.send(ClientMsg::UploadImage {
+            id: id as u64,
+            data,
+        })
+    }
+
+    /// 协商出的小版本号：界面据此隐藏旧宿主机不支持的功能。
+    #[frb(sync)]
+    pub fn protocol_minor(&self) -> u16 {
+        self.minor
+    }
+
+    /// 列出宿主机上 `gh` 账号的 GitHub 仓库；应答是带同一个 `id` 的 `GithubRepos`。
+    #[frb(sync)]
+    pub fn github_repos(&self, id: i64) -> Result<()> {
+        self.send(ClientMsg::GithubRepos { id: id as u64 })
+    }
+
+    /// 把仓库克隆到宿主机的 `parent` 目录下；应答是带同一个 `id` 的 `Cloned`。
+    #[frb(sync)]
+    pub fn clone_repo(&self, id: i64, source: String, parent: String) -> Result<()> {
+        self.send(ClientMsg::CloneRepo {
+            id: id as u64,
+            source,
+            parent,
+        })
+    }
+
+    /// 列出宿主机上某个目录的子目录，空串是主目录；应答是 `Browse`。
+    #[frb(sync)]
+    pub fn browse_dir(&self, path: String) -> Result<()> {
+        self.send(ClientMsg::BrowseDir {
+            path,
+            show_hidden: false,
         })
     }
 
