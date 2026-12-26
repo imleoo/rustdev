@@ -2,12 +2,18 @@ package dev.rustdev.rd_app
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
     // 引擎按进程缓存：前台服务运行期间，划掉界面后 Dart 侧的连接仍在，重新打开回到原来的页面
@@ -41,9 +47,67 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Exception) {
                         result.error("clipboard_image", e.message, null)
                     }
+                    "pickImage" -> pickImage(result)
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private var pickResult: MethodChannel.Result? = null
+
+    private fun pickImage(result: MethodChannel.Result) {
+        if (pickResult != null) return result.success(null)
+        val intent = if (Build.VERSION.SDK_INT >= 33) {
+            Intent(MediaStore.ACTION_PICK_IMAGES)
+        } else {
+            Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        }
+        pickResult = result
+        try {
+            startActivityForResult(intent, PICK_IMAGE)
+        } catch (e: Exception) {
+            pickResult = null
+            result.error("pick_image", e.message, null)
+        }
+    }
+
+    @Deprecated("FlutterActivity 不是 ComponentActivity，只能用旧的回调")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != PICK_IMAGE) return super.onActivityResult(requestCode, resultCode, data)
+        val result = pickResult ?: return
+        pickResult = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return result.success(null)
+        val app = applicationContext
+        // 大照片解码、压缩要几百毫秒，不能占主线程
+        thread(name = "rd-pick-image") {
+            try {
+                val png = bitmapPng(decodeUpright(app, uri))
+                runOnUiThread { result.success(png) }
+            } catch (e: Throwable) {
+                runOnUiThread { result.error("pick_image", e.message, null) }
+            }
+        }
+    }
+
+    // ImageDecoder 会按 EXIF 摆正照片；长边限制在 4096 以内，避免超大图片耗尽内存
+    private fun decodeUpright(context: Context, uri: Uri): Bitmap {
+        if (Build.VERSION.SDK_INT >= 28) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = maxOf(info.size.width, info.size.height)
+                if (longest > MAX_SIDE) decoder.setTargetSampleSize((longest + MAX_SIDE - 1) / MAX_SIDE)
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val options = BitmapFactory.Options()
+        while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize.coerceAtLeast(1) > MAX_SIDE) {
+            options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+        }
+        return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            ?: throw IllegalArgumentException("无法解码这张图片")
     }
 
     // 读取剪贴板里的第一张图片，统一转成不超过 3 MB 的 PNG；没有图片返回 null。
@@ -87,5 +151,7 @@ class MainActivity : FlutterActivity() {
     private companion object {
         var cached: FlutterEngine? = null
         const val MAX_PASTED_IMAGE = 3 * 1024 * 1024
+        const val MAX_SIDE = 4096
+        const val PICK_IMAGE = 4101
     }
 }

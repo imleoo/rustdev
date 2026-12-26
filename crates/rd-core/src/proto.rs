@@ -7,8 +7,60 @@ use crate::e2e::SecureConn;
 use anyhow::{anyhow, bail, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-/// 协议版本。项目还在早期，不做新旧兼容：两端版本必须完全相同，改了任何消息就加一。
-pub const PROTO_VERSION: u16 = 11;
+/// 协议版本 `大版本.小版本`。规则见 `docs/Protocol-Compatibility.md`：
+/// - 只追加枚举变体或新行为：小版本加一，两端按较低的小版本一起工作，新变体只发给认识它的对端。
+/// - 改了已有消息（增删改字段、调整变体顺序）：大版本加一，两端必须一起升级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtoVersion {
+    pub major: u16,
+    pub minor: u16,
+}
+
+impl ProtoVersion {
+    pub const CURRENT: Self = Self {
+        major: 10,
+        minor: 2,
+    };
+    /// 从这个小版本起认识手机贴图
+    pub const MINOR_IMAGE_PASTE: u16 = 1;
+    /// 从这个小版本起认识图片上传与仓库克隆
+    pub const MINOR_UPLOAD_AND_CLONE: u16 = 2;
+
+    /// `Hello` 里的数字：`大版本 * 100 + 小版本`。10.0 与 10.1 发布时用的是 `10`、`11`，保持原样。
+    pub const fn wire(self) -> u16 {
+        if self.major == 10 && self.minor < 2 {
+            10 + self.minor
+        } else {
+            self.major * 100 + self.minor
+        }
+    }
+
+    pub fn from_wire(v: u16) -> Self {
+        let (major, minor) = match v {
+            11 => (10, 1),
+            0..100 => (v, 0),
+            _ => (v / 100, v % 100),
+        };
+        Self { major, minor }
+    }
+
+    /// 与对端一起使用的版本；大版本不同则没有。
+    pub fn negotiate(self, peer: Self) -> Option<Self> {
+        (self.major == peer.major).then_some(Self {
+            major: self.major,
+            minor: self.minor.min(peer.minor),
+        })
+    }
+}
+
+impl std::fmt::Display for ProtoVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// 当前版本在 `Hello` 里的数字。
+pub const PROTO_VERSION: u16 = ProtoVersion::CURRENT.wire();
 
 /// 手机端贴图输入的前缀：`Input` 数据以它开头时，后面是图片文件字节，
 /// 宿主机把图片放进剪贴板并向会话发送 Ctrl+V，而不是把字节写进终端。
@@ -120,6 +172,38 @@ pub enum ClientMsg {
         id: u64,
         req: ProjectRequest,
     },
+    /// 传一张图片（PNG / JPEG）到宿主机临时目录。应答 [`HostMsg::ImageUploaded`] 带回同一个编号。
+    UploadImage {
+        id: u64,
+        data: Vec<u8>,
+    },
+    /// 列出宿主机上 `gh` 登录账号能访问的 GitHub 仓库。应答 [`HostMsg::GithubRepos`]。
+    GithubRepos {
+        id: u64,
+    },
+    /// 把仓库克隆到 `parent` 目录下并作为项目打开。`source` 是 `owner/name` 或 git 地址。
+    /// 应答 [`HostMsg::Cloned`]；连接断开后宿主机继续克隆。
+    CloneRepo {
+        id: u64,
+        source: String,
+        parent: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubRepo {
+    /// `owner/name`
+    pub full_name: String,
+    pub description: String,
+    pub private: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClonedRepo {
+    /// 项目 ID
+    pub project: String,
+    /// 宿主机上的绝对路径
+    pub path: String,
 }
 
 /// git 的一条改动（porcelain v1）。
@@ -521,6 +605,21 @@ pub enum HostMsg {
         id: u64,
         result: ProjectResult,
     },
+    /// [`ClientMsg::UploadImage`] 的应答：成功是图片在宿主机上的绝对路径，失败是原因。
+    ImageUploaded {
+        id: u64,
+        result: Result<String, String>,
+    },
+    /// [`ClientMsg::GithubRepos`] 的应答。
+    GithubRepos {
+        id: u64,
+        result: Result<Vec<GithubRepo>, String>,
+    },
+    /// [`ClientMsg::CloneRepo`] 的应答。
+    Cloned {
+        id: u64,
+        result: Result<ClonedRepo, String>,
+    },
 }
 
 impl HostMsg {
@@ -540,6 +639,18 @@ impl HostMsg {
                     },
                     other => other,
                 },
+            },
+            HostMsg::ImageUploaded { id, result } => HostMsg::ImageUploaded {
+                id,
+                result: result.map_err(render),
+            },
+            HostMsg::GithubRepos { id, result } => HostMsg::GithubRepos {
+                id,
+                result: result.map_err(render),
+            },
+            HostMsg::Cloned { id, result } => HostMsg::Cloned {
+                id,
+                result: result.map_err(render),
             },
             other => other,
         }
@@ -570,6 +681,8 @@ pub struct BrowseEntry {
 ///
 /// `recv` 可以放进 `select!`：已读到的分片保存在 `buf` 里，被取消后不会丢数据。
 pub struct MsgConn {
+    /// 握手协商出的版本：新消息只能发给认识它的对端
+    pub peer: ProtoVersion,
     sc: SecureConn,
     buf: Vec<u8>,
 }
@@ -577,6 +690,7 @@ pub struct MsgConn {
 impl MsgConn {
     pub fn new(sc: SecureConn) -> Self {
         Self {
+            peer: ProtoVersion::CURRENT,
             sc,
             buf: Vec::new(),
         }
@@ -639,6 +753,14 @@ mod tests {
             data: vec![0, 1, 2, 255],
         });
         roundtrip(ClientMsg::Detach { session: None });
+        roundtrip(ClientMsg::UploadImage {
+            id: 3,
+            data: vec![0x89, b'P', b'N', b'G'],
+        });
+        roundtrip(HostMsg::ImageUploaded {
+            id: 3,
+            result: Err("图片太大".into()),
+        });
         roundtrip(ClientMsg::Takeover {
             pid: u32::MAX,
             started: i64::MIN,

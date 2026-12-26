@@ -8,8 +8,8 @@ use crate::{
 use anyhow::{bail, Result};
 use rd_core::proto::DirEntry;
 use rd_core::proto::{
-    ClientMsg, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo, PASTE_IMAGE_PREFIX,
-    PROTO_VERSION,
+    ClientMsg, ClonedRepo, HostMsg, MsgConn, ProjectRequest, ProjectResult, ProtoVersion,
+    SessionInfo, PASTE_IMAGE_PREFIX,
 };
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, task::Poll};
 
@@ -75,18 +75,23 @@ pub(crate) fn to_wire(i: crate::session::SessionInfo) -> SessionInfo {
     }
 }
 
-/// 版本握手：客户端先发 Hello，版本必须相同。
+/// 版本握手：客户端先发 Hello。大版本相同就按两端较低的小版本工作。
 async fn hello(conn: &mut MsgConn) -> Result<()> {
     let got = match conn.recv::<ClientMsg>().await? {
-        ClientMsg::Hello { version } if version == PROTO_VERSION => {
-            return conn.send(&HostMsg::Hello { version }).await
+        ClientMsg::Hello { version } => {
+            let peer = ProtoVersion::from_wire(version);
+            if let Some(v) = ProtoVersion::CURRENT.negotiate(peer) {
+                conn.peer = v;
+                return conn.send(&HostMsg::Hello { version: v.wire() }).await;
+            }
+            peer.to_string()
         }
-        ClientMsg::Hello { version } => version.to_string(),
         _ => "?".into(),
     };
     let _ = conn
         .send(&HostMsg::Error(format!(
-            "协议版本不一致（宿主机 {PROTO_VERSION}，客户端 {got}），请把两端升级到同一版本"
+            "协议版本不一致（宿主机 {}，客户端 {got}），请把两端升级到同一大版本",
+            ProtoVersion::CURRENT
         )))
         .await;
     bail!("bad hello");
@@ -200,10 +205,36 @@ async fn loop_messages(
                             continue;
                         }
                     }
+                    // 访问 GitHub 和克隆可能要几分钟，各自单独跑，不占慢请求的队列。
+                    // 克隆不随连接结束而取消：手机切到后台会断线
+                    if let ClientMsg::GithubRepos { id } = msg {
+                        let notices = notices.clone();
+                        tokio::spawn(async move {
+                            let result = crate::clone::github_repos()
+                                .await
+                                .map_err(|e| format!("{e:#}"));
+                            let _ = notices.send(vec![HostMsg::GithubRepos { id, result }]).await;
+                        });
+                        continue;
+                    }
+                    if let ClientMsg::CloneRepo { id, source, parent } = msg {
+                        let (notices, projects) = (notices.clone(), projects.clone());
+                        tokio::spawn(async move {
+                            let result = clone_and_open(&projects, source, parent)
+                                .await
+                                .map_err(|e| format!("{e:#}"));
+                            let _ = notices.send(vec![HostMsg::Cloned { id, result }]).await;
+                        });
+                        continue;
+                    }
                     if is_slow(&msg) {
                         // 队列满：请求没有被接收。带编号的请求拒收时带回同一个编号
                         let refused = match &msg {
                             ClientMsg::ProjectReq { id, .. } => project_refused(*id),
+                            ClientMsg::UploadImage { id, .. } => HostMsg::ImageUploaded {
+                                id: *id,
+                                result: Err("too many pending requests".into()),
+                            },
                             _ => HostMsg::Error("too many pending requests".into()),
                         };
                         if slow_tx.try_send(msg).is_err() {
@@ -447,7 +478,8 @@ async fn handle(
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }
         | ClientMsg::ListExternal
-        | ClientMsg::ProjectReq { .. }) => {
+        | ClientMsg::ProjectReq { .. }
+        | ClientMsg::UploadImage { .. }) => {
             for r in handle_slow(mgr, tools, projects, ext, fill, m).await {
                 conn.send(&r).await?;
             }
@@ -533,8 +565,27 @@ async fn handle(
         }
         // ListProjects 在 loop_messages 里单独处理（骨架先返回、补全可取消），不会到这里
         ClientMsg::ListProjects => {}
+        // 已在消息循环里单独处理
+        ClientMsg::GithubRepos { .. } | ClientMsg::CloneRepo { .. } => {}
     }
     Ok(())
+}
+
+/// 克隆仓库并把它作为项目打开。
+async fn clone_and_open(
+    registry: &Arc<projects::ProjectRegistry>,
+    source: String,
+    parent: String,
+) -> Result<ClonedRepo> {
+    let dir = crate::clone::clone(&source, &parent).await?;
+    let path = dir.to_string_lossy().into_owned();
+    tracing::info!("repository cloned remotely: {path}");
+    let (registry, opened) = (registry.clone(), path.clone());
+    let project = blocking(move || browse::open_project(&registry, &opened, false)).await?;
+    Ok(ClonedRepo {
+        project: project.id,
+        path,
+    })
 }
 
 /// 会慢的请求（扫描项目、读写文件、跑 git、列外部进程…）：交给连接上的后台工作者按顺序处理，
@@ -550,6 +601,7 @@ fn is_slow(m: &ClientMsg) -> bool {
             | ClientMsg::CloseProject { .. }
             | ClientMsg::ListExternal
             | ClientMsg::ProjectReq { .. }
+            | ClientMsg::UploadImage { .. }
     )
 }
 
@@ -580,6 +632,12 @@ async fn handle_slow(
         ClientMsg::ProjectReq { id, req } => {
             let result = project_ops::handle(projects, &mut Default::default(), req).await;
             vec![HostMsg::ProjectReply { id, result }]
+        }
+        ClientMsg::UploadImage { id, data } => {
+            let result = blocking(move || crate::upload::save_image(&data))
+                .await
+                .map_err(|e| format!("{e:#}"));
+            vec![HostMsg::ImageUploaded { id, result }]
         }
         ClientMsg::ListDir { project, path } => {
             vec![match list_project_dir(projects, &project, &path).await {

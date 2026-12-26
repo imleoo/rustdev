@@ -100,8 +100,8 @@ fn clean_name(name: &str) -> Result<&str> {
     Ok(n)
 }
 
-/// 在 `parent` 下新建一个目录（已存在则失败），返回 `parent` 的新内容。
-pub fn create_dir(parent: &str, name: &str) -> Result<BrowseListing> {
+/// 在 `parent` 下新建一个目录（已存在则失败），返回新目录的路径。
+pub fn claim_dir(parent: &str, name: &str) -> Result<PathBuf> {
     let parent = resolve(parent)?;
     let name = clean_name(name)?;
     let target = parent.join(name);
@@ -109,7 +109,13 @@ pub fn create_dir(parent: &str, name: &str) -> Result<BrowseListing> {
         std::io::ErrorKind::AlreadyExists => anyhow!("{}", rd_core::msg!(NameExists, name)),
         _ => anyhow!("{}", rd_core::msg!(CreateDirFailed, name, e)),
     })?;
-    browse(&s(&parent), true)
+    Ok(target)
+}
+
+/// 在 `parent` 下新建一个目录（已存在则失败），返回 `parent` 的新内容。
+pub fn create_dir(parent: &str, name: &str) -> Result<BrowseListing> {
+    let target = claim_dir(parent, name)?;
+    browse(&s(target.parent().context("no parent")?), true)
 }
 
 /// 把目录作为项目打开。`init_git` 且它还不是仓库时先 `git init`（不带任何仓库内配置，失败就不打开）。

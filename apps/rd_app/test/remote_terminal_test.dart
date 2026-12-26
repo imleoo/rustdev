@@ -14,8 +14,11 @@ class FakeClient implements RdClient {
   final calls = <String>[];
   final inputs = <(int, List<int>)>[];
   final resizes = <(int, int, int)>[];
+  final uploads = <(int, List<int>)>[];
   bool closed = false;
   bool failOnListTools = false;
+  int minor = 2;
+  final clones = <(int, String, String)>[];
 
   void emit(HostEvent e) => events$.add(e);
 
@@ -57,6 +60,16 @@ class FakeClient implements RdClient {
   void writeFile({required String project, required String path, required List<int> data, required String baseRev}) => calls.add('writeFile:$path');
   @override
   void input({required int session, required List<int> data}) => inputs.add((session, data));
+  @override
+  void uploadImage({required int id, required List<int> data}) => uploads.add((id, data));
+  @override
+  int protocolMinor() => minor;
+  @override
+  void githubRepos({required int id}) => calls.add('githubRepos:$id');
+  @override
+  void cloneRepo({required int id, required String source, required String parent}) => clones.add((id, source, parent));
+  @override
+  void browseDir({required String path}) => calls.add('browseDir:$path');
   @override
   void resize({required int session, required int rows, required int cols}) => resizes.add((session, rows, cols));
   @override
@@ -194,6 +207,42 @@ void main() {
     await t.pump();
     type('x'); // 回放期间用户按键：仍然要提示
     expect(r.inputDropped.value, 1);
+  });
+
+  rtest('传图：按编号认领应答；别的错误不影响，失败和断线都把原因交给调用方', (t) async {
+    await connectAndAttach(t, 1);
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    String? got;
+    Object? failed;
+    void upload() {
+      got = null;
+      failed = null;
+      r.uploadImage(bytes).then((p) => got = p, onError: (Object e) => failed = e);
+    }
+
+    upload();
+    final first = net.current.uploads.single.$1;
+    net.current.emit(const HostEvent.error(message: '别的请求的错误'));
+    net.current.emit(HostEvent.imageUploaded(id: first + 100, path: '/tmp/other.png'));
+    await t.pump();
+    expect((got, failed), (null, null));
+    net.current.emit(HostEvent.imageUploaded(id: first, path: '/tmp/a.png'));
+    await t.pump();
+    expect(got, '/tmp/a.png');
+
+    upload();
+    net.current.emit(HostEvent.imageUploaded(id: net.current.uploads.last.$1, error: '图片太大'));
+    await t.pump();
+    expect(failed, '图片太大');
+
+    upload();
+    await t.pump(const Duration(seconds: 61));
+    expect(failed, '宿主机没有应答');
+
+    upload();
+    net.current.emit(const HostEvent.closed(reason: 'lock screen'));
+    await t.pump();
+    expect(failed, '连接已断开');
   });
 
   rtest('粘滞 Ctrl：A 会话点亮后退出，B 会话的第一个字母是原样字母（R11-03）', (t) async {

@@ -1,15 +1,18 @@
 # Changelog
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/). No protocol compatibility is promised during preview; upgrade relay, host and app to the same version (protocol versions in `docs/Design.md`).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
 ## Unreleased
 
-**Protocol 11: not compatible with 0.4.2.** Upgrade the host and the phone app together.
+**Protocol 10.2: compatible with 0.4.1 and 0.4.2 (10.0).** Host and phone app can be upgraded in either order.
 
 ### Added
 
 - **Image preview in the phone app**: open `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.bmp` files from a project's file tree with pinch zoom (up to 32 MB). The Markdown preview now loads images stored in the same project (relative to the document); network and out-of-project images remain placeholders.
 - **Paste an image into a phone session**: with the compose bar open, tap the image button to send the image in the phone clipboard. The host puts it into the host clipboard and sends Ctrl+V, so the AI CLI's own paste-image support receives it. Requires a graphical clipboard on the host and a tool that supports pasted images.
+- **Upload an image from the phone gallery**: the gallery button in the compose bar stores the picture in the host's temporary folder and puts its path into your prompt. No host clipboard needed; the AI CLI only has to read an image from a path. Uploads older than 7 days are removed at the next upload.
+- **Clone a repository from the phone**: on the projects page, pick one of your GitHub repositories (listed with the host's `gh` sign-in) or enter an address, choose a folder on the host, and the clone opens as a project. It keeps running if the phone disconnects.
+- **Protocol versions are negotiated**: features the other end does not have are hidden instead of the connection being refused.
 
 ### Fixed
 

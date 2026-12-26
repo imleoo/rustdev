@@ -1,4 +1,5 @@
 pub mod browse;
+mod clone;
 pub mod config;
 pub mod external;
 pub mod files;
@@ -17,6 +18,7 @@ mod ptyio;
 pub mod search;
 pub mod session;
 pub mod status;
+mod upload;
 #[cfg(windows)]
 pub mod win_proc;
 pub mod workspace;

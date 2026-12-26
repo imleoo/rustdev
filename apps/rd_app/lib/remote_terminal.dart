@@ -83,6 +83,12 @@ class RemoteTerminal {
   final Future<RdClient> Function(ConnectParams) _connector;
 
   final ValueNotifier<LinkState> state = ValueNotifier(LinkState.idle);
+  /// 握手协商出的协议小版本号。旧宿主机不认识的功能，界面要藏起来，请求也不能发。
+  final ValueNotifier<int> hostMinor = ValueNotifier(0);
+  /// 10.1 起支持贴图；发给 10.0 的宿主机会被当成键盘输入敲进终端
+  bool get canPasteImage => hostMinor.value >= 1;
+  /// 10.2 起支持图片上传与仓库克隆
+  bool get canUploadOrClone => hostMinor.value >= 2;
   final ValueNotifier<List<SessionInfo>> sessions = ValueNotifier(const []);
   final ValueNotifier<List<String>> tools = ValueNotifier(const []);
   /// 第一份会话列表与工具列表是否已经收到。没收到之前，空列表只表示“还没拿到”，界面不能说“没有会话”。
@@ -175,6 +181,7 @@ class RemoteTerminal {
             },
             onDone: () {},
           );
+      hostMinor.value = client.protocolMinor();
       client.listTools();
       client.listSessions();
     } catch (_) {
@@ -327,7 +334,7 @@ class RemoteTerminal {
         // 骨架的 git 字段为空不代表“干净”，不能拿它覆盖已经显示出来的分支与改动标记，
         // 否则下拉刷新时它们会闪空。只在新值 git 字段全空而旧值非空时沿用旧值。
         projects.value = _mergeProjects(projects.value, list);
-      case HostEvent_Dir() || HostEvent_File() || HostEvent_Written() || HostEvent_Bytes() || HostEvent_GitStatus() || HostEvent_GitDiff():
+      case HostEvent_Browse() || HostEvent_Dir() || HostEvent_File() || HostEvent_Written() || HostEvent_Bytes() || HostEvent_GitStatus() || HostEvent_GitDiff():
         _browse.add(e);
       case HostEvent_Error(:final message):
         _errors.add(message);
@@ -337,6 +344,12 @@ class RemoteTerminal {
         // 正在读取项目时收到错误，多半就是这次读取失败了
         if (projectsLoading.value) _projectsFailed(message);
 
+      case HostEvent_ImageUploaded(:final id):
+        _completeRequest(id, e);
+      case HostEvent_GithubRepos(:final id):
+        _completeRequest(id, e);
+      case HostEvent_Cloned(:final id):
+        _completeRequest(id, e);
       case HostEvent_SwitchFailed(:final message):
         // 挂接、新建、接管失败（会话不存在、数量达到上限…）：状态机放弃这个请求，对应的终端页提示并回到列表
         _flow.onSwitchFailed(message);
@@ -367,6 +380,7 @@ class RemoteTerminal {
     _sub?.cancel();
     _sub = null;
     _client = null;
+    _failRequests('连接已断开');
     if (projectsLoading.value) _projectsFailed('连接已断开');
     // 重连后会重新取一遍列表，这段时间不要拿旧的“空”当结论
     sessionsLoaded.value = false;
@@ -522,6 +536,60 @@ class RemoteTerminal {
   static bool _isGitEmpty(ProjectInfo p) =>
       p.branch == null && !p.dirty && p.lastCommit == null && p.lastCommitTime == null;
 
+  /// 带编号、正在等应答的请求（上传、仓库列表、克隆）。按编号认领应答，别的请求的错误与它们无关。
+  final Map<int, Completer<HostEvent>> _requests = {};
+  int _nextRequest = 0;
+
+  Future<T> _request<T extends HostEvent>(void Function(RdClient c, int id) send, Duration limit) async {
+    final c = _client;
+    if (c == null) throw '未连接';
+    if (!canUploadOrClone) throw '宿主机版本过旧，请先升级宿主机';
+    final id = ++_nextRequest;
+    final done = _requests[id] = Completer<HostEvent>();
+    try {
+      send(c, id);
+      return await done.future.timeout(limit, onTimeout: () => throw '宿主机没有应答') as T;
+    } finally {
+      _requests.remove(id);
+    }
+  }
+
+  void _completeRequest(int id, HostEvent reply) {
+    final done = _requests.remove(id);
+    if (done != null && !done.isCompleted) done.complete(reply); // 没有：已经超时放弃
+  }
+
+  void _failRequests(String reason) {
+    for (final done in _requests.values) {
+      if (!done.isCompleted) done.completeError(reason);
+    }
+    _requests.clear();
+  }
+
+  /// 把图片传到宿主机的临时目录，返回它在宿主机上的路径。失败、断线、超时抛出原因字符串。
+  Future<String> uploadImage(Uint8List bytes) async {
+    final reply = await _request<HostEvent_ImageUploaded>((c, id) => c.uploadImage(id: id, data: bytes), const Duration(seconds: 60));
+    return reply.path ?? (throw reply.error ?? '上传失败');
+  }
+
+  /// 宿主机上 `gh` 账号能访问的 GitHub 仓库。
+  Future<List<GithubRepo>> githubRepos() async {
+    final reply = await _request<HostEvent_GithubRepos>((c, id) => c.githubRepos(id: id), const Duration(seconds: 100));
+    final error = reply.error;
+    if (error != null) throw error;
+    return reply.repos;
+  }
+
+  /// 把仓库克隆到宿主机的 [parent] 目录下，返回克隆出来的路径。
+  Future<String> cloneRepo(String source, String parent) async {
+    // 比宿主机自己的 30 分钟上限稍长
+    final reply = await _request<HostEvent_Cloned>((c, id) => c.cloneRepo(id: id, source: source, parent: parent), const Duration(minutes: 31));
+    return reply.path ?? (throw reply.error ?? '克隆失败');
+  }
+
+  /// 宿主机上一个目录的子目录；空串是主目录。
+  Future<HostEvent_Browse> browseDir(String path) => _ask<HostEvent_Browse>((c) => c.browseDir(path: path), (_) => true);
+
   /// 键盘、快捷键栏的输入统一从这里发出；没有挂接上会话时丢弃并提示。
   void _sendInput(List<int> bytes) {
     final client = _client;
@@ -556,6 +624,7 @@ class RemoteTerminal {
       inputDropped.value++;
       return false;
     }
+    if (!canPasteImage) return false;
     c.input(session: shown, data: [...utf8.encode(pasteImagePrefix), ...bytes]);
     return true;
   }
@@ -682,6 +751,7 @@ class RemoteTerminal {
     _client?.close();
     _sub?.cancel();
     _client = null;
+    _failRequests('连接已断开');
     unawaited(keepAlive.release(this));
     state.value = LinkState.closed;
   }

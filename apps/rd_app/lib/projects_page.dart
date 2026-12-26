@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import 'clone_page.dart';
 import 'code_highlight.dart';
 import 'image_page.dart';
 import 'markdown_page.dart';
@@ -66,6 +67,17 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
       appBar: AppBar(
         title: Text(widget.pick ? '选择会话项目' : '项目'),
         actions: [
+          if (!widget.pick)
+            ValueListenableBuilder<int>(
+              valueListenable: r.hostMinor,
+              builder: (_, _, _) => r.canUploadOrClone
+                  ? IconButton(
+                      icon: const Icon(Icons.download),
+                      tooltip: '克隆仓库',
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ClonePage(remote: r))),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ValueListenableBuilder<bool>(
             valueListenable: r.projectsLoading,
             builder: (_, loading, _) => IconButton(icon: const Icon(Icons.refresh), tooltip: '重新读取', onPressed: loading ? null : r.refreshProjects),

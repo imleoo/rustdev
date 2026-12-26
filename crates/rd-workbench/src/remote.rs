@@ -1010,7 +1010,11 @@ impl RemoteHost {
 
     fn apply(&mut self, m: HostMsg) {
         match m.localize(crate::lang::zh()) {
-            HostMsg::Hello { .. } => {}
+            // 传图只有手机端发起
+            HostMsg::Hello { .. }
+            | HostMsg::ImageUploaded { .. }
+            | HostMsg::GithubRepos { .. }
+            | HostMsg::Cloned { .. } => {}
             HostMsg::Tools(t) => self.tools = crate::order_tools(t),
             HostMsg::Sessions(s) => {
                 // 宿主机偶尔会不请自来地推一份列表（结束会话失败时），不能让序号跑到请求数前面。

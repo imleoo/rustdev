@@ -153,7 +153,7 @@ Pattern `Noise_IK_25519_ChaChaPoly_BLAKE2s`. The initiator (app) already knows t
 
 ### 4.7 L3 terminal protocol
 
-Encoding: `u32 big-endian length | postcard body`, reassembled above Noise fragments, single message limit 4 MiB, larger is treated as a faulty peer. Handshake: the client sends `Hello{version}` first and the version must **equal** `PROTO_VERSION` (currently **9**); otherwise the host returns `Error` and disconnects. There is no compatibility between protocol versions during preview: upgrade host, desktop and phone app together. Version 9 removed the older duplicates of session, git and file messages, so every message about a session names it and one connection can attach several sessions.
+Encoding: `u32 big-endian length | postcard body`, reassembled above Noise fragments, single message limit 4 MiB, larger is treated as a faulty peer. Handshake: the client sends `Hello{version}` first; ends with the same major version work together at the lower minor (currently **10.2**), a different major is refused. Rules and wire encoding: [Protocol-Compatibility.md](Protocol-Compatibility.md). Version 9 removed the older duplicates of session, git and file messages, so every message about a session names it and one connection can attach several sessions.
 
 | Client → host | Meaning |
 |---|---|
