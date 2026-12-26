@@ -862,7 +862,8 @@ impl App {
                                 "手机登录同一账号后，可在「我的宿主机」连接本机。",
                                 "Sign in with this account on your phone to connect from My Hosts.",
                             ))
-                            .small(),
+                            .small()
+                            .color(panes::weak_color()),
                         );
                     }
                     (_, Some(code)) => {
@@ -960,63 +961,95 @@ impl App {
             ui.add_space(8.0);
         }
         let sessions = self.running.as_ref().map_or(0, |r| r.running_sessions());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(self.t("已连接设备", "Connected devices")).strong());
-            ui.label(
-                RichText::new(status.devices.len().to_string())
-                    .size(17.0)
-                    .color(ui.visuals().selection.stroke.color),
+        let stat_card = |ui: &mut egui::Ui, label: &str, value: usize| {
+            egui::Frame::NONE
+                .fill(ui.visuals().panel_fill)
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new(value.to_string())
+                                .size(20.0)
+                                .strong()
+                                .color(ui.visuals().selection.stroke.color),
+                        );
+                        ui.label(RichText::new(label).small().color(panes::weak_color()));
+                    });
+                });
+        };
+        ui.columns(2, |cols| {
+            stat_card(
+                &mut cols[0],
+                self.t("已连接设备", "Connected devices"),
+                status.devices.len(),
             );
-            ui.add_space(16.0);
-            ui.label(RichText::new(self.t("运行中会话", "Active sessions")).strong());
-            ui.label(
-                RichText::new(sessions.to_string())
-                    .size(17.0)
-                    .color(ui.visuals().selection.stroke.color),
+            stat_card(
+                &mut cols[1],
+                self.t("运行中会话", "Active sessions"),
+                sessions,
             );
         });
         for d in &status.devices {
-            egui::containers::Sides::new().shrink_left().show(
-                ui,
-                |ui| {
-                    ui.add(egui::Label::new(RichText::new(&d.fingerprint).monospace()).truncate())
-                        .on_hover_text(&d.fingerprint);
-                },
-                |ui| {
-                    ui.label(RichText::new(self.ago(d.since_unix)).small());
-                },
-            );
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(&d.fingerprint).monospace()).truncate())
+                    .on_hover_text(&d.fingerprint);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(self.ago(d.since_unix))
+                            .small()
+                            .color(panes::weak_color()),
+                    );
+                });
+            });
         }
         if let Some(r) = &self.running {
+            ui.label(
+                RichText::new(self.t("可用工具", "Tools"))
+                    .small()
+                    .color(panes::weak_color()),
+            );
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(self.t("可用工具", "Tools")).small());
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for name in r.state.tools.names() {
                     egui::Frame::NONE
-                        .fill(ui.visuals().panel_fill)
-                        .corner_radius(5)
-                        .inner_margin(egui::Margin::symmetric(7, 3))
+                        .fill(ui.visuals().faint_bg_color)
+                        .corner_radius(9)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(name).small());
+                            // 限制不换行，否则横向流式布局会把窄标签（如 shell）逐字竖排
+                            ui.add(
+                                egui::Label::new(RichText::new(name).small())
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
                         });
                 }
             });
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button(self.t("检查新版本", "Check for updates"))
-                .on_hover_text(self.t(
-                    "读 GitHub Release 的最新版本号，只提示不自动安装。请求会暴露你的 IP 给 GitHub。",
-                    "Reads the latest GitHub Release tag; only notifies, never installs. The request exposes your IP to GitHub.",
-                ))
-                .clicked()
-            {
-                self.check_update(ui.ctx());
-            }
+        ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("当前 {}", crate::update::CURRENT_VERSION))
-                    .small()
-                    .color(panes::weak_color()),
+                RichText::new(format!(
+                    "{} {}",
+                    self.t("当前版本", "Version"),
+                    crate::update::CURRENT_VERSION
+                ))
+                .small()
+                .color(panes::weak_color()),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(self.t("检查新版本", "Check for updates"))
+                    .on_hover_text(self.t(
+                        "读 GitHub Release 的最新版本号，只提示不自动安装。请求会暴露你的 IP 给 GitHub。",
+                        "Reads the latest GitHub Release tag; only notifies, never installs. The request exposes your IP to GitHub.",
+                    ))
+                    .clicked()
+                {
+                    self.check_update(ui.ctx());
+                }
+            });
         });
     }
 
@@ -3384,13 +3417,22 @@ impl App {
                 egui::containers::Sides::new().shrink_left().show(
                     ui,
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         ui.heading(title);
-                        ui.label(RichText::new("●").size(10.0).color(color));
-                        ui.label(RichText::new(link).small());
+                        ui.label(RichText::new("●").size(11.0).color(color));
+                        ui.label(RichText::new(link).small().color(panes::weak_color()));
                     },
                     |ui| {
-                        if ui
-                            .add(egui::Button::new(RichText::new("×").size(20.0)).frame(false))
+                        let win_btn = |ui: &mut egui::Ui, text: &str| {
+                            ui.add(
+                                egui::Button::new(
+                                    RichText::new(text).size(18.0).color(panes::weak_color()),
+                                )
+                                .frame(false)
+                                .min_size(egui::vec2(26.0, 26.0)),
+                            )
+                        };
+                        if win_btn(ui, "×")
                             .on_hover_text(self.t("关闭", "Close"))
                             .clicked()
                         {
@@ -3402,11 +3444,7 @@ impl App {
                         } else {
                             ("−", self.t("折叠", "Collapse"))
                         };
-                        if ui
-                            .add(egui::Button::new(icon).frame(false))
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
+                        if win_btn(ui, icon).on_hover_text(tip).clicked() {
                             self.host_collapsed = !self.host_collapsed;
                         }
                     },
