@@ -1,0 +1,8 @@
+# Accepted ignore list for `cargo audit` (see docs/Dependency-Advisories.md).
+[advisories]
+ignore = [
+    # zbus 5.19.0 (Linux desktop accessibility/tray only) — no fixed 5.x release yet;
+    # upstream accesskit_unix 0.24.2 and tray-icon 0.29.0 (ksni 0.3.9) still require zbus 5.
+    # Remove this ignore once upstream allows zbus >= 6.9.0.
+    "RUSTSEC-2026-0724",
+]
