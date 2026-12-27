@@ -1242,10 +1242,18 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        // 项目 A 里已有一个 AI 会话并挂接着
+        // 项目 A 里已有一个 AI 会话并挂接着（用一个不会自己退出的进程占位）
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd.exe".to_string(),
+                vec!["/C".into(), "ping -n 60 127.0.0.1 > NUL".into()],
+            )
+        } else {
+            ("sh".to_string(), vec!["-c".into(), "exec cat".into()])
+        };
         let spec = SpawnSpec {
-            program: "sh".into(),
-            args: vec!["-c".into(), "exec cat".into()],
+            program,
+            args,
             cwd: Some(root_a.clone()),
             env: vec![],
             rows: 10,
