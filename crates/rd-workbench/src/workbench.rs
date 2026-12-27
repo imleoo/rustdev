@@ -95,8 +95,10 @@ pub struct EditState {
     orig: String,
     base_rev: String,
     crlf: bool,
-    /// 打开之后文件在磁盘上又被别处改过（例如 AI 在写）；保存时会报冲突
+    /// 有未保存的修改时，文件在磁盘上又被别处改过（例如 AI 在写）；保存时会报冲突
     pub changed_on_disk: bool,
+    /// 缓冲每被磁盘内容整体替换一次加一；自带编辑缓冲的界面（TUI）据此重建
+    disk_generation: u64,
     /// 编辑缓冲的实时语法高亮。缓冲变了，界面调用 `live.on_change(行)`
     pub live: LiveHighlight,
     /// 撤销栈：每项是改动前的（文本，光标区间，字符下标）。切走再回来仍能撤销。
@@ -124,11 +126,42 @@ impl EditState {
             base_rev: base_rev.to_string(),
             crlf,
             changed_on_disk: false,
+            disk_generation: 0,
             live,
             undo: Vec::new(),
             redo: Vec::new(),
             last_record: None,
         }
+    }
+
+    pub fn disk_generation(&self) -> u64 {
+        self.disk_generation
+    }
+
+    /// 读到了磁盘上现在的内容：缓冲里没有未保存的修改就直接换成它，否则保留缓冲、只标记冲突。
+    /// 返回缓冲是否和这份磁盘内容一致（可以据此更新查看用的内容）。
+    fn sync_disk(&mut self, disk: &str, rev: &str) -> bool {
+        if rev == self.base_rev {
+            self.changed_on_disk = false; // 只是时间戳变了，内容没变
+            return true;
+        }
+        if self.dirty() {
+            self.changed_on_disk = true;
+            return false;
+        }
+        self.crlf = disk.contains("\r\n");
+        self.text = disk.replace("\r\n", "\n");
+        self.orig = self.text.clone();
+        self.base_rev = rev.to_string();
+        self.changed_on_disk = false;
+        // 旧的撤销记录是相对旧内容的，留着会让一次撤销把别处的改动整个抹掉
+        self.undo.clear();
+        self.redo.clear();
+        self.last_record = None;
+        self.disk_generation += 1;
+        self.live
+            .on_change(self.text.split('\n').map(str::to_string).collect());
+        true
     }
 
     /// 写回磁盘的内容。
@@ -625,6 +658,8 @@ pub struct Workbench {
     views: HashMap<String, (Option<(usize, usize)>, f32)>,
     /// 当前项目异步扫描出的可见文件列表（用于快速打开与项目搜索）
     file_index: Vec<String>,
+    /// 文件树发现条目增减，快速打开用的清单要重建
+    index_stale: bool,
     /// 最近打开的文件（MRU，最多 20 条）；每个项目各自维护
     recent: Vec<String>,
     index_rx: Option<(PathBuf, Receiver<Vec<String>>)>,
@@ -704,6 +739,7 @@ impl Workbench {
             views: HashMap::new(),
             recent: Vec::new(),
             file_index: vec![],
+            index_stale: false,
             index_rx: None,
             inactive: HashMap::new(),
             cjk,
@@ -1193,6 +1229,11 @@ impl Workbench {
         if self.last_file_poll.elapsed() >= FILE_POLL {
             self.last_file_poll = Instant::now();
             self.reload_changed_tabs();
+            self.refresh_listings();
+        }
+        if self.index_stale && self.index_rx.is_none() {
+            self.index_stale = false;
+            self.start_file_index();
         }
         self.poll_tabs();
     }
@@ -1348,13 +1389,50 @@ impl Workbench {
             };
             let stale = self.mtime_of(&rel) != mt
                 || (matches!(kind, TabKind::Diff { .. }) && gv != self.git.version);
-            if let Some(e) = &mut self.tabs[i].edit {
-                e.changed_on_disk |= stale; // 编辑中不覆盖缓冲，只提醒；保存时由 rev 检查拦住
+            if self.tabs[i].edit.is_some() {
+                if stale {
+                    self.reload_edited_tab(i);
+                }
                 continue;
             }
             if stale && self.tabs[i].pending.is_none() {
                 self.load_tab(i);
             }
+        }
+    }
+
+    /// 编辑器开着的本机标签发现磁盘上有变化：没改过就换成新内容，改过就保留缓冲并提醒。
+    fn reload_edited_tab(&mut self, i: usize) {
+        let tab = &self.tabs[i];
+        let seen = tab.mtime;
+        // 已经提醒过的脏缓冲不用反复读盘；撤销回干净之后下一轮会走到下面换成新内容
+        if tab
+            .edit
+            .as_ref()
+            .is_none_or(|e| e.changed_on_disk && e.dirty())
+        {
+            return;
+        }
+        self.load_tab(i);
+        let tab = &mut self.tabs[i];
+        let Some(edit) = tab.edit.as_mut() else {
+            return;
+        };
+        let synced = match &tab.source {
+            Some(source) => edit.sync_disk(source, &tab.rev),
+            // 变成了二进制或过大：没改过就退出编辑，让查看区说明原因
+            None if !edit.dirty() && tab.mtime.is_some() => {
+                tab.edit = None;
+                true
+            }
+            // 被删掉了，或脏缓冲对应的文件已经读不成文本：缓冲留着
+            None => {
+                edit.changed_on_disk = true;
+                false
+            }
+        };
+        if !synced {
+            tab.mtime = seen; // 仍算过期，缓冲变干净后再读
         }
     }
 
@@ -1635,6 +1713,7 @@ impl Workbench {
             base_rev: tab.rev.clone(),
             crlf,
             changed_on_disk: false,
+            disk_generation: 0,
             live,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -2201,18 +2280,63 @@ impl Workbench {
             return self.remote_listing(rel);
         }
         if !self.listings.contains_key(rel) {
-            let list = self
-                .roots()
-                .and_then(|r| r.list_dir(rel).ok())
-                .unwrap_or_default();
-            self.listings.insert(
-                rel.to_string(),
-                list.into_iter()
-                    .filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name))
-                    .collect(),
-            );
+            let list = self.read_listing(rel).unwrap_or_default();
+            self.listings.insert(rel.to_string(), list);
         }
         self.listings[rel].clone()
+    }
+
+    fn read_listing(&self, rel: &str) -> Option<Vec<DirEntry>> {
+        let list = self.roots()?.list_dir(rel).ok()?;
+        Some(
+            list.into_iter()
+                .filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name))
+                .collect(),
+        )
+    }
+
+    /// 文件树里现在看得见的目录：根，加上逐级展开且仍然存在的子目录。
+    fn visible_dirs(&self) -> Vec<String> {
+        let mut dirs = vec![String::new()];
+        let mut i = 0;
+        while i < dirs.len() {
+            if let Some(list) = self.listings.get(&dirs[i]) {
+                let children: Vec<String> = list
+                    .iter()
+                    .filter(|e| e.is_dir)
+                    .map(|e| match dirs[i].as_str() {
+                        "" => e.name.clone(),
+                        dir => format!("{dir}/{}", e.name),
+                    })
+                    .filter(|child| self.expanded.contains(child))
+                    .collect();
+                dirs.extend(children);
+            }
+            i += 1;
+        }
+        dirs
+    }
+
+    /// 别处（AI、终端、其他程序）增删改名之后让文件树跟上：重读看得见的目录，看不见的丢掉缓存。
+    fn refresh_listings(&mut self) {
+        let visible = self.visible_dirs();
+        self.listings.retain(|dir, _| visible.contains(dir));
+        for dir in visible {
+            let new = self.read_listing(&dir);
+            let Some(old) = self.listings.get(&dir) else {
+                continue;
+            };
+            match new {
+                Some(new) => {
+                    self.index_stale |= !same_entries(old, &new);
+                    self.listings.insert(dir, new);
+                }
+                None => {
+                    self.index_stale = true;
+                    self.listings.remove(&dir);
+                }
+            }
+        }
     }
 
     pub fn toggle_dir(&mut self, rel: &str) {
@@ -2480,6 +2604,14 @@ impl Workbench {
             .collect();
         (staged, unstaged)
     }
+}
+
+/// 文件树只显示名字和类型：这两样没变就不算条目变化。
+pub(crate) fn same_entries(a: &[DirEntry], b: &[DirEntry]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.name == b.name && a.is_dir == b.is_dir)
 }
 
 #[cfg(test)]
@@ -2893,6 +3025,7 @@ mod tests {
             base_rev: String::new(),
             crlf: false,
             changed_on_disk: false,
+            disk_generation: 0,
             live: crate::live::LiveHighlight::new("t.rs", vec!["a b a b a".into()], None),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -2924,6 +3057,7 @@ mod tests {
             base_rev: String::new(),
             crlf: false,
             changed_on_disk: false,
+            disk_generation: 0,
             live: crate::live::LiveHighlight::new("t.rs", vec!["one".into()], None),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -2964,6 +3098,7 @@ mod tests {
             base_rev: String::new(),
             crlf: false,
             changed_on_disk: false,
+            disk_generation: 0,
             live: crate::live::LiveHighlight::new("t.rs", vec![], None),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -3749,5 +3884,116 @@ mod tests {
         wait(&mut w, |w| w.branches().is_some_and(|b| !b.is_empty()));
         assert_eq!(w.branches().unwrap()[0].name, "main");
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    fn repo_with(tag: &str, files: &[(&str, &str)]) -> (PathBuf, Workbench) {
+        let repo = tmp(tag).join("p");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        for (name, body) in files {
+            std::fs::write(repo.join(name), body).unwrap();
+        }
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.selected().is_some());
+        (repo, w)
+    }
+
+    fn poll_disk(w: &mut Workbench) {
+        w.last_file_poll = Instant::now() - FILE_POLL;
+        w.tick();
+    }
+
+    fn rewrite(path: PathBuf, body: &str) {
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn edit(w: &Workbench) -> &EditState {
+        w.active_tab().unwrap().edit.as_ref().unwrap()
+    }
+
+    #[test]
+    fn an_untouched_editor_follows_the_file_on_disk() {
+        let (repo, mut w) = repo_with("follow-clean", &[("a.txt", "one\n")]);
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        rewrite(repo.join("a.txt"), "two\r\nthree\r\n");
+        poll_disk(&mut w);
+        assert_eq!(edit(&w).text, "two\nthree\n");
+        assert!(!edit(&w).dirty() && !edit(&w).changed_on_disk);
+        assert_eq!(w.active_tab().unwrap().lines, ["two", "three"]);
+        // 基准版本和换行风格都跟着换：接着改、直接保存不报冲突
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "two\nfour\n".into();
+        assert_eq!(w.save_edit(false), SaveResult::Saved);
+        assert_eq!(
+            std::fs::read(repo.join("a.txt")).unwrap(),
+            b"two\r\nfour\r\n"
+        );
+    }
+
+    #[test]
+    fn a_touched_file_with_the_same_content_is_not_reported_as_changed() {
+        let (repo, mut w) = repo_with("follow-touch", &[("a.txt", "one\n")]);
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine\n".into();
+        rewrite(repo.join("a.txt"), "one\n");
+        poll_disk(&mut w);
+        assert_eq!(edit(&w).text, "mine\n");
+        assert!(!edit(&w).changed_on_disk);
+    }
+
+    #[test]
+    fn an_edited_buffer_is_kept_until_it_is_clean_again() {
+        let (repo, mut w) = repo_with("follow-dirty", &[("a.txt", "one\n")]);
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "mine\n".into();
+        rewrite(repo.join("a.txt"), "theirs\n");
+        poll_disk(&mut w);
+        poll_disk(&mut w);
+        assert_eq!(edit(&w).text, "mine\n");
+        assert!(edit(&w).changed_on_disk);
+        // 手动改回原样：没有要保护的东西了，换成磁盘内容
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "one\n".into();
+        poll_disk(&mut w);
+        assert_eq!(edit(&w).text, "theirs\n");
+        assert!(!edit(&w).changed_on_disk);
+    }
+
+    #[test]
+    fn a_deleted_file_keeps_the_buffer_and_a_binary_one_leaves_edit_mode() {
+        let (repo, mut w) = repo_with("follow-gone", &[("a.txt", "one\n")]);
+        w.open_file("a.txt");
+        w.begin_edit().unwrap();
+        std::fs::remove_file(repo.join("a.txt")).unwrap();
+        poll_disk(&mut w);
+        assert_eq!(edit(&w).text, "one\n");
+        assert!(edit(&w).changed_on_disk);
+        rewrite(repo.join("a.txt"), "back\n");
+        poll_disk(&mut w);
+        assert_eq!(edit(&w).text, "back\n");
+        rewrite(repo.join("a.txt"), "\0\0\0");
+        poll_disk(&mut w);
+        assert!(w.active_tab().unwrap().edit.is_none());
+    }
+
+    #[test]
+    fn the_file_tree_follows_changes_made_outside_the_app() {
+        let (repo, mut w) = repo_with("tree-follow", &[("a.txt", "")]);
+        std::fs::create_dir(repo.join("sub")).unwrap();
+        let names =
+            |w: &mut Workbench| w.tree_rows().into_iter().map(|r| r.rel).collect::<Vec<_>>();
+        poll_disk(&mut w);
+        w.toggle_dir("sub");
+        assert_eq!(names(&mut w), ["sub", "a.txt"]);
+        std::fs::write(repo.join("b.txt"), "").unwrap();
+        std::fs::write(repo.join("sub/c.txt"), "").unwrap();
+        std::fs::remove_file(repo.join("a.txt")).unwrap();
+        poll_disk(&mut w);
+        assert_eq!(names(&mut w), ["sub", "sub/c.txt", "b.txt"]);
+        wait(&mut w, |w| w.file_index().iter().any(|f| f == "sub/c.txt"));
+        std::fs::remove_dir_all(repo.join("sub")).unwrap();
+        poll_disk(&mut w);
+        assert_eq!(names(&mut w), ["b.txt"]);
     }
 }

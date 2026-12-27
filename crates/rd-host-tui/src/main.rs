@@ -225,8 +225,7 @@ fn event_loop(
         if app.quit {
             return Ok(()); // 已经决定退出：不再刷新、不再轮询后台结果
         }
-        app.wb.tick();
-        app.validate_editor(); // 别处关了项目、工作区变了：编辑缓冲的归属要跟着校验
+        app.tick_workbench(); // 别处关了项目、文件在磁盘上变了：文件树选中项和编辑缓冲跟着校验
         app.validate_popup(); // 提交说明 / 推送确认 / 项目列表同理：项目变了就关
         app.poll_results();
         let host = app.running.as_ref().map(|r| r.state.clone());
