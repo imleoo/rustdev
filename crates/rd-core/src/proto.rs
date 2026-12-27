@@ -19,12 +19,15 @@ pub struct ProtoVersion {
 impl ProtoVersion {
     pub const CURRENT: Self = Self {
         major: 10,
-        minor: 2,
+        minor: 3,
     };
     /// 从这个小版本起认识手机贴图
     pub const MINOR_IMAGE_PASTE: u16 = 1;
     /// 从这个小版本起认识图片上传与仓库克隆
     pub const MINOR_UPLOAD_AND_CLONE: u16 = 2;
+    /// 从这个小版本起滚动历史按需分页：挂接只发最近的窗口，更早的历史用
+    /// `ClientMsg::LoadHistory` 翻页拉取
+    pub const MINOR_HISTORY_PAGING: u16 = 3;
 
     /// `Hello` 里的数字：`大版本 * 100 + 小版本`。10.0 与 10.1 发布时用的是 `10`、`11`，保持原样。
     pub const fn wire(self) -> u16 {
@@ -67,6 +70,11 @@ pub const PROTO_VERSION: u16 = ProtoVersion::CURRENT.wire();
 pub const PASTE_IMAGE_PREFIX: &[u8] = b"\x1b]5522;rd-paste-image\x07";
 /// 单条 L3 消息上限。快照最大约为 `行数 × 列数 × 每格转义序列`，4 MiB 绰绰有余，同时限制恶意对端占用内存。
 pub const MAX_MSG: usize = 4 * 1024 * 1024;
+
+/// 挂接时补发的最近滚动历史窗口（字节，协议 10.3）。更早的历史由客户端翻页拉取。
+pub const HISTORY_WINDOW_BYTES: usize = 64 * 1024;
+/// 一次翻页请求最多返回的字节数；宿主机对客户端传入的 `max_bytes` 按此封顶。
+pub const HISTORY_PAGE_MAX_BYTES: usize = 128 * 1024;
 
 /// 会话号低位的序号位数；高位是宿主机本次启动的时间，保证重启后旧会话号不会被复用。
 pub const SESSION_SEQ_BITS: u32 = 24;
@@ -187,6 +195,14 @@ pub enum ClientMsg {
         id: u64,
         source: String,
         parent: String,
+    },
+    /// 拉取更早的滚动历史（协议 10.3）。`before` 是客户端当前已加载的最早绝对偏移，
+    /// `max_bytes` 是本次希望的最大字节数（宿主机按上限封顶）。
+    /// 应答 [`HostMsg::HistoryPage`]，其中附带当时的整屏快照供客户端重建终端。
+    LoadHistory {
+        session: u64,
+        before: u64,
+        max_bytes: u32,
     },
 }
 
@@ -620,6 +636,17 @@ pub enum HostMsg {
         id: u64,
         result: Result<ClonedRepo, String>,
     },
+    /// 滚动历史分页（协议 10.3）：`data` 是从绝对偏移 `start` 起的一段历史字节，
+    /// `has_more` 表示 `start` 之前还有更早的历史可拉。
+    /// 翻页应答附带当时的整屏快照 `snapshot`（与 [`HostMsg::Snapshot`] 同格式），
+    /// 客户端据此重建终端；挂接时下发的首个窗口 `snapshot` 为 `None`（随后单独发 `Snapshot`）。
+    HistoryPage {
+        session: u64,
+        start: u64,
+        data: Vec<u8>,
+        has_more: bool,
+        snapshot: Option<Vec<u8>>,
+    },
 }
 
 impl HostMsg {
@@ -786,6 +813,25 @@ mod tests {
         roundtrip(HostMsg::Output {
             session: 7,
             data: b"x".to_vec(),
+        });
+        roundtrip(ClientMsg::LoadHistory {
+            session: u64::MAX,
+            before: 1234567890123,
+            max_bytes: 64 * 1024,
+        });
+        roundtrip(HostMsg::HistoryPage {
+            session: 7,
+            start: 42,
+            data: b"history".to_vec(),
+            has_more: true,
+            snapshot: Some(b"\x1b[?1049l".to_vec()),
+        });
+        roundtrip(HostMsg::HistoryPage {
+            session: 7,
+            start: 0,
+            data: Vec::new(),
+            has_more: false,
+            snapshot: None,
         });
         roundtrip(HostMsg::ProjectReply {
             id: 9,

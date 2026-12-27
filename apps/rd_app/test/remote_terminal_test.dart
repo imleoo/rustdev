@@ -19,6 +19,7 @@ class FakeClient implements RdClient {
   bool failOnListTools = false;
   int minor = 2;
   final clones = <(int, String, String)>[];
+  final loads = <(int, BigInt, int)>[];
 
   void emit(HostEvent e) => events$.add(e);
 
@@ -48,6 +49,8 @@ class FakeClient implements RdClient {
       calls.add('takeover:$tool:$pid');
   @override
   void attach({required int session, required int rows, required int cols}) => calls.add('attach:$session');
+  @override
+  void loadHistory({required int session, required BigInt before, required int maxBytes}) => loads.add((session, before, maxBytes));
   @override
   void newSession({required String tool, String? cwd, required int rows, required int cols}) => calls.add('new:$tool');
   @override
@@ -86,6 +89,7 @@ const params = ConnectParams(serverUrl: '', hostPublicHex: '', keyPath: '');
 
 /// 一台“能计数”的假网络：每次建连都造出一个 [FakeClient]，也可以让建连失败或悬挂。
 class FakeNet {
+  int minor = 2;
   final clients = <FakeClient>[];
   int attempts = 0;
   int failNext = 0;
@@ -98,7 +102,7 @@ class FakeNet {
       failNext--;
       throw StateError('connection refused');
     }
-    final c = FakeClient();
+    final c = FakeClient()..minor = minor;
     clients.add(c);
     return c;
   }
@@ -301,6 +305,53 @@ void main() {
     final text = r.terminal.buffer.getText();
     expect(count(text, 'history-line-A'), 1, reason: '补发的历史替换本地旧内容，而不是追加在后面：\n$text');
     expect(count(text, 'history-line-B'), 1);
+  });
+
+  rtest('协议 10.3：挂接只收最近历史窗口，翻页才拉更早的历史并重建终端', (t) async {
+    Uint8List bytes(String s) => Uint8List.fromList(utf8.encode(s));
+    net.minor = 3;
+    await r.connect();
+    r.attach(1);
+    await t.pump();
+    net.current.emit(attached(1));
+    await t.pump();
+    net.current.emit(HostEvent.historyPage(
+      start: BigInt.from(100),
+      data: bytes('recent-history\r\n'),
+      hasMore: true,
+    ));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    expect(r.inputReady, isTrue);
+    expect(r.hasOlderHistory.value, isTrue);
+    expect(r.terminal.buffer.getText(), contains('recent-history'));
+
+    // 拉取更早一页：发出 LoadHistory，携带当前已加载历史的最早绝对偏移
+    expect(r.loadOlderHistory(), isTrue);
+    expect(net.current.loads, [(1, BigInt.from(100), RemoteTerminal.historyPageBytes)]);
+    expect(r.historyLoading.value, isTrue);
+    expect(r.loadOlderHistory(), isFalse, reason: '请求还在路上，不重复发');
+
+    // 宿主应答：更早一页 + 当时的新快照；终端按“更早历史 → 已加载历史 → 新快照”重建
+    net.current.emit(HostEvent.historyPage(
+      start: BigInt.from(0),
+      data: bytes('older-history\r\n'),
+      hasMore: false,
+      snapshot: bytes('screen-with-recent'),
+    ));
+    await t.pump();
+    expect(r.hasOlderHistory.value, isFalse);
+    expect(r.historyLoading.value, isFalse);
+    final text = r.terminal.buffer.getText();
+    expect(text.indexOf('older-history'), lessThan(text.indexOf('recent-history')),
+        reason: '更早的历史应排在后一页之前：\n$text');
+    expect(text, contains('screen-with-recent'));
+    expect(r.historyPrependTick.value, 1);
+
+    // 没有更多历史后不再发请求
+    expect(r.loadOlderHistory(), isFalse);
+    expect(net.current.loads.length, 1);
   });
 
   rtest('补发历史从屏幕左上角写起：上方不能卷进一整屏空行', (t) async {

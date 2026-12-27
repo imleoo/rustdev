@@ -170,6 +170,7 @@ mod negotiate_tests {
             (10, "10.0"),
             (11, "10.1"),
             (1002, "10.2"),
+            (1003, "10.3"),
             (1100, "11.0"),
         ] {
             let v = ProtoVersion::from_wire(wire);

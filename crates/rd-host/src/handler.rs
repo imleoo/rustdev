@@ -9,7 +9,7 @@ use anyhow::{bail, Result};
 use rd_core::proto::DirEntry;
 use rd_core::proto::{
     ClientMsg, ClonedRepo, HostMsg, MsgConn, ProjectRequest, ProjectResult, ProtoVersion,
-    SessionInfo, PASTE_IMAGE_PREFIX,
+    SessionInfo, HISTORY_PAGE_MAX_BYTES, HISTORY_WINDOW_BYTES, PASTE_IMAGE_PREFIX,
 };
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, task::Poll};
 
@@ -363,7 +363,8 @@ async fn resync_or_finish(
         after_first_exit(c.session.clone(), mgr.clone(), notices.clone());
         return Ok(());
     }
-    let att = c.session.attach(c.size.0, c.size.1)?;
+    // 重同步只需要快照，不补发历史
+    let att = c.session.attach_with_history(c.size.0, c.size.1, Some(0))?;
     conn.send(&HostMsg::Snapshot {
         session,
         data: att.snapshot,
@@ -390,20 +391,34 @@ async fn attach_to(
 ) -> Result<()> {
     let id = session.id;
     detach(attached, Some(id)); // 重复挂接：换一份新订阅
-    let att = session.attach(rows, cols)?;
+
+    // 协议 10.3 起只补发最近的滚动历史窗口，更早的历史由客户端翻页拉取；
+    // 旧客户端仍按原样整段补发（Output 在 Snapshot 之前，客户端先渲染历史再被快照重置成当前屏）。
+    let paging = conn.peer.minor >= ProtoVersion::MINOR_HISTORY_PAGING;
+    let att = if paging {
+        session.attach_with_history(rows, cols, Some(HISTORY_WINDOW_BYTES))?
+    } else {
+        session.attach(rows, cols)?
+    };
     conn.send(&HostMsg::Attached {
         session: id,
         rows: att.size.0,
         cols: att.size.1,
     })
     .await?;
-    // 滚动历史补取（0.2.0 #8）：挂接成功后、Snapshot 之前推断开期间的历史输出。
-    // 客户端的 xterm 先渲染历史并进入滚动缓冲，再被 Snapshot 重置成当前屏，用户即可向上翻到历史。
-    // 历史上限 2 MiB（HISTORY_LIMIT），小于单条消息上限 MAX_MSG（4 MiB），整块推即可。
-    if !att.history.is_empty() {
+    if paging {
+        conn.send(&HostMsg::HistoryPage {
+            session: id,
+            start: att.history.start,
+            data: att.history.data,
+            has_more: att.history.has_more,
+            snapshot: None,
+        })
+        .await?;
+    } else if !att.history.data.is_empty() {
         conn.send(&HostMsg::Output {
             session: id,
-            data: att.history,
+            data: att.history.data,
         })
         .await?;
     }
@@ -522,6 +537,68 @@ async fn handle(
             // 已经摘除：这是切换前发出的输入，不能落到别的会话里
             None => tracing::debug!("dropped input for session {session}: not attached"),
         },
+        ClientMsg::LoadHistory {
+            session,
+            before,
+            max_bytes,
+        } => {
+            if conn.peer.minor >= ProtoVersion::MINOR_HISTORY_PAGING {
+                match attached.remove(&session) {
+                    Some(c) => {
+                        // 像重新挂接一样在同一把锁内取新快照、历史页和新订阅：
+                        // 旧订阅里排队的输出直接丢弃，之后的实时输出走新订阅，
+                        // 客户端用历史页 + 新快照重建终端后既不会缺也不会重复。
+                        c.session.detach(c.sub_id);
+                        let max_bytes = (max_bytes as usize).min(HISTORY_PAGE_MAX_BYTES);
+                        match c
+                            .session
+                            .attach_history(c.size.0, c.size.1, before, max_bytes)
+                        {
+                            Ok(att) => {
+                                conn.send(&HostMsg::HistoryPage {
+                                    session,
+                                    start: att.history.start,
+                                    data: att.history.data,
+                                    has_more: att.history.has_more,
+                                    snapshot: Some(att.snapshot),
+                                })
+                                .await?;
+                                match att.exited {
+                                    Some(code) => {
+                                        conn.send(&HostMsg::Exited { session, code }).await?
+                                    }
+                                    None => {
+                                        attached.insert(
+                                            session,
+                                            Current {
+                                                session: c.session,
+                                                sub_id: att.sub_id,
+                                                events: att.events,
+                                                size: att.size,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
+                            }
+                        }
+                    }
+                    // 没挂接这个会话（已切走或已结束）：回一个空页让客户端停止等待
+                    None => {
+                        conn.send(&HostMsg::HistoryPage {
+                            session,
+                            start: before,
+                            data: Vec::new(),
+                            has_more: false,
+                            snapshot: None,
+                        })
+                        .await?;
+                    }
+                }
+            }
+        }
         ClientMsg::Resize {
             session,
             rows,

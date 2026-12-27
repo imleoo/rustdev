@@ -1,6 +1,6 @@
 # Protocol compatibility
 
-Status: implemented in 10.2.
+Status: implemented in 10.3.
 
 ## Problem
 
@@ -20,7 +20,7 @@ Both ends require an identical `PROTO_VERSION` (`handler.rs` `hello`, `rd-core/s
 | 10.0 | `10` | current baseline | release 0.4.2 |
 | 10.1 | `11` | image paste | builds from `main` |
 | 10.2 | `1002` | gallery upload (the unreleased "12"), repository clone | `feat/mobile-upload-image` |
-| 10.3 | `1003` | next additive change | |
+| 10.3 | `1003` | scrollback history paging (`LoadHistory` / `HistoryPage`; attach sends the recent 64 KiB window) | builds from `main` |
 | 11.0 | `1100` | next breaking change | |
 
 ## Handshake
@@ -30,6 +30,8 @@ Both ends require an identical `PROTO_VERSION` (`handler.rs` `hello`, `rd-core/s
 | 10.2 | 10.2 | `1002` → `1002` | all features |
 | 10.0 or 10.1 | 10.2 | `10` / `11` → host echoes it | works, old app unchanged |
 | 10.2 | 10.0 or 10.1 | `1002` refused → reconnect with the number named in the refusal | works, new features hidden |
+| 10.3 | 10.0–10.2 | lower version offered → host echoes it | works; old client still gets full history on attach |
+| 10.3 | 10.3 | `1003` → `1003` | attach sends the recent 64 KiB window; older history via `LoadHistory` |
 | 10.x | 11.x | refused | upgrade required |
 
 ## Changes

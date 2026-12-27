@@ -1107,8 +1107,39 @@ impl RemoteHost {
                 pane.history.clear();
             }
             HostMsg::Snapshot { session, data } => self.on_snapshot(session, &data),
+            HostMsg::HistoryPage {
+                session,
+                start: _,
+                data,
+                has_more: _,
+                snapshot,
+            } => {
+                if let Some(snap) = snapshot {
+                    // 远程桌面端目前不发起翻页；收到翻页应答时按当时快照重建
+                    self.on_snapshot(session, &snap);
+                    return;
+                }
+                // 协议 10.3 起挂接时的首个历史窗口走 HistoryPage（snapshot 为空），
+                // 语义与旧版的 Output 滚动历史相同：首次挂接先存着，刷新同一会话时忽略。
+                if let Some(p) = self
+                    .panes
+                    .iter_mut()
+                    .find(|p| p.term.is_none() && p.pending_attach.is_some_and(|a| a.0 == session))
+                {
+                    p.history.extend_from_slice(&data);
+                    return;
+                }
+                for p in self.panes.iter().filter(|p| p.pending_attach.is_none()) {
+                    if p.id() == Some(session) {
+                        if let Some(tx) = &p.term_tx {
+                            let _ = tx.send(SessionEvent::Output(data));
+                        }
+                        return;
+                    }
+                }
+            }
             HostMsg::Output { session, data } => {
-                // 挂接应答（Attached）与快照（Snapshot）之间的 Output 是宿主机补发的滚动历史。
+                // 挂接应答（Attached）与快照（Snapshot）之间的 Output 是旧版宿主机补发的滚动历史。
                 // 首次挂接先存着，建终端时放进滚动缓冲；刷新同一会话时终端还在、历史已经有了，
                 // 放行的话每次刷新都会把整段历史再追加一遍。
                 if let Some(p) = self

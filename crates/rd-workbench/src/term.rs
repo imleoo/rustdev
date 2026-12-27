@@ -66,7 +66,7 @@ impl TermCore {
         let (rows, cols) = att.size;
         let mut parser = vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK);
         // 先重放历史进滚动缓冲，再用快照覆盖当前屏（手机端同样的顺序）
-        parser.process(&att.history);
+        parser.process(&att.history.data);
         parser.process(&att.snapshot);
         let (tx, rx) = mpsc::channel();
         let mut events = att.events;

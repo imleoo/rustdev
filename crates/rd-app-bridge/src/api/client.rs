@@ -331,6 +331,16 @@ pub enum HostEvent {
         tool: String,
         cwd: String,
     },
+    /// 滚动历史分页（协议 10.3）：`data` 从绝对偏移 `start` 起，
+    /// `has_more` 表示 `start` 之前还有更早历史可拉。
+    /// 挂接时的首个窗口 `snapshot` 为 `None`；翻页应答附带当时的整屏快照，
+    /// 客户端用已保存的历史块 + 该快照重建终端。
+    HistoryPage {
+        start: u64,
+        data: Vec<u8>,
+        has_more: bool,
+        snapshot: Option<Vec<u8>>,
+    },
 }
 
 /// 宿主机消息与 Dart 事件之间的状态：当前挂接的会话、在途的项目请求。
@@ -382,6 +392,18 @@ impl Bridge {
             HostMsg::Output { session, data } => {
                 (self.attached == Some(session)).then_some(HostEvent::Output { data })
             }
+            HostMsg::HistoryPage {
+                session,
+                start,
+                data,
+                has_more,
+                snapshot,
+            } => (self.attached == Some(session)).then_some(HostEvent::HistoryPage {
+                start,
+                data,
+                has_more,
+                snapshot,
+            }),
             HostMsg::ProjectReply { id, result } => self
                 .pending
                 .remove(&id)
@@ -548,6 +570,7 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
         | HostMsg::Attached { .. }
         | HostMsg::Snapshot { .. }
         | HostMsg::Output { .. }
+        | HostMsg::HistoryPage { .. }
         | HostMsg::ProjectReply { .. } => return None,
     })
 }
@@ -694,6 +717,17 @@ impl RdClient {
             session: session as u64,
             rows,
             cols,
+        })
+    }
+
+    /// 拉取更早的滚动历史（协议 10.3）：`before` 是客户端当前已加载的最早绝对偏移。
+    /// 应答是 `HostEvent::HistoryPage`（附带当时的整屏快照，供客户端重建终端）。
+    #[frb(sync)]
+    pub fn load_history(&self, session: i64, before: u64, max_bytes: u32) -> Result<()> {
+        self.send(ClientMsg::LoadHistory {
+            session: session as u64,
+            before,
+            max_bytes,
         })
     }
 

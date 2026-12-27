@@ -474,7 +474,8 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
         | ClientMsg::BrowseDir { .. }
         | ClientMsg::OpenProject { .. }
         | ClientMsg::CloseProject { .. }
-        | ClientMsg::CreateDir { .. } => {
+        | ClientMsg::CreateDir { .. }
+        | ClientMsg::LoadHistory { .. } => {
             conn.send(&err("not available on the local channel"))
                 .await?
         }

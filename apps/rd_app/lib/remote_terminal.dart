@@ -32,7 +32,7 @@ const pasteImagePrefix = '\x1b]5522;rd-paste-image\x07';
 class RemoteTerminal {
   RemoteTerminal({
     required this.params,
-    int maxScrollback = 2000,
+    int maxScrollback = 6000,
     /// 建立到宿主机的连接。默认走 Rust 桥；测试注入假连接，不需要原生库和网络。
     @visibleForTesting Future<RdClient> Function(ConnectParams)? connector,
   })  : terminal = Terminal(maxLines: maxScrollback),
@@ -89,6 +89,24 @@ class RemoteTerminal {
   bool get canPasteImage => hostMinor.value >= 1;
   /// 10.2 起支持图片上传与仓库克隆
   bool get canUploadOrClone => hostMinor.value >= 2;
+  /// 10.3 起挂接只补发最近的滚动历史窗口，更早的历史向上翻页时再拉取
+  bool get canPageHistory => hostMinor.value >= 3;
+
+  /// 正在等待宿主机返回更早的一页历史
+  final ValueNotifier<bool> historyLoading = ValueNotifier(false);
+  /// 当前已加载的历史之前还有更早的历史可拉
+  final ValueNotifier<bool> hasOlderHistory = ValueNotifier(false);
+  /// 每次成功把更早的一页并入终端后加一；终端页据此保持滚动位置不乱跳
+  final ValueNotifier<int> historyPrependTick = ValueNotifier(0);
+
+  /// 一次翻页最多请求的字节数（宿主机按上限封顶）
+  static const int historyPageBytes = 64 * 1024;
+
+  /// 已加载的滚动历史块，按从早到晚排列。挂接时先收到最近窗口，翻页得到的更早页插到最前面。
+  final List<Uint8List> _historyBlocks = [];
+  /// 已加载历史里最早一页的绝对偏移（字节），用于下一次翻页；null 表示还没有历史窗口信息
+  int? _historyOldest;
+  bool _historyHasMore = false;
   final ValueNotifier<List<SessionInfo>> sessions = ValueNotifier(const []);
   final ValueNotifier<List<String>> tools = ValueNotifier(const []);
   /// 第一份会话列表与工具列表是否已经收到。没收到之前，空列表只表示“还没拿到”，界面不能说“没有会话”。
@@ -145,6 +163,53 @@ class RemoteTerminal {
     } finally {
       _replaying = false;
     }
+  }
+
+  /// 挂接新会话（或断开）时清掉历史分页状态，等宿主机下发新的最近窗口。
+  void _resetHistory() {
+    _historyBlocks.clear();
+    _historyOldest = null;
+    _historyHasMore = false;
+    historyLoading.value = false;
+    hasOlderHistory.value = false;
+  }
+
+  /// 向上翻页：拉取当前已加载历史之前的一页。
+  /// 返回 false 表示没有发出请求（宿主机不支持、没有更早历史、正在加载或当前没有挂接会话）。
+  bool loadOlderHistory() {
+    if (!canPageHistory || !_flow.live || !_historyHasMore) return false;
+    if (historyLoading.value) return false;
+    final client = _client;
+    final shown = _flow.shown;
+    final oldest = _historyOldest;
+    if (client == null || shown == null || oldest == null) return false;
+    historyLoading.value = true;
+    try {
+      client.loadHistory(
+        session: shown,
+        before: BigInt.from(oldest),
+        maxBytes: historyPageBytes,
+      );
+    } catch (_) {
+      historyLoading.value = false;
+      return false;
+    }
+    return true;
+  }
+
+  /// 翻页成功后重建终端：先按从早到晚重放已加载的历史块，再用宿主机随页附带的新快照还原当前屏。
+  /// 这与挂接时“先历史、后快照”的顺序一致，实时输出在宿主机发送快照之后的才继续叠加。
+  void _rebuildTerminalWithHistory(Uint8List snapshot) {
+    terminal.mainBuffer.clear();
+    terminal.mainBuffer.setCursor(0, 0);
+    terminal.altBuffer.clear();
+    terminal.altBuffer.setCursor(0, 0);
+    _utf8.close();
+    _utf8 = _newDecoder();
+    for (final block in _historyBlocks) {
+      _feed(block, replay: true);
+    }
+    _feed(snapshot, replay: true);
   }
 
   /// 首次连接。失败会抛出，不进入自动重连。
@@ -298,6 +363,7 @@ class RemoteTerminal {
           terminal.altBuffer.clear();
           terminal.altBuffer.setCursor(0, 0);
           exitCode.value = null;
+          _resetHistory();
         }
         _publishFlow();
       case HostEvent_Snapshot(:final data):
@@ -305,6 +371,7 @@ class RemoteTerminal {
           _utf8.close();
           _utf8 = _newDecoder(); // 快照是一个全新的起点，丢弃残留的半个字符
           _feed(data, replay: true);
+          hasOlderHistory.value = canPageHistory && _historyHasMore;
           // 挂接期间终端布局可能已经变了（首次布局、键盘、旋转），那时的改尺寸因为没有目标被丢弃；这里按最新尺寸补发一次
           final shown = _flow.shown;
           if (_flow.live && shown != null) {
@@ -314,8 +381,38 @@ class RemoteTerminal {
           }
         }
         _publishFlow();
+      case HostEvent_HistoryPage(:final start, :final data, :final hasMore, :final snapshot):
+        if (snapshot == null) {
+          // 挂接时下发的最近历史窗口（位于 Attached 与 Snapshot 之间）
+          if (_flow.live) {
+            // 正常不会在已显示会话后收到；保守起见当实时输出处理
+            _feed(data, replay: false);
+          } else {
+            _historyBlocks.add(data);
+            _historyOldest = start.toInt();
+            _historyHasMore = hasMore;
+            _feed(data, replay: true);
+          }
+        } else {
+          // 翻页应答：附带宿主机当时的整屏快照；data 为空表示没有更早的历史了
+          historyLoading.value = false;
+          if (_flow.live) {
+            if (data.isEmpty) {
+              _historyHasMore = false;
+              hasOlderHistory.value = false;
+            } else {
+              _historyBlocks.insert(0, data);
+              final startInt = start.toInt();
+              if (_historyOldest == null || startInt < _historyOldest!) _historyOldest = startInt;
+              _historyHasMore = hasMore;
+              hasOlderHistory.value = canPageHistory && _historyHasMore;
+              _rebuildTerminalWithHistory(snapshot);
+              historyPrependTick.value++;
+            }
+          }
+        }
       case HostEvent_Output(:final data):
-        // 输入还没放开时到达的输出是挂接时补发的历史
+        // 输入还没放开时到达的输出是旧版宿主机挂接时补发的历史
         _feed(data, replay: !_flow.live);
       case HostEvent_Exited(:final session, :final code):
         _markWaiting(session, false);
@@ -325,6 +422,7 @@ class RemoteTerminal {
         _client?.listSessions();
       case HostEvent_Detached():
         _flow.onDetached();
+        _resetHistory();
         _publishFlow();
       case HostEvent_Projects(:final list):
         _projectsTimer?.cancel();
@@ -337,6 +435,7 @@ class RemoteTerminal {
       case HostEvent_Browse() || HostEvent_Dir() || HostEvent_File() || HostEvent_Written() || HostEvent_Bytes() || HostEvent_GitStatus() || HostEvent_GitDiff():
         _browse.add(e);
       case HostEvent_Error(:final message):
+        if (historyLoading.value) historyLoading.value = false;
         _errors.add(message);
         // 先置空再赋值：ValueNotifier 对相同的值不再通知，连续两次相同的错误（如输入队列满）第二次就没有提示了
         lastError.value = null;
@@ -380,6 +479,7 @@ class RemoteTerminal {
     _sub?.cancel();
     _sub = null;
     _client = null;
+    historyLoading.value = false;
     _failRequests('连接已断开');
     if (projectsLoading.value) _projectsFailed('连接已断开');
     // 重连后会重新取一遍列表，这段时间不要拿旧的“空”当结论

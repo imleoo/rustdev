@@ -115,14 +115,25 @@ pub enum SessionEvent {
     Exited(Option<i32>),
 }
 
+/// 一段滚动历史及其在整段历史字节流里的绝对位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistorySlice {
+    /// `data` 第一个字节的绝对偏移（从会话创建起累计的 PTY 输出字节数）
+    pub start: u64,
+    pub data: Vec<u8>,
+    /// `start` 之前还有更早的历史可拉
+    pub has_more: bool,
+}
+
 pub struct Attachment {
     pub sub_id: u64,
     /// 写入客户端终端即可还原当前整屏（含光标、输入模式、标题）。
     pub snapshot: Vec<u8>,
-    /// 滚动历史（累积的 PTY 输出字节，推送第 0 步 / 0.2.0 #8）。挂接时补发给手机，
-    /// 让它能向上翻到断开期间的输出。应在 `snapshot` **之前**推给客户端：
-    /// 客户端先渲染历史（进入滚动缓冲），再被 `snapshot` 重置成当前屏，用户即可向上翻。
-    pub history: Vec<u8>,
+    /// 滚动历史（累积的 PTY 输出字节）。挂接时补发给手机，让它能向上翻到断开期间的输出；
+    /// 协议 10.3 起只发最近窗口，更早的历史用 [`Session::attach_history`] 翻页拉取。
+    /// 应在 `snapshot` **之前**推给客户端：客户端先渲染历史（进入滚动缓冲），
+    /// 再被 `snapshot` 重置成当前屏，用户即可向上翻。
+    pub history: HistorySlice,
     pub size: (u16, u16),
     /// 会话已结束时不再有实时事件，`events` 立即关闭。
     pub exited: Option<Option<i32>>,
@@ -191,6 +202,41 @@ struct State {
     /// 挂接时补发给手机，让它能向上翻到断开期间的输出。上限 [`HISTORY_LIMIT`]，超过丢弃最前面的字节。
     /// vt100 0.18 的 scrollback 只暴露行数、取不了内容（`visible_rows` 被 `take` 限制在可见屏），所以自己存一份。
     history: Vec<u8>,
+    /// 从会话创建起累计写入 `history` 的总字节数（单调递增，不因丢弃最前面的字节而回退）。
+    /// `history` 当前保存的是绝对区间 [history_total - history.len(), history_total)。
+    history_total: u64,
+}
+
+/// 滚动历史切片：按绝对偏移切，不要求对齐转义序列。
+/// 分页数据连续拼回去就是原始 PTY 字节流，客户端按顺序喂给同一个解析器即可。
+///
+/// `total` 是从会话创建起累计写入的总字节数，`history` 只保存最近的一段
+/// （绝对区间 [total - history.len(), total)，更早的已被丢弃）。
+fn slice_history(history: &[u8], total: u64, end: u64, max_bytes: usize) -> HistorySlice {
+    let buf_start = total.saturating_sub(history.len() as u64);
+    let end = end.min(total);
+    if end <= buf_start {
+        return HistorySlice {
+            start: buf_start,
+            data: Vec::new(),
+            has_more: false,
+        };
+    }
+    let start = end.saturating_sub(max_bytes as u64).max(buf_start);
+    let from = (start - buf_start) as usize;
+    let to = (end - buf_start) as usize;
+    HistorySlice {
+        start,
+        data: history[from..to].to_vec(),
+        has_more: start > buf_start,
+    }
+}
+
+impl State {
+    /// 取绝对区间 [end - max_bytes, end) 内的历史（受当前缓冲区范围限制）。
+    fn history_slice(&self, end: u64, max_bytes: usize) -> HistorySlice {
+        slice_history(&self.history, self.history_total, end, max_bytes)
+    }
 }
 
 /// 输出安静这么久，认为这一段工作停下来了。
@@ -356,6 +402,39 @@ fn wait_for_output_to_settle(st: &Arc<Mutex<State>>, max: Duration) {
     }
 }
 
+/// 在状态锁内生成整屏快照：尺寸与当前不同时先调整 PTY，程序随后重绘的内容会作为实时输出跟上。
+/// 任一维为 0：只取画面，不改尺寸。
+/// vt100 的 state_formatted 只含内容与输入模式，不含屏幕切换序列：
+/// 先让客户端进入或离开备用屏幕，再还原内容，否则全屏程序会画到主屏幕上并污染它。
+fn make_snapshot(s: &mut State, rows: u16, cols: u16) -> Result<Vec<u8>> {
+    if s.exit.is_none() && rows > 0 && cols > 0 && s.size != (rows, cols) {
+        s.resize_pty(rows, cols)?;
+        s.parser.set_size(nz(rows), nz(cols));
+        s.size = (rows, cols);
+    }
+    let screen = s.parser.screen();
+    let mut snapshot: Vec<u8> = Vec::new();
+    snapshot.extend_from_slice(if screen.alternate_screen() {
+        b"\x1b[?1049h"
+    } else {
+        b"\x1b[?1049l"
+    });
+    snapshot.extend_from_slice(screen.state_formatted().as_bytes());
+    Ok(snapshot)
+}
+
+/// 在状态锁内登记一份新订阅；会话已结束时不再登记，events 立即关闭。
+fn subscribe(s: &mut State) -> (u64, mpsc::Receiver<SessionEvent>, Option<Option<i32>>) {
+    let (tx, events) = mpsc::channel(SUB_QUEUE);
+    let sub_id = s.next_sub;
+    s.next_sub += 1;
+    let exited = s.exit;
+    if exited.is_none() {
+        s.subs.insert(sub_id, tx);
+    }
+    (sub_id, events, exited)
+}
+
 impl Session {
     /// 创建会话。每一步获得的资源与失败时的回收：
     /// - 打开 PTY：随作用域关闭
@@ -463,6 +542,7 @@ impl Session {
             give_up: KILL_GIVE_UP,
             escalating: false,
             history: Vec::new(),
+            history_total: 0,
         }));
 
         // 之后的步骤任何一步失败：先让已经启动的读写线程停下，再返回错误（守卫随后结束子进程）
@@ -517,7 +597,8 @@ impl Session {
                         }
                         s.last_output = now;
                         // 滚动历史补取（0.2.0 #8）：累积输出字节，挂接时补发给手机。
-                        // 超上限丢弃最前面的字节（保留最近的）。
+                        // 超上限丢弃最前面的字节（保留最近的）；绝对偏移继续累加。
+                        s.history_total += chunk.len() as u64;
                         s.history.extend_from_slice(chunk);
                         if s.history.len() > HISTORY_LIMIT {
                             let drop = s.history.len() - HISTORY_LIMIT;
@@ -618,35 +699,51 @@ impl Session {
 
     /// 挂接：在同一把锁内取快照并登记订阅，保证快照与后续实时输出之间既无缺口也无重复。
     /// 尺寸与当前不同时会先调整 PTY，程序随后重绘的内容会作为实时输出跟上。
+    /// 带回全量滚动历史（旧客户端行为）；新协议见 [`Session::attach_with_history`]。
     pub fn attach(&self, rows: u16, cols: u16) -> Result<Attachment> {
+        self.attach_with_history(rows, cols, None)
+    }
+
+    /// 挂接并按 `history_limit` 截取最近的滚动历史窗口（`None` 为全量，`Some(0)` 只取快照）。
+    pub fn attach_with_history(
+        &self,
+        rows: u16,
+        cols: u16,
+        history_limit: Option<usize>,
+    ) -> Result<Attachment> {
         let mut s = self.state.lock().unwrap();
-        // 任一维为 0：只挂接、取画面，不改尺寸
-        if s.exit.is_none() && rows > 0 && cols > 0 && s.size != (rows, cols) {
-            s.resize_pty(rows, cols)?;
-            s.parser.set_size(nz(rows), nz(cols));
-            s.size = (rows, cols);
-        }
-        // vt100 的 state_formatted 只含内容与输入模式，不含屏幕切换序列：
-        // 先让客户端进入或离开备用屏幕，再还原内容，否则全屏程序会画到主屏幕上并污染它。
-        let screen = s.parser.screen();
-        let mut snapshot: Vec<u8> = Vec::new();
-        snapshot.extend_from_slice(if screen.alternate_screen() {
-            b"\x1b[?1049h"
-        } else {
-            b"\x1b[?1049l"
-        });
-        snapshot.extend_from_slice(screen.state_formatted().as_bytes());
-        let (tx, events) = mpsc::channel(SUB_QUEUE);
-        let sub_id = s.next_sub;
-        s.next_sub += 1;
-        let exited = s.exit;
-        if exited.is_none() {
-            s.subs.insert(sub_id, tx);
-        }
+        let snapshot = make_snapshot(&mut s, rows, cols)?;
+        let limit = history_limit.unwrap_or(usize::MAX);
+        let history = s.history_slice(s.history_total, limit);
+        let (sub_id, events, exited) = subscribe(&mut s);
         Ok(Attachment {
             sub_id,
             snapshot,
-            history: s.history.clone(),
+            history,
+            size: s.size,
+            exited,
+            events,
+        })
+    }
+
+    /// 翻页挂接：取整屏快照、绝对偏移 `before` 之前的一段历史，并换一份新订阅。
+    /// 与 [`Session::attach`] 一样在同一把锁内完成快照、历史与订阅切换，
+    /// 保证客户端重建终端后收到的实时输出既不缺也不重。
+    pub fn attach_history(
+        &self,
+        rows: u16,
+        cols: u16,
+        before: u64,
+        max_bytes: usize,
+    ) -> Result<Attachment> {
+        let mut s = self.state.lock().unwrap();
+        let snapshot = make_snapshot(&mut s, rows, cols)?;
+        let history = s.history_slice(before, max_bytes);
+        let (sub_id, events, exited) = subscribe(&mut s);
+        Ok(Attachment {
+            sub_id,
+            snapshot,
+            history,
             size: s.size,
             exited,
             events,
@@ -1662,6 +1759,7 @@ mod tests {
             give_up: KILL_GIVE_UP,
             escalating: false,
             history: Vec::new(),
+            history_total: 0,
         }))
     }
 
@@ -2362,6 +2460,43 @@ mod tests {
         assert_eq!(q.feed(b"\x1b[6"), (Cow::<[u8]>::Borrowed(&[]), false));
         assert_eq!(q.flush(), Cow::<[u8]>::Owned(b"\x1b[6".to_vec()));
         assert_eq!(q.flush(), Cow::<[u8]>::Owned(vec![]), "只能放行一次");
+    }
+
+    #[test]
+    fn history_slices_by_absolute_offset_and_reports_earlier_data() {
+        let buf = b"0123456789";
+        // 尚未截断：绝对区间 [0, 10)，最近 4 字节是 6..10
+        let w = slice_history(buf, 10, 10, 4);
+        assert_eq!(
+            (w.start, w.data.as_slice(), w.has_more),
+            (6, &b"6789"[..], true)
+        );
+        // 向前翻页取 [0, 6)：max 4 得到 2..6，还有更早的 0..2
+        let p = slice_history(buf, 10, 6, 4);
+        assert_eq!(
+            (p.start, p.data.as_slice(), p.has_more),
+            (2, &b"2345"[..], true)
+        );
+        // 再往前拿到头：has_more 变 false
+        let p = slice_history(buf, 10, 2, 4);
+        assert_eq!(
+            (p.start, p.data.as_slice(), p.has_more),
+            (0, &b"01"[..], false)
+        );
+        // 请求比缓冲区还早（已被 HISTORY_LIMIT 丢弃）：返回空页并停止
+        let total = 100u64;
+        let kept = b"abcdefghij"; // 缓冲区实际是 [90, 100)
+        let p = slice_history(kept, total, 50, 4);
+        assert_eq!(
+            (p.start, p.data.as_slice(), p.has_more),
+            (90, &b""[..], false)
+        );
+        // 窗口超过整块缓冲区：start 落在缓冲区起点
+        let p = slice_history(kept, total, 100, 1000);
+        assert_eq!(
+            (p.start, p.data.as_slice(), p.has_more),
+            (90, &b"abcdefghij"[..], false)
+        );
     }
 
     #[cfg(not(windows))]

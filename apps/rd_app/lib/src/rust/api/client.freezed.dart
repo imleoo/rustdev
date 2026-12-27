@@ -55,7 +55,7 @@ extension HostEventPatterns on HostEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( HostEvent_Sessions value)?  sessions,TResult Function( HostEvent_Externals value)?  externals,TResult Function( HostEvent_Tools value)?  tools,TResult Function( HostEvent_Attached value)?  attached,TResult Function( HostEvent_Snapshot value)?  snapshot,TResult Function( HostEvent_Output value)?  output,TResult Function( HostEvent_Exited value)?  exited,TResult Function( HostEvent_Detached value)?  detached,TResult Function( HostEvent_Error value)?  error,TResult Function( HostEvent_SwitchFailed value)?  switchFailed,TResult Function( HostEvent_GithubRepos value)?  githubRepos,TResult Function( HostEvent_Cloned value)?  cloned,TResult Function( HostEvent_Browse value)?  browse,TResult Function( HostEvent_ImageUploaded value)?  imageUploaded,TResult Function( HostEvent_Projects value)?  projects,TResult Function( HostEvent_Dir value)?  dir,TResult Function( HostEvent_File value)?  file,TResult Function( HostEvent_Written value)?  written,TResult Function( HostEvent_Bytes value)?  bytes,TResult Function( HostEvent_GitStatus value)?  gitStatus,TResult Function( HostEvent_GitDiff value)?  gitDiff,TResult Function( HostEvent_Closed value)?  closed,TResult Function( HostEvent_SessionWaiting value)?  sessionWaiting,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( HostEvent_Sessions value)?  sessions,TResult Function( HostEvent_Externals value)?  externals,TResult Function( HostEvent_Tools value)?  tools,TResult Function( HostEvent_Attached value)?  attached,TResult Function( HostEvent_Snapshot value)?  snapshot,TResult Function( HostEvent_Output value)?  output,TResult Function( HostEvent_Exited value)?  exited,TResult Function( HostEvent_Detached value)?  detached,TResult Function( HostEvent_Error value)?  error,TResult Function( HostEvent_SwitchFailed value)?  switchFailed,TResult Function( HostEvent_GithubRepos value)?  githubRepos,TResult Function( HostEvent_Cloned value)?  cloned,TResult Function( HostEvent_Browse value)?  browse,TResult Function( HostEvent_ImageUploaded value)?  imageUploaded,TResult Function( HostEvent_Projects value)?  projects,TResult Function( HostEvent_Dir value)?  dir,TResult Function( HostEvent_File value)?  file,TResult Function( HostEvent_Written value)?  written,TResult Function( HostEvent_Bytes value)?  bytes,TResult Function( HostEvent_GitStatus value)?  gitStatus,TResult Function( HostEvent_GitDiff value)?  gitDiff,TResult Function( HostEvent_Closed value)?  closed,TResult Function( HostEvent_SessionWaiting value)?  sessionWaiting,TResult Function( HostEvent_HistoryPage value)?  historyPage,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
@@ -81,7 +81,8 @@ return bytes(_that);case HostEvent_GitStatus() when gitStatus != null:
 return gitStatus(_that);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that);case HostEvent_Closed() when closed != null:
 return closed(_that);case HostEvent_SessionWaiting() when sessionWaiting != null:
-return sessionWaiting(_that);case _:
+return sessionWaiting(_that);case HostEvent_HistoryPage() when historyPage != null:
+return historyPage(_that);case _:
   return orElse();
 
 }
@@ -99,7 +100,7 @@ return sessionWaiting(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( HostEvent_Sessions value)  sessions,required TResult Function( HostEvent_Externals value)  externals,required TResult Function( HostEvent_Tools value)  tools,required TResult Function( HostEvent_Attached value)  attached,required TResult Function( HostEvent_Snapshot value)  snapshot,required TResult Function( HostEvent_Output value)  output,required TResult Function( HostEvent_Exited value)  exited,required TResult Function( HostEvent_Detached value)  detached,required TResult Function( HostEvent_Error value)  error,required TResult Function( HostEvent_SwitchFailed value)  switchFailed,required TResult Function( HostEvent_GithubRepos value)  githubRepos,required TResult Function( HostEvent_Cloned value)  cloned,required TResult Function( HostEvent_Browse value)  browse,required TResult Function( HostEvent_ImageUploaded value)  imageUploaded,required TResult Function( HostEvent_Projects value)  projects,required TResult Function( HostEvent_Dir value)  dir,required TResult Function( HostEvent_File value)  file,required TResult Function( HostEvent_Written value)  written,required TResult Function( HostEvent_Bytes value)  bytes,required TResult Function( HostEvent_GitStatus value)  gitStatus,required TResult Function( HostEvent_GitDiff value)  gitDiff,required TResult Function( HostEvent_Closed value)  closed,required TResult Function( HostEvent_SessionWaiting value)  sessionWaiting,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( HostEvent_Sessions value)  sessions,required TResult Function( HostEvent_Externals value)  externals,required TResult Function( HostEvent_Tools value)  tools,required TResult Function( HostEvent_Attached value)  attached,required TResult Function( HostEvent_Snapshot value)  snapshot,required TResult Function( HostEvent_Output value)  output,required TResult Function( HostEvent_Exited value)  exited,required TResult Function( HostEvent_Detached value)  detached,required TResult Function( HostEvent_Error value)  error,required TResult Function( HostEvent_SwitchFailed value)  switchFailed,required TResult Function( HostEvent_GithubRepos value)  githubRepos,required TResult Function( HostEvent_Cloned value)  cloned,required TResult Function( HostEvent_Browse value)  browse,required TResult Function( HostEvent_ImageUploaded value)  imageUploaded,required TResult Function( HostEvent_Projects value)  projects,required TResult Function( HostEvent_Dir value)  dir,required TResult Function( HostEvent_File value)  file,required TResult Function( HostEvent_Written value)  written,required TResult Function( HostEvent_Bytes value)  bytes,required TResult Function( HostEvent_GitStatus value)  gitStatus,required TResult Function( HostEvent_GitDiff value)  gitDiff,required TResult Function( HostEvent_Closed value)  closed,required TResult Function( HostEvent_SessionWaiting value)  sessionWaiting,required TResult Function( HostEvent_HistoryPage value)  historyPage,}){
 final _that = this;
 switch (_that) {
 case HostEvent_Sessions():
@@ -125,7 +126,8 @@ return bytes(_that);case HostEvent_GitStatus():
 return gitStatus(_that);case HostEvent_GitDiff():
 return gitDiff(_that);case HostEvent_Closed():
 return closed(_that);case HostEvent_SessionWaiting():
-return sessionWaiting(_that);}
+return sessionWaiting(_that);case HostEvent_HistoryPage():
+return historyPage(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -139,7 +141,7 @@ return sessionWaiting(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( HostEvent_Sessions value)?  sessions,TResult? Function( HostEvent_Externals value)?  externals,TResult? Function( HostEvent_Tools value)?  tools,TResult? Function( HostEvent_Attached value)?  attached,TResult? Function( HostEvent_Snapshot value)?  snapshot,TResult? Function( HostEvent_Output value)?  output,TResult? Function( HostEvent_Exited value)?  exited,TResult? Function( HostEvent_Detached value)?  detached,TResult? Function( HostEvent_Error value)?  error,TResult? Function( HostEvent_SwitchFailed value)?  switchFailed,TResult? Function( HostEvent_GithubRepos value)?  githubRepos,TResult? Function( HostEvent_Cloned value)?  cloned,TResult? Function( HostEvent_Browse value)?  browse,TResult? Function( HostEvent_ImageUploaded value)?  imageUploaded,TResult? Function( HostEvent_Projects value)?  projects,TResult? Function( HostEvent_Dir value)?  dir,TResult? Function( HostEvent_File value)?  file,TResult? Function( HostEvent_Written value)?  written,TResult? Function( HostEvent_Bytes value)?  bytes,TResult? Function( HostEvent_GitStatus value)?  gitStatus,TResult? Function( HostEvent_GitDiff value)?  gitDiff,TResult? Function( HostEvent_Closed value)?  closed,TResult? Function( HostEvent_SessionWaiting value)?  sessionWaiting,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( HostEvent_Sessions value)?  sessions,TResult? Function( HostEvent_Externals value)?  externals,TResult? Function( HostEvent_Tools value)?  tools,TResult? Function( HostEvent_Attached value)?  attached,TResult? Function( HostEvent_Snapshot value)?  snapshot,TResult? Function( HostEvent_Output value)?  output,TResult? Function( HostEvent_Exited value)?  exited,TResult? Function( HostEvent_Detached value)?  detached,TResult? Function( HostEvent_Error value)?  error,TResult? Function( HostEvent_SwitchFailed value)?  switchFailed,TResult? Function( HostEvent_GithubRepos value)?  githubRepos,TResult? Function( HostEvent_Cloned value)?  cloned,TResult? Function( HostEvent_Browse value)?  browse,TResult? Function( HostEvent_ImageUploaded value)?  imageUploaded,TResult? Function( HostEvent_Projects value)?  projects,TResult? Function( HostEvent_Dir value)?  dir,TResult? Function( HostEvent_File value)?  file,TResult? Function( HostEvent_Written value)?  written,TResult? Function( HostEvent_Bytes value)?  bytes,TResult? Function( HostEvent_GitStatus value)?  gitStatus,TResult? Function( HostEvent_GitDiff value)?  gitDiff,TResult? Function( HostEvent_Closed value)?  closed,TResult? Function( HostEvent_SessionWaiting value)?  sessionWaiting,TResult? Function( HostEvent_HistoryPage value)?  historyPage,}){
 final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
@@ -165,7 +167,8 @@ return bytes(_that);case HostEvent_GitStatus() when gitStatus != null:
 return gitStatus(_that);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that);case HostEvent_Closed() when closed != null:
 return closed(_that);case HostEvent_SessionWaiting() when sessionWaiting != null:
-return sessionWaiting(_that);case _:
+return sessionWaiting(_that);case HostEvent_HistoryPage() when historyPage != null:
+return historyPage(_that);case _:
   return null;
 
 }
@@ -182,7 +185,7 @@ return sessionWaiting(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( List<SessionInfo> list)?  sessions,TResult Function( List<ExternalInfo> list)?  externals,TResult Function( List<String> names)?  tools,TResult Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult Function( Uint8List data)?  snapshot,TResult Function( Uint8List data)?  output,TResult Function( PlatformInt64 session,  int? code)?  exited,TResult Function()?  detached,TResult Function( String message)?  error,TResult Function( String message)?  switchFailed,TResult Function( PlatformInt64 id,  List<GithubRepo> repos,  String? error)?  githubRepos,TResult Function( PlatformInt64 id,  String? path,  String? error)?  cloned,TResult Function( String path,  String? parent,  List<String> dirs,  bool truncated)?  browse,TResult Function( PlatformInt64 id,  String? path,  String? error)?  imageUploaded,TResult Function( List<ProjectInfo> list)?  projects,TResult Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult Function( String project,  String path,  BigInt size,  String rev)?  written,TResult Function( String project,  String path,  BigInt offset,  Uint8List data,  BigInt total)?  bytes,TResult Function( String project,  String text)?  gitStatus,TResult Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult Function( String reason)?  closed,TResult Function( PlatformInt64? session,  String tool,  String cwd)?  sessionWaiting,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( List<SessionInfo> list)?  sessions,TResult Function( List<ExternalInfo> list)?  externals,TResult Function( List<String> names)?  tools,TResult Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult Function( Uint8List data)?  snapshot,TResult Function( Uint8List data)?  output,TResult Function( PlatformInt64 session,  int? code)?  exited,TResult Function()?  detached,TResult Function( String message)?  error,TResult Function( String message)?  switchFailed,TResult Function( PlatformInt64 id,  List<GithubRepo> repos,  String? error)?  githubRepos,TResult Function( PlatformInt64 id,  String? path,  String? error)?  cloned,TResult Function( String path,  String? parent,  List<String> dirs,  bool truncated)?  browse,TResult Function( PlatformInt64 id,  String? path,  String? error)?  imageUploaded,TResult Function( List<ProjectInfo> list)?  projects,TResult Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult Function( String project,  String path,  BigInt size,  String rev)?  written,TResult Function( String project,  String path,  BigInt offset,  Uint8List data,  BigInt total)?  bytes,TResult Function( String project,  String text)?  gitStatus,TResult Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult Function( String reason)?  closed,TResult Function( PlatformInt64? session,  String tool,  String cwd)?  sessionWaiting,TResult Function( BigInt start,  Uint8List data,  bool hasMore,  Uint8List? snapshot)?  historyPage,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
 return sessions(_that.list);case HostEvent_Externals() when externals != null:
@@ -207,7 +210,8 @@ return bytes(_that.project,_that.path,_that.offset,_that.data,_that.total);case 
 return gitStatus(_that.project,_that.text);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that.project,_that.path,_that.text,_that.truncated);case HostEvent_Closed() when closed != null:
 return closed(_that.reason);case HostEvent_SessionWaiting() when sessionWaiting != null:
-return sessionWaiting(_that.session,_that.tool,_that.cwd);case _:
+return sessionWaiting(_that.session,_that.tool,_that.cwd);case HostEvent_HistoryPage() when historyPage != null:
+return historyPage(_that.start,_that.data,_that.hasMore,_that.snapshot);case _:
   return orElse();
 
 }
@@ -225,7 +229,7 @@ return sessionWaiting(_that.session,_that.tool,_that.cwd);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( List<SessionInfo> list)  sessions,required TResult Function( List<ExternalInfo> list)  externals,required TResult Function( List<String> names)  tools,required TResult Function( PlatformInt64 session,  int rows,  int cols)  attached,required TResult Function( Uint8List data)  snapshot,required TResult Function( Uint8List data)  output,required TResult Function( PlatformInt64 session,  int? code)  exited,required TResult Function()  detached,required TResult Function( String message)  error,required TResult Function( String message)  switchFailed,required TResult Function( PlatformInt64 id,  List<GithubRepo> repos,  String? error)  githubRepos,required TResult Function( PlatformInt64 id,  String? path,  String? error)  cloned,required TResult Function( String path,  String? parent,  List<String> dirs,  bool truncated)  browse,required TResult Function( PlatformInt64 id,  String? path,  String? error)  imageUploaded,required TResult Function( List<ProjectInfo> list)  projects,required TResult Function( String project,  String path,  List<DirEntry> entries)  dir,required TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)  file,required TResult Function( String project,  String path,  BigInt size,  String rev)  written,required TResult Function( String project,  String path,  BigInt offset,  Uint8List data,  BigInt total)  bytes,required TResult Function( String project,  String text)  gitStatus,required TResult Function( String project,  String? path,  String text,  bool truncated)  gitDiff,required TResult Function( String reason)  closed,required TResult Function( PlatformInt64? session,  String tool,  String cwd)  sessionWaiting,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( List<SessionInfo> list)  sessions,required TResult Function( List<ExternalInfo> list)  externals,required TResult Function( List<String> names)  tools,required TResult Function( PlatformInt64 session,  int rows,  int cols)  attached,required TResult Function( Uint8List data)  snapshot,required TResult Function( Uint8List data)  output,required TResult Function( PlatformInt64 session,  int? code)  exited,required TResult Function()  detached,required TResult Function( String message)  error,required TResult Function( String message)  switchFailed,required TResult Function( PlatformInt64 id,  List<GithubRepo> repos,  String? error)  githubRepos,required TResult Function( PlatformInt64 id,  String? path,  String? error)  cloned,required TResult Function( String path,  String? parent,  List<String> dirs,  bool truncated)  browse,required TResult Function( PlatformInt64 id,  String? path,  String? error)  imageUploaded,required TResult Function( List<ProjectInfo> list)  projects,required TResult Function( String project,  String path,  List<DirEntry> entries)  dir,required TResult Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)  file,required TResult Function( String project,  String path,  BigInt size,  String rev)  written,required TResult Function( String project,  String path,  BigInt offset,  Uint8List data,  BigInt total)  bytes,required TResult Function( String project,  String text)  gitStatus,required TResult Function( String project,  String? path,  String text,  bool truncated)  gitDiff,required TResult Function( String reason)  closed,required TResult Function( PlatformInt64? session,  String tool,  String cwd)  sessionWaiting,required TResult Function( BigInt start,  Uint8List data,  bool hasMore,  Uint8List? snapshot)  historyPage,}) {final _that = this;
 switch (_that) {
 case HostEvent_Sessions():
 return sessions(_that.list);case HostEvent_Externals():
@@ -250,7 +254,8 @@ return bytes(_that.project,_that.path,_that.offset,_that.data,_that.total);case 
 return gitStatus(_that.project,_that.text);case HostEvent_GitDiff():
 return gitDiff(_that.project,_that.path,_that.text,_that.truncated);case HostEvent_Closed():
 return closed(_that.reason);case HostEvent_SessionWaiting():
-return sessionWaiting(_that.session,_that.tool,_that.cwd);}
+return sessionWaiting(_that.session,_that.tool,_that.cwd);case HostEvent_HistoryPage():
+return historyPage(_that.start,_that.data,_that.hasMore,_that.snapshot);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -264,7 +269,7 @@ return sessionWaiting(_that.session,_that.tool,_that.cwd);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( List<SessionInfo> list)?  sessions,TResult? Function( List<ExternalInfo> list)?  externals,TResult? Function( List<String> names)?  tools,TResult? Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult? Function( Uint8List data)?  snapshot,TResult? Function( Uint8List data)?  output,TResult? Function( PlatformInt64 session,  int? code)?  exited,TResult? Function()?  detached,TResult? Function( String message)?  error,TResult? Function( String message)?  switchFailed,TResult? Function( PlatformInt64 id,  List<GithubRepo> repos,  String? error)?  githubRepos,TResult? Function( PlatformInt64 id,  String? path,  String? error)?  cloned,TResult? Function( String path,  String? parent,  List<String> dirs,  bool truncated)?  browse,TResult? Function( PlatformInt64 id,  String? path,  String? error)?  imageUploaded,TResult? Function( List<ProjectInfo> list)?  projects,TResult? Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult? Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult? Function( String project,  String path,  BigInt size,  String rev)?  written,TResult? Function( String project,  String path,  BigInt offset,  Uint8List data,  BigInt total)?  bytes,TResult? Function( String project,  String text)?  gitStatus,TResult? Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult? Function( String reason)?  closed,TResult? Function( PlatformInt64? session,  String tool,  String cwd)?  sessionWaiting,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( List<SessionInfo> list)?  sessions,TResult? Function( List<ExternalInfo> list)?  externals,TResult? Function( List<String> names)?  tools,TResult? Function( PlatformInt64 session,  int rows,  int cols)?  attached,TResult? Function( Uint8List data)?  snapshot,TResult? Function( Uint8List data)?  output,TResult? Function( PlatformInt64 session,  int? code)?  exited,TResult? Function()?  detached,TResult? Function( String message)?  error,TResult? Function( String message)?  switchFailed,TResult? Function( PlatformInt64 id,  List<GithubRepo> repos,  String? error)?  githubRepos,TResult? Function( PlatformInt64 id,  String? path,  String? error)?  cloned,TResult? Function( String path,  String? parent,  List<String> dirs,  bool truncated)?  browse,TResult? Function( PlatformInt64 id,  String? path,  String? error)?  imageUploaded,TResult? Function( List<ProjectInfo> list)?  projects,TResult? Function( String project,  String path,  List<DirEntry> entries)?  dir,TResult? Function( String project,  String path,  BigInt size,  bool truncated,  bool binary,  Uint8List data,  String rev)?  file,TResult? Function( String project,  String path,  BigInt size,  String rev)?  written,TResult? Function( String project,  String path,  BigInt offset,  Uint8List data,  BigInt total)?  bytes,TResult? Function( String project,  String text)?  gitStatus,TResult? Function( String project,  String? path,  String text,  bool truncated)?  gitDiff,TResult? Function( String reason)?  closed,TResult? Function( PlatformInt64? session,  String tool,  String cwd)?  sessionWaiting,TResult? Function( BigInt start,  Uint8List data,  bool hasMore,  Uint8List? snapshot)?  historyPage,}) {final _that = this;
 switch (_that) {
 case HostEvent_Sessions() when sessions != null:
 return sessions(_that.list);case HostEvent_Externals() when externals != null:
@@ -289,7 +294,8 @@ return bytes(_that.project,_that.path,_that.offset,_that.data,_that.total);case 
 return gitStatus(_that.project,_that.text);case HostEvent_GitDiff() when gitDiff != null:
 return gitDiff(_that.project,_that.path,_that.text,_that.truncated);case HostEvent_Closed() when closed != null:
 return closed(_that.reason);case HostEvent_SessionWaiting() when sessionWaiting != null:
-return sessionWaiting(_that.session,_that.tool,_that.cwd);case _:
+return sessionWaiting(_that.session,_that.tool,_that.cwd);case HostEvent_HistoryPage() when historyPage != null:
+return historyPage(_that.start,_that.data,_that.hasMore,_that.snapshot);case _:
   return null;
 
 }
@@ -1887,6 +1893,102 @@ as String,
 }
 
 
+}
+
+// dart format on
+
+class HostEvent_HistoryPage extends HostEvent {
+  const HostEvent_HistoryPage(
+      {required this.start,
+      required this.data,
+      required this.hasMore,
+      this.snapshot})
+      : super._();
+
+  final BigInt start;
+  final Uint8List data;
+  final bool hasMore;
+  final Uint8List? snapshot;
+
+  /// Create a copy of HostEvent
+  /// with the given fields replaced by the non-null parameter values.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  @pragma('vm:prefer-inline')
+  $HostEvent_HistoryPageCopyWith<HostEvent_HistoryPage> get copyWith =>
+      _$HostEvent_HistoryPageCopyWithImpl<HostEvent_HistoryPage>(
+          this, _$identity);
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other.runtimeType == runtimeType &&
+            other is HostEvent_HistoryPage &&
+            (identical(other.start, start) || other.start == start) &&
+            const DeepCollectionEquality().equals(other.data, data) &&
+            (identical(other.hasMore, hasMore) || other.hasMore == hasMore) &&
+            const DeepCollectionEquality().equals(other.snapshot, snapshot));
+  }
+
+  @override
+  int get hashCode => Object.hash(
+      runtimeType,
+      start,
+      const DeepCollectionEquality().hash(data),
+      hasMore,
+      const DeepCollectionEquality().hash(snapshot));
+
+  @override
+  String toString() {
+    return 'HostEvent.historyPage(start: $start, data: $data, hasMore: $hasMore, snapshot: $snapshot)';
+  }
+}
+
+/// @nodoc
+abstract mixin class $HostEvent_HistoryPageCopyWith<$Res>
+    implements $HostEventCopyWith<$Res> {
+  factory $HostEvent_HistoryPageCopyWith(HostEvent_HistoryPage value,
+          $Res Function(HostEvent_HistoryPage) _then) =
+      _$HostEvent_HistoryPageCopyWithImpl;
+  @useResult
+  $Res call({BigInt start, Uint8List data, bool hasMore, Uint8List? snapshot});
+}
+
+/// @nodoc
+class _$HostEvent_HistoryPageCopyWithImpl<$Res>
+    implements $HostEvent_HistoryPageCopyWith<$Res> {
+  _$HostEvent_HistoryPageCopyWithImpl(this._self, this._then);
+
+  final HostEvent_HistoryPage _self;
+  final $Res Function(HostEvent_HistoryPage) _then;
+
+  /// Create a copy of HostEvent
+  /// with the given fields replaced by the non-null parameter values.
+  @pragma('vm:prefer-inline')
+  $Res call({
+    Object? start = null,
+    Object? data = null,
+    Object? hasMore = null,
+    Object? snapshot = freezed,
+  }) {
+    return _then(HostEvent_HistoryPage(
+      start: null == start
+          ? _self.start
+          : start // ignore: cast_nullable_to_non_nullable
+              as BigInt,
+      data: null == data
+          ? _self.data
+          : data // ignore: cast_nullable_to_non_nullable
+              as Uint8List,
+      hasMore: null == hasMore
+          ? _self.hasMore
+          : hasMore // ignore: cast_nullable_to_non_nullable
+              as bool,
+      snapshot: freezed == snapshot
+          ? _self.snapshot
+          : snapshot // ignore: cast_nullable_to_non_nullable
+              as Uint8List?,
+    ));
+  }
 }
 
 // dart format on

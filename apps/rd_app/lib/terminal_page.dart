@@ -32,6 +32,10 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
   double _fontSize = _defaultFontSize;
   late ProjectInfo? _project = widget.project;
   final _view = GlobalKey<TerminalViewState>();
+  final _scroll = ScrollController();
+  /// 翻页请求发出前的滚动位置；分页内容插进顶部后据此保持当前阅读位置
+  double? _prependOldMax;
+  double? _prependOldOffset;
   PointerDownEvent? _down;
   TerminalLink? _hit;
   bool _composerOpen = false;
@@ -94,6 +98,7 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
     WidgetsBinding.instance.addObserver(this);
     _loadFontSize();
     widget.remote.inputDropped.addListener(_onInputDropped);
+    widget.remote.historyPrependTick.addListener(_onHistoryPrepend);
     // 这一页是为最近一次“进入会话”的请求打开的；只认领它自己的失败，别的页面、已经放弃的请求的失败与它无关
     _myOp = widget.remote.lastEnterId;
     widget.remote.flowFailures.addListener(_onFlowFailure);
@@ -146,6 +151,45 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
       ..showSnackBar(const SnackBar(content: Text('连接中断，这次输入没有发送'), duration: Duration(seconds: 2)));
   }
 
+  /// 用户向上翻到顶附近时，再向宿主机拉取一页更早的历史。
+  void _maybeLoadOlderHistory() {
+    final remote = widget.remote;
+    if (!remote.hasOlderHistory.value || remote.historyLoading.value) return;
+    if (_scroll.hasClients) {
+      _prependOldMax = _scroll.position.maxScrollExtent;
+      _prependOldOffset = _scroll.offset;
+    }
+    if (!remote.loadOlderHistory()) {
+      _prependOldMax = null;
+      _prependOldOffset = null;
+    }
+  }
+
+  bool _onScrollNotification(ScrollNotification n) {
+    // 只在用户真的滚动/拖到头时触发；初始布局或新输出到达不算翻页动作
+    if (n is ScrollUpdateNotification || n is OverscrollNotification) {
+      if (n.metrics.pixels <= 80) _maybeLoadOlderHistory();
+    }
+    return false;
+  }
+
+  void _onHistoryPrepend() {
+    final oldMax = _prependOldMax;
+    final oldOffset = _prependOldOffset;
+    _prependOldMax = null;
+    _prependOldOffset = null;
+    if (oldMax == null || oldOffset == null) return;
+    // 更早的历史插在顶部：把滚动位置往下推同样的高度，让用户还看着原来那一行。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final max = _scroll.position.maxScrollExtent;
+      final added = max - oldMax;
+      if (added <= 0) return;
+      final target = (oldOffset + added).clamp(0.0, max).toDouble();
+      _scroll.jumpTo(target);
+    });
+  }
+
   Future<void> _loadFontSize() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getDouble(_prefFontSize);
@@ -172,7 +216,9 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.remote.inputDropped.removeListener(_onInputDropped);
+    widget.remote.historyPrependTick.removeListener(_onHistoryPrepend);
     widget.remote.flowFailures.removeListener(_onFlowFailure);
+    _scroll.dispose();
     _controller.dispose();
     _focus.dispose();
     _composerFocus.dispose();
@@ -323,13 +369,17 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
                   },
                   onPointerCancel: (_) => _down = null,
                   onPointerUp: _pointerUp,
-                  child: TerminalView(
-                    r.terminal,
-                    key: _view,
-                    controller: _controller,
-                    focusNode: _focus,
-                    deleteDetection: true,
-                    textStyle: TerminalStyle(fontSize: _fontSize),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onScrollNotification,
+                    child: TerminalView(
+                      r.terminal,
+                      key: _view,
+                      controller: _controller,
+                      scrollController: _scroll,
+                      focusNode: _focus,
+                      deleteDetection: true,
+                      textStyle: TerminalStyle(fontSize: _fontSize),
+                    ),
                   ),
                 ),
               ),

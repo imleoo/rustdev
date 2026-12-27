@@ -4,10 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
-**Protocol 10.2: compatible with 0.4.1 and 0.4.2 (10.0).** Host and phone app can be upgraded in either order.
+**Protocol 10.3: compatible with 10.0–10.2.** Host and phone app can be upgraded in either order.
 
 ### Added
 
+- **Terminal scrollback loads page by page (protocol 10.3)**: entering or reattaching to a session now sends only the most recent 64 KiB of terminal output instead of up to 2 MiB, so the phone opens sessions and recovers from lock-screen reconnects faster. Scroll to the top of a session to fetch earlier history on demand; each page arrives with a fresh screen snapshot so the terminal is rebuilt in one consistent frame. Older hosts and apps keep working through version negotiation (old clients still receive the full history).
 - **Image preview in the phone app**: open `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.bmp` files from a project's file tree with pinch zoom (up to 32 MB). The Markdown preview now loads images stored in the same project (relative to the document); network and out-of-project images remain placeholders.
 - **Paste an image into a phone session**: with the compose bar open, tap the image button to send the image in the phone clipboard. The host puts it into the host clipboard and sends Ctrl+V, so the AI CLI's own paste-image support receives it. Requires a graphical clipboard on the host and a tool that supports pasted images.
 - **Upload an image from the phone gallery**: the gallery button in the compose bar stores the picture in the host's temporary folder and puts its path into your prompt. No host clipboard needed; the AI CLI only has to read an image from a path. Uploads older than 7 days are removed at the next upload.

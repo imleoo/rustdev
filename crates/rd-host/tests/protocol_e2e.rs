@@ -11,7 +11,7 @@ use rd_core::{
     e2e::{self, Conn},
     link::Link,
     noise::Identity,
-    proto::{ClientMsg, ClonedRepo, HostMsg, MsgConn, PROTO_VERSION},
+    proto::{ClientMsg, ClonedRepo, HostMsg, MsgConn, HISTORY_WINDOW_BYTES, PROTO_VERSION},
     proto::{ProjectRequest, ProjectResult},
     wire::{Frame, FrameType},
 };
@@ -115,6 +115,11 @@ async fn read_until(
             Ok(Ok(HostMsg::Snapshot { data: b, .. })) | Ok(Ok(HostMsg::Output { data: b, .. })) => {
                 s.0.process(&b)
             }
+            Ok(Ok(HostMsg::HistoryPage {
+                data: b,
+                snapshot: None,
+                ..
+            })) => s.0.process(&b),
             Ok(Ok(_)) => {}
         }
     }
@@ -243,7 +248,7 @@ async fn scrollback_history_is_replayed_on_reattach() {
     drop(a);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // 重挂：应收到历史 Output（含标记），然后 Attached + Snapshot
+    // 重挂：协议 10.3 起先收到最近历史窗口（HistoryPage，snapshot 为 None），然后 Attached + Snapshot
     let mut b = connect(&stack, &client).await.unwrap();
     b.send(&ClientMsg::Attach {
         session,
@@ -253,20 +258,30 @@ async fn scrollback_history_is_replayed_on_reattach() {
     .await
     .unwrap();
     expect_attached(&mut b).await;
-    // 收集重挂后收到的消息，验证有历史 Output 含标记
+    // 收集重挂后收到的消息，验证最近历史窗口含标记
     let mut saw_history_with_marker = false;
     let mut got_snapshot = false;
     let end = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < end && !(saw_history_with_marker && got_snapshot) {
         let left = end.saturating_duration_since(tokio::time::Instant::now());
         match timeout(left, b.recv::<HostMsg>()).await {
-            Ok(Ok(HostMsg::Output { data, .. })) => {
+            Ok(Ok(HostMsg::HistoryPage {
+                data,
+                snapshot: None,
+                ..
+            })) => {
                 let text = String::from_utf8_lossy(&data);
                 if text.contains("history-marker-42") {
                     saw_history_with_marker = true;
                 }
             }
             Ok(Ok(HostMsg::Snapshot { .. })) => got_snapshot = true,
+            Ok(Ok(HostMsg::Output { data, .. })) => {
+                let text = String::from_utf8_lossy(&data);
+                if text.contains("history-marker-42") {
+                    saw_history_with_marker = true;
+                }
+            }
             Ok(Ok(_)) => {}
             Ok(Err(e)) => panic!("{e:#}"),
             Err(_) => break,
@@ -274,6 +289,116 @@ async fn scrollback_history_is_replayed_on_reattach() {
     }
     assert!(saw_history_with_marker, "重挂时应补发含标记的滚动历史");
     assert!(got_snapshot, "重挂时应收到快照");
+}
+
+/// 协议 10.3：挂接只发最近窗口，更早的滚动历史用 LoadHistory 翻页拉取，且每页与上一页首尾相接。
+#[tokio::test]
+async fn scrollback_history_is_paged_on_demand() {
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut a = connect(&stack, &client).await.unwrap();
+    a.send(&ClientMsg::NewSession {
+        tool: "big".into(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
+    let session = expect_attached(&mut a).await;
+    // 等 big 输出完（480 行 × 290 列 ≈ 140 KB，明显超过 64 KiB 窗口）
+    let mut seen = 0usize;
+    let end = tokio::time::Instant::now() + Duration::from_secs(20);
+    while seen < 139_000 && tokio::time::Instant::now() < end {
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        match timeout(left, a.recv::<HostMsg>()).await {
+            Ok(Ok(HostMsg::HistoryPage { data, .. } | HostMsg::Output { data, .. })) => {
+                seen += data.len();
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("{e:#}"),
+            Err(_) => break,
+        }
+    }
+    assert!(seen >= 139_000, "等待 big 输出超时（已收到 {seen} 字节）");
+    drop(a); // 断开连接，会话继续运行
+
+    // 重新挂接：只补发最近窗口，并标记还有更早的历史
+    let mut b = connect(&stack, &client).await.unwrap();
+    b.send(&ClientMsg::Attach {
+        session,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
+    assert_eq!(expect_attached(&mut b).await, session);
+    let (mut start, mut has_more, first_len) =
+        match timeout(T, b.recv::<HostMsg>()).await.unwrap().unwrap() {
+            HostMsg::HistoryPage {
+                start,
+                data,
+                has_more,
+                snapshot: None,
+                ..
+            } => (start, has_more, data.len()),
+            other => panic!("挂接后应先收到最近历史窗口，实际 {other:?}"),
+        };
+    assert!(
+        first_len > 0 && first_len <= HISTORY_WINDOW_BYTES,
+        "首个窗口只应带最近 {HISTORY_WINDOW_BYTES} 字节，实际 {first_len}"
+    );
+    assert!(has_more, "约 140 KB 输出应还有更早的历史可拉");
+    assert!(start > 0);
+    match timeout(T, b.recv::<HostMsg>()).await.unwrap().unwrap() {
+        HostMsg::Snapshot { .. } => {}
+        other => panic!("历史窗口后应是快照，实际 {other:?}"),
+    }
+
+    // 一路向前翻页：每页都附带一份当时快照，数据与上一页首尾相接，直到最早的字节
+    let mut total = first_len;
+    let mut pages = 1;
+    while has_more {
+        b.send(&ClientMsg::LoadHistory {
+            session,
+            before: start,
+            max_bytes: 32 * 1024,
+        })
+        .await
+        .unwrap();
+        let (page_start, page_len, page_more) = loop {
+            match timeout(T, b.recv::<HostMsg>()).await.unwrap().unwrap() {
+                HostMsg::HistoryPage {
+                    start,
+                    data,
+                    has_more,
+                    snapshot: Some(snap),
+                    ..
+                } => {
+                    assert!(!snap.is_empty(), "翻页应答应附带当时的整屏快照");
+                    break (start, data.len(), has_more);
+                }
+                HostMsg::Output { .. } => {}
+                other => panic!("翻页时收到意外消息 {other:?}"),
+            }
+        };
+        assert_eq!(
+            page_start + page_len as u64,
+            start,
+            "翻页数据必须与上一页首尾相接"
+        );
+        assert!(page_len > 0 && page_len <= 32 * 1024);
+        start = page_start;
+        has_more = page_more;
+        total += page_len;
+        pages += 1;
+        assert!(pages < 20, "分页没有收敛");
+    }
+    assert_eq!(start, 0, "应能一路翻到最早的字节");
+    assert!(
+        total > 139_000,
+        "拼起来应覆盖 big 的全部输出，实际 {total} 字节"
+    );
 }
 
 #[tokio::test]

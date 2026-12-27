@@ -86,6 +86,14 @@ abstract class RdClient implements RustOpaqueInterface {
 
   void listTools();
 
+  /// 拉取更早的滚动历史（协议 10.3）：`before` 是客户端当前已加载的最早绝对偏移。
+  /// 应答是 `HostEvent::HistoryPage`（附带当时的整屏快照，供客户端重建终端）。
+  void loadHistory({
+    required PlatformInt64 session,
+    required BigInt before,
+    required int maxBytes,
+  });
+
   void newSession({
     required String tool,
     String? cwd,
@@ -425,6 +433,17 @@ sealed class HostEvent with _$HostEvent {
     required String tool,
     required String cwd,
   }) = HostEvent_SessionWaiting;
+
+  /// 滚动历史分页（协议 10.3）：`data` 从绝对偏移 `start` 起，
+  /// `has_more` 表示 `start` 之前还有更早历史可拉。
+  /// 挂接时的首个窗口 `snapshot` 为 `None`；翻页应答附带当时的整屏快照，
+  /// 客户端用已保存的历史块 + 该快照重建终端。
+  const factory HostEvent.historyPage({
+    required BigInt start,
+    required Uint8List data,
+    required bool hasMore,
+    Uint8List? snapshot,
+  }) = HostEvent_HistoryPage;
 }
 
 class ProjectInfo {
