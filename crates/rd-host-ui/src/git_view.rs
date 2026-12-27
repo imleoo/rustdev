@@ -83,8 +83,15 @@ pub fn show(
             .hint_text(t(cjk, "提交说明", "Commit message")),
     );
     ui.add_space(2.0);
+    let commit_hint = if git.staged.is_empty() {
+        Some(t(cjk, "先暂存要提交的改动", "Stage the changes to commit"))
+    } else if commit_msg.trim().is_empty() {
+        Some(t(cjk, "填写提交说明", "Enter a commit message"))
+    } else {
+        None
+    };
     ui.columns(2, |cols| {
-        let can_commit = !busy && !git.staged.is_empty() && !commit_msg.trim().is_empty();
+        let can_commit = !busy && commit_hint.is_none();
         let w = cols[0].available_width();
         if cols[0]
             .add_enabled(
@@ -121,6 +128,9 @@ pub fn show(
             out.push(GitAction::Push);
         }
     });
+    if let Some(hint) = commit_hint.filter(|_| !busy) {
+        widgets::dialog_hint(ui, hint);
+    }
     if let Some(b) = git.busy {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -343,6 +353,7 @@ pub enum PushState<'a> {
 /// 推送：先显示会推送什么，用户确认后才真正推送。返回 `Some(true)` 确认、`Some(false)` 关闭。
 pub fn push_dialog(ctx: &egui::Context, state: &PushState, cjk: bool) -> Option<bool> {
     let mut decision = None;
+    let esc = widgets::escape_pressed(ctx);
     let close = |ui: &mut egui::Ui, decision: &mut Option<bool>| {
         widgets::dialog_actions(ui, |ui| {
             if widgets::secondary_button(ui, t(cjk, "关闭", "Close")).clicked() {
@@ -360,6 +371,11 @@ pub fn push_dialog(ctx: &egui::Context, state: &PushState, cjk: bool) -> Option<
                         "正在检查要推送的内容…",
                         "Checking what will be pushed…",
                     ));
+                });
+                widgets::dialog_actions(ui, |ui| {
+                    if widgets::secondary_button(ui, t(cjk, "取消", "Cancel")).clicked() {
+                        decision = Some(false);
+                    }
                 });
             });
         }
@@ -409,16 +425,24 @@ pub fn push_dialog(ctx: &egui::Context, state: &PushState, cjk: bool) -> Option<
                     } else {
                         format!("{} commit(s){upstream}", plan.ahead)
                     });
-                    for c in plan.commits {
-                        ui.label(RichText::new(c).monospace().small());
-                    }
-                    if plan.ahead > plan.commits.len() {
-                        ui.label(
-                            RichText::new(format!("… +{}", plan.ahead - plan.commits.len()))
-                                .small()
-                                .color(weak_color()),
-                        );
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("push_commits")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for c in plan.commits {
+                                ui.label(RichText::new(c).monospace().small());
+                            }
+                            if plan.ahead > plan.commits.len() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "… +{}",
+                                        plan.ahead - plan.commits.len()
+                                    ))
+                                    .small()
+                                    .color(weak_color()),
+                                );
+                            }
+                        });
                     ui.label(
                         RichText::new(t(
                             cjk,
@@ -439,6 +463,9 @@ pub fn push_dialog(ctx: &egui::Context, state: &PushState, cjk: bool) -> Option<
                 },
             );
         }
+    }
+    if decision.is_none() && esc {
+        decision = Some(false);
     }
     decision
 }

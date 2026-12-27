@@ -57,15 +57,25 @@ class _AccountPageState extends State<AccountPage> {
     }
   }
 
-  Future<bool> _confirm(String title, String body, String ok) async =>
+  Future<bool> _confirm(String title, String body, String ok, {bool destructive = false}) async =>
       await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          scrollable: true,
           title: Text(title),
           content: Text(body),
           actions: [
             TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text(ok)),
+            FilledButton(
+              style: destructive
+                  ? FilledButton.styleFrom(
+                      backgroundColor: Theme.of(ctx).colorScheme.error,
+                      foregroundColor: Theme.of(ctx).colorScheme.onError,
+                    )
+                  : null,
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(ok),
+            ),
           ],
         ),
       ) ??
@@ -87,25 +97,32 @@ class _AccountPageState extends State<AccountPage> {
   }
 
   Future<void> _rename(AccountDevice d) async {
-    final ctl = TextEditingController(text: d.name);
+    var input = d.name;
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
         title: const Text('重命名设备'),
-        content: TextField(controller: ctl, autofocus: true, maxLength: 64),
+        content: TextFormField(
+          initialValue: d.name,
+          onChanged: (value) => input = value,
+          autofocus: true,
+          maxLength: 64,
+          textInputAction: TextInputAction.done,
+          onFieldSubmitted: (v) => Navigator.of(ctx).pop(v),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctl.text), child: const Text('保存')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(input), child: const Text('保存')),
         ],
       ),
     );
-    if (name == null || name.trim().isEmpty) return;
+    if (!mounted || name == null || name.trim().isEmpty) return;
     await _run(() => accountRenameDevice(params: env.account, idHex: d.idHex, name: name.trim()));
   }
 
   Future<void> _remove(AccountDevice d) async {
-    final ok = await _confirm('移除设备', '移除“${d.name}”后，它会立刻断开，需要重新登录或重新添加才能再用。', '移除');
+    final ok = await _confirm('移除设备', '移除“${d.name}”后，它会立刻断开，需要重新登录或重新添加才能再用。', '移除', destructive: true);
     if (ok) await _run(() => accountRemoveDevice(params: env.account, idHex: d.idHex));
   }
 
@@ -166,10 +183,15 @@ class _AccountPageState extends State<AccountPage> {
                 subtitle: Text('${d.isHost ? '宿主机' : '手机'}  ·  ${d.online ? '在线' : '离线'}\n指纹 ${d.fingerprint}', style: const TextStyle(fontSize: 12)),
                 isThreeLine: true,
                 trailing: PopupMenuButton<String>(
+                  tooltip: '更多操作',
                   onSelected: (v) => v == 'rename' ? _rename(d) : _remove(d),
-                  itemBuilder: (_) => [
+                  itemBuilder: (ctx) => [
                     const PopupMenuItem(value: 'rename', child: Text('重命名')),
-                    if (!d.isSelf) const PopupMenuItem(value: 'remove', child: Text('移除')),
+                    if (!d.isSelf)
+                      PopupMenuItem(
+                        value: 'remove',
+                        child: Text('移除', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+                      ),
                   ],
                 ),
               ),

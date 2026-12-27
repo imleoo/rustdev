@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/app_env.dart';
+import 'package:rd_app/account_page.dart';
 import 'package:rd_app/home_page.dart';
 import 'package:rd_app/src/rust/api/account.dart';
 import 'package:rd_app/src/rust/api/client.dart';
@@ -17,6 +18,9 @@ class _FakeApi implements RustLibApi {
   // 在用例里创建：建在 fake-async 区域之外的 Future，pump 推不动它的回调
   late Completer<RdClient> connecting;
   int connects = 0;
+  final claimedCodes = <String>[];
+  final deviceNames = <String>[];
+
 
   @override
   Future<AccountStatus> crateApiAccountAccountStatus({required AccountParams params}) async => const AccountStatus(loggedIn: true);
@@ -25,6 +29,20 @@ class _FakeApi implements RustLibApi {
   Future<List<AccountDevice>> crateApiAccountAccountDevices({required AccountParams params}) async => const [
         AccountDevice(idHex: 'aa', name: 'my-mac', isHost: true, fingerprint: 'f1', online: true, isSelf: false, added: 0),
       ];
+
+  @override
+  Future<String> crateApiAccountRelayServerKey({required AccountParams params}) async => '';
+
+  @override
+  Future<AccountDevice> crateApiAccountAccountClaimHost({required AccountParams params, required String code}) async {
+    claimedCodes.add(code);
+    return (await crateApiAccountAccountDevices(params: params)).single;
+  }
+
+  @override
+  Future<void> crateApiAccountAccountRenameDevice({required AccountParams params, required String idHex, required String name}) async {
+    deviceNames.add(name);
+  }
 
   @override
   Future<RdClient> crateApiClientRdClientConnect({required ConnectParams params}) {
@@ -40,9 +58,7 @@ void main() {
   final api = _FakeApi();
   setUpAll(() => RustLib.initMock(api: api));
 
-  testWidgets('连接中有提示，重复点击只建一条连接；失败后恢复原状', (t) async {
-    api.connecting = Completer<RdClient>();
-    final env = AppEnv(
+  AppEnv makeEnv() => AppEnv(
       server: 'ws://127.0.0.1:1/ws',
       pin: '',
       keyPath: _keyPath,
@@ -50,7 +66,10 @@ void main() {
       release: false,
       vault: MemoryVault()..data[_keyPath] = '${'a1' * 32}\n${'b2' * 32}\n',
     );
-    await t.pumpWidget(MaterialApp(home: HomePage(env: env)));
+
+  testWidgets('连接中有提示，重复点击只建一条连接；失败后恢复原状', (t) async {
+    api.connecting = Completer<RdClient>();
+    await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
     await t.pump();
 
     await t.tap(find.text('my-mac'));
@@ -67,4 +86,54 @@ void main() {
     expect(find.byType(SnackBar), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('添加宿主机可取消或提交，关闭动画期间输入框仍可用', (t) async {
+    await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
+    await t.pumpAndSettle();
+    final submit = find.widgetWithText(FilledButton, '添加');
+    await t.tap(find.text('添加宿主机'));
+    await t.pumpAndSettle();
+    expect(t.widget<FilledButton>(submit).onPressed, isNull);
+    await t.enterText(find.byType(TextField), '12345678');
+    await t.pump();
+    expect(t.widget<FilledButton>(submit).onPressed, isNotNull);
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(api.claimedCodes, isEmpty);
+    expect(t.takeException(), isNull);
+    await t.tap(find.text('添加宿主机'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), '12345678');
+    await t.pump();
+    await t.tap(submit);
+    await t.pumpAndSettle();
+    expect(api.claimedCodes, ['1234 5678']);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('重命名设备可取消或保存，关闭动画期间输入框仍可用', (t) async {
+    await t.pumpWidget(MaterialApp(home: AccountPage(env: makeEnv())));
+    await t.pumpAndSettle();
+    Future<void> openRename() async {
+      await t.tap(find.byTooltip('更多操作'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('重命名'));
+      await t.pumpAndSettle();
+    }
+    await openRename();
+    expect(find.widgetWithText(TextField, 'my-mac'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'discard this edit');
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(api.deviceNames, isEmpty);
+    expect(t.takeException(), isNull);
+    await openRename();
+    await t.enterText(find.byType(TextField), 'new device name');
+    await t.tap(find.text('保存'));
+    await t.pumpAndSettle();
+    expect(api.deviceNames, ['new device name']);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+  });
+
 }

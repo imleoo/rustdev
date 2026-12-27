@@ -205,7 +205,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: const Text('取消')),
           TextButton(onPressed: () => Navigator.pop(ctx, 'reload'), child: const Text('载入新版本')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'overwrite'), child: const Text('覆盖保存', style: TextStyle(color: Colors.redAccent))),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'overwrite'), child: Text('覆盖保存', style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
         ],
       ),
     );
@@ -226,7 +226,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
         content: const Text('现在离开会丢掉这些修改。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('继续编辑')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('放弃修改', style: TextStyle(color: Colors.redAccent))),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('放弃修改', style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
         ],
       ),
     );

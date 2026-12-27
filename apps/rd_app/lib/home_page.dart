@@ -123,36 +123,41 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _addHost() async {
-    final ctl = TextEditingController();
+    var input = '';
+    bool valid(String value) => value.replaceAll(RegExp(r'\D'), '').length == 8;
     final code = await showDialog<String>(
       context: context,
-      // scrollable：横屏弹出软键盘后可用高度很小，内容区不滚动就会被压成零高度、输入框消失
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: const Text('添加宿主机'),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('输入宿主机窗口里显示的 8 位数字设备码', style: TextStyle(fontSize: 13)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: ctl,
-            autofocus: true,
-            // 设备码是 8 位纯数字：数字键盘，输入时自动分成 4 位一组
-            keyboardType: TextInputType.number,
-            autocorrect: false,
-            enableSuggestions: false,
-            style: const TextStyle(fontSize: 24, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]),
-            inputFormatters: [_DeviceCodeFormatter()],
-            decoration: const InputDecoration(labelText: '设备码', hintText: '1234 5678', border: OutlineInputBorder()),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v),
-          ),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctl.text), child: const Text('添加')),
-        ],
+      // 横屏弹出键盘后，滚动区仍可访问输入框。
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, setDialogState) => AlertDialog(
+          scrollable: true,
+          title: const Text('添加宿主机'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('输入宿主机窗口里显示的 8 位数字设备码', style: TextStyle(fontSize: 13)),
+            const SizedBox(height: 12),
+            TextField(
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.done,
+              autocorrect: false,
+              enableSuggestions: false,
+              style: const TextStyle(fontSize: 24, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]),
+              inputFormatters: [_DeviceCodeFormatter()],
+              decoration: const InputDecoration(labelText: '设备码', hintText: '1234 5678', border: OutlineInputBorder()),
+              onChanged: (value) => setDialogState(() => input = value),
+              onSubmitted: (value) {
+                if (valid(value)) Navigator.of(ctx).pop(value);
+              },
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+            FilledButton(onPressed: valid(input) ? () => Navigator.of(ctx).pop(input) : null, child: const Text('添加')),
+          ],
+        ),
       ),
     );
-    if (code == null || code.trim().isEmpty) return;
+    if (!mounted || code == null || code.trim().isEmpty) return;
     setState(() => _loading = true);
     try {
       final d = await accountClaimHost(params: env.account, code: code.trim());
@@ -207,7 +212,12 @@ class _HomePageState extends State<HomePage> {
             if (_error != null)
               Card(
                 color: Theme.of(context).colorScheme.errorContainer,
-                child: ListTile(leading: const Icon(Icons.error_outline), title: Text(_error!), subtitle: const Text('下拉或点右上角刷新重试')),
+                child: ListTile(
+                  leading: const Icon(Icons.error_outline),
+                  title: Text(_error!),
+                  subtitle: const Text('下拉或点右侧重试'),
+                  trailing: TextButton(onPressed: _loading ? null : () => _refresh(), child: const Text('重试')),
+                ),
               ),
             if (_devices != null && hosts.isEmpty)
               const Padding(
@@ -216,16 +226,19 @@ class _HomePageState extends State<HomePage> {
               ),
             for (final h in hosts)
               Card(
-                child: ListTile(
-                  leading: Icon(h.online ? Icons.computer : Icons.computer_outlined, color: h.online ? Colors.greenAccent : null),
-                  title: Text(h.name),
-                  subtitle: Text(
-                      _connecting == h.idHex ? '正在连接…' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
-                      style: const TextStyle(fontSize: 12)),
-                  trailing: _connecting == h.idHex
-                      ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.chevron_right),
-                  onTap: () => _open(h),
+                child: Opacity(
+                  opacity: h.online ? 1.0 : 0.65,
+                  child: ListTile(
+                    leading: Icon(h.online ? Icons.computer : Icons.computer_outlined, color: h.online ? Colors.greenAccent : null),
+                    title: Text(h.name),
+                    subtitle: Text(
+                        _connecting == h.idHex ? '正在连接…' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
+                        style: const TextStyle(fontSize: 12)),
+                    trailing: _connecting == h.idHex
+                        ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                        : (h.online ? const Icon(Icons.chevron_right) : null),
+                    onTap: () => _open(h),
+                  ),
                 ),
               ),
           ],

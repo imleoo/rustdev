@@ -55,6 +55,9 @@ pub struct UiState {
     pub preview_req: Option<preview::PreviewRequest>,
     /// 侧栏项目列表请求打开目录 / 关闭项目
     pub open_folder_requested: bool,
+    /// 本机面板才能克隆（远程标签的面板不显示入口）
+    pub can_clone: bool,
+    pub clone_requested: bool,
     pub close_project_requested: Option<String>,
     /// 要显示给用户的一条提示（由 App 取走，显示成全局 Toast）：（内容，是否错误）
     pub notice: Option<(String, bool)>,
@@ -399,8 +402,17 @@ fn highlight_job(
     job
 }
 
-/// 最左边的图标栏：资源管理器、源代码管理（带改动数角标），底部放设置入口。返回是否点击了设置。
-pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> bool {
+/// 活动栏点击动作。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ActivityAction {
+    None,
+    Clone,
+    Settings,
+}
+
+/// 最左边的图标栏：资源管理器、源代码管理（带改动数角标）、克隆仓库，底部放设置入口。
+pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> ActivityAction {
+    let mut act = ActivityAction::None;
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(4.0);
     if widgets::activity_button(
@@ -416,6 +428,17 @@ pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> bool 
     }
     if widgets::activity_button(
         ui,
+        false,
+        0,
+        wb.t("克隆仓库到本机…", "Clone repository…"),
+        widgets::paint_clone_icon,
+    )
+    .clicked()
+    {
+        act = ActivityAction::Clone;
+    }
+    if widgets::activity_button(
+        ui,
         *side == Side::Git,
         wb.change_count(),
         wb.t("源代码管理", "Source Control"),
@@ -425,17 +448,22 @@ pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> bool 
     {
         *side = Side::Git;
     }
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-        widgets::activity_button(
-            ui,
-            false,
-            0,
-            wb.t("宿主机与设置", "Host & Settings"),
-            widgets::paint_settings,
-        )
-        .clicked()
-    })
-    .inner
+    if ui
+        .with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            widgets::activity_button(
+                ui,
+                false,
+                0,
+                wb.t("宿主机与设置", "Host & Settings"),
+                widgets::paint_settings,
+            )
+            .clicked()
+        })
+        .inner
+    {
+        act = ActivityAction::Settings;
+    }
+    act
 }
 
 /// 侧栏：资源管理器 / 源代码管理。`tabs_inline`：窄窗口里侧栏单独占满窗口，没有图标栏，就在顶上放文字切换。
@@ -862,6 +890,9 @@ pub fn status_bar(
                 }
             }
             if changes > 0 {
+                if wb.branch().is_some() {
+                    ui.label(small("·".into(), muted));
+                }
                 let text = if wb.cjk { format!("{changes} 项改动") } else { format!("{changes} changes") };
                 if ui.add(egui::Label::new(small(text, fg)).sense(egui::Sense::click())).clicked() {
                     left_act = Some(StatusAction::OpenGit);
@@ -871,13 +902,76 @@ pub fn status_bar(
                 ui.add(egui::Spinner::new().size(11.0).color(fg));
                 ui.label(small(b.clone(), muted));
             }
-            // 各 AI 工具的订阅额度：每个窗口（5 小时 / 每周）一小段，底色按已用比例填充；悬停看重置时间
+            // 各 AI 工具的订阅额度：宽屏逐个展开，窄屏或打开文件导致空间偏紧时折叠为汇总胶囊；悬停看详情
             ui.spacing_mut().item_spacing.x = 10.0;
             let now = crate::quota::now_secs();
-            for q in quotas {
-                if let Some(d) = crate::quota::display(q, now, wb.cjk) {
-                    let segs: Vec<widgets::ChipSegment> = d.segments.iter().map(|s| widgets::ChipSegment { label: &s.label, value: &s.value, fill: s.fill, level: s.level }).collect();
-                    widgets::quota_group(ui, &d.name, &segs, muted, muted, fg, d.stale.then(warn_color)).on_hover_text(d.tooltip);
+            let displays: Vec<_> = quotas
+                .iter()
+                .filter_map(|q| crate::quota::display(q, now, wb.cjk))
+                .collect();
+            let compact = ui.ctx().content_rect().width() < 1180.0 && displays.len() > 1;
+            if compact {
+                let mut peak_fill: Option<f32> = None;
+                let mut peak_level: u8 = 0;
+                let mut any_stale = false;
+                let mut tip_lines = Vec::new();
+                for d in &displays {
+                    any_stale |= d.stale;
+                    let summary = d
+                        .segments
+                        .iter()
+                        .map(|s| format!("{} {}", s.label, s.value))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    tip_lines.push(format!("{}: {summary}", d.name));
+                    for s in &d.segments {
+                        peak_level = peak_level.max(s.level);
+                        if let Some(f) = s.fill {
+                            peak_fill = Some(peak_fill.map_or(f, |p| p.max(f)));
+                        }
+                    }
+                }
+                let val = peak_fill
+                    .map(|f| format!("{}%", (f * 100.0).round() as u32))
+                    .unwrap_or_else(|| format!("{}", displays.len()));
+                let seg = [widgets::ChipSegment {
+                    label: "",
+                    value: &val,
+                    fill: peak_fill,
+                    level: peak_level,
+                }];
+                widgets::quota_group(
+                    ui,
+                    wb.t("额度", "Quota"),
+                    &seg,
+                    muted,
+                    muted,
+                    fg,
+                    any_stale.then(warn_color),
+                )
+                .on_hover_text(tip_lines.join("\n"));
+            } else {
+                for d in &displays {
+                    let segs: Vec<widgets::ChipSegment> = d
+                        .segments
+                        .iter()
+                        .map(|s| widgets::ChipSegment {
+                            label: &s.label,
+                            value: &s.value,
+                            fill: s.fill,
+                            level: s.level,
+                        })
+                        .collect();
+                    widgets::quota_group(
+                        ui,
+                        &d.name,
+                        &segs,
+                        muted,
+                        muted,
+                        fg,
+                        d.stale.then(warn_color),
+                    )
+                    .on_hover_text(&d.tooltip);
                 }
             }
             // agy 装了但还没启用额度显示：给一个一键启用的入口
@@ -894,6 +988,7 @@ pub fn status_bar(
         },
         |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
+            ui.add_space(6.0);
             // 从右往左放：最右侧是文件信息，左侧是其他挂接数和连接状态
             for t in right.iter().rev() {
                 ui.label(small(t.clone(), muted));
@@ -921,8 +1016,67 @@ pub fn status_bar(
 pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
     st.preview_req = None;
     if wb.tabs().is_empty() {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new(wb.t("在资源管理器里选一个文件，或在“源代码管理”里点改动的文件查看差异", "Pick a file in the Explorer, or click a changed file in Source Control to see its diff")).color(weak_color()));
+        let mac = cfg!(target_os = "macos");
+        ui.vertical_centered(|ui| {
+            let space = ui.available_height();
+            ui.add_space((space - 120.0).max(0.0) * 0.42);
+            ui.label(
+                RichText::new(wb.t("尚未打开文件", "No file open"))
+                    .size(16.0)
+                    .color(ui.visuals().text_color().gamma_multiply(0.8)),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(wb.t(
+                    "在资源管理器里选一个文件，或在“源代码管理”里点改动的文件查看差异",
+                    "Pick a file in the Explorer, or click a changed file in Source Control to see its diff",
+                ))
+                .small()
+                .color(weak_color()),
+            );
+            ui.add_space(16.0);
+            let shortcuts = [
+                (
+                    if mac { "⌘P" } else { "Ctrl+P" },
+                    wb.t("快速打开 / 命令", "Quick Open / Commands"),
+                ),
+                (
+                    if mac { "⇧⌘F" } else { "Ctrl+Shift+F" },
+                    wb.t("搜索项目内容", "Search in Project"),
+                ),
+                (
+                    if mac { "⌃`" } else { "Ctrl+`" },
+                    wb.t("切换底部终端", "Toggle Terminal"),
+                ),
+            ];
+            let chip_bg = ui.visuals().faint_bg_color;
+            let chip_border = ui.visuals().widgets.noninteractive.bg_stroke;
+            for (key, desc) in shortcuts {
+                ui.horizontal(|ui| {
+                    let row_w = 216.0;
+                    let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
+                    ui.add_space(pad);
+                    egui::Frame::new()
+                        .fill(chip_bg)
+                        .stroke(chip_border)
+                        .corner_radius(5)
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(56.0, 18.0),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(key).monospace().small().color(weak_color()),
+                                    );
+                                },
+                            );
+                        });
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(desc).small().color(weak_color()));
+                });
+                ui.add_space(4.0);
+            }
         });
         return;
     }
@@ -1468,7 +1622,9 @@ pub fn lines_view(
                     if meta {
                         put(line, weak_color(), Color32::TRANSPARENT);
                     } else if line.starts_with("@@") {
-                        put(line, Color32::from_rgb(110, 170, 240), Color32::TRANSPARENT);
+                        let hunk =
+                            crate::theme::Palette::for_mode(ui.visuals().dark_mode).selection_fg;
+                        put(line, hunk, Color32::TRANSPARENT);
                     } else {
                         let (mark_color, bg) = if line.starts_with('+') {
                             (
@@ -1477,7 +1633,7 @@ pub fn lines_view(
                             )
                         } else if line.starts_with('-') {
                             (
-                                Color32::from_rgb(235, 110, 100),
+                                tone_color(Tone::Conflict),
                                 Color32::from_rgba_unmultiplied(220, 80, 70, 28),
                             )
                         } else {
@@ -1858,6 +2014,9 @@ pub fn dialogs(wb: &mut Workbench, ctx: &egui::Context, st: &mut UiState) {
                 });
             },
         );
+        if decision.is_none() && widgets::escape_pressed(ctx) {
+            decision = Some(0);
+        }
         if let Some(d) = decision {
             run_conflict_decision(wb, st, &target, d);
         }

@@ -216,7 +216,7 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
   /// 从相册选图，传到宿主机，把文件路径填进撰写栏，由用户补充文字后发送。
   Future<void> _uploadImage() async {
     if (_uploading) return;
-    _uploading = true;
+    setState(() => _uploading = true);
     try {
       final bytes = await ClipboardImage.pick();
       if (!mounted || bytes == null || bytes.isEmpty) return;
@@ -229,7 +229,11 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
       if (!mounted) return;
       _snack('图片上传失败：$e');
     } finally {
-      _uploading = false;
+      if (mounted) {
+        setState(() => _uploading = false);
+      } else {
+        _uploading = false;
+      }
     }
   }
 
@@ -352,6 +356,7 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
                     },
                     onPasteImage: widget.remote.canPasteImage ? _pasteImage : null,
                     onUploadImage: widget.remote.canUploadOrClone ? _uploadImage : null,
+                    uploading: _uploading,
                   ),
                 ),
               _ShortcutBar(remote: r),
@@ -375,11 +380,16 @@ class _StateDot extends StatelessWidget {
       LinkState.connecting => (Colors.orangeAccent, '连接中'),
       _ => (Colors.redAccent, '已断开'),
     };
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(Icons.circle, size: 10, color: color),
-      const SizedBox(width: 6),
-      Text(label, style: const TextStyle(fontSize: 12)),
-    ]);
+    return Tooltip(
+      message: label,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.circle, size: 10, color: color),
+        if (state != LinkState.connected) ...[
+          const SizedBox(width: 6),
+          Text(label, style: const TextStyle(fontSize: 12)),
+        ],
+      ]),
+    );
   }
 }
 
@@ -387,13 +397,14 @@ class _StateDot extends StatelessWidget {
 /// 发送时整段一次写入终端（bracketed paste 包裹），再回车。与 xterm 的逐键输入共存：
 /// 点终端任意处回到逐键输入，点撰写栏的发送按钮整段提交。
 class _Composer extends StatelessWidget {
-  const _Composer({required this.controller, required this.focusNode, required this.onSend, required this.onPasteImage, required this.onUploadImage});
+  const _Composer({required this.controller, required this.focusNode, required this.onSend, required this.onPasteImage, required this.onUploadImage, this.uploading = false});
   final TextEditingController controller;
   final FocusNode focusNode;
   final void Function(String text) onSend;
   /// 为空表示宿主机版本不支持，不显示按钮
   final VoidCallback? onPasteImage;
   final VoidCallback? onUploadImage;
+  final bool uploading;
 
   @override
   Widget build(BuildContext context) {
@@ -415,19 +426,18 @@ class _Composer extends StatelessWidget {
                 border: OutlineInputBorder(),
                 contentPadding: EdgeInsets.all(8),
               ),
-              textInputAction: TextInputAction.send,
-              onSubmitted: (text) {
-                if (text.trim().isNotEmpty) onSend(text);
-              },
+              textInputAction: TextInputAction.newline,
             ),
           ),
           const SizedBox(width: 4),
           if (onUploadImage != null) Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: IconButton(
-              onPressed: onUploadImage,
-              icon: const Icon(Icons.add_photo_alternate_outlined),
-              tooltip: '从相册上传图片',
+              onPressed: uploading ? null : onUploadImage,
+              icon: uploading
+                  ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.add_photo_alternate_outlined),
+              tooltip: uploading ? '正在上传图片…' : '从相册上传图片',
             ),
           ),
           if (onPasteImage != null) Padding(
@@ -469,7 +479,7 @@ class _ShortcutBar extends StatelessWidget {
             borderRadius: BorderRadius.circular(6),
             onTap: onTap,
             child: Container(
-              constraints: const BoxConstraints(minWidth: 44, minHeight: 40),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 14)),
@@ -499,8 +509,16 @@ class _ShortcutBar extends StatelessWidget {
             _btn('PgUp', () => r.key(TerminalKey.pageUp)),
             _btn('PgDn', () => r.key(TerminalKey.pageDown)),
             _btn('Ctrl', r.toggleCtrl, active: ctrl),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 4),
+              child: SizedBox(height: 24, child: VerticalDivider(width: 1, color: Colors.white24)),
+            ),
             _btn('^C', () => r.key(TerminalKey.keyC, ctrl: true)),
             _btn('^D', () => r.key(TerminalKey.keyD, ctrl: true)),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 4),
+              child: SizedBox(height: 24, child: VerticalDivider(width: 1, color: Colors.white24)),
+            ),
             _btn('y', () => r.sendText('y')),
             _btn('n', () => r.sendText('n')),
             _btn('-', () => r.sendText('-')),

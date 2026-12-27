@@ -301,18 +301,25 @@ pub(crate) fn after_first_exit(
     mgr: Arc<SessionManager>,
     notices: tokio::sync::mpsc::Sender<Vec<HostMsg>>,
 ) {
-    report_kill_outcome(s, mgr, notices);
+    report_kill_outcome(s, mgr, notices, false);
 }
 
-pub(crate) fn report_kill_outcome(
+fn report_kill_outcome(
     s: Arc<Session>,
     mgr: Arc<SessionManager>,
     notices: tokio::sync::mpsc::Sender<Vec<HostMsg>>,
+    refresh_on_success: bool,
 ) {
     tokio::spawn(async move {
         let end = tokio::time::Instant::now() + KILL_REPORT_WAIT;
+        let sessions =
+            || HostMsg::Sessions(mgr.list_for_clients().into_iter().map(to_wire).collect());
         loop {
             if s.is_settled() {
+                // 列表页结束的是未挂接的会话，这条连接收不到 Exited。
+                if refresh_on_success {
+                    let _ = notices.send(vec![sessions()]).await;
+                }
                 return;
             }
             if let Some(why) = s.termination_failure() {
@@ -323,9 +330,7 @@ pub(crate) fn report_kill_outcome(
                     rd_core::proto::short_session_id(s.id),
                     why
                 ));
-                let list =
-                    HostMsg::Sessions(mgr.list_for_clients().into_iter().map(to_wire).collect());
-                let _ = notices.send(vec![msg, list]).await;
+                let _ = notices.send(vec![msg, sessions()]).await;
                 return;
             }
             if tokio::time::Instant::now() >= end {
@@ -535,7 +540,7 @@ async fn handle(
                 if let Err(e) = s.kill() {
                     conn.send(&HostMsg::Error(format!("{e:#}"))).await?;
                 } else {
-                    report_kill_outcome(s, mgr.clone(), notices.clone());
+                    report_kill_outcome(s, mgr.clone(), notices.clone(), true);
                 }
             }
             None => conn.send(&err("no such session")).await?,

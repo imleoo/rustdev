@@ -69,6 +69,34 @@ fn dir_name(source: &str) -> &str {
     s.rsplit(['/', ':']).next().unwrap_or(s)
 }
 
+/// 表单只检查地址格式，不访问网络或文件系统。
+pub fn valid_source(source: &str) -> bool {
+    let source = source.trim();
+    if let Some((scheme, rest)) = source.split_once("://") {
+        if !rest
+            .trim_end_matches('/')
+            .split_once('/')
+            .is_some_and(|(host, _)| scheme == "file" || !host.is_empty())
+        {
+            return false;
+        }
+    }
+    !source.ends_with(':') && parse(source).is_ok()
+}
+
+/// 仅预览常规目录名，避免把尚未输入完整的 URL 凭据或查询参数显示在提示里。
+pub fn preview_dir(source: &str) -> Option<&str> {
+    let source = source.trim();
+    if source.contains(['?', '#']) {
+        return None;
+    }
+    if !valid_source(source) {
+        return None;
+    }
+    let name = dir_name(source);
+    name_part(name).then_some(name)
+}
+
 /// 去掉输出里各个地址带的口令，并只留最后几行。
 fn tidy(output: &[u8]) -> String {
     let text = String::from_utf8_lossy(output);
@@ -251,6 +279,7 @@ mod tests {
             "git@github.com:a/b.git",
             "file:///tmp/x",
         ] {
+            assert!(valid_source(url));
             assert_eq!(parse(url).unwrap(), Source::Url(url.into()), "{url}");
         }
         for bad in [
@@ -267,6 +296,7 @@ mod tests {
             "repo",
             "host:path",
         ] {
+            assert!(!valid_source(bad));
             assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
@@ -280,6 +310,18 @@ mod tests {
             ("file:///tmp/one", "one"),
         ] {
             assert_eq!(dir_name(source), name, "{source}");
+            assert_eq!(preview_dir(source), Some(name));
+        }
+        for partial in ["https://", "https://host/", "git@host:", "https:///repo"] {
+            assert!(!valid_source(partial));
+        }
+        for partial in [
+            "owner",
+            "https://user:secret",
+            "https://host/",
+            "a/b?token=/x",
+        ] {
+            assert_eq!(preview_dir(partial), None);
         }
     }
 

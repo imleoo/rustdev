@@ -73,6 +73,7 @@ fn ensure_contrast(fg: Color32, bg: Color32, min: f32) -> Color32 {
 struct TermUiState {
     preedit: String,
     find_open: bool,
+    find_focus: bool,
     find_query: String,
     find_hits: Vec<(i32, u16, u16)>,
     find_idx: usize,
@@ -232,6 +233,7 @@ pub fn show(
         };
         if open_find {
             st.find_open = true;
+            st.find_focus = true;
             st.find_hits = term.search_history(&st.find_query);
         }
     }
@@ -250,6 +252,10 @@ pub fn show(
                         "Search terminal history…",
                     )),
             );
+            if st.find_focus {
+                resp.request_focus();
+                st.find_focus = false;
+            }
             if resp.changed() {
                 query_changed = true;
             }
@@ -260,7 +266,8 @@ pub fn show(
                     1
                 };
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if (resp.has_focus() || active_focus) && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
                 close_find = true;
             }
             let total = st.find_hits.len();
@@ -340,18 +347,23 @@ pub fn show(
                     lines.len()
                 ));
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(egui::RichText::new(&preview).monospace().small());
-                    if lines.len() > 6 {
-                        ui.label(
-                            egui::RichText::new(rd_workbench::tf!(
-                                "… 共 {} 行",
-                                "… {} lines in total",
-                                lines.len()
-                            ))
-                            .small()
-                            .color(crate::panes::weak_color()),
-                        );
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("paste_preview")
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(&preview).monospace().small());
+                            if lines.len() > 6 {
+                                ui.label(
+                                    egui::RichText::new(rd_workbench::tf!(
+                                        "… 共 {} 行",
+                                        "… {} lines in total",
+                                        lines.len()
+                                    ))
+                                    .small()
+                                    .color(crate::panes::weak_color()),
+                                );
+                            }
+                        });
                 });
                 crate::widgets::dialog_actions(ui, |ui| {
                     if crate::widgets::danger_button(
@@ -798,18 +810,18 @@ fn paint(
             if cell.dim() {
                 fg = fg.gamma_multiply(0.6);
             }
+            if let Some(hbg) = hit_bg(r, c) {
+                bg = hbg;
+            }
+            if in_sel(r, c) {
+                bg = sel_bg;
+            }
             let is_cursor = cursor == Some((r, c));
             if is_cursor && focused {
                 std::mem::swap(&mut fg, &mut bg);
                 if bg == fg {
                     fg = pal.bg;
                 }
-            }
-            if let Some(hbg) = hit_bg(r, c) {
-                bg = hbg;
-            }
-            if in_sel(r, c) {
-                bg = sel_bg;
             }
             if bg != pal.bg || (is_cursor && focused) || in_sel(r, c) {
                 painter.rect_filled(

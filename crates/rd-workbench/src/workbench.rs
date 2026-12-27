@@ -1107,6 +1107,10 @@ impl Workbench {
                 if out.len() >= limit {
                     break;
                 }
+                let base = rel.rsplit('/').next().unwrap_or(rel);
+                if matches!(base, ".DS_Store" | "Thumbs.db" | "desktop.ini") {
+                    continue;
+                }
                 if !out.contains(rel) {
                     out.push(rel.clone());
                 }

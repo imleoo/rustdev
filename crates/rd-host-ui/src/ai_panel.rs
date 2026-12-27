@@ -161,7 +161,7 @@ pub fn header(ui: &mut Ui, h: &AiHeader, tool: &mut String, extra: impl FnOnce(&
                     };
                     if ui
                         .button(RichText::new(kill_lbl).color(if tab.running {
-                            Color32::from_rgb(230, 100, 90)
+                            crate::panes::tone_color(rd_workbench::workbench::Tone::Conflict)
                         } else {
                             ui.visuals().text_color()
                         }))

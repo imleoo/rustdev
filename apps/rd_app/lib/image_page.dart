@@ -54,10 +54,17 @@ class ImagePage extends StatefulWidget {
 }
 
 class _ImagePageState extends State<ImagePage> {
+  final _transform = TransformationController();
   Uint8List? _data;
   String? _error;
   int _got = 0;
   int _total = 0;
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -116,16 +123,32 @@ class _ImagePageState extends State<ImagePage> {
     if (data != null) {
       return ColoredBox(
         color: Colors.grey.shade900,
-        child: InteractiveViewer(
-          minScale: 0.5,
-          maxScale: 8,
-          child: Image.memory(
-            data,
-            fit: BoxFit.contain,
-            errorBuilder: (_, error, _) => Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text('无法打开这张图片（文件可能已损坏或不是支持的格式）\n$error', textAlign: TextAlign.center),
+        child: GestureDetector(
+          onDoubleTapDown: (details) {
+            final cur = _transform.value.getMaxScaleOnAxis();
+            if (cur > 1.2) {
+              _transform.value = Matrix4.identity();
+            } else {
+              final p = details.localPosition;
+              const s = 2.5;
+              _transform.value = Matrix4.identity()
+                ..translateByDouble(-p.dx * (s - 1), -p.dy * (s - 1), 0, 1)
+                ..scaleByDouble(s, s, 1, 1);
+            }
+          },
+          onDoubleTap: () {},
+          child: InteractiveViewer(
+            transformationController: _transform,
+            minScale: 0.5,
+            maxScale: 8,
+            child: Image.memory(
+              data,
+              fit: BoxFit.contain,
+              errorBuilder: (_, error, _) => Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text('无法打开这张图片（文件可能已损坏或不是支持的格式）\n$error', textAlign: TextAlign.center),
+                ),
               ),
             ),
           ),

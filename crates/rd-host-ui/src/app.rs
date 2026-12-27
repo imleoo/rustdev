@@ -1,5 +1,6 @@
 use crate::{
-    ai_panel, file_dialog, fonts, panes, preview, quota, remote_ui, shell_panel, terminal, widgets,
+    ai_panel, clone_dialog, file_dialog, fonts, panes, preview, quota, remote_ui, shell_panel,
+    terminal, widgets,
 };
 use eframe::egui::{self, Color32, RichText};
 use rd_core::account::format_device_code;
@@ -251,6 +252,7 @@ pub(crate) fn compute_desktop_layout(
 enum Picking {
     OpenFolder,
     ScanRoot,
+    CloneParent,
     OpenFile { dir: PathBuf },
     SaveAs { dir: PathBuf, rel: String },
 }
@@ -316,9 +318,14 @@ pub struct App {
     /// 项目全局内容搜索浮层（⇧⌘F / Ctrl+Shift+F）
     project_search_open: bool,
     project_search_query: String,
+    project_search_sel: usize,
+    project_search_last_query: String,
+    project_search_was_open: bool,
     ui_state: panes::UiState,
     /// 远程项目的打开 / 另存为对话框
     file_dialog: Option<file_dialog::FileDialog>,
+    /// 克隆仓库对话框；收到后台时仍保留，直到克隆结束
+    clone_dialog: Option<clone_dialog::CloneDialog>,
     web_preview: preview::WebPreview,
     /// 正在确认要不要接管的外部进程
     takeover: Option<ExternalInfo>,
@@ -432,8 +439,16 @@ impl App {
             quick_query: String::new(),
             project_search_open: false,
             project_search_query: String::new(),
-            ui_state: panes::UiState::new(),
+            project_search_sel: 0,
+            project_search_last_query: String::new(),
+            project_search_was_open: false,
+            ui_state: {
+                let mut st = panes::UiState::new();
+                st.can_clone = true;
+                st
+            },
             file_dialog: None,
+            clone_dialog: None,
             picking: None,
             web_preview: preview::WebPreview::default(),
             takeover: None,
@@ -707,7 +722,7 @@ impl App {
 
         egui::containers::Sides::new()
             .shrink_left()
-            .height(40.0)
+            .height(36.0)
             .show(
                 ui,
                 |ui| {
@@ -1119,7 +1134,8 @@ impl App {
             if let Some(language) = picked_language {
                 self.set_language(language);
             }
-            ui.add_space(4.0);
+            widgets::dialog_hint(ui, self.t("主题与语言即时保存", "Theme and language save automatically"));
+            ui.separator();
             ui.label(l_name);
             ui.add(egui::TextEdit::singleline(&mut self.draft.device_name).desired_width(f32::INFINITY));
             ui.label(RichText::new(self.t(
@@ -1189,7 +1205,10 @@ impl App {
             });
             ui.add_space(6.0);
             let changed = self.draft != self.saved;
-            ui.horizontal(|ui| {
+            if changed {
+                widgets::dialog_hint(ui, self.t("有未保存的设置", "You have unsaved settings"));
+            }
+            ui.horizontal_wrapped(|ui| {
                 let label = if self.running.is_some() { self.t("保存并重启", "Save & restart") } else { self.t("保存", "Save") };
                 if ui.add_enabled(changed, egui::Button::new(label)).clicked() {
                     let mut d = self.draft.clone();
@@ -1465,7 +1484,9 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .hint_text(self.t("留空恢复默认名称", "Leave empty for default")),
                 );
-                resp.request_focus();
+                if ui.memory(|m| m.focused().is_none()) {
+                    resp.request_focus();
+                }
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     done = Some(true);
                 }
@@ -1587,6 +1608,7 @@ impl App {
             || matches!(self.legacy_import, Some(LegacyImport::Ready(_)))
             || self.remote_ui.has_dialog()
             || self.file_dialog.is_some()
+            || self.clone_dialog_visible()
     }
 
     /// 桌面端统一键盘分派：浮层/弹窗 → 焦点保护 → 工作台快捷键。
@@ -1604,11 +1626,17 @@ impl App {
                     .unwrap_or(false);
             if esc {
                 ctx.data_mut(|d| d.insert_temp(widgets::modal_escape_id(), false));
-                self.quick_open = false;
-                self.project_search_open = false;
-                self.rename_session = None;
-                self.takeover = None;
-                self.confirm = None;
+                if self.confirm.is_some() {
+                    self.confirm = None;
+                } else if self.takeover.is_some() {
+                    self.takeover = None;
+                } else if self.rename_session.is_some() {
+                    self.rename_session = None;
+                } else if self.quick_open {
+                    self.quick_open = false;
+                } else if self.project_search_open {
+                    self.project_search_open = false;
+                }
             }
             return;
         }
@@ -1930,7 +1958,7 @@ impl App {
             ui.label(
                 RichText::new(e)
                     .small()
-                    .color(Color32::from_rgb(230, 100, 90)),
+                    .color(panes::tone_color(rd_workbench::workbench::Tone::Conflict)),
             );
         }
         if self.show_externals || self.terms.taking.is_some() {
@@ -1955,6 +1983,19 @@ impl App {
                     self.terms
                         .create_in(TermSlot::Ai, &host, cwd, proj, project_id);
                     self.set_focus(DesktopFocus::RightAi);
+                }
+                if ext_count > 0 && !self.show_externals {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        let lbl = if self.cjk {
+                            format!("接管外部会话 ({ext_count})")
+                        } else {
+                            format!("Take over session ({ext_count})")
+                        };
+                        if widgets::secondary_button(ui, &lbl).clicked() {
+                            self.show_externals = true;
+                        }
+                    });
                 }
             }
         }
@@ -2304,12 +2345,13 @@ impl App {
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -36.0])
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_max_width(520.0);
+                    let max_w = (ctx.content_rect().width() - 32.0).clamp(200.0, 520.0);
+                    ui.set_max_width(max_w);
                     ui.horizontal(|ui| {
                         let color = if is_err {
-                            Color32::from_rgb(220, 80, 70)
+                            panes::tone_color(rd_workbench::workbench::Tone::Conflict)
                         } else {
-                            Color32::from_rgb(60, 170, 100)
+                            panes::tone_color(rd_workbench::workbench::Tone::Added)
                         };
                         ui.label(RichText::new("●").small().color(color));
                         ui.add(egui::Label::new(RichText::new(&text)).wrap());
@@ -2473,6 +2515,11 @@ impl App {
         match purpose {
             Picking::OpenFolder => self.open_picked_folder(p),
             Picking::ScanRoot => self.draft.scan_roots.push(p.display().to_string()),
+            Picking::CloneParent => {
+                if let Some(d) = &mut self.clone_dialog {
+                    d.set_parent(p.display().to_string());
+                }
+            }
             Picking::OpenFile { dir } => self.open_picked_file(&dir, p),
             Picking::SaveAs { dir, rel } => self.save_as_picked(&dir, &rel, p),
         }
@@ -2491,6 +2538,79 @@ impl App {
     fn open_workspace_dialog(&mut self, ctx: &egui::Context) {
         let dialog = workspace_dialog().pick_file();
         self.pick(ctx, Picking::OpenFolder, dialog);
+    }
+
+    /// 「克隆仓库…」：默认放在当前项目旁边。已经有一个在后台时，重新显示它。
+    fn open_clone_dialog(&mut self) {
+        if let Some(d) = &mut self.clone_dialog {
+            d.hidden = false;
+            return;
+        }
+        let parent = self
+            .wb
+            .project_dir()
+            .and_then(|d| d.parent().map(PathBuf::from))
+            .or_else(|| {
+                std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                    .map(PathBuf::from)
+            })
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        self.clone_dialog = Some(clone_dialog::CloneDialog::new(parent));
+    }
+
+    fn poll_clone(&mut self) {
+        let Some(dialog) = &mut self.clone_dialog else {
+            return;
+        };
+        let Some(result) = dialog.poll() else {
+            return;
+        };
+        let hidden = dialog.hidden;
+        match result {
+            Ok(dir) if !hidden => {
+                self.clone_dialog = None;
+                self.open_picked_folder(dir);
+            }
+            // 在后台完成：只加进项目列表，不打断手头的工作
+            Ok(dir) => {
+                self.clone_dialog = None;
+                self.message = Some(match self.projects.open(&dir) {
+                    Ok(p) => {
+                        self.persist_projects();
+                        (
+                            format!("{}：{}", self.t("克隆完成", "Cloned"), p.name),
+                            false,
+                        )
+                    }
+                    Err(e) => (format!("{e:#}"), true),
+                });
+            }
+            // 对话框开着时原因显示在里面；在后台失败的用提示告知
+            Err(e) if hidden => {
+                self.clone_dialog = None;
+                self.message = Some((e, true));
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn clone_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.clone_dialog.as_mut().filter(|d| !d.hidden) else {
+            return;
+        };
+        match dialog.show(ctx) {
+            clone_dialog::CloneAction::None => {}
+            clone_dialog::CloneAction::Close => self.clone_dialog = None,
+            clone_dialog::CloneAction::Browse => {
+                let dialog = rfd::AsyncFileDialog::new().pick_folder();
+                self.pick(ctx, Picking::CloneParent, dialog);
+            }
+        }
+    }
+
+    fn clone_dialog_visible(&self) -> bool {
+        self.clone_dialog.as_ref().is_some_and(|d| !d.hidden)
     }
 
     fn open_picked_file(&mut self, dir: &std::path::Path, p: PathBuf) {
@@ -2744,29 +2864,24 @@ impl App {
                     }
                     widgets::dialog_actions(ui, |ui| {
                         let can_import = items.iter().any(|(_, checked)| *checked);
-                        if ui
-                            .add_enabled(
-                                can_import,
-                                egui::Button::new(
-                                    RichText::new(import_lbl).color(Color32::WHITE).strong(),
-                                )
-                                .fill(widgets::ACCENT)
-                                .min_size(egui::vec2(84.0, 32.0)),
-                            )
-                            .clicked()
-                        {
-                            let selected: Vec<PathBuf> = items
-                                .iter()
-                                .filter(|(_, c)| *c)
-                                .map(|(p, _)| p.clone())
-                                .collect();
-                            action = Some((true, selected));
-                        }
+                        ui.add_enabled_ui(can_import, |ui| {
+                            if widgets::primary_button(ui, import_lbl).clicked() {
+                                let selected: Vec<PathBuf> = items
+                                    .iter()
+                                    .filter(|(_, c)| *c)
+                                    .map(|(p, _)| p.clone())
+                                    .collect();
+                                action = Some((true, selected));
+                            }
+                        });
                         if widgets::secondary_button(ui, skip_lbl).clicked() {
                             action = Some((false, vec![]));
                         }
                     });
                 });
+                if action.is_none() && widgets::escape_pressed(ctx) {
+                    action = Some((false, vec![]));
+                }
                 if action.is_none() {
                     self.legacy_import = Some(LegacyImport::Ready(items));
                 }
@@ -2962,8 +3077,11 @@ impl App {
     /// 项目全局内容搜索浮层（⇧⌘F / Ctrl+Shift+F）。
     fn project_search_window(&mut self, ctx: &egui::Context) {
         if !self.project_search_open {
+            self.project_search_was_open = false;
             return;
         }
+        let first_frame = !self.project_search_was_open;
+        self.project_search_was_open = true;
         let mut close = false;
         let title = self.t("项目内容搜索", "Search in Project");
         let hint = self.t(
@@ -2971,6 +3089,31 @@ impl App {
             "Search text across project files…",
         );
         let no_hit = self.t("没有匹配结果", "No matches found");
+        let query = self.project_search_query.clone();
+        let hits = self.view().0.search_in_project(&query, 150);
+        if first_frame || self.project_search_query != self.project_search_last_query {
+            self.project_search_last_query = self.project_search_query.clone();
+            self.project_search_sel = 0;
+        }
+        self.project_search_sel = self.project_search_sel.min(hits.len().saturating_sub(1));
+        let (down, up, enter) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+        if !hits.is_empty() {
+            if down {
+                self.project_search_sel = (self.project_search_sel + 1) % hits.len();
+            }
+            if up {
+                self.project_search_sel = (self.project_search_sel + hits.len() - 1) % hits.len();
+            }
+        }
+        let moved = down || up;
+        let sel = self.project_search_sel;
+        let mut chosen: Option<(String, usize)> = None;
         let (_, outside) = widgets::dialog_overlay(
             ctx,
             "project_search",
@@ -2984,21 +3127,44 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .hint_text(hint),
                 );
-                resp.request_focus();
-                let query = self.project_search_query.clone();
-                let hits = self.view().0.search_in_project(&query, 150);
+                if first_frame {
+                    resp.request_focus();
+                }
+                if enter {
+                    if let Some(h) = hits.get(sel) {
+                        chosen = Some((h.rel.clone(), h.line));
+                    }
+                }
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
                     .show(ui, |ui| {
-                        for h in &hits {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if hits.is_empty() && self.project_search_query.trim().is_empty() {
+                            ui.label(
+                                RichText::new(self.t(
+                                    "输入关键字后按 ↑/↓ 选择，Enter 跳转到对应行",
+                                    "Type to search, then ↑/↓ to select and Enter to jump",
+                                ))
+                                .small()
+                                .color(panes::weak_color()),
+                            );
+                        }
+                        for (i, h) in hits.iter().enumerate() {
                             let label = format!("{}:{}   {}", h.rel, h.line, h.text);
-                            if ui
-                                .selectable_label(false, RichText::new(label).monospace().small())
-                                .clicked()
-                            {
-                                self.view().0.open_file_at(&h.rel, h.line, false);
-                                self.set_focus(DesktopFocus::Editor);
-                                close = true;
+                            let row = ui.add_sized(
+                                [ui.available_width(), 26.0],
+                                egui::Button::selectable(
+                                    i == sel,
+                                    RichText::new(label).monospace().small(),
+                                )
+                                .corner_radius(6)
+                                .wrap_mode(egui::TextWrapMode::Truncate),
+                            );
+                            if moved && i == sel {
+                                row.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if row.clicked() {
+                                chosen = Some((h.rel.clone(), h.line));
                             }
                         }
                         if hits.is_empty() && !self.project_search_query.trim().is_empty() {
@@ -3007,6 +3173,11 @@ impl App {
                     });
             },
         );
+        if let Some((rel, line)) = chosen {
+            self.view().0.open_file_at(&rel, line, false);
+            self.set_focus(DesktopFocus::Editor);
+            close = true;
+        }
         if close || outside {
             self.project_search_open = false;
         }
@@ -3014,7 +3185,7 @@ impl App {
 
     /// 快速打开 / 命令面板浮层（输入 `>` 切换命令模式）。
     /// 命令面板里的命令：（中文，英文，编号）。
-    const PALETTE: [(&'static str, &'static str, u8); 11] = [
+    const PALETTE: [(&'static str, &'static str, u8); 12] = [
         ("显示/隐藏左侧栏", "Toggle Left Sidebar", 1),
         ("显示/隐藏底部 Shell 终端", "Toggle Bottom Shell", 2),
         ("显示/隐藏右侧 AI 栏", "Toggle Right AI Panel", 3),
@@ -3028,21 +3199,28 @@ impl App {
         ("打开文件…", "Open File…", 7),
         ("打开文件夹…", "Open Folder…", 8),
         ("打开工作区文件…", "Open Workspace File…", 11),
+        ("克隆仓库到本机…", "Clone Repository…", 12),
         ("另存为…", "Save As…", 9),
         ("切换自动保存", "Toggle Auto Save", 10),
     ];
 
     fn run_palette_command(&mut self, ctx: &egui::Context, id: u8) {
-        // 新建本机终端、打开本机目录之外的命令对远程标签同样适用；本机终端不适用
-        if self.remote_ui.is_active() && id == 5 {
-            self.message = Some((
-                self.t(
-                    "远程项目没有本机终端",
-                    "Remote projects have no local terminal",
-                )
-                .into(),
-                true,
-            ));
+        let remote = self.remote_ui.is_active();
+        let unavailable = match id {
+            5 if remote => Some(self.t(
+                "请在远程 AI 面板管理会话",
+                "Use the remote AI panel to manage sessions",
+            )),
+            4 | 5 if !remote && self.running.is_none() => {
+                Some(self.t("请先启动宿主机", "Start the host first"))
+            }
+            9 if self.view_ref().0.active_tab().is_none() => {
+                Some(self.t("请先打开要另存的文件", "Open a file before using Save As"))
+            }
+            _ => None,
+        };
+        if let Some(message) = unavailable {
+            self.message = Some((message.into(), true));
             return;
         }
         match id {
@@ -3082,6 +3260,7 @@ impl App {
             7 => self.open_file_dialog(ctx),
             8 => self.open_folder_dialog(ctx),
             11 => self.open_workspace_dialog(ctx),
+            12 => self.open_clone_dialog(),
             9 => self.save_as_dialog(ctx),
             10 => self.toggle_auto_save(),
             _ => {}
@@ -3118,7 +3297,12 @@ impl App {
         } else {
             self.t("快速打开", "Quick Open")
         };
-        let hint = self.t("输入文件名或 > 运行命令…", "Type file name or > command…");
+        let has_project = self.view_ref().0.active_project_id().is_some();
+        let hint = if is_cmd {
+            self.t("搜索命令", "Search commands")
+        } else {
+            self.t("文件名或 文件名:行号", "File name or file:line")
+        };
         // 候选项：命令面板列命令，否则模糊搜索全项目文件（支持 `path:line` 跳转）
         let cmd_items: Vec<(&'static str, u8)> = if is_cmd {
             Self::PALETTE
@@ -3164,13 +3348,14 @@ impl App {
         let moved = down || up;
         let sel = self.quick_sel;
         let mut chosen: Option<usize> = enter.then_some(sel).filter(|_| count > 0);
+        let mut mode_changed = false;
         let (_, outside) = widgets::dialog_overlay(
             ctx,
             "quick_open",
             Some(title),
             520.0,
             egui::Align2::CENTER_TOP,
-            [0.0, 56.0],
+            [0.0, ctx.content_rect().height().min(560.0) / 10.0],
             |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.quick_query)
@@ -3180,12 +3365,28 @@ impl App {
                 if first_frame {
                     resp.request_focus();
                 }
+                if resp.changed() {
+                    chosen = None;
+                    ctx.request_repaint();
+                }
+                let list_row = |ui: &mut egui::Ui, selected: bool, text: &str| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        ui.add(
+                            egui::Button::selectable(selected, text)
+                                .corner_radius(6)
+                                .min_size(egui::vec2(ui.available_width(), 28.0))
+                                .wrap_mode(egui::TextWrapMode::Truncate),
+                        )
+                    })
+                    .inner
+                };
                 egui::ScrollArea::vertical()
-                    .max_height(320.0)
+                    .max_height((ctx.content_rect().height() - 220.0).clamp(64.0, 332.0))
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         if is_cmd {
                             for (i, (label, _)) in cmd_items.iter().enumerate() {
-                                let r = ui.selectable_label(i == sel, *label);
+                                let r = list_row(ui, i == sel, label);
                                 if moved && i == sel {
                                     r.scroll_to_me(None);
                                 }
@@ -3210,7 +3411,7 @@ impl App {
                                 } else {
                                     rel.clone()
                                 };
-                                let r = ui.selectable_label(i == sel, label);
+                                let r = list_row(ui, i == sel, &label);
                                 if moved && i == sel {
                                     r.scroll_to_me(None);
                                 }
@@ -3219,17 +3420,51 @@ impl App {
                                 }
                             }
                             if matches.is_empty() {
-                                ui.label(
-                                    RichText::new(self.t(
-                                        "暂无匹配文件（输入 > 切换命令面板，或末尾加 :行号 跳转）",
-                                        "No matching files (type > for commands, or :line to jump)",
-                                    ))
-                                    .small()
-                                    .color(panes::weak_color()),
-                                );
+                                let message = if !has_project {
+                                    self.t(
+                                        "打开项目后即可搜索文件",
+                                        "Open a project to search its files",
+                                    )
+                                } else if q.is_empty() {
+                                    self.t(
+                                        "当前没有可搜索的文件",
+                                        "No searchable files in the current project",
+                                    )
+                                } else {
+                                    self.t("没有匹配的文件", "No matching files")
+                                };
+                                widgets::dialog_hint(ui, message);
                             }
                         }
                     });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let switch = if is_cmd {
+                        self.t("搜索文件", "Search files")
+                    } else {
+                        self.t("运行命令", "Run a command")
+                    };
+                    if ui.button(switch).clicked() {
+                        self.quick_query = if is_cmd { String::new() } else { ">".into() };
+                        mode_changed = true;
+                    }
+                    if !q.is_empty() && ui.button(self.t("清空搜索", "Clear search")).clicked()
+                    {
+                        self.quick_query = if is_cmd { ">".into() } else { String::new() };
+                        mode_changed = true;
+                    }
+                    if count > 0 {
+                        widgets::dialog_hint(
+                            ui,
+                            self.t("↑ ↓ 选择 · 回车确认", "↑ ↓ Move · Enter to confirm"),
+                        );
+                    }
+                });
+                if mode_changed {
+                    chosen = None;
+                    resp.request_focus();
+                    ctx.request_repaint();
+                }
             },
         );
         if let Some(i) = chosen {
@@ -3399,13 +3634,18 @@ impl App {
         let width = 468.0_f32.min(max_w);
         let style = ctx.global_style();
         let frame = egui::Frame::window(&style)
-            .fill(style.visuals.extreme_bg_color)
+            .fill(style.visuals.window_fill)
             .inner_margin(18)
             .corner_radius(14);
         let title = self.t("宿主机", "Host");
         let (color, link) = self.link_summary(status);
+        let confirm_pending = status.is_some_and(|s| s.pending_confirm.is_some());
+        let outside = widgets::scrim(ctx);
+        let frame =
+            frame.shadow(crate::theme::Palette::for_mode(style.visuals.dark_mode).dialog_shadow);
         egui::Window::new(title)
             .title_bar(false)
+            .order(egui::Order::Foreground)
             .frame(frame)
             .default_pos(screen.center() - egui::vec2(width / 2.0, 210.0))
             .default_width(width)
@@ -3462,9 +3702,9 @@ impl App {
                     .show(ui, |ui| {
                         if let Some((m, is_err)) = &self.message {
                             ui.label(RichText::new(m).color(if *is_err {
-                                Color32::from_rgb(220, 80, 70)
+                                panes::tone_color(rd_workbench::workbench::Tone::Conflict)
                             } else {
-                                Color32::from_rgb(60, 190, 100)
+                                panes::tone_color(rd_workbench::workbench::Tone::Added)
                             }));
                         }
                         if let Some(st) = status {
@@ -3506,6 +3746,10 @@ impl App {
                     });
                 }
             });
+        if !confirm_pending && (outside || widgets::escape_pressed(ctx)) {
+            self.show_host = false;
+            self.host_collapsed = false;
+        }
     }
 }
 
@@ -3516,6 +3760,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
             let mut active_seen = self.wb.active_project_id().map(str::to_string);
             self.wb.tick();
+            self.poll_clone();
             self.persist_projects();
             self.note_project_switch(&mut active_seen);
         }
@@ -3587,6 +3832,7 @@ impl App {
         crate::preview::pump_gtk();
         let ctx = ui.ctx().clone();
         self.poll_picking();
+        self.poll_clone();
         crate::theme::poll_system_theme(&ctx, self.saved.theme);
         panes::set_dark(ui.visuals().dark_mode);
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -3801,17 +4047,19 @@ impl App {
         // 左栏贯穿工作区全高：44 点活动栏 + 默认 200 点侧栏
         if eff.show_left && !blocked {
             let bar_fill = ui.visuals().extreme_bg_color;
-            let mut open_settings = false;
+            let mut activity_act = panes::ActivityAction::None;
             egui::Panel::left("activity")
                 .exact_size(ACTIVITY_BAR_W)
                 .resizable(false)
                 .frame(egui::Frame::NONE.fill(bar_fill))
                 .show(ui, |ui| {
                     let wb = self.remote_ui.view().map_or(&self.wb, |v| v.0);
-                    open_settings = panes::activity_bar(wb, &mut self.side, ui);
+                    activity_act = panes::activity_bar(wb, &mut self.side, ui);
                 });
-            if open_settings {
-                self.show_host = true;
+            match activity_act {
+                panes::ActivityAction::Clone => self.open_clone_dialog(),
+                panes::ActivityAction::Settings => self.show_host = true,
+                panes::ActivityAction::None => {}
             }
             let right_w = if eff.show_right {
                 if self.panel_widths.1 > 0.0 {
@@ -3962,6 +4210,10 @@ impl App {
             self.ui_state.open_folder_requested = false;
             self.open_folder_dialog(&ctx);
         }
+        if std::mem::take(&mut self.ui_state.clone_requested) {
+            self.open_clone_dialog();
+        }
+        self.clone_window(&ctx);
         if let Some(id) = self.ui_state.close_project_requested.take() {
             self.request_close_project(&id);
         }
@@ -4007,6 +4259,7 @@ impl App {
             || self.rename_session.is_some()
             || self.legacy_import.is_some()
             || self.file_dialog.is_some()
+            || self.clone_dialog_visible()
             || self.view_ref().1.has_dialog()
             || self
                 .view_ref()
@@ -4456,6 +4709,84 @@ mod tests {
         app.stop();
     }
 
+    /// 用本机临时仓库走完「克隆仓库…」；返回克隆出来的目录。
+    fn clone_from_local_repo(ctx: &egui::Context, app: &mut App, hidden: bool) -> PathBuf {
+        let base = app
+            .wb
+            .project_dir()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let origin = base.join("origin-repo");
+        std::fs::create_dir_all(&origin).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&origin)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ]);
+        let into = base.join("into");
+        std::fs::create_dir_all(&into).unwrap();
+
+        app.run_palette_command(ctx, 12);
+        let d = app
+            .clone_dialog
+            .as_mut()
+            .expect("命令面板应当打开克隆对话框");
+        let path = origin.display().to_string().replace('\\', "/");
+        d.source = format!("file:///{}", path.trim_start_matches('/'));
+        d.parent = into.display().to_string();
+        d.start(ctx);
+        d.hidden = hidden;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.clone_dialog.is_some() {
+            assert!(Instant::now() < deadline, "克隆没有结束");
+            std::thread::sleep(Duration::from_millis(20));
+            app.poll_clone();
+        }
+        into.join("origin-repo")
+    }
+
+    #[test]
+    fn cloning_a_repository_opens_it_as_a_project() {
+        let (ctx, mut app) = app_with_a_project("clone-open");
+        let target = clone_from_local_repo(&ctx, &mut app, false);
+        assert!(target.join(".git").is_dir(), "没有克隆出仓库");
+        assert_eq!(
+            app.wb.project_dir().unwrap().canonicalize().unwrap(),
+            target.canonicalize().unwrap()
+        );
+        assert_eq!(app.saved.projects.len(), 2, "要写回 host.toml");
+        app.stop();
+    }
+
+    #[test]
+    fn a_background_clone_is_added_without_switching_projects() {
+        let (ctx, mut app) = app_with_a_project("clone-hidden");
+        let before = app.wb.project_dir();
+        let target = clone_from_local_repo(&ctx, &mut app, true);
+        assert!(target.join(".git").is_dir());
+        assert_eq!(app.wb.project_dir(), before);
+        assert_eq!(app.saved.projects.len(), 2);
+        app.stop();
+    }
+
     /// 全矩阵：每一种模态 × 每一个业务快捷键 / 文本输入，底下的工作台（磁盘文件、标签、面板开关、焦点、命令面板）一律不变。
     /// 以前每轮评审点一个入口、我补一个入口；这个测试把“什么算模态”和“什么算业务输入”都列全，新增一种对话框必须在 `modals` 里加一行。
     #[test]
@@ -4473,6 +4804,7 @@ mod tests {
             ("面板里的放弃修改确认", |_, a| {
                 a.ui_state.arm_delete_confirm("x", a.wb.active_project_id())
             }),
+            ("克隆仓库", |_, a| a.open_clone_dialog()),
             ("接管确认", |_, a| {
                 a.takeover = Some(rd_core::proto::ExternalInfo {
                     pid: 1,
@@ -4591,8 +4923,14 @@ mod tests {
             assert!(app.any_modal_open(), "{modal}：没有被算作模态");
             let before = snapshot(&app);
             // 带输入框的对话框自己要用文字、粘贴、输入法和回车：那是它的输入，不算穿透
-            let own_input =
-                ["快速打开", "全局搜索", "重命名会话", "远程目录选择器"].contains(modal);
+            let own_input = [
+                "快速打开",
+                "全局搜索",
+                "重命名会话",
+                "远程目录选择器",
+                "克隆仓库",
+            ]
+            .contains(modal);
             for (name, events) in &inputs {
                 if own_input && ["文字", "粘贴", "输入法", "回车"].contains(name) {
                     continue;
@@ -4802,10 +5140,62 @@ mod tests {
         app.quick_query = ">".into();
         frame(&ctx, &mut app, 1400.0, 900.0);
         press(&ctx, &mut app, egui::Key::ArrowUp);
-        assert_eq!(app.quick_sel, 10);
+        assert_eq!(app.quick_sel, App::PALETTE.len() - 1);
         app.quick_query = "> sidebar".into();
         frame(&ctx, &mut app, 1400.0, 900.0);
         assert_eq!(app.quick_sel, 0, "输入变了回到第一项");
+    }
+
+    #[test]
+    fn remote_save_dialog_enter_rejects_an_existing_name_and_accepts_a_new_name() {
+        let (ctx, mut app) = app_with_a_project("remote-save-dialog");
+        let source = "a-file-with-a-rather-long-name-to-widen-the-tree.rs";
+        let mut dialog = file_dialog::FileDialog::save_as(&app.wb, source);
+        let mut draw = |events| {
+            let mut choice = None;
+            let mut closed = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 360.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |_| closed = dialog.show(&ctx, &mut app.wb, &mut choice),
+            );
+            out.textures_delta.clear();
+            (closed, choice)
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![]);
+        draw(vec![]);
+        assert_eq!(draw(vec![enter()]), (false, None));
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        draw(vec![select_all, egui::Event::Text("new.rs".into())]);
+        assert_eq!(
+            draw(vec![enter()]),
+            (
+                true,
+                Some(file_dialog::FileChoice::Save(
+                    source.into(),
+                    "new.rs".into()
+                ))
+            )
+        );
     }
 
     #[test]
