@@ -22,6 +22,7 @@
 - [Desktop to remote host](Host-UI-Remote-Hosts)
 - [Unifying local and remote views](Host-UI-Unify-Local-Remote)
 - [Windows host](Windows-Host)
+- [HarmonyOS phone plan](HarmonyOS-Plan)
 - [Windows development guide](Windows-Dev)
 - [0.4.0 host verification plan](Host-Verification-0.4.0)
 
