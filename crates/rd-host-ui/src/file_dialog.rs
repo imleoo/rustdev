@@ -21,6 +21,7 @@ pub(crate) struct FileDialog {
     dir: String,
     /// 打开时是选中的文件名，另存为时是要存的文件名
     name: String,
+    focus_on_open: bool,
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -42,6 +43,7 @@ impl FileDialog {
             source: None,
             dir,
             name: String::new(),
+            focus_on_open: true,
         }
     }
 
@@ -69,12 +71,12 @@ impl FileDialog {
             wb.t("打开文件", "Open File")
         };
         let entries = wb.listing(&self.dir);
-        let exists = entries.iter().any(|e| e.name == self.name.trim());
         let root = wb.root_display().unwrap_or_default();
+        let mut focus = self.focus_on_open;
         let mut close = false;
         let mut confirm = false;
         let mut enter: Option<String> = None;
-        widgets::dialog(ctx, "remote_file_dialog", title, 460.0, |ui| {
+        let choice = widgets::dialog(ctx, "remote_file_dialog", title, 460.0, |ui| {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!self.dir.is_empty(), egui::Button::new("⬆"))
@@ -88,75 +90,134 @@ impl FileDialog {
                             .unwrap_or_default(),
                     );
                 }
-                ui.label(
-                    RichText::new(format!("{root}/{}", self.dir))
-                        .small()
-                        .color(crate::panes::weak_color()),
-                );
+                let path = if self.dir.is_empty() {
+                    root.clone()
+                } else {
+                    format!("{root}/{}", self.dir)
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&path)
+                            .small()
+                            .color(crate::panes::weak_color()),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(path);
             });
+            let list_height = (ctx.content_rect().height() - 240.0).clamp(78.0, 280.0);
             egui::ScrollArea::vertical()
-                .max_height(280.0)
-                .min_scrolled_height(280.0)
+                .id_salt(&self.dir)
+                .max_height(list_height)
+                .min_scrolled_height(list_height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let (dirs, files): (Vec<_>, Vec<_>) = entries.iter().partition(|e| e.is_dir);
+                    if entries.is_empty() {
+                        widgets::dialog_hint(
+                            ui,
+                            wb.t("此处暂无文件或文件夹", "No files or folders to show"),
+                        );
+                    }
                     for e in dirs {
-                        if ui
-                            .selectable_label(false, format!("📁 {}", e.name))
-                            .clicked()
-                        {
+                        let row = entry_button(ui, false, "📁", &e.name);
+                        if !saving && std::mem::take(&mut focus) {
+                            row.request_focus();
+                        }
+                        if row.clicked() {
                             enter = Some(join(&self.dir, &e.name));
                         }
                     }
                     for e in files {
-                        let r = ui.selectable_label(self.name == e.name, format!("📄 {}", e.name));
+                        let r = entry_button(ui, self.name == e.name, "📄", &e.name);
+                        if !saving && std::mem::take(&mut focus) {
+                            r.request_focus();
+                        }
                         if r.clicked() {
                             self.name = e.name.clone();
                         }
-                        if r.double_clicked() && !saving {
+                        if !saving
+                            && (r.double_clicked()
+                                || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                        {
                             self.name = e.name.clone();
                             confirm = true;
                         }
                     }
                 });
             if saving {
-                let r =
-                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    confirm = true;
+                ui.label(wb.t("新文件名", "New file name"));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.name)
+                        .hint_text(wb.t("输入文件名", "Enter file name"))
+                        .desired_width(f32::INFINITY),
+                );
+                confirm |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if std::mem::take(&mut focus) || ui.memory(|m| m.focused().is_none()) {
+                    r.request_focus();
                 }
-                if exists {
-                    ui.label(
-                        RichText::new(wb.t("同名文件已经存在", "A file with this name exists"))
-                            .small()
-                            .color(crate::panes::warn_color()),
-                    );
+                let name = self.name.trim();
+                let invalid = if name.is_empty() {
+                    None
+                } else if !valid_name(name) {
+                    Some(wb.t(
+                        "请输入有效的文件名，目录请在上方选择",
+                        "Enter a valid name and choose the folder above",
+                    ))
+                } else if entries.iter().any(|e| e.name == name) {
+                    Some(wb.t(
+                        "同名文件或文件夹已存在",
+                        "A file or folder with this name exists",
+                    ))
+                } else {
+                    None
+                };
+                if let Some(message) = invalid {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(message)
+                                .small()
+                                .color(crate::panes::warn_color()),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(message);
                 }
             }
+            let choice = self.choice(&entries);
             widgets::dialog_actions(ui, |ui| {
                 let ok = if saving {
                     wb.t("保存", "Save")
                 } else {
                     wb.t("打开", "Open")
                 };
-                if widgets::primary_button(ui, ok).clicked() {
-                    confirm = true;
+                let ready = choice.is_some();
+                ui.add_enabled_ui(ready, |ui| {
+                    if widgets::primary_button(ui, ok).clicked() {
+                        confirm = true;
+                    }
+                });
+                let cancel = widgets::secondary_button(ui, wb.t("取消", "Cancel"));
+                if focus {
+                    cancel.request_focus();
                 }
-                if widgets::secondary_button(ui, wb.t("取消", "Cancel")).clicked() {
-                    close = true;
-                }
+                close |= cancel.clicked();
             });
-        });
-        if widgets::escape_pressed(ctx) {
-            close = true;
+            choice
+        })
+        .flatten();
+        self.focus_on_open = false;
+        if close || widgets::escape_pressed(ctx) {
+            return true;
         }
         if let Some(dir) = enter {
             self.dir = dir;
+            self.focus_on_open = !saving;
             if !saving {
                 self.name.clear();
             }
         } else if confirm {
-            if let Some(c) = self.choice(&entries) {
+            if let Some(c) = choice {
                 *chosen = Some(c);
                 close = true;
             }
@@ -166,8 +227,12 @@ impl FileDialog {
 
     /// 点下确认时选中了什么：打开只认目录里现有的文件，另存为不覆盖任何同名项。
     fn choice(&self, entries: &[DirEntry]) -> Option<FileChoice> {
-        let name = self.name.trim();
-        if name.is_empty() || name.contains(['/', '\\']) {
+        let name = if self.source.is_some() {
+            self.name.trim()
+        } else {
+            &self.name
+        };
+        if !valid_name(name) {
             return None;
         }
         let found = entries.iter().find(|e| e.name == name);
@@ -178,6 +243,19 @@ impl FileDialog {
             _ => None,
         }
     }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', '\0'])
+}
+
+fn entry_button(ui: &mut egui::Ui, selected: bool, icon: &str, name: &str) -> egui::Response {
+    ui.add(
+        egui::Button::selectable(selected, format!("{icon} {name}"))
+            .min_size(egui::vec2(ui.available_width(), 26.0))
+            .wrap_mode(egui::TextWrapMode::Truncate),
+    )
+    .on_hover_text(name)
 }
 
 #[cfg(test)]
@@ -199,6 +277,7 @@ mod tests {
             source: source.map(str::to_string),
             dir: "src".into(),
             name: name.into(),
+            focus_on_open: true,
         }
     }
 
@@ -216,7 +295,7 @@ mod tests {
             dialog(Some("src/a.rs"), " b.rs ").choice(&entries),
             Some(FileChoice::Save("src/a.rs".into(), "src/b.rs".into()))
         );
-        for name in ["a.rs", "sub", "x/y.rs", "x\\y.rs", "  "] {
+        for name in ["a.rs", "sub", "x/y.rs", "x\\y.rs", "  ", ".", ".."] {
             assert_eq!(
                 dialog(Some("src/a.rs"), name).choice(&entries),
                 None,

@@ -149,6 +149,9 @@ pub fn show(
                         r.rel.rsplit_once('/').map_or("", |(p, _)| p)
                     };
                     if ui.button(t(cjk, "新建文件", "New File…")).clicked() {
+                        if r.is_dir && !r.expanded {
+                            out.push(TreeAction::Expand(r.rel.clone()));
+                        }
                         start(edit, focus, TreeEditKind::NewFile, parent, "");
                         ui.close();
                     }

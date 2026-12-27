@@ -181,7 +181,9 @@ class ProjectPage extends StatelessWidget {
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('连接已断开，请等重新连上后再新建会话')));
                     return;
                   }
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}', project: project)));
+                  Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}', project: project)))
+                      .then((_) => remote.refreshSessions());
                 },
               ),
           ]),
@@ -241,7 +243,26 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
       future: _entries,
       builder: (_, snap) {
         if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
-        if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')));
+        if (snap.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('${snap.error}', textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: () => setState(() {
+                      _entries = widget.remote.listDir(widget.project, widget.path);
+                    }),
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         final list = snap.data!;
         if (list.isEmpty) return const Center(child: Text('空目录'));
         return ListView.builder(
@@ -296,7 +317,7 @@ class FilePage extends StatefulWidget {
 }
 
 class _FilePageState extends State<FilePage> {
-  late final _file = widget.remote.readFile(widget.project, widget.path);
+  late Future<HostEvent_File> _file = widget.remote.readFile(widget.project, widget.path);
   final _source = GlobalKey();
   bool _positioned = false;
   // 同一个文件只上色一次，重建界面时直接复用
@@ -374,7 +395,26 @@ class _FilePageState extends State<FilePage> {
         future: _file,
         builder: (_, snap) {
           if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
-          if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')));
+          if (snap.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('${snap.error}', textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    OutlinedButton(
+                      onPressed: () => setState(() {
+                        _file = widget.remote.readFile(widget.project, widget.path);
+                      }),
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
           final f = snap.data!;
           if (f.binary) return Center(child: Text('二进制文件，${_size(f.size.toInt())}，不显示内容'));
           final text = const Utf8Decoder(allowMalformed: true).convert(f.data);
@@ -435,7 +475,24 @@ class _ChangesViewState extends State<ChangesView> with AutomaticKeepAliveClient
       future: _data,
       builder: (_, snap) {
         if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
-        if (snap.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')));
+        if (snap.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('${snap.error}', textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: () => setState(_load),
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         final (status, diff) = snap.data!;
         return RefreshIndicator(
           onRefresh: () async {

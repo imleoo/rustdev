@@ -1,5 +1,5 @@
 pub mod browse;
-mod clone;
+pub mod clone;
 pub mod config;
 pub mod external;
 pub mod files;

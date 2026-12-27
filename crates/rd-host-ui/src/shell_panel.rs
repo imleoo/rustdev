@@ -1,7 +1,7 @@
 //! 底部 Shell 栏的标题行（标题、会话标签、收起 / 最大化 / 新建），本机和远程项目共用。
 //! 这里只画和收事件；会话数据与事件的执行由调用方负责。
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 
 pub(crate) struct ShellTab {
     pub id: u64,
@@ -104,8 +104,11 @@ pub(crate) fn header(ui: &mut egui::Ui, h: &ShellHeader) -> ShellEvents {
                                             ui.close();
                                         }
                                     }
-                                    let kill = RichText::new(t("结束进程…", "End process…"))
-                                        .color(Color32::from_rgb(230, 100, 90));
+                                    let kill = RichText::new(t("结束进程…", "End process…")).color(
+                                        crate::panes::tone_color(
+                                            rd_workbench::workbench::Tone::Conflict,
+                                        ),
+                                    );
                                     if ui.button(kill).clicked() {
                                         ev.kill = Some((tab.id, tab.name.clone(), tab.other));
                                         ui.close();

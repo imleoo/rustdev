@@ -638,6 +638,42 @@ async fn kill_is_reported_as_exit() {
     assert_eq!(got, session);
 }
 
+#[tokio::test]
+async fn killing_a_detached_session_pushes_a_finished_session_list() {
+    let client = Identity::generate().unwrap();
+    let stack = start(&[&client]).await;
+    let mut m = connect(&stack, &client).await.unwrap();
+    m.send(&ClientMsg::NewSession {
+        tool: "sh".into(),
+        cwd: None,
+        rows: 24,
+        cols: 80,
+    })
+    .await
+    .unwrap();
+    let session = expect_attached(&mut m).await;
+    m.send(&ClientMsg::Detach { session: None }).await.unwrap();
+    timeout(T, async {
+        while m.recv::<HostMsg>().await.unwrap() != HostMsg::Detached {}
+    })
+    .await
+    .expect("应收到 Detached");
+    m.send(&ClientMsg::Kill { session }).await.unwrap();
+    timeout(T, async {
+        loop {
+            match m.recv::<HostMsg>().await.unwrap() {
+                HostMsg::Sessions(list) if list.iter().any(|s| s.id == session && !s.running) => {
+                    break;
+                }
+                HostMsg::Error(e) => panic!("结束会话失败：{e}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("未手动刷新时也应收到结束后的会话列表");
+}
+
 /// 最坏的对手：程序忽略 SIGHUP 且不读输入（内核缓冲写满，写线程卡在 write_all 上）。
 /// 这时同一条连接上仍要能：收到输出、回答别的请求、让 Kill 生效并收到退出事件；退出后再输入有明确的错误。
 #[tokio::test]

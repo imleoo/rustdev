@@ -6,6 +6,7 @@
 mod ai_panel;
 mod app;
 mod autostart;
+mod clone_dialog;
 mod file_dialog;
 mod find_bar;
 mod fonts;
@@ -67,13 +68,19 @@ fn main() -> eframe::Result {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
         .init();
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("RustDev")
+        .with_app_id("rustdev-host-ui")
+        .with_icon(tray::app_icon())
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([320.0, 360.0]);
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("RustDev")
-            .with_app_id("rustdev-host-ui")
-            .with_icon(tray::app_icon())
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([320.0, 360.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

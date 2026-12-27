@@ -6,13 +6,12 @@ use rd_workbench::editing::find_matches;
 use std::ops::Range;
 
 const FIELD_W: f32 = 220.0;
-const MIN_FIELD_W: f32 = 80.0;
 /// 计数那一格定宽：数字变化时右边的按钮不能跟着挪
 const COUNT_W: f32 = 64.0;
 /// 整个查找条内容的宽度：靠右放，不占满整行
 const BAR_W: f32 = 430.0;
 /// 第一行里除输入框外的控件占的宽度
-const CONTROLS_W: f32 = 210.0;
+const CONTROLS_W: f32 = 211.0;
 const MARGIN: f32 = 6.0;
 
 #[derive(Default)]
@@ -109,14 +108,13 @@ impl Find {
         let mut matches = find_matches(text, &self.query, self.case_sensitive);
         let mut action = None;
         let mut step: isize = 0;
-        let mut changed = false;
         let mut close = false;
         let find_id = egui::Id::unique("find_query");
         let replace_id = egui::Id::unique("find_replacement");
 
         ui.horizontal(|ui| {
             // 面板很窄时（分屏、小窗口）跟着收窄
-            let width = BAR_W.min(ui.available_width() - 2.0 * MARGIN - 2.0);
+            let width = (ui.available_width() - 2.0 * MARGIN - 2.0).clamp(1.0, BAR_W);
             ui.add_space((ui.available_width() - width - 2.0 * MARGIN - 2.0).max(0.0));
             egui::Frame::new()
                 .fill(ui.visuals().window_fill)
@@ -126,17 +124,30 @@ impl Find {
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(width);
-                        let field_w = (width - CONTROLS_W).clamp(MIN_FIELD_W, FIELD_W);
+                        let compact = width < CONTROLS_W + 90.0;
+                        let field_w = if compact {
+                            (width - widgets::GLYPH_BUTTON - 4.0).max(1.0)
+                        } else {
+                            (width - CONTROLS_W).min(FIELD_W)
+                        };
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                        ui.horizontal(|ui| {
+                        let row = |ui: &mut egui::Ui| {
                             let chevron = if self.replace_open {
                                 Glyph::Expanded
                             } else {
                                 Glyph::Collapsed
                             };
-                            if widgets::glyph_button(ui, chevron, true)
-                                .on_hover_text(t("替换", "Replace"))
-                                .clicked()
+                            if find_button(
+                                ui,
+                                chevron,
+                                true,
+                                if self.replace_open {
+                                    t("收起替换", "Hide replace")
+                                } else {
+                                    t("展开替换", "Show replace")
+                                },
+                            )
+                            .clicked()
                             {
                                 self.replace_open = !self.replace_open;
                             }
@@ -146,9 +157,7 @@ impl Find {
                                 resp.request_focus();
                                 select_all(ui.ctx(), find_id, &self.query);
                             }
-                            if resp.changed() {
-                                changed = true;
-                            }
+                            let mut changed = resp.changed();
                             // 单行输入框按回车会失焦：认下这次跳转，再把焦点要回来
                             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 step = if ui.input(|i| i.modifiers.shift) {
@@ -158,6 +167,9 @@ impl Find {
                                 };
                                 resp.request_focus();
                             }
+                            if compact {
+                                ui.end_row();
+                            }
                             if ui
                                 .selectable_label(self.case_sensitive, "Aa")
                                 .on_hover_text(t("区分大小写", "Match case"))
@@ -165,6 +177,15 @@ impl Find {
                             {
                                 self.case_sensitive = !self.case_sensitive;
                                 changed = true;
+                            }
+                            if changed {
+                                matches = find_matches(text, &self.query, self.case_sensitive);
+                                self.pick = true;
+                            }
+                            if std::mem::take(&mut self.pick) {
+                                self.current =
+                                    matches.iter().position(|m| m.start >= cursor).unwrap_or(0);
+                                self.reveal = true;
                             }
                             let (count, color) = if self.query.is_empty() {
                                 (String::new(), ui.visuals().weak_text_color())
@@ -188,27 +209,34 @@ impl Find {
                                 egui::Label::new(RichText::new(count).small().color(color)),
                             );
                             let any = !matches.is_empty();
-                            if widgets::glyph_button(ui, Glyph::Up, any)
-                                .on_hover_text(t("上一个 ⇧Enter", "Previous ⇧Enter"))
-                                .clicked()
+                            if find_button(
+                                ui,
+                                Glyph::Up,
+                                any,
+                                t("上一个 ⇧Enter", "Previous ⇧Enter"),
+                            )
+                            .clicked()
                             {
                                 step = -1;
                             }
-                            if widgets::glyph_button(ui, Glyph::Down, any)
-                                .on_hover_text(t("下一个 Enter", "Next Enter"))
+                            if find_button(ui, Glyph::Down, any, t("下一个 Enter", "Next Enter"))
                                 .clicked()
                             {
                                 step = 1;
                             }
-                            if widgets::glyph_button(ui, Glyph::Close, true)
-                                .on_hover_text(t("关闭 Esc", "Close Esc"))
+                            if find_button(ui, Glyph::Close, true, t("关闭 Esc", "Close Esc"))
                                 .clicked()
                             {
                                 close = true;
                             }
-                        });
+                        };
+                        if compact {
+                            ui.horizontal_wrapped(row);
+                        } else {
+                            ui.horizontal(row);
+                        }
                         if self.replace_open {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.add_space(widgets::GLYPH_BUTTON + 4.0);
                                 let hint = t("替换为", "Replace with");
                                 let resp =
@@ -217,6 +245,9 @@ impl Find {
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 if enter {
                                     resp.request_focus();
+                                }
+                                if compact {
+                                    ui.end_row();
                                 }
                                 let any = !matches.is_empty();
                                 let one = ui
@@ -243,14 +274,6 @@ impl Find {
                 });
         });
 
-        if changed {
-            matches = find_matches(text, &self.query, self.case_sensitive);
-            self.pick = true;
-        }
-        if std::mem::take(&mut self.pick) {
-            self.current = matches.iter().position(|m| m.start >= cursor).unwrap_or(0);
-            self.reveal = true;
-        }
         if !matches.is_empty() {
             let n = matches.len() as isize;
             self.current = self.current.min(matches.len() - 1);
@@ -275,6 +298,20 @@ impl Find {
             .unwrap_or(0);
         self.reveal = true;
     }
+}
+
+fn find_button(ui: &mut egui::Ui, glyph: Glyph, enabled: bool, label: &str) -> egui::Response {
+    let response = widgets::glyph_button(ui, glyph, enabled);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            5.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.on_hover_text(label)
 }
 
 /// 带边框的单行输入框；有焦点时边框换成强调色。
@@ -420,6 +457,33 @@ mod tests {
         let got = frame(&ctx, &mut find, text, vec![key(egui::Key::Escape, false)]);
         assert_eq!(got, Some(FindAction::Close(Some(0..2))));
         assert!(!find.open);
+    }
+
+    #[test]
+    fn find_and_replace_fit_a_narrow_editor() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_cjk(&ctx);
+        for cjk in [false, true] {
+            let mut find = Find::default();
+            find.show_with(Some("apple"), true);
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(230.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let right = ui.max_rect().right();
+                        find.show(ui, "apple", 0, cjk);
+                        assert!(ui.min_rect().right() <= right, "{:?}", ui.min_rect());
+                    },
+                );
+                out.textures_delta.clear();
+            }
+        }
     }
 
     #[test]

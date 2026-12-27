@@ -42,6 +42,10 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void dispose() {
     _timer?.cancel();
+    _target.dispose();
+    _code.dispose();
+    _server.dispose();
+    _pin.dispose();
     super.dispose();
   }
 
@@ -126,6 +130,7 @@ class _LoginPageState extends State<LoginPage> {
             controller: _target,
             enabled: !_busy,
             keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
             autocorrect: false,
             enableSuggestions: false, // 避免中文输入法把邮箱字母攒进候选条
             decoration: const InputDecoration(labelText: '邮箱', border: OutlineInputBorder()),
@@ -136,7 +141,9 @@ class _LoginPageState extends State<LoginPage> {
             TextField(
               controller: _code,
               enabled: !_busy,
+              autofocus: true,
               keyboardType: TextInputType.number,
+              autofillHints: const [AutofillHints.oneTimeCode],
               maxLength: 6,
               decoration: const InputDecoration(labelText: '6 位验证码', border: OutlineInputBorder(), counterText: ''),
               onChanged: (_) => setState(() {}),
@@ -164,8 +171,8 @@ class _LoginPageState extends State<LoginPage> {
             title: const Text('高级'),
             tilePadding: EdgeInsets.zero,
             children: [
-              TextField(controller: _server, decoration: const InputDecoration(labelText: '服务地址（wss://…/ws）'), keyboardType: TextInputType.url, onChanged: (_) => setState(() {})),
-              TextField(controller: _pin, decoration: const InputDecoration(labelText: '服务公钥（可选，用于钉扎）')),
+              TextField(controller: _server, enabled: !_busy, decoration: const InputDecoration(labelText: '服务地址（wss://…/ws）'), keyboardType: TextInputType.url, onChanged: (_) => setState(() {})),
+              TextField(controller: _pin, enabled: !_busy, decoration: const InputDecoration(labelText: '服务公钥（可选，用于钉扎）')),
             ],
           ),
         ],

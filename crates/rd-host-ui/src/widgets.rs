@@ -794,7 +794,8 @@ pub fn project_tabs(
         34.0
     };
     let remote_w = 34.0;
-    let left_pad = 8.0;
+    // macOS 合并系统标题栏后，左侧留出红黄绿交通灯的安全区
+    let left_pad = if cfg!(target_os = "macos") { 76.0 } else { 8.0 };
     let room = (ui.available_width() - plus_w - remote_w - left_pad - 8.0).max(56.0);
     let natural: Vec<f32> = specs
         .iter()
@@ -948,6 +949,14 @@ pub fn project_tabs(
         if resp.on_hover_text(new_tip).clicked() {
             out.new = true;
         }
+        // 分隔“新建/打开项目”与“连接远程宿主机”
+        let sep_x = rect.right();
+        painter.vline(
+            sep_x,
+            Rect::from_center_size(Pos2::new(sep_x, btn.center().y), Vec2::new(0.0, 14.0))
+                .y_range(),
+            Stroke::new(1.0, sep),
+        );
         // 连接远程宿主机
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(remote_w, PROJECT_TAB_H), Sense::click());
@@ -968,6 +977,22 @@ pub fn project_tabs(
         );
         if resp.on_hover_text(remote_tip).clicked() {
             out.new_remote = true;
+        }
+        // macOS 合并标题栏后，标签栏右侧空白区支持拖拽移动窗口与双击缩放
+        if cfg!(target_os = "macos") {
+            let drag_w = ui.available_width();
+            if drag_w > 0.0 {
+                let (_, drag) = ui
+                    .allocate_exact_size(Vec2::new(drag_w, PROJECT_TAB_H), Sense::click_and_drag());
+                if drag.drag_started_by(egui::PointerButton::Primary) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if drag.double_clicked() {
+                    let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+            }
         }
     });
     out
@@ -1144,6 +1169,22 @@ pub fn paint_settings(p: &egui::Painter, c: Pos2, color: Color32) {
         p.hline(c.x + x + 2.0..=c.x + 9.0, c.y + y, s);
         p.circle_stroke(c + Vec2::new(x, y), 2.0, s);
     }
+}
+
+/// 克隆仓库图标：前后错开的双圆角矩形（复制/克隆语义），避免与通用“下载”图标混淆。
+pub fn paint_clone_icon(p: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    // 后层轮廓（左上角露出 L 形边）
+    let back = Rect::from_center_size(c + Vec2::new(-2.5, -2.5), Vec2::new(11.0, 12.0));
+    p.line_segment([back.left_bottom(), back.left_top()], s);
+    p.line_segment([back.left_top(), back.right_top()], s);
+    // 前层圆角框（仓库/副本主体）
+    let front = Rect::from_center_size(c + Vec2::new(2.0, 2.0), Vec2::new(11.0, 12.0));
+    p.rect_stroke(front, 2.0, s, egui::StrokeKind::Inside);
+    // 前层内部的小加号（新建本地副本）
+    let fc = front.center();
+    p.hline(fc.x - 2.6..=fc.x + 2.6, fc.y, s);
+    p.vline(fc.x, fc.y - 2.6..=fc.y + 2.6, s);
 }
 
 /// 图标栏里的一个按钮：激活时高亮背景；`badge` 是右上角的数字。
@@ -1652,7 +1693,8 @@ pub fn dialog_overlay<R>(
         .anchor(anchor, offset)
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(width);
+            let max_w = (ctx.content_rect().width() - 64.0).max(200.0);
+            ui.set_width(width.min(max_w));
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 9.0);
             ui.spacing_mut().button_padding = Vec2::new(14.0, 6.0);
             if let Some(t) = title {
