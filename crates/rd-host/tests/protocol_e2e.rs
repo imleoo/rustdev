@@ -1142,11 +1142,12 @@ async fn snapshot_larger_than_one_noise_chunk_is_reassembled() {
     .await
     .unwrap();
     expect_attached(&mut b).await;
-    // 重挂时会先补发滚动历史（0.2.0 #8）：跳过中间的 Output，等到 Snapshot
+    // 重挂时会先补发滚动历史：协议 10.3 走 HistoryPage 窗口，旧行为走 Output；跳过它们等到 Snapshot
     let snap = loop {
         match timeout(T, b.recv::<HostMsg>()).await.unwrap().unwrap() {
             HostMsg::Snapshot { data: s, .. } => break s,
             HostMsg::Output { data: _, .. } => continue,
+            HostMsg::HistoryPage { snapshot: None, .. } => continue,
             other => panic!("{other:?}"),
         }
     };
