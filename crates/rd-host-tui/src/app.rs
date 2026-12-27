@@ -179,6 +179,8 @@ pub struct App {
     pub editor: Option<TextBuffer>,
     /// 上次通知高亮时编辑缓冲的修改号
     live_rev: u64,
+    /// 编辑缓冲对应的 `EditState::disk_generation`
+    disk_generation: u64,
     /// 当前编辑缓冲属于哪个项目的哪个文件：缓冲的内容只允许同步给它自己的文件（项目被别处关了、切了标签之后，旧内容不能写进别的文件）。
     editing: Option<(String, String)>,
     /// 上一次按“切项目要跟着换 AI 会话”处理过的活动项目
@@ -233,6 +235,7 @@ impl App {
             mode: Mode::Wide,
             editor: None,
             live_rev: 0,
+            disk_generation: 0,
             editing: None,
             seen_project: None,
         }
@@ -292,6 +295,20 @@ impl App {
             self.focus = shown[0];
         }
         shown
+    }
+
+    /// 推进工作台。文件树会自动刷新、行号会挪动：按路径保住选中项，
+    /// 免得随后的删除、改名落到别的条目上。
+    pub fn tick_workbench(&mut self) {
+        let selected = self.tree.selected();
+        let keep = selected.and_then(|i| self.wb.tree_rows().get(i).map(|r| r.rel.clone()));
+        self.wb.tick();
+        if let Some(rel) = keep {
+            if let Some(i) = self.wb.tree_rows().iter().position(|r| r.rel == rel) {
+                self.tree.select(Some(i));
+            }
+        }
+        self.validate_editor();
     }
 
     pub fn tree_rows(&mut self) -> Vec<TreeRow> {
@@ -1192,6 +1209,11 @@ impl App {
                     .unwrap_or_default();
                 let buf = TextBuffer::from_text(&text);
                 self.live_rev = buf.rev;
+                self.disk_generation = self
+                    .wb
+                    .active_tab()
+                    .and_then(|t| t.edit.as_ref())
+                    .map_or(0, |e| e.disk_generation());
                 self.editing = self
                     .wb
                     .active_project_id()
@@ -1220,7 +1242,11 @@ impl App {
     /// 工作台变了（别处关了项目、切了项目）之后校验编辑缓冲的归属：它的项目和文件已经不是当前的了，
     /// 缓冲是干净的就退出；有未保存的内容就保留（不丢），提示它已经没有归属、不能保存，Esc 放弃。
     pub fn validate_editor(&mut self) {
-        if self.editor.is_none() || self.editor_targets_active_tab() {
+        if self.editor.is_none() {
+            return;
+        }
+        if self.editor_targets_active_tab() {
+            self.follow_disk();
             return;
         }
         if self.editor.as_ref().is_some_and(|e| e.dirty) {
@@ -1230,6 +1256,30 @@ impl App {
         } else {
             self.editor = None;
             self.editing = None;
+        }
+    }
+
+    /// 工作台把编辑缓冲换成了磁盘上的新内容：自己这份跟着换（光标留在原处），
+    /// 否则下次保存会把旧内容写回去。
+    fn follow_disk(&mut self) {
+        let Some(old) = &self.editor else { return };
+        match self.wb.active_tab().and_then(|t| t.edit.as_ref()) {
+            Some(e) if e.disk_generation() != self.disk_generation => {
+                self.disk_generation = e.disk_generation();
+                let mut buf = TextBuffer::from_text(&e.text);
+                buf.row = old.row.min(buf.lines.len() - 1);
+                buf.col = old.col.min(buf.lines[buf.row].chars().count());
+                buf.top = old.top;
+                buf.left = old.left;
+                self.live_rev = buf.rev;
+                self.editor = Some(buf);
+            }
+            Some(_) => {}
+            // 文件变得不能编辑了（工作台只在没有未保存修改时这么做）
+            None => {
+                self.editor = None;
+                self.editing = None;
+            }
         }
     }
 

@@ -3569,4 +3569,35 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(base);
     }
+
+    /// 文件在磁盘上被改写：TUI 自己的缓冲要跟着换，否则下次保存把旧内容写回去。
+    #[test]
+    fn the_editor_and_tree_selection_follow_external_changes() {
+        let base = tmp("follow-disk");
+        let repo = base.join("p");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("m.txt"), "one\n").unwrap();
+        let mut app = app_in(base.join("cfg"), vec![repo.display().to_string()]);
+        for _ in 0..200 {
+            app.tick_workbench();
+            if app.wb.selected().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        app.tree_rows();
+        app.tree.select(Some(0));
+        app.wb.open_file("m.txt");
+        app.focus = Pane::Viewer;
+        app.on_key(key('e'));
+        assert!(app.editor.is_some());
+        std::fs::write(repo.join("m.txt"), "from outside\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "").unwrap();
+        // 等过一个轮询周期
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        app.tick_workbench();
+        assert_eq!(app.editor.as_ref().unwrap().to_text(), "from outside\n");
+        let rows = app.tree_rows();
+        assert_eq!(rows[app.tree.selected().unwrap()].rel, "m.txt");
+    }
 }

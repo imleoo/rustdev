@@ -282,20 +282,27 @@ impl Workbench {
                 }
             }
         }
-        self.listings.insert(
-            path,
-            entries
-                .into_iter()
-                .filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name))
-                .collect(),
-        );
+        let entries: Vec<DirEntry> = entries
+            .into_iter()
+            .filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name))
+            .collect();
+        let changed = self
+            .listings
+            .get(&path)
+            .is_some_and(|old| !same_entries(old, &entries));
+        self.listings.insert(path, entries);
+        // 条目增减了：快速打开用的清单也要重新要一份
+        if let Some(r) = self.remote.as_mut().filter(|_| changed) {
+            let project = r.project.clone();
+            r.request(ProjectRequest::Files { project });
+        }
         for rel in reload {
             if let Some(r) = self.remote.as_mut() {
                 r.downloads.remove(&rel);
             }
             for i in 0..self.tabs.len() {
                 if self.tabs[i].rel == rel {
-                    // 编辑中的缓冲不覆盖：读回来比对版本号后只做提醒
+                    // 编辑中的缓冲读回来后比对版本号：没改过才换成新内容
                     self.load_tab(i);
                 }
             }
@@ -318,14 +325,26 @@ impl Workbench {
             }
         }
         let version = self.git.version;
+        // 自己的保存还在途：读到的可能是旧内容，不能拿它换缓冲
+        let saving = self
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.writes.iter().any(|w| w.path == path));
         for t in &mut self.tabs {
             if t.kind != TabKind::File || t.rel != path {
                 continue;
             }
             t.git_version = version;
             if let Some(e) = &mut t.edit {
-                e.changed_on_disk |= file.rev != e.base_rev;
-                continue;
+                if saving || e.dirty() {
+                    e.changed_on_disk |= file.rev != e.base_rev;
+                    continue;
+                }
+                if !file.binary && !file.truncated && !file.rev.is_empty() {
+                    e.sync_disk(&file.text, &file.rev);
+                } else {
+                    t.edit = None;
+                }
             }
             let (lines, note, rev, source) = if file.binary {
                 let what = if cjk {
@@ -644,18 +663,29 @@ impl Workbench {
     /// 对应本机的 git 轮询：到点了就要一次元数据。
     pub(super) fn poll_remote(&mut self) {
         let version_due = self.git.last_poll.is_none_or(|t| t.elapsed() >= GIT_POLL);
+        // 看得见的目录和当前文件所在目录都要定期重列
         let watch = self
             .remote
             .as_ref()
             .is_some_and(|r| r.watched.elapsed() >= WATCH_EVERY)
-            .then(|| self.active_tab().map(|t| parent_of(&t.rel).to_string()))
-            .flatten();
+            .then(|| {
+                let mut dirs = self.visible_dirs();
+                if let Some(t) = self.active_tab() {
+                    let parent = parent_of(&t.rel).to_string();
+                    if !dirs.contains(&parent) {
+                        dirs.push(parent);
+                    }
+                }
+                dirs
+            });
         let Some(r) = self.remote.as_mut() else {
             return;
         };
-        if let Some(dir) = watch {
+        if let Some(dirs) = watch {
             r.watched = Instant::now();
-            r.out.push(RemoteCmd::ListDir(dir));
+            // 收起的目录下次展开时重新列
+            r.dirs_asked.retain(|d| dirs.contains(d));
+            r.out.extend(dirs.into_iter().map(RemoteCmd::ListDir));
         }
         if version_due && r.meta_asked.is_none_or(|t| t.elapsed() >= META_STUCK) {
             self.git.last_poll = Some(Instant::now());
@@ -1343,5 +1373,50 @@ mod tests {
         w.take_remote_cmds();
         assert!(w.delete_entry("a", None).is_ok());
         assert_eq!(w.take_remote_cmds().len(), 1);
+    }
+
+    #[test]
+    fn an_untouched_remote_editor_takes_the_new_host_content() {
+        let mut w = opened("a.rs", "one");
+        w.begin_edit().unwrap();
+        w.on_remote(RemoteEvent::File {
+            path: "a.rs".into(),
+            file: file("theirs"),
+        });
+        let t = w.active_tab().unwrap();
+        let e = t.edit.as_ref().unwrap();
+        assert_eq!(e.text, "theirs");
+        assert!(!e.dirty() && !e.changed_on_disk);
+        assert_eq!(t.lines, ["theirs"]);
+    }
+
+    #[test]
+    fn expanded_remote_folders_are_listed_again() {
+        let mut w = remote();
+        meta(&mut w);
+        let dir = |name: &str| DirEntry {
+            name: name.into(),
+            is_dir: true,
+            size: 0,
+            modified: None,
+        };
+        w.tree_rows();
+        w.on_remote(RemoteEvent::Dir {
+            path: String::new(),
+            entries: vec![dir("sub"), dir("closed")],
+        });
+        w.toggle_dir("sub");
+        w.tree_rows();
+        w.take_remote_cmds();
+        w.remote.as_mut().unwrap().watched = Instant::now() - WATCH_EVERY;
+        w.tick();
+        let cmds = w.take_remote_cmds();
+        for listed in ["", "sub"] {
+            assert!(
+                cmds.contains(&RemoteCmd::ListDir(listed.into())),
+                "{cmds:?}"
+            );
+        }
+        assert!(!cmds.contains(&RemoteCmd::ListDir("closed".into())));
     }
 }
