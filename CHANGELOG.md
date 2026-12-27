@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 - **Paste an image into a phone session**: with the compose bar open, tap the image button to send the image in the phone clipboard. The host puts it into the host clipboard and sends Ctrl+V, so the AI CLI's own paste-image support receives it. Requires a graphical clipboard on the host and a tool that supports pasted images.
 - **Upload an image from the phone gallery**: the gallery button in the compose bar stores the picture in the host's temporary folder and puts its path into your prompt. No host clipboard needed; the AI CLI only has to read an image from a path. Uploads older than 7 days are removed at the next upload.
 - **Clone a repository from the phone**: on the projects page, pick one of your GitHub repositories (listed with the host's `gh` sign-in) or enter an address, choose a folder on the host, and the clone opens as a project. It keeps running if the phone disconnects.
-- **Clone a repository from the desktop host**: choose "Clone Repository…" in the command palette, or "Clone…" in the Source Control panel. It takes the same addresses as the phone, can continue in the background, and opens the clone as a project.
+- **Clone a repository from the desktop host**: choose "Clone Repository…" in the command palette, or the clone icon in the activity bar. It takes the same addresses as the phone, can continue in the background, and opens the clone as a project.
 - **Protocol versions are negotiated**: features the other end does not have are hidden instead of the connection being refused.
 
 ### Fixed

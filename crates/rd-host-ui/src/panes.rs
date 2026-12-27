@@ -55,9 +55,6 @@ pub struct UiState {
     pub preview_req: Option<preview::PreviewRequest>,
     /// 侧栏项目列表请求打开目录 / 关闭项目
     pub open_folder_requested: bool,
-    /// 本机面板才能克隆（远程标签的面板不显示入口）
-    pub can_clone: bool,
-    pub clone_requested: bool,
     pub close_project_requested: Option<String>,
     /// 要显示给用户的一条提示（由 App 取走，显示成全局 Toast）：（内容，是否错误）
     pub notice: Option<(String, bool)>,
