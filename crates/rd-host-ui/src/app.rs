@@ -442,11 +442,7 @@ impl App {
             project_search_sel: 0,
             project_search_last_query: String::new(),
             project_search_was_open: false,
-            ui_state: {
-                let mut st = panes::UiState::new();
-                st.can_clone = true;
-                st
-            },
+            ui_state: panes::UiState::new(),
             file_dialog: None,
             clone_dialog: None,
             picking: None,
@@ -1609,6 +1605,7 @@ impl App {
             || self.remote_ui.has_dialog()
             || self.file_dialog.is_some()
             || self.clone_dialog_visible()
+            || self.show_host
     }
 
     /// 桌面端统一键盘分派：浮层/弹窗 → 焦点保护 → 工作台快捷键。
@@ -4210,9 +4207,6 @@ impl App {
             self.ui_state.open_folder_requested = false;
             self.open_folder_dialog(&ctx);
         }
-        if std::mem::take(&mut self.ui_state.clone_requested) {
-            self.open_clone_dialog();
-        }
         self.clone_window(&ctx);
         if let Some(id) = self.ui_state.close_project_requested.take() {
             self.request_close_project(&id);
@@ -4805,6 +4799,7 @@ mod tests {
                 a.ui_state.arm_delete_confirm("x", a.wb.active_project_id())
             }),
             ("克隆仓库", |_, a| a.open_clone_dialog()),
+            ("宿主机面板", |_, a| a.show_host = true),
             ("接管确认", |_, a| {
                 a.takeover = Some(rd_core::proto::ExternalInfo {
                     pid: 1,
@@ -4944,6 +4939,18 @@ mod tests {
             }
             app.stop();
         }
+    }
+
+    #[test]
+    fn escape_closes_the_host_panel() {
+        let (ctx, mut app) = app_with_a_project("host-panel-esc");
+        app.show_host = true;
+        for _ in 0..4 {
+            frame(&ctx, &mut app, 1400.0, 900.0);
+        }
+        press(&ctx, &mut app, egui::Key::Escape);
+        assert!(!app.show_host);
+        app.stop();
     }
 
     /// R29-02 的实测：按钮型对话框开着时，点在遮罩下面的项目标签上不能切换项目。
