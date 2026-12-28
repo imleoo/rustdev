@@ -1,6 +1,6 @@
 //! 项目内的文件清单与全文搜索：本机界面和远程请求用同一份实现。
 
-use crate::files;
+use crate::files::{self, Access};
 use rd_core::proto::SearchHit;
 use std::path::Path;
 
@@ -57,14 +57,21 @@ pub fn project_files(root: &Path, limit: usize) -> Vec<String> {
 }
 
 /// 在 `index` 列出的文本文件里按行搜索（大小写不敏感）；超过 256 KB 和二进制文件跳过。
-pub fn search(root: &Path, index: &[String], query: &str, limit: usize) -> Vec<SearchHit> {
+/// `access` 决定 `.env` 这类敏感文件搜不搜。
+pub fn search(
+    access: Access,
+    root: &Path,
+    index: &[String],
+    query: &str,
+    limit: usize,
+) -> Vec<SearchHit> {
     let q = query.trim().to_lowercase();
     let mut hits = Vec::new();
     if q.is_empty() || limit == 0 {
         return hits;
     }
     for rel in index {
-        let Ok(path) = files::safe_join(root, rel) else {
+        let Ok(path) = files::safe_join_as(access, root, rel) else {
             continue;
         };
         if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024) {

@@ -209,10 +209,10 @@ impl ProjectRoots {
         out
     }
 
-    /// 在 `index`（虚拟路径）列出的文件里搜索。
+    /// 在 `index`（虚拟路径）列出的文件里搜索。只给本机界面用（远程请求走 `project_ops`）。
     pub fn search(&self, index: &[String], query: &str, limit: usize) -> Vec<SearchHit> {
         if !self.workspace {
-            return search::search(&self.list[0].dir, index, query, limit);
+            return search::search(Access::Owner, &self.list[0].dir, index, query, limit);
         }
         let mut hits: Vec<SearchHit> = Vec::new();
         for r in &self.list {
@@ -221,7 +221,7 @@ impl ProjectRoots {
                 .filter_map(|p| p.strip_prefix(&r.name)?.strip_prefix('/'))
                 .map(str::to_string)
                 .collect();
-            let found = search::search(&r.dir, &inner, query, limit - hits.len());
+            let found = search::search(Access::Owner, &r.dir, &inner, query, limit - hits.len());
             hits.extend(found.into_iter().map(|mut h| {
                 h.rel = self.join(r, &h.rel);
                 h
