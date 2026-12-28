@@ -40,6 +40,20 @@ Verify: download `SHA256SUMS`, then `shasum -a 256 -c SHA256SUMS --ignore-missin
 
 Usage: install and open the host on your computer → install the app and sign in with an emailed code → the host window shows an 8-digit device code → enter it under “Add host” on the phone. See the [user guide](docs/User-Guide.md).
 
+## On `main`, not yet released
+
+These are **not in the v0.4.2 packages**; [build from source](#self-host-in-three-steps) to try them. The protocol is 10.2, which works with 0.4.1 and 0.4.2, so host and phone app can be upgraded in either order ([upgrade guide](docs/Upgrade-10.2.md)); a feature the other end lacks is hidden.
+
+| Where | New |
+|---|---|
+| Phone | Clone a repository onto the host (from your GitHub list or an address) |
+| Phone | Upload a gallery picture and insert its path into the prompt, or paste a clipboard image into the AI CLI |
+| Phone | Preview images from the project tree and in Markdown; sessions waiting for you are marked |
+| Desktop host | “Clone Repository…”; a dot on tabs whose local AI session has gone quiet and may need you |
+| Desktop host | Earlier terminal output can be scrolled back to; open files and the file tree follow changes on disk |
+
+See also the [CHANGELOG](CHANGELOG.md).
+
 <!-- compare:start -->
 ## How it compares
 
