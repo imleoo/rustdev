@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+### Fixed
+
+- **Desktop terminals (AI panel and bottom terminal) had no right-click menu**: it now offers Copy and Paste.
+- **Selecting text in desktop terminals was imprecise**: the selection now starts where the mouse button went down, and a character is included only once the pointer passes its middle (wide characters count as one).
+
 ## 0.4.4 (preview, 2026-12-28)
 
 Same protocol (10.3) as 0.4.3.

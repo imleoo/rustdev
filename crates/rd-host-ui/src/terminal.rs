@@ -399,7 +399,8 @@ pub fn show(
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
     let id = resp.id;
-    let clicked = resp.clicked() || resp.drag_started();
+    // 右键也要拿到焦点：菜单里的“粘贴”发回来的事件只有有焦点的终端才收
+    let clicked = resp.clicked() || resp.secondary_clicked() || resp.drag_started();
     if clicked
         || (active_focus
             && !st.find_open
@@ -475,6 +476,7 @@ pub fn show(
         }
     }
     handle_selection(term, &resp, rect, cw, ch);
+    context_menu(term, &resp);
     // 按住 ⌘/Ctrl 悬停在路径上：下划线 + 手形光标；点击则交给界面打开
     let link_mod = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
     let path_under = |term: &TermCore, p: Pos2| -> Option<(u16, PathHit)> {
@@ -625,27 +627,87 @@ fn handle_selection(term: &mut TermCore, resp: &egui::Response, rect: Rect, cw: 
         }
         return;
     }
-    if resp.drag_started() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            let (r, c) = cell_at(term, rect, p, cw, ch);
-            let lr = term.view_to_logical(r);
-            term.sel = Some(((lr, c), (lr, c)));
+    let left = egui::PointerButton::Primary;
+    let anchor_id = resp.id.with("drag_anchor");
+    if resp.drag_started_by(left) {
+        // 起点用按下的位置：判定为拖动时指针已经移出去几个像素，甚至到了下一个字上
+        let pressed = resp.ctx.input(|i| i.pointer.press_origin());
+        if let Some(p) = pressed.or_else(|| resp.interact_pointer_pos()) {
+            let anchor = boundary_at(term, rect, p, cw, ch);
+            resp.ctx.data_mut(|d| d.insert_temp(anchor_id, anchor));
+            term.sel = None;
         }
-    } else if resp.dragged() {
-        if let (Some(p), Some((a, _))) = (resp.interact_pointer_pos(), term.sel) {
+    }
+    if resp.dragged_by(left) {
+        let anchor = resp.ctx.data(|d| d.get_temp::<(i32, u16)>(anchor_id));
+        if let (Some(p), Some(a)) = (resp.interact_pointer_pos(), anchor) {
             if p.y < rect.min.y {
                 // 拖到边缘外自动滚动：超出越远滚得越快，选区跟着延伸
                 term.scroll(edge_scroll_lines(rect.min.y - p.y, ch));
             } else if p.y > rect.max.y {
                 term.scroll(-edge_scroll_lines(p.y - rect.max.y, ch));
             }
-            let (r, c) = cell_at(term, rect, p, cw, ch);
-            let lr = term.view_to_logical(r);
-            term.sel = Some((a, (lr, c)));
+            term.sel = span(a, boundary_at(term, rect, p, cw, ch), term.size().1);
         }
     } else if resp.clicked() {
         term.sel = None;
     }
+}
+
+/// 指针所在的字间缝隙：（逻辑行，0..=列数）。过了一个字的一半才算越过它；宽字符按整个字形算。
+fn boundary_at(term: &TermCore, rect: Rect, pos: Pos2, cw: f32, ch: f32) -> (i32, u16) {
+    let (row, _) = cell_at(term, rect, pos, cw, ch);
+    let cols = term.size().1;
+    let x = ((pos.x - rect.min.x) / cw).clamp(0.0, f32::from(cols));
+    let mut col = x.round() as u16;
+    let inside_wide = term
+        .screen()
+        .cell(row, col)
+        .is_some_and(|c| c.is_wide_continuation());
+    if inside_wide {
+        col = if x >= f32::from(col) {
+            col + 1
+        } else {
+            col - 1
+        };
+    }
+    (term.view_to_logical(row), col)
+}
+
+/// 两个缝隙之间的字格（首尾都含），没有字时为 `None`。
+fn span(a: (i32, u16), b: (i32, u16), cols: u16) -> rd_workbench::term::Selection {
+    let (start, end) = if a <= b { (a, b) } else { (b, a) };
+    let start = if start.1 >= cols {
+        (start.0 + 1, 0)
+    } else {
+        start
+    };
+    let end = if end.1 == 0 {
+        (end.0 - 1, cols.saturating_sub(1))
+    } else {
+        (end.0, end.1 - 1)
+    };
+    (start <= end).then_some((start, end))
+}
+
+/// 终端的右键菜单。粘贴走系统的粘贴事件，和快捷键粘贴同一条路（多行确认也一样生效）。
+fn context_menu(term: &mut TermCore, resp: &egui::Response) {
+    resp.context_menu(|ui| {
+        let copy = egui::Button::new(rd_workbench::lang::t("复制", "Copy"));
+        if ui.add_enabled(term.sel.is_some(), copy).clicked() {
+            if let Some(t) = term.selected_text() {
+                ui.ctx().copy_text(t);
+            }
+            ui.close();
+        }
+        let paste = egui::Button::new(rd_workbench::lang::t("粘贴", "Paste"));
+        if ui.add_enabled(term.exited.is_none(), paste).clicked() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            resp.request_focus();
+            ui.close();
+        }
+    });
 }
 
 /// 拖选越出边缘时的每帧滚动行数：每超出一个行高多滚一行，至少 1 行。
@@ -1281,6 +1343,140 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(seen, "界面闭包应执行");
+    }
+
+    /// 驱动一个画着 `screen` 的终端：返回（终端，上下文，字格尺寸）和一个“喂事件画一帧”的闭包用的帧函数。
+    struct Pane {
+        term: TermCore,
+        ctx: egui::Context,
+        t: f64,
+        cell: (f32, f32),
+        copied: Vec<String>,
+    }
+
+    impl Pane {
+        fn new(screen: &str) -> Self {
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let term = TermCore::remote(
+                1,
+                24,
+                80,
+                screen.as_bytes(),
+                std::sync::Arc::new(Sent::default()),
+                rx,
+                std::sync::Arc::new(|| {}),
+            );
+            let mut p = Pane {
+                term,
+                ctx: egui::Context::default(),
+                t: 0.0,
+                cell: (0.0, 0.0),
+                copied: vec![],
+            };
+            p.frame(vec![]);
+            p
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.t += 0.5; // 帧间隔拉开，免得两次点击被认成双击
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                time: Some(self.t),
+                events,
+                ..Default::default()
+            };
+            let font = FontId::monospace(14.0);
+            let (term, cell) = (&mut self.term, &mut self.cell);
+            let mut o = self.ctx.run_ui(input, |ui| {
+                *cell = cell_metrics(ui, &font);
+                show(term, ui, &font, false);
+            });
+            o.textures_delta.clear();
+            for c in o.platform_output.commands {
+                if let egui::OutputCommand::CopyText(t) = c {
+                    self.copied.push(t);
+                }
+            }
+        }
+
+        /// 第 `row` 行、横向第 `col` 个字格处（可带小数）。
+        fn at(&self, col: f32, row: usize) -> Pos2 {
+            Pos2::new(col * self.cell.0, (row as f32 + 0.5) * self.cell.1)
+        }
+
+        fn button(&mut self, pos: Pos2, button: egui::PointerButton, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        /// 按住 `button` 从 `from` 一步拖到 `to`。
+        fn drag(&mut self, button: egui::PointerButton, from: Pos2, to: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(from)]);
+            self.button(from, button, true);
+            self.frame(vec![egui::Event::PointerMoved(to)]);
+            self.button(to, button, false);
+        }
+
+        fn select(&mut self, from: (f32, usize), to: (f32, usize)) -> Option<String> {
+            let (from, to) = (self.at(from.0, from.1), self.at(to.0, to.1));
+            self.drag(egui::PointerButton::Primary, from, to);
+            self.term.selected_text()
+        }
+    }
+
+    #[test]
+    fn drag_selects_from_where_the_button_went_down_and_only_past_half_a_cell() {
+        let mut p = Pane::new("abcdefghij\r\nklmnopqrst");
+        assert_eq!(p.select((2.1, 0), (5.1, 0)).as_deref(), Some("cde"));
+        assert_eq!(
+            p.select((4.9, 0), (2.1, 0)).as_deref(),
+            Some("cde"),
+            "反向拖"
+        );
+        assert_eq!(p.select((2.7, 0), (5.7, 0)).as_deref(), Some("def"));
+        assert_eq!(
+            p.select((8.1, 0), (2.1, 1)).as_deref(),
+            Some("ij\nkl"),
+            "跨行"
+        );
+    }
+
+    #[test]
+    fn drag_takes_a_wide_character_once_past_its_middle() {
+        let mut p = Pane::new("中文字符");
+        assert_eq!(p.select((0.2, 0), (3.2, 0)).as_deref(), Some("中文"));
+        assert_eq!(p.select((0.2, 0), (2.8, 0)).as_deref(), Some("中"));
+        assert_eq!(p.select((1.2, 0), (4.1, 0)).as_deref(), Some("文"));
+    }
+
+    #[test]
+    fn right_button_keeps_the_selection_and_its_menu_copies_it() {
+        let mut p = Pane::new("abcdefghij");
+        assert_eq!(p.select((0.1, 0), (3.1, 0)).as_deref(), Some("abc"));
+        let (from, to) = (p.at(5.0, 0), p.at(9.0, 0));
+        p.drag(egui::PointerButton::Secondary, from, to);
+        assert_eq!(
+            p.term.selected_text().as_deref(),
+            Some("abc"),
+            "右键拖动不改选区"
+        );
+
+        let at = p.at(20.0, 2);
+        p.frame(vec![egui::Event::PointerMoved(at)]);
+        p.button(at, egui::PointerButton::Secondary, true);
+        p.button(at, egui::PointerButton::Secondary, false);
+        p.frame(vec![]);
+        assert!(egui::Popup::is_any_open(&p.ctx), "右键弹出菜单");
+        // 菜单第一项是“复制”
+        let item = at + Vec2::new(20.0, 14.0);
+        p.frame(vec![egui::Event::PointerMoved(item)]);
+        p.button(item, egui::PointerButton::Primary, true);
+        p.button(item, egui::PointerButton::Primary, false);
+        assert_eq!(p.copied, ["abc"]);
     }
 
     #[test]
