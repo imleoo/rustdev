@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+## 0.4.4 (preview, 2026-12-28)
+
+Same protocol (10.3) as 0.4.3.
+
 ### Fixed
 
 - Project search in the desktop and terminal hosts now covers `.env`, key and credential files (quick open already listed them). Phone and remote desktop search still skips them.
