@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+## 0.4.5 (preview, 2026-12-28)
+
+Same protocol (10.3) as 0.4.3 and 0.4.4.
+
 ### Fixed
 
 - **Desktop terminals (AI panel and bottom terminal) had no right-click menu**: it now offers Copy and Paste.
