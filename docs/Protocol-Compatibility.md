@@ -17,10 +17,10 @@ Both ends require an identical `PROTO_VERSION` (`handler.rs` `hello`, `rd-core/s
 
 | Version | On the wire | Content | Where it exists |
 |---|---|---|---|
-| 10.0 | `10` | current baseline | release 0.4.2 |
-| 10.1 | `11` | image paste | builds from `main` |
-| 10.2 | `1002` | gallery upload (the unreleased "12"), repository clone | `feat/mobile-upload-image` |
-| 10.3 | `1003` | scrollback history paging (`LoadHistory` / `HistoryPage`; attach sends the recent 64 KiB window) | builds from `main` |
+| 10.0 | `10` | current baseline | releases 0.4.1, 0.4.2 |
+| 10.1 | `11` | image paste | release 0.4.3 |
+| 10.2 | `1002` | gallery upload (the unreleased "12"), repository clone | release 0.4.3 |
+| 10.3 | `1003` | scrollback history paging (`LoadHistory` / `HistoryPage`; attach sends the recent 64 KiB window) | release 0.4.3 |
 | 11.0 | `1100` | next breaking change | |
 
 ## Handshake
