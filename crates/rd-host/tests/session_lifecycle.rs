@@ -928,9 +928,11 @@ fn default_kill_also_escalates_without_blocking() {
 }
 
 /// 前台进程退出了，但它留下一个脱离会话、仍握着这个终端的后台程序：读取端迟迟没有 EOF。
+/// perl 父进程要等子进程做完 `setsid` 才退出（管道读到 EOF）：否则 `sh` 可能抢先退出，内核向前台进程组
+/// 发 SIGHUP 把还没脱离的子进程杀掉，没人握着终端，会话立即结束。
 #[cfg(target_os = "linux")]
 const LEAVES_DETACHED_HOLDER: &str =
-    "echo parent-done; perl -MPOSIX -e 'if (fork() == 0) { POSIX::setsid(); sleep 6 }'; exit 7";
+    "echo parent-done; perl -MPOSIX -e 'pipe(R,W); if (fork() == 0) { close R; POSIX::setsid(); close W; sleep 6; exit } close W; <R>'; exit 7";
 
 // macOS 上会话首进程一退出，系统就挂断它的控制终端（连同 setsid 出去的后台程序握着的那一份），读取端马上 EOF，
 // 复现不了“进程已退出但读取端没有 EOF”。这个场景只在 Linux 上成立；其余平台由 session.rs 里的
