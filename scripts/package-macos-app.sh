@@ -21,6 +21,8 @@ fi
 RD_PIN="${RD_PIN:-$(cfg server.pin)}"
 [ ${#RD_PIN} -eq 64 ] || { echo "请设置 RD_PIN，或在 server.yaml 里写 server.pin（server 公钥，64 位十六进制）" >&2; exit 1; }
 export RD_SERVER RD_PIN
+# 在线更新的验签公钥；没有就打出不自动更新的包
+export RD_UPDATE_KEY="${RD_UPDATE_KEY:-$(cfg server.update_key)}"
 
 # 用 rustup 的 cargo：Homebrew 的 cargo 不认 rust-toolchain.toml
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -33,7 +35,8 @@ cp "$ROOT/target/release/rd-host" "$ROOT/target/release/rd-cli" "$ROOT/target/re
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$ROOT/target/release/rd-host-ui" "$APP/Contents/MacOS/rd-host-ui"
+# 命令行程序也放进应用包：它们的 update 子命令靠所在位置认出安装方式
+for b in rd-host-ui rd-host rd-cli rd-host-tui; do cp "$ROOT/target/release/$b" "$APP/Contents/MacOS/$b"; done
 cp "$ROOT/scripts/macos/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/LICENSE-APACHE" "$ROOT/THIRD-PARTY-NOTICES.md" "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST

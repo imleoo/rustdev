@@ -21,6 +21,7 @@ jobs:
         env:
           RD_SERVER: ${{ secrets.RD_SERVER }}
           RD_PIN: ${{ secrets.RD_PIN }}
+          RD_UPDATE_KEY: ${{ secrets.RD_UPDATE_KEY }}
         run: ./scripts/package-macos-app.sh
       - name: Collect release assets
         run: |

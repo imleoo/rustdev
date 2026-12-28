@@ -7,7 +7,8 @@ const USAGE: &str = "usage: rd-host --server URL [--key FILE] [--pin HEX] [--too
        rd-host login --server URL [--key FILE] [--pin HEX] [--name NAME]
        rd-host run <tool> [--cwd DIR]    本机经 host 启动会话并挂接（手机可同时挂接；分离键 Ctrl-] 然后 d）
        rd-host attach <id>               挂接已有会话
-       rd-host ls                        列出会话\n       rd-host external                  列出本机其他终端里正在运行的 claude / codex / codebuddy / agy";
+       rd-host ls                        列出会话\n       rd-host external                  列出本机其他终端里正在运行的 claude / codex / codebuddy / agy
+       rd-host update [--check]          下载并安装新版本";
 
 /// 已经移除的参数：给出明确的提示，而不是笼统的“未知参数”。
 const REMOVED: &[&str] = &["--pair", "--allow", "--allow-any", "--devices"];
@@ -215,6 +216,9 @@ async fn main() -> Result<()> {
         Some("run" | "attach" | "ls")
     ) {
         return local_cmd(&argv).await;
+    }
+    if argv.first().map(String::as_str) == Some("update") {
+        return rd_update::app::command(&argv[1..], env!("CARGO_PKG_VERSION"));
     }
     if argv.first().map(String::as_str) == Some("external") {
         return external_cmd().await;

@@ -49,6 +49,8 @@ if ([string]::IsNullOrWhiteSpace($env:RD_SERVER)) {
 if ([string]::IsNullOrWhiteSpace($env:RD_PIN)) { $env:RD_PIN = $Pin }
 if ($env:RD_PIN -notmatch '^[0-9a-fA-F]{64}$') { throw 'Set RD_PIN or server.pin (64 hex chars) in server.yaml' }
 
+if ([string]::IsNullOrWhiteSpace($env:RD_UPDATE_KEY)) { $env:RD_UPDATE_KEY = Get-CfgValue 'update_key' }
+
 Push-Location $Root
 try {
     if ($StaticCrt) { $env:RUSTFLAGS = '-C target-feature=+crt-static' }

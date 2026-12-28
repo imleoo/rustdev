@@ -14,6 +14,7 @@ RD_PIN="${RD_PIN:-$(cfg server.pin)}"
 [[ "$RD_SERVER" =~ ^wss://[^/[:space:]]+(/[^[:space:]]*)?$ ]] || { echo '需要有效的 wss:// 地址' >&2; exit 1; }
 [[ "$RD_PIN" =~ ^[0-9a-fA-F]{64}$ ]] || { echo '请设置 RD_PIN 或 server.pin（64 位十六进制公钥）' >&2; exit 1; }
 export RD_SERVER RD_PIN
+export RD_UPDATE_KEY="${RD_UPDATE_KEY:-$(cfg server.update_key)}"
 
 ARCH="$(dpkg --print-architecture)"
 VERSION="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"

@@ -1,5 +1,5 @@
-//! 检查新版本：读 GitHub Release 的最新 tag，与本机版本比较，只提示不自动安装。
-//! 请求会暴露 IP 给 GitHub（api.github.com），隐私文案里要写明。
+//! 检查新版本。带更新公钥构建的版本从中继下载签名安装包（见 rd-update），用户点了才安装；
+//! 其余版本读 GitHub Release 的最新 tag，只提示。
 
 use std::time::Duration;
 
@@ -15,6 +15,8 @@ pub enum CheckResult {
     UpToDate,
     /// 有更新：最新 tag（如 `v0.1.1`）与它的 Release 页面
     Available { tag: String, url: String },
+    /// 新版本已下载并校验，等用户点安装
+    Ready(rd_update::app::Ready),
     /// 检查失败的原因
     Failed(String),
 }
@@ -43,6 +45,17 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// 检查最新版本。同步阻塞（ureq），调用方放到后台线程。
 pub fn check_latest() -> CheckResult {
+    if let Some(source) = rd_update::app::built_in() {
+        return match rd_update::app::fetch(&source, CURRENT_VERSION) {
+            Ok(Some(ready)) => CheckResult::Ready(ready),
+            Ok(None) => CheckResult::UpToDate,
+            Err(e) => CheckResult::Failed(format!("{e:#}")),
+        };
+    }
+    check_github()
+}
+
+fn check_github() -> CheckResult {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
@@ -120,6 +133,9 @@ pub fn check_latest() -> CheckResult {
         CheckResult::UpToDate
     }
 }
+
+/// 装完要启动的新版本：等界面和宿主机都退出（密钥锁、单实例锁放开）后才启动。
+pub static RELAUNCH: std::sync::Mutex<Option<std::process::Command>> = std::sync::Mutex::new(None);
 
 #[cfg(test)]
 mod tests {

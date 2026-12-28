@@ -8,6 +8,7 @@ import 'licenses.dart';
 import 'login_page.dart';
 import 'notify.dart';
 import 'remote_terminal.dart';
+import 'self_update.dart';
 import 'src/rust/api/account.dart';
 import 'src/rust/frb_generated.dart';
 
@@ -19,6 +20,9 @@ Future<void> main() async {
   await Notifier.instance.init();
   runApp(const RustDevApp());
   unawaited(Notifier.instance.requestPermission());
+  // 启动时查一次更新，之后回到前台时再查（引擎常驻时应用可能几天不重启）
+  AppLifecycleListener(onResume: () => unawaited(SelfUpdate.instance.checkInBackground()));
+  unawaited(SelfUpdate.instance.checkInBackground());
 }
 
 class RustDevApp extends StatelessWidget {
@@ -27,6 +31,7 @@ class RustDevApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'RustDev',
+        navigatorKey: SelfUpdate.instance.navigatorKey,
         theme: ThemeData(colorSchemeSeed: Colors.indigo, brightness: Brightness.dark, useMaterial3: true),
         home: const BootPage(),
       );

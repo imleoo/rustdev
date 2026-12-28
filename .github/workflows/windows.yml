@@ -25,6 +25,7 @@ jobs:
         env:
           RD_SERVER: ${{ secrets.RD_SERVER }}
           RD_PIN: ${{ secrets.RD_PIN }}
+          RD_UPDATE_KEY: ${{ secrets.RD_UPDATE_KEY }}
         shell: pwsh
         run: ./scripts/package-windows.ps1 -Installer
       - name: Collect release assets

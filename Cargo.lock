@@ -4889,6 +4889,7 @@ dependencies = [
  "futures-util",
  "hex",
  "rd-core",
+ "rd-update",
  "tokio",
 ]
 
@@ -4924,6 +4925,7 @@ dependencies = [
  "postcard",
  "rd-core",
  "rd-server",
+ "rd-update",
  "serde",
  "serde_json",
  "sha2",
@@ -4943,6 +4945,7 @@ dependencies = [
  "ratatui",
  "rd-core",
  "rd-host",
+ "rd-update",
  "rd-workbench",
  "tokio",
  "tracing-subscriber",
@@ -4961,6 +4964,7 @@ dependencies = [
  "pulldown-cmark",
  "rd-core",
  "rd-host",
+ "rd-update",
  "rd-workbench",
  "rfd",
  "serde_json",
@@ -4996,6 +5000,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rd-update"
+version = "0.4.5"
+dependencies = [
+ "anyhow",
+ "hex",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "rd-workbench"
 version = "0.4.5"
 dependencies = [
@@ -5023,6 +5040,7 @@ dependencies = [
  "flutter_rust_bridge",
  "hex",
  "rd-core",
+ "rd-update",
  "tokio",
 ]
 

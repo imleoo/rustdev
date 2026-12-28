@@ -1,0 +1,15 @@
+[package]
+name = "rd-update"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "RustDev 各端共用的在线更新：读签名清单、下载校验、安装"
+
+[dependencies]
+anyhow = "1.0.105"
+hex = "0.4.3"
+ring = "0.17.14"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+ureq = "3.6.0"

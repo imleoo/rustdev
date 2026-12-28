@@ -15,6 +15,7 @@ server:
   ssh_alias: "<ssh 别名>"                # ~/.ssh/config 里的别名，deploy-server.sh 用它 ssh
   domain: "<站点域名>"                   # App 与宿主机界面的地址是 wss://<domain>/rustdev/ws
   pin: "<64 位十六进制>"                 # rd-server 的公钥：服务器上 sed -n 2p ~/rustdev/server.key
+  update_key: "<64 位十六进制>"          # 在线更新验签公钥（rd-release keygen 打印的），没有就打出不自动更新的包
   baseline_paths: [/, /nonexistent-path-xyz]   # 部署前后对比状态码的路径；建议再加一个现有业务的接口
   admin_allow_ips: []                    # 可选：运营后台公网入口只允许这些 IP 访问（令牌之外的第二道门），如 [203.0.113.7]；空表示不限
 

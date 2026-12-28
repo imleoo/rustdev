@@ -5,6 +5,7 @@
 
 import 'api/account.dart';
 import 'api/client.dart';
+import 'api/update.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
@@ -75,6 +76,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectParams dco_decode_box_autoadd_connect_params(dynamic raw);
 
   @protected
+  DownloadedUpdate dco_decode_box_autoadd_downloaded_update(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
@@ -85,6 +89,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DirEntry dco_decode_dir_entry(dynamic raw);
+
+  @protected
+  DownloadedUpdate dco_decode_downloaded_update(dynamic raw);
 
   @protected
   ExternalInfo dco_decode_external_info(dynamic raw);
@@ -136,6 +143,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AccountInfo? dco_decode_opt_box_autoadd_account_info(dynamic raw);
+
+  @protected
+  DownloadedUpdate? dco_decode_opt_box_autoadd_downloaded_update(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
@@ -231,6 +241,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DownloadedUpdate sse_decode_box_autoadd_downloaded_update(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
@@ -241,6 +256,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DirEntry sse_decode_dir_entry(SseDeserializer deserializer);
+
+  @protected
+  DownloadedUpdate sse_decode_downloaded_update(SseDeserializer deserializer);
 
   @protected
   ExternalInfo sse_decode_external_info(SseDeserializer deserializer);
@@ -296,6 +314,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AccountInfo? sse_decode_opt_box_autoadd_account_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DownloadedUpdate? sse_decode_opt_box_autoadd_downloaded_update(
     SseDeserializer deserializer,
   );
 
@@ -405,6 +428,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_downloaded_update(
+    DownloadedUpdate self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -418,6 +447,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_dir_entry(DirEntry self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_downloaded_update(
+    DownloadedUpdate self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_external_info(ExternalInfo self, SseSerializer serializer);
@@ -491,6 +526,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_account_info(
     AccountInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_downloaded_update(
+    DownloadedUpdate? self,
     SseSerializer serializer,
   );
 

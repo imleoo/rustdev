@@ -8,11 +8,14 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
@@ -39,6 +42,16 @@ class MainActivity : FlutterActivity() {
                     result.error("keep_alive", e.message, null)
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rustdev/update")
+            .setMethodCallHandler { call, result ->
+                val path = call.arguments as? String
+                if (call.method != "install" || path == null) return@setMethodCallHandler result.notImplemented()
+                try {
+                    result.success(installApk(app, File(path)))
+                } catch (e: Exception) {
+                    result.error("update", e.message, null)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rustdev/image_paste")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -51,6 +64,26 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // 打开系统安装器；还没有“安装未知应用”权限时先带用户去开。签名是否与现装版本一致由系统检查
+    private fun installApk(context: Context, apk: File): String? {
+        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ),
+            )
+            return "need_permission"
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.update", apk)
+        startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        return null
     }
 
     private var pickResult: MethodChannel.Result? = null
