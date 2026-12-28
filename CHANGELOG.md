@@ -14,11 +14,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 - **Upload an image from the phone gallery**: the gallery button in the compose bar stores the picture in the host's temporary folder and puts its path into your prompt. No host clipboard needed; the AI CLI only has to read an image from a path. Uploads older than 7 days are removed at the next upload.
 - **Clone a repository from the phone**: on the projects page, pick one of your GitHub repositories (listed with the host's `gh` sign-in) or enter an address, choose a folder on the host, and the clone opens as a project. It keeps running if the phone disconnects.
 - **Clone a repository from the desktop host**: choose "Clone Repository…" in the command palette, or the clone icon in the activity bar. It takes the same addresses as the phone, can continue in the background, and opens the clone as a project.
+- **Waiting sessions are marked in the phone app**: when the host reports that a session is waiting for you, the session list shows which one, until you enter it.
+- **Desktop tabs show which AI session may need you**: a session that produced output for at least 3 seconds and then went quiet for 3 seconds gets an orange dot on its session tab and project tab until you look at it. Local sessions only.
 - **Protocol versions are negotiated**: features the other end does not have are hidden instead of the connection being refused.
 
 ### Fixed
 
 - Phone app: entering or reattaching to a session no longer shows a false "disconnected, input not sent" message. Terminal queries in the replayed history and snapshot are no longer answered.
+- **Earlier terminal output can be reached again in the desktop UI**: the mouse wheel is forwarded to programs that use mouse reporting (such as Codex) and sends arrow keys to other full-screen programs, history is replayed on re-attach and kept for remote hosts, and long histories get a draggable scrollbar.
+- **Open files and the file tree did not follow changes on disk**: unedited files now reload and visible folders are re-read periodically. A file with unsaved edits is kept and flagged.
 
 ## 0.4.2 (preview, 2026-12-25)
 
