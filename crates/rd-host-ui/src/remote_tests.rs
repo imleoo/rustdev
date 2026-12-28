@@ -703,6 +703,9 @@ fn a_remote_tab_shows_ignored_entries_saves_code_and_confirms_deletes() {
 #[test]
 fn a_remote_tab_has_a_bottom_shell_follows_terminal_paths_and_browses_files() {
     let w = testkit::world("shell");
+    let other = w.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    w.host.projects.open(&other).unwrap();
     let cfg = w.dir.join("cfg");
     settings::Settings {
         server: w.url.clone(),
@@ -748,6 +751,28 @@ fn a_remote_tab_has_a_bottom_shell_follows_terminal_paths_and_browses_files() {
     });
     let h = app.remote_ui.host_mut().unwrap();
     assert_eq!(h.attached_id(TermSlot::Ai), None, "Shell 不占右侧 AI 栏");
+
+    // 底部终端跟着项目页签走：另一个项目看不到它，切回来还是它
+    let first_shell = h.attached_id(TermSlot::Shell).unwrap();
+    let ids: Vec<String> = h.projects.iter().map(|p| p.id.clone()).collect();
+    let first = app.remote_ui.active_project().unwrap();
+    let second = ids.iter().find(|p| **p != first).unwrap().clone();
+    let shell_is = |want: Option<u64>| {
+        move |a: &mut App| {
+            a.remote_ui
+                .host_mut()
+                .is_some_and(|h| !h.is_switching() && h.attached_id(TermSlot::Shell) == want)
+        }
+    };
+    app.remote_ui.show_project(&second);
+    frames_until(&ctx, &mut app, "切到另一个项目后摘下", shell_is(None));
+    app.remote_ui.show_project(&first);
+    frames_until(
+        &ctx,
+        &mut app,
+        "切回来挂回原终端",
+        shell_is(Some(first_shell)),
+    );
 
     app.remote_ui.click_shell_path("src/main.rs");
     frames_until(&ctx, &mut app, "点路径打开文件", |a| {

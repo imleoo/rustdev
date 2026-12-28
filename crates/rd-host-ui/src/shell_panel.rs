@@ -1,6 +1,7 @@
 //! 底部 Shell 栏的标题行（标题、会话标签、收起 / 最大化 / 新建），本机和远程项目共用。
 //! 这里只画和收事件；会话数据与事件的执行由调用方负责。
 
+use crate::widgets;
 use eframe::egui::{self, RichText};
 
 pub(crate) struct ShellTab {
@@ -12,6 +13,8 @@ pub(crate) struct ShellTab {
     pub custom: String,
     /// 除本窗口外还挂着几端
     pub other: usize,
+    /// 进程还在跑
+    pub running: bool,
 }
 
 pub(crate) struct ShellHeader<'a> {
@@ -47,7 +50,7 @@ pub(crate) fn header(ui: &mut egui::Ui, h: &ShellHeader) -> ShellEvents {
     let (mut hide, mut toggle_max, mut create) = (false, false, false);
     egui::containers::Sides::new()
         .shrink_left()
-        .height(30.0)
+        .height(widgets::SESSION_TAB_H)
         .show(
             ui,
             |ui| {
@@ -66,57 +69,53 @@ pub(crate) fn header(ui: &mut egui::Ui, h: &ShellHeader) -> ShellEvents {
                 {
                     ev.focus = true;
                 }
-                egui::ScrollArea::horizontal()
-                    .id_salt("shell_tabs_scroll")
-                    .max_height(26.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for tab in h.tabs {
-                                let active = h.active == Some(tab.id);
-                                let resp =
-                                    ui.selectable_label(active, RichText::new(&tab.label).small());
-                                if resp.clicked() {
-                                    ev.pick = Some(tab.id);
-                                }
-                                resp.context_menu(|ui| {
-                                    if h.can_rename && ui.button(t("重命名…", "Rename…")).clicked()
-                                    {
-                                        ev.rename = Some((tab.id, tab.custom.clone()));
-                                        ui.close();
-                                    }
-                                    if active {
-                                        if ui
-                                            .button(t("适配本机尺寸", "Fit to local size"))
-                                            .clicked()
-                                        {
-                                            ev.fit = true;
-                                            ui.close();
-                                        }
-                                        if ui
-                                            .button(t(
-                                                "分离（保留后台进程）",
-                                                "Detach (keep running)",
-                                            ))
-                                            .clicked()
-                                        {
-                                            ev.detach = true;
-                                            ui.close();
-                                        }
-                                    }
-                                    let kill = RichText::new(t("结束进程…", "End process…")).color(
-                                        crate::panes::tone_color(
-                                            rd_workbench::workbench::Tone::Conflict,
-                                        ),
-                                    );
-                                    if ui.button(kill).clicked() {
-                                        ev.kill = Some((tab.id, tab.name.clone(), tab.other));
-                                        ui.close();
-                                    }
-                                });
-                            }
-                        });
-                    });
+                let specs: Vec<widgets::SessionTab> = h
+                    .tabs
+                    .iter()
+                    .map(|tab| widgets::SessionTab {
+                        id: tab.id,
+                        title: &tab.label,
+                        tooltip: &tab.name,
+                        active: h.active == Some(tab.id),
+                        running: tab.running,
+                        attention: false,
+                    })
+                    .collect();
+                let out = widgets::session_tabs(ui, "shell", &specs, |id, ui| {
+                    let Some(tab) = h.tabs.iter().find(|t| t.id == id) else {
+                        return;
+                    };
+                    if h.can_rename && ui.button(t("重命名…", "Rename…")).clicked() {
+                        ev.rename = Some((id, tab.custom.clone()));
+                        ui.close();
+                    }
+                    if h.active == Some(id) {
+                        if ui.button(t("适配本机尺寸", "Fit to local size")).clicked() {
+                            ev.fit = true;
+                            ui.close();
+                        }
+                        if ui
+                            .button(t("分离（保留后台进程）", "Detach (keep running)"))
+                            .clicked()
+                        {
+                            ev.detach = true;
+                            ui.close();
+                        }
+                    }
+                    let kill = RichText::new(t("结束进程…", "End process…")).color(
+                        crate::panes::tone_color(rd_workbench::workbench::Tone::Conflict),
+                    );
+                    if ui.button(kill).clicked() {
+                        ev.kill = Some((id, tab.name.clone(), tab.other));
+                        ui.close();
+                    }
+                });
+                if out.activate.is_some() {
+                    ev.pick = out.activate;
+                }
+                if let Some(tab) = h.tabs.iter().find(|t| Some(t.id) == out.close) {
+                    ev.kill = Some((tab.id, tab.name.clone(), tab.other));
+                }
             },
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -165,4 +164,47 @@ pub(crate) fn empty_state(ui: &mut egui::Ui, cjk: bool) -> bool {
         clicked = ui.add(button).on_hover_text(new_tip(cjk)).clicked();
     });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widgets::{probe, uitest};
+    use eframe::egui::{Pos2, Vec2};
+
+    #[test]
+    fn every_shell_tab_can_be_closed_with_its_x() {
+        let tabs = [ShellTab {
+            id: 7,
+            label: "shell#1".into(),
+            name: "shell#1".into(),
+            custom: String::new(),
+            other: 2,
+            running: true,
+        }];
+        let draw = |ui: &mut egui::Ui| {
+            header(
+                ui,
+                &ShellHeader {
+                    tabs: &tabs,
+                    active: Some(7),
+                    focused: false,
+                    maximized: false,
+                    can_create: true,
+                    can_rename: true,
+                    cjk: true,
+                },
+            )
+        };
+        let ctx = egui::Context::default();
+        let _ = probe::take();
+        uitest::frame(&ctx, vec![], &mut |ui| {
+            draw(ui);
+        });
+        let tab = probe::take()[0];
+        let x = tab.right_center() - Vec2::new(14.0, 0.0);
+        let ev = uitest::click(&ctx, Pos2::new(x.x, x.y), &mut |ui| draw(ui));
+        assert_eq!(ev.kill, Some((7, "shell#1".to_string(), 2)));
+        assert_eq!(ev.pick, None);
+    }
 }

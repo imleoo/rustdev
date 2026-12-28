@@ -40,6 +40,9 @@ struct HostState {
     pending_takeover_open: bool,
     /// AI 栏当前已经为哪个项目同步过；和目标标签的项目不同就重新跟随，重连时清空
     followed_project: Option<String>,
+    /// 同 `followed_project` 与 `last_ai`，给底部 Shell
+    followed_shell_project: Option<String>,
+    last_shell: HashMap<String, u64>,
     /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
     last_browse: String,
 }
@@ -553,6 +556,7 @@ impl RemoteUi {
         self.connection += 1;
         let hs = self.hosts.entry(entry.id.clone()).or_default();
         hs.followed_project = None;
+        hs.followed_shell_project = None;
         hs.pending_new_project = None;
         hs.pending_takeover_open = false;
         self.host = Some(self.remote.as_ref().unwrap().connect(&entry));
@@ -1362,23 +1366,64 @@ impl RemoteUi {
         };
         let tab = &mut self.tabs[i];
         let hs = self.hosts.entry(tab.entry.id.clone()).or_default();
-        if let (Some(p), Some(id)) = (
-            hs.pending_new_shell.clone(),
-            host.attached_id(TermSlot::Shell),
-        ) {
-            hs.session_projects.insert(id, p);
-            hs.pending_new_shell = None;
+        if let Some(p) = hs.pending_new_shell.clone() {
+            if let Some(id) = host.attached_id(TermSlot::Shell) {
+                hs.session_projects.insert(id, p.clone());
+                hs.last_shell.insert(p.clone(), id);
+                hs.followed_shell_project = Some(p);
+                hs.pending_new_shell = None;
+            } else if !host.is_switching() {
+                // 新建失败：不清掉会让后面的跟随一直等它
+                hs.pending_new_shell = None;
+            }
         }
+        let pid = tab.st.project.clone();
+        // 切换项目后底部终端跟着换；AI 栏的切换还在途时等下一帧（两个切换不能同时在途）
+        if host.sessions_loaded
+            && !host.is_switching()
+            && hs.pending_new_shell.is_none()
+            && hs.followed_shell_project != pid
+        {
+            let project_of = |id| hs.session_projects.get(&id).map(String::as_str);
+            let current = host
+                .attached_id(TermSlot::Shell)
+                .map(|id| (id, project_of(id)));
+            let shells: Vec<_> = host
+                .sessions
+                .iter()
+                .filter(|s| is_shell_tool(&s.name))
+                .map(|s| (s.id, project_of(s.id)))
+                .collect();
+            let remembered = pid.as_ref().and_then(|p| hs.last_shell.get(p).copied());
+            match ai_panel::ai_follow(current, &shells, pid.as_deref(), remembered) {
+                ai_panel::AiFollow::Keep => {}
+                ai_panel::AiFollow::Attach(id) => {
+                    let (rows, cols) = tab.st.last_grid;
+                    let (rows, cols) = if rows == 0 { (12, 100) } else { (rows, cols) };
+                    host.attach(id, rows, cols);
+                }
+                ai_panel::AiFollow::Detach => host.clear_term(TermSlot::Shell),
+            }
+            hs.followed_shell_project = pid.clone();
+        }
+        let open_projects: HashSet<&str> = host.projects.iter().map(|p| p.id.as_str()).collect();
         let tabs: Vec<shell_panel::ShellTab> = host
             .sessions
             .iter()
             .filter(|s| is_shell_tool(&s.name))
+            .filter(|s| s.running || !hs.dismissed_sessions.contains(&s.id))
+            .filter(|s| {
+                hs.session_projects.get(&s.id).is_none_or(|p| {
+                    pid.as_ref().is_none_or(|now| now == p) || !open_projects.contains(p.as_str())
+                })
+            })
             .map(|s| {
                 let dot = if s.running { "●" } else { "○" };
                 let name = format!("{}#{}", s.name, rd_core::proto::short_session_id(s.id));
                 let project = hs
                     .session_projects
                     .get(&s.id)
+                    .filter(|p| Some(*p) != pid.as_ref())
                     .and_then(|p| host.projects.iter().find(|x| &x.id == p))
                     .map(|p| format!(" [{}]", p.name))
                     .unwrap_or_default();
@@ -1389,6 +1434,7 @@ impl RemoteUi {
                     name,
                     custom: String::new(),
                     other: s.attached.saturating_sub(mine) as usize,
+                    running: s.running,
                 }
             })
             .collect();
@@ -1410,6 +1456,9 @@ impl RemoteUi {
         let font = egui::FontId::monospace(14.0);
         let grid = terminal::available_grid(ui, &font).unwrap_or((12, 100));
         if let Some(id) = ev.pick {
+            if let Some(p) = pid.as_ref() {
+                hs.last_shell.insert(p.clone(), id);
+            }
             host.attach(id, grid.0, grid.1);
             out.focus = true;
         }
@@ -1424,8 +1473,11 @@ impl RemoteUi {
         if let Some((id, ..)) = ev.kill {
             if host.sessions.iter().any(|s| s.id == id && s.running) {
                 tab.st.shell_kill = Some(id);
-            } else if host.attached_id(TermSlot::Shell) == Some(id) {
-                host.clear_term(TermSlot::Shell);
+            } else {
+                hs.dismissed_sessions.insert(id);
+                if host.attached_id(TermSlot::Shell) == Some(id) {
+                    host.clear_term(TermSlot::Shell);
+                }
             }
         }
         if let Some(id) = tab.st.shell_kill {
