@@ -266,7 +266,13 @@ fn all_files(roots: &ProjectRoots) -> Vec<String> {
 fn search_all(roots: &ProjectRoots, query: &str, limit: usize) -> Vec<SearchHit> {
     let mut hits: Vec<SearchHit> = Vec::new();
     for r in roots.all() {
-        let found = search::search(&r.dir, &visible_files(&r.dir), query, limit - hits.len());
+        let found = search::search(
+            files::Access::Remote,
+            &r.dir,
+            &visible_files(&r.dir),
+            query,
+            limit - hits.len(),
+        );
         hits.extend(found.into_iter().map(|mut h| {
             h.rel = roots.join(r, &h.rel);
             h

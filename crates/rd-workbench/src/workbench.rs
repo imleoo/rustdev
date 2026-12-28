@@ -3341,6 +3341,23 @@ mod tests {
     }
 
     #[test]
+    fn local_quick_open_and_search_cover_env_files() {
+        let repo = tmp("search-env");
+        std::fs::write(repo.join(".env"), "API_TOKEN=abc\n").unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/config"), "API_TOKEN=git\n").unwrap();
+        let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
+        wait(&mut w, |w| w.file_index().iter().any(|f| f == ".env"));
+        let hits: Vec<String> = w
+            .search_in_project("api_token", 10)
+            .into_iter()
+            .map(|h| h.rel)
+            .collect();
+        assert_eq!(hits, [".env"], "搜得到 .env，搜不到 .git 内部");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn ignored_entries_are_marked_in_the_tree_but_tracked_files_are_not() {
         let repo = tmp("ignored");
         git(&repo, &["init", "-q", "-b", "main"]);
