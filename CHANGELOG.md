@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+## 0.4.3 (preview, 2026-12-28)
+
 **Protocol 10.3: compatible with 10.0–10.2.** Host and phone app can be upgraded in either order.
 
 ### Added

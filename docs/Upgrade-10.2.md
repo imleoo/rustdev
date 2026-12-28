@@ -1,6 +1,6 @@
 # Upgrading to protocol 10.2
 
-10.2 (unreleased) works with 10.0 (0.4.1 and 0.4.2) and 10.1 (builds from `main`): host and phone app can be upgraded in either order. A new feature is available once both ends have it. The relay needs no upgrade. Rules: [Protocol-Compatibility.md](Protocol-Compatibility.md).
+Release 0.4.3 speaks 10.3; 10.2 and 10.3 work with 10.0 (0.4.1 and 0.4.2) and 10.1 (builds from `main`): host and phone app can be upgraded in either order. 10.3 adds paged scrollback: attach sends only the recent 64 KiB when both ends have it. A new feature is available once both ends have it. The relay needs no upgrade. Rules: [Protocol-Compatibility.md](Protocol-Compatibility.md).
 
 | Host | Phone app | Image paste | Gallery upload, clone |
 |---|---|---|---|
