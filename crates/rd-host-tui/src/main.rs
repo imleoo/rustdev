@@ -68,8 +68,12 @@ fn want_cjk() -> bool {
 }
 
 fn main() -> Result<()> {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("update") {
+        return rd_update::app::command(&argv[1..], env!("CARGO_PKG_VERSION"));
+    }
     let (mut server, mut pin, mut mouse) = (None, None, true);
-    let mut args = std::env::args().skip(1);
+    let mut args = argv.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--server" => server = Some(args.next().context("--server needs a value")?),
@@ -77,7 +81,7 @@ fn main() -> Result<()> {
             "--no-mouse" => mouse = false,
             "-h" | "--help" => {
                 println!(
-                    "usage: rd-host-tui [--server URL] [--pin HEX] [--no-mouse]\n配置文件：{}",
+                    "usage: rd-host-tui [--server URL] [--pin HEX] [--no-mouse]\n       rd-host-tui update [--check]\n配置文件：{}",
                     settings::settings_path(&settings::dir()).display()
                 );
                 return Ok(());

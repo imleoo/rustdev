@@ -13,7 +13,8 @@ use std::{path::PathBuf, time::Duration};
 const USAGE: &str = "usage:
   rd-cli smoke --server URL --host HEX [--tool NAME] [--key FILE] [--pin HEX]
       （本机密钥要和宿主机在同一个账号下：先用 rd-cli account login 登录并把宿主机加入账号）
-  rd-cli account ...   （账号：见 rd-cli account）";
+  rd-cli account ...   （账号：见 rd-cli account）
+  rd-cli update [--check]   （下载并安装新版本）";
 
 struct Args {
     server: String,
@@ -52,6 +53,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
+    if cmd == "update" {
+        let rest: Vec<String> = args.collect();
+        return rd_update::app::command(&rest, env!("CARGO_PKG_VERSION"));
+    }
     if cmd == "account" {
         return account::run(args).await;
     }

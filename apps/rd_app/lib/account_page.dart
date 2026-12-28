@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_env.dart';
 import 'remote_terminal.dart' show shortError;
 import 'src/rust/api/account.dart';
+import 'self_update.dart';
 import 'update_check.dart';
 
 /// 账号与设备：查看登录标识、设备指纹，重命名或移除设备，退出登录，注销账号。
@@ -126,11 +127,29 @@ class _AccountPageState extends State<AccountPage> {
     if (ok) await _run(() => accountRemoveDevice(params: env.account, idHex: d.idHex));
   }
 
-  /// 检查新版本：读 GitHub Release 的最新 tag，只提示不自动安装。
-  /// 请求会暴露 IP 给 GitHub，提示里写明。
+  Future<void> _checkSelfUpdate() async {
+    try {
+      final update = await SelfUpdate.instance.fetch();
+      if (!mounted) return;
+      if (update == null) {
+        _snack('已是最新版本（$appVersion）');
+      } else {
+        await SelfUpdate.instance.prompt(update);
+      }
+    } catch (e) {
+      if (mounted) _snack('检查新版本失败：$e');
+    }
+  }
+
+  /// 检查新版本。带更新公钥的构建走在线更新；其余读 GitHub Release 的最新 tag，只提示。
+  /// 请求会暴露 IP 给 GitHub。
   Future<void> _checkUpdate() async {
     setState(() => _busy = true);
     try {
+      if (SelfUpdate.instance.enabled) {
+        await _checkSelfUpdate();
+        return;
+      }
       final result = await checkLatestRelease();
       if (!mounted) return;
       switch (result) {

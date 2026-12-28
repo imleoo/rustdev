@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+### Added
+
+- **Online update for every client** (`docs/Auto-Update.md`): builds that carry an update public key download signed packages from their relay, verify them and install on request (Android, macOS, Windows, Linux; `update` subcommand in `rd-host`, `rd-host-tui`, `rd-cli`). Older installs need one manual update first.
+
 ## 0.4.5 (preview, 2026-12-28)
 
 Same protocol (10.3) as 0.4.3 and 0.4.4.

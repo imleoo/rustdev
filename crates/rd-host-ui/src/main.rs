@@ -83,9 +83,15 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "RustDev Host",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
-    )
+    );
+    if let Some(mut next) = update::RELAUNCH.lock().ok().and_then(|mut c| c.take()) {
+        if let Err(e) = next.spawn() {
+            eprintln!("warning: restart after update failed: {e}");
+        }
+    }
+    result
 }

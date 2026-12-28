@@ -39,6 +39,8 @@ enum Confirm {
     Restart,
     /// 宿主机离线时点“重试”：重试要重启整个宿主机，会结束正在运行的会话
     Retry,
+    /// 安装新版本要退出并重启
+    Update,
     KillSession {
         id: u64,
         name: String,
@@ -347,6 +349,14 @@ pub struct App {
     remote_ui: remote_ui::RemoteUi,
     /// 检查新版本的结果（后台线程回传）；`None` 表示没有在查或还没结果
     update_check: Option<Receiver<crate::update::CheckResult>>,
+    /// 这次检查是后台自动发起的：没有新版本或失败都不打扰
+    update_quiet: bool,
+    /// 上次自动检查的时间
+    update_checked: Option<Instant>,
+    /// 已下载、等用户点安装的新版本
+    update_ready: Option<rd_update::app::Ready>,
+    /// 正在安装（后台线程回传结果）
+    update_install: Option<Receiver<Result<(), String>>>,
 }
 
 use crate::ai_panel::{ai_follow, AiFollow};
@@ -420,6 +430,10 @@ impl App {
             terms: Terminals::new(notify.clone()),
             remote_ui: remote_ui::RemoteUi::new(notify),
             update_check: None,
+            update_quiet: false,
+            update_checked: None,
+            update_ready: None,
+            update_install: None,
             side: Side::Files,
             focus: DesktopFocus::Editor,
             prev_focus: DesktopFocus::Editor,
@@ -1053,8 +1067,8 @@ impl App {
                 if ui
                     .small_button(self.t("检查新版本", "Check for updates"))
                     .on_hover_text(self.t(
-                        "读 GitHub Release 的最新版本号，只提示不自动安装。请求会暴露你的 IP 给 GitHub。",
-                        "Reads the latest GitHub Release tag; only notifies, never installs. The request exposes your IP to GitHub.",
+                        "查询新版本。安装包由中继提供并验签（自行构建的版本只查 GitHub 并提示），点“安装”后才会安装。",
+                        "Looks for a new version. Signed packages come from the relay (self-built copies only ask GitHub and notify); nothing is installed until you choose to.",
                     ))
                     .clicked()
                 {
@@ -1062,6 +1076,17 @@ impl App {
                 }
             });
         });
+        if let Some(version) = self.update_ready.as_ref().map(|r| r.version.clone()) {
+            let label = if self.cjk {
+                format!("安装 {version} 并重启")
+            } else {
+                format!("Install {version} and restart")
+            };
+            let idle = self.update_install.is_none();
+            if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
+                self.confirm = Some(Confirm::Update);
+            }
+        }
     }
 
     fn events_panel(&self, ui: &mut egui::Ui, status: &HostStatus) {
@@ -1336,6 +1361,14 @@ impl App {
                     self.t("关闭窗口会停止宿主机，并结束所有会话。", "Closing the window stops the host and ends all sessions.").into()
                 },
             ),
+            Confirm::Update => (
+                self.t("安装并重启？", "Install and restart?"),
+                if self.wb.has_unsaved() || self.remote_ui.has_unsaved() {
+                    self.t("重启会结束正在运行的会话，并丢掉未保存的修改。", "Restarting ends running sessions and loses unsaved edits.").into()
+                } else {
+                    self.t("重启会结束正在运行的会话，已连接的设备需要重新连接。", "Restarting ends running sessions; connected devices must reconnect.").into()
+                },
+            ),
             Confirm::Leave => (self.t("退出账号？", "Leave the account?"), self.t("手机将不能再通过账号连接本机，直到用新的设备码重新加入。", "Phones can no longer reach this host through the account until it joins again with a new code.").into()),
             Confirm::KillSession { name, other_attached, .. } => (
                 self.t("结束进程？", "End process?"),
@@ -1428,6 +1461,7 @@ impl App {
                     }
                     Confirm::Restart => self.apply_draft(ctx, true),
                     Confirm::Retry => self.retry_now(ctx),
+                    Confirm::Update => self.install_update(ctx),
                     Confirm::Quit => {
                         self.stop();
                         self.allow_close = true;
@@ -2385,16 +2419,11 @@ impl App {
     /// 主循环 poll 到后提示。请求会暴露 IP 给 GitHub，隐私文案里要写明。
     fn check_update(&mut self, ctx: &egui::Context) {
         if self.update_check.is_some() {
-            return; // 已经在查了
+            self.update_quiet = false; // 后台正在查：结果改为要告诉用户
+            return;
         }
-        let (tx, rx) = mpsc::channel();
-        let ctx2 = ctx.clone();
-        std::thread::spawn(move || {
-            let result = crate::update::check_latest();
-            let _ = tx.send(result);
-            ctx2.request_repaint();
-        });
-        self.update_check = Some(rx);
+        self.update_quiet = false;
+        self.spawn_update_check(ctx);
         self.message = Some((
             rd_workbench::tf!(
                 "正在检查新版本…（当前 {}）",
@@ -2403,6 +2432,82 @@ impl App {
             ),
             false,
         ));
+    }
+
+    fn spawn_update_check(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::update::check_latest();
+            let _ = tx.send(result);
+            ctx2.request_repaint();
+        });
+        self.update_check = Some(rx);
+    }
+
+    /// 启动时和之后每 6 小时在后台查一次并下载；只对带更新源构建的版本生效。
+    fn auto_check_update(&mut self, ctx: &egui::Context) {
+        const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+        let due = self.update_checked.is_none_or(|t| t.elapsed() >= EVERY);
+        if !due || self.update_check.is_some() || self.update_install.is_some() {
+            return;
+        }
+        self.update_checked = Some(Instant::now());
+        if !cfg!(test) && rd_update::app::built_in().is_some() {
+            self.update_quiet = true;
+            self.spawn_update_check(ctx);
+        }
+    }
+
+    fn install_update(&mut self, ctx: &egui::Context) {
+        let Some(ready) = self.update_ready.clone() else {
+            return;
+        };
+        if self.update_install.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let result = ready.install(false).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(result);
+            ctx2.request_repaint();
+        });
+        self.update_install = Some(rx);
+        self.message = Some((
+            self.t("正在安装新版本…", "Installing the update…").into(),
+            false,
+        ));
+    }
+
+    /// 装好后停掉宿主机、关窗口；新版本在事件循环退出后启动。
+    fn poll_update_install(&mut self, ctx: &egui::Context) {
+        let Some(done) = self
+            .update_install
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        else {
+            return;
+        };
+        self.update_install = None;
+        match done {
+            Ok(()) => {
+                if let (Some(ready), Ok(mut next)) =
+                    (&self.update_ready, crate::update::RELAUNCH.lock())
+                {
+                    *next = ready.kind.relaunch();
+                }
+                self.stop();
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => {
+                self.message = Some((
+                    rd_workbench::tf!("安装新版本失败：{e}", "Failed to install the update: {e}"),
+                    true,
+                ));
+            }
+        }
     }
 
     fn poll_update_check(&mut self) {
@@ -2422,7 +2527,21 @@ impl App {
         };
         if let Some(result) = done {
             self.update_check = None;
+            let quiet = std::mem::take(&mut self.update_quiet);
             match result {
+                crate::update::CheckResult::UpToDate | crate::update::CheckResult::Failed(_)
+                    if quiet => {}
+                crate::update::CheckResult::Ready(ready) => {
+                    self.message = Some((
+                        rd_workbench::tf!(
+                            "新版本 {} 已下载，在“设备”页底部点“安装并重启”",
+                            "Version {} downloaded. Install it from the bottom of the Device page",
+                            ready.version
+                        ),
+                        false,
+                    ));
+                    self.update_ready = Some(ready);
+                }
                 crate::update::CheckResult::UpToDate => {
                     self.message = Some((
                         rd_workbench::tf!(
@@ -3771,6 +3890,9 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_tray(ctx);
+        self.auto_check_update(ctx);
+        self.poll_update_check();
+        self.poll_update_install(ctx);
         // 看得见时这些在 `layout` 里做；隐藏时没有 ui 帧，手机端打开 / 关闭的项目照样要写回配置
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
             let mut active_seen = self.wb.active_project_id().map(str::to_string);

@@ -5,6 +5,7 @@
 
 import 'api/account.dart';
 import 'api/client.dart';
+import 'api/update.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'frb_generated.dart';
@@ -67,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1970830448;
+  int get rustContentHash => -665893081;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -272,6 +273,13 @@ abstract class RustLibApi extends BaseApi {
   String crateApiClientLoadOrCreateIdentity({required String keyPath});
 
   Future<String> crateApiAccountRelayServerKey({required AccountParams params});
+
+  Future<DownloadedUpdate?> crateApiUpdateUpdateFetch({
+    required String serverUrl,
+    required String keyHex,
+    required String currentVersion,
+    required String dir,
+  });
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_RdClient;
@@ -1661,6 +1669,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiAccountRelayServerKeyConstMeta =>
       const TaskConstMeta(debugName: "relay_server_key", argNames: ["params"]);
 
+  @override
+  Future<DownloadedUpdate?> crateApiUpdateUpdateFetch({
+    required String serverUrl,
+    required String keyHex,
+    required String currentVersion,
+    required String dir,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(serverUrl, serializer);
+          sse_encode_String(keyHex, serializer);
+          sse_encode_String(currentVersion, serializer);
+          sse_encode_String(dir, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 42,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_downloaded_update,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiUpdateUpdateFetchConstMeta,
+        argValues: [serverUrl, keyHex, currentVersion, dir],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiUpdateUpdateFetchConstMeta => const TaskConstMeta(
+    debugName: "update_fetch",
+    argNames: ["serverUrl", "keyHex", "currentVersion", "dir"],
+  );
+
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_RdClient => wire
       .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRdClient;
@@ -1794,6 +1840,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DownloadedUpdate dco_decode_box_autoadd_downloaded_update(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_downloaded_update(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -1831,6 +1883,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       isDir: dco_decode_bool(arr[1]),
       size: dco_decode_u_64(arr[2]),
       modified: dco_decode_opt_box_autoadd_i_64(arr[3]),
+    );
+  }
+
+  @protected
+  DownloadedUpdate dco_decode_downloaded_update(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return DownloadedUpdate(
+      version: dco_decode_String(arr[0]),
+      path: dco_decode_String(arr[1]),
     );
   }
 
@@ -2073,6 +2137,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DownloadedUpdate? dco_decode_opt_box_autoadd_downloaded_update(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_downloaded_update(raw);
+  }
+
+  @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_i_32(raw);
@@ -2312,6 +2382,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DownloadedUpdate sse_decode_box_autoadd_downloaded_update(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_downloaded_update(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_i_32(deserializer));
@@ -2353,6 +2431,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       size: var_size,
       modified: var_modified,
     );
+  }
+
+  @protected
+  DownloadedUpdate sse_decode_downloaded_update(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_version = sse_decode_String(deserializer);
+    var var_path = sse_decode_String(deserializer);
+    return DownloadedUpdate(version: var_version, path: var_path);
   }
 
   @protected
@@ -2709,6 +2795,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DownloadedUpdate? sse_decode_opt_box_autoadd_downloaded_update(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_downloaded_update(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -2968,6 +3067,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_downloaded_update(
+    DownloadedUpdate self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_downloaded_update(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self, serializer);
@@ -2999,6 +3107,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.isDir, serializer);
     sse_encode_u_64(self.size, serializer);
     sse_encode_opt_box_autoadd_i_64(self.modified, serializer);
+  }
+
+  @protected
+  void sse_encode_downloaded_update(
+    DownloadedUpdate self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.version, serializer);
+    sse_encode_String(self.path, serializer);
   }
 
   @protected
@@ -3334,6 +3452,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_account_info(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_downloaded_update(
+    DownloadedUpdate? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_downloaded_update(self, serializer);
     }
   }
 

@@ -3304,7 +3304,7 @@ Apache License
 
 ### Apache License 2.0
 
-Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.3, aws-lc-sys 0.47.0, dunce 1.0.5, owned_ttf_parser 0.25.3, ryu 1.0.23, serial2 0.2.39, spirv 0.4.0+sdk-1.4.341.0, sync_wrapper 1.0.3
+Used by: rd_app_bridge 0.4.5, rd-cli 0.4.5, rd-core 0.4.5, rd-host 0.4.5, rd-host-tui 0.4.5, rd-host-ui 0.4.5, rd-server 0.4.5, rd-update 0.4.5, rd-workbench 0.4.5, ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.3, aws-lc-sys 0.47.0, dunce 1.0.5, owned_ttf_parser 0.25.3, ryu 1.0.23, serial2 0.2.39, spirv 0.4.0+sdk-1.4.341.0, sync_wrapper 1.0.3
 
 ````text
 Apache License
@@ -5550,7 +5550,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: ammonia 4.2.6
+Used by: ammonia 4.2.7
 
 ````text
 Copyright (c) 2015-2022 The ammonia Developers
@@ -10568,7 +10568,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: rd_app_bridge 0.4.0, rd-cli 0.4.0, rd-core 0.4.0, rd-host 0.4.0, rd-host-tui 0.4.0, rd-host-ui 0.4.0, rd-server 0.4.0, rd-workbench 0.4.0, accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, cesu8 1.1.0, dart-sys 4.1.5, dispatch2 0.3.1, dispatch 0.2.0, dpi 0.1.2, ecolor 0.37.0, eframe 0.37.0, egui-wgpu 0.37.0, egui-winit 0.37.0, egui 0.37.0, egui_system_font_provider 0.37.0, emath 0.37.0, epaint 0.37.0, flutter_rust_bridge 2.13.0, flutter_rust_bridge_macros 2.13.0, jni-macros 0.22.4, jni-sys-macros 0.4.1, jni 0.22.4, libappindicator-sys 0.10.0, libm 0.2.16, ndk-context 0.1.1, ndk-sys 0.6.0+11769913, ndk 0.9.0, objc-sys 0.3.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-metal 0.3.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, objc2 0.5.3, objc2 0.6.5, profiling 1.0.18, type-map 0.5.1, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1, webview2-com 0.39.1, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.45.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.42.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows 0.62.2, windows_x86_64_gnu 0.52.6, windows_x86_64_msvc 0.42.2, windows_x86_64_msvc 0.52.6
+Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, cesu8 1.1.0, dart-sys 4.1.5, dispatch2 0.3.1, dispatch 0.2.0, dpi 0.1.2, ecolor 0.37.0, eframe 0.37.0, egui-wgpu 0.37.0, egui-winit 0.37.0, egui 0.37.0, egui_system_font_provider 0.37.0, emath 0.37.0, epaint 0.37.0, flutter_rust_bridge 2.13.0, flutter_rust_bridge_macros 2.13.0, jni-macros 0.22.4, jni-sys-macros 0.4.1, jni 0.22.4, libappindicator-sys 0.10.0, libm 0.2.16, ndk-context 0.1.1, ndk-sys 0.6.0+11769913, ndk 0.9.0, objc-sys 0.3.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-metal 0.3.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, objc2 0.5.3, objc2 0.6.5, profiling 1.0.18, type-map 0.5.1, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1, webview2-com 0.39.1, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.45.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.42.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows 0.62.2, windows_x86_64_gnu 0.52.6, windows_x86_64_msvc 0.42.2, windows_x86_64_msvc 0.52.6
 
 ````text
 MIT License
