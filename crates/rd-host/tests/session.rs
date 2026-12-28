@@ -186,11 +186,23 @@ async fn input_reaches_the_process() {
 
 #[tokio::test]
 async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
+    // 脚本把打到第几个 tick 记进文件：测试按进度等，不按时间猜（慢机器上 3 秒可能打不够）
+    let progress = std::env::temp_dir().join(format!("rd-ticker-{}", std::process::id()));
+    let _ = std::fs::remove_file(&progress);
+    let ticked = || -> u32 {
+        std::fs::read_to_string(&progress)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    };
     let m = SessionManager::new();
     let s = m
         .create(
             "ticker",
-            sh("i=0; while true; do i=$((i+1)); echo tick$i; sleep 0.1; done"),
+            sh(&format!(
+                "i=0; while true; do i=$((i+1)); echo tick$i; echo $i > '{}'; sleep 0.1; done",
+                progress.display()
+            )),
         )
         .unwrap();
 
@@ -201,7 +213,8 @@ async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
     s.detach(a.sub_id);
     assert_eq!(s.info().attached, 0);
 
-    sleep(Duration::from_millis(3000)).await; // 无人连接期间进程继续运行
+    // 无人连接期间进程继续运行。多等一个 tick：刚记进文件的那个，读取线程可能还没读到
+    assert!(wait_until(30, || ticked() >= before + 16).await);
     assert!(s.is_running());
 
     let b = s.attach(24, 80).unwrap();
@@ -211,6 +224,7 @@ async fn session_survives_detach_and_snapshot_has_output_produced_while_away() {
         after >= before + 15,
         "断开期间的输出必须出现在快照里：断开时 {before}，重连快照 {after}"
     );
+    let _ = std::fs::remove_file(&progress);
 }
 
 #[tokio::test]
