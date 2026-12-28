@@ -3,6 +3,7 @@
 //! 工作区项目的相对路径第一段是文件夹名（虚拟根），[`ProjectRoots::locate`] 把它换成“真实根 + 根内路径”，
 //! 之后照旧走 [`crate::files`] 的防线。单目录项目不加前缀，行为与以前完全相同。
 
+use crate::files::Access;
 use crate::{files, search};
 use anyhow::{anyhow, bail, Context, Result};
 use rd_core::proto::{DirEntry, SearchHit};
@@ -109,10 +110,14 @@ impl ProjectRoots {
 
     /// 虚拟路径 -> （真实根，根内路径）。根内路径为空表示这个文件夹本身。
     pub fn locate(&self, rel: &str) -> Result<(&Path, String)> {
+        self.locate_as(Access::Remote, rel)
+    }
+
+    pub fn locate_as(&self, access: Access, rel: &str) -> Result<(&Path, String)> {
         if !self.workspace {
             return Ok((&self.list[0].dir, rel.to_string()));
         }
-        let rel = files::clean_rel(rel)?;
+        let rel = files::clean_rel_as(access, rel)?;
         let (first, rest) = rel.split_once('/').unwrap_or((&rel, ""));
         if first.is_empty() {
             bail!("the workspace top level only holds its folders");
@@ -130,12 +135,20 @@ impl ProjectRoots {
 
     /// 虚拟路径 -> 磁盘上的真实路径，过 [`files::safe_join`] 的防线。
     pub fn resolve(&self, rel: &str) -> Result<PathBuf> {
-        let (dir, inner) = self.locate(rel)?;
-        files::safe_join(dir, &inner)
+        self.resolve_as(Access::Remote, rel)
+    }
+
+    pub fn resolve_as(&self, access: Access, rel: &str) -> Result<PathBuf> {
+        let (dir, inner) = self.locate_as(access, rel)?;
+        files::safe_join_as(access, dir, &inner)
     }
 
     /// 列一层目录。工作区的顶层是它的各个文件夹。
     pub fn list_dir(&self, rel: &str) -> Result<Vec<DirEntry>> {
+        self.list_dir_as(Access::Remote, rel)
+    }
+
+    pub fn list_dir_as(&self, access: Access, rel: &str) -> Result<Vec<DirEntry>> {
         if self.workspace && rel.is_empty() {
             return Ok(self
                 .list
@@ -148,7 +161,7 @@ impl ProjectRoots {
                 })
                 .collect());
         }
-        files::list_dir(&self.resolve(rel)?)
+        files::list_dir_as(access, &self.resolve_as(access, rel)?)
     }
 
     /// 磁盘绝对路径 -> 虚拟路径；不在任何根里为 `None`。根互相嵌套时取最深的那个。
@@ -177,7 +190,7 @@ impl ProjectRoots {
 
     /// 虚拟路径对应的绝对路径文本，只用于显示、复制和“在文件管理器里打开”。
     pub fn absolute(&self, rel: &str) -> Option<PathBuf> {
-        let (dir, inner) = self.locate(rel).ok()?;
+        let (dir, inner) = self.locate_as(Access::Owner, rel).ok()?;
         let mut path = dir.to_path_buf();
         path.extend(inner.split('/').filter(|c| !c.is_empty()));
         Some(path)

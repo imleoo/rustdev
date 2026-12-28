@@ -79,9 +79,32 @@ pub fn is_sensitive_for(name: &str, windows: bool) -> bool {
         || n == "credentials.json"
 }
 
+/// 谁在访问项目文件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// 手机、远程桌面等经协议来的一端：敏感名称看不到、碰不到
+    Remote,
+    /// 坐在宿主机前的用户（本机界面与终端版）：本来就能读写自己的文件，只挡 `.git` 内部
+    Owner,
+}
+
+fn blocked(access: Access, name: &str, windows: bool) -> bool {
+    match access {
+        Access::Remote => is_sensitive_for(name, windows),
+        Access::Owner => {
+            (windows && is_windows_unsafe_name(name)) || name.eq_ignore_ascii_case(".git")
+        }
+    }
+}
+
 /// 只做字面校验的相对路径：不查磁盘，所以已删除的文件也能用（看它的 git diff）。
 /// 拒绝与 [`safe_join`] 相同的字面问题（绝对路径、`..`、NUL、敏感名称）；返回 `/` 分隔的规范路径。
 pub fn clean_rel(rel: &str) -> Result<String> {
+    clean_rel_as(Access::Remote, rel)
+}
+
+/// 同 [`clean_rel`]，按 `access` 决定哪些名称不可访问。
+pub fn clean_rel_as(access: Access, rel: &str) -> Result<String> {
     if rel.contains('\0') {
         bail!("invalid path");
     }
@@ -90,7 +113,7 @@ pub fn clean_rel(rel: &str) -> Result<String> {
         match c {
             Component::Normal(n) => {
                 let n = n.to_string_lossy();
-                if is_sensitive(&n) {
+                if blocked(access, &n, cfg!(windows)) {
                     bail!("access to this path is not allowed");
                 }
                 parts.push(n.into_owned());
@@ -107,6 +130,11 @@ pub fn clean_rel(rel: &str) -> Result<String> {
 /// 拒绝：绝对路径、`..`、NUL、敏感名称；并在 canonicalize 之后确认仍在项目目录内，
 /// 因此指向项目外的符号链接也会被拒绝。
 pub fn safe_join(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    safe_join_as(Access::Remote, project_dir, rel)
+}
+
+/// 同 [`safe_join`]，按 `access` 决定哪些名称不可访问。
+pub fn safe_join_as(access: Access, project_dir: &Path, rel: &str) -> Result<PathBuf> {
     if rel.contains('\0') {
         bail!("invalid path");
     }
@@ -116,7 +144,7 @@ pub fn safe_join(project_dir: &Path, rel: &str) -> Result<PathBuf> {
         match c {
             Component::Normal(n) => {
                 let n = n.to_string_lossy();
-                if is_sensitive(&n) {
+                if blocked(access, &n, cfg!(windows)) {
                     bail!("access to this path is not allowed");
                 }
                 clean.push(&*n);
@@ -137,7 +165,7 @@ pub fn safe_join(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     // canonicalize 之后的路径也要再查一遍敏感名称：符号链接可能指向项目内的敏感文件
     if real.strip_prefix(&root).ok().is_some_and(|r| {
         r.components()
-            .any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))
+            .any(|c| blocked(access, &c.as_os_str().to_string_lossy(), cfg!(windows)))
     }) {
         bail!("access to this path is not allowed");
     }
@@ -145,6 +173,11 @@ pub fn safe_join(project_dir: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 pub fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
+    list_dir_as(Access::Remote, dir)
+}
+
+/// 同 [`list_dir`]，按 `access` 决定哪些名称不可访问。
+pub fn list_dir_as(access: Access, dir: &Path) -> Result<Vec<DirEntry>> {
     if !dir.is_dir() {
         bail!("not a directory");
     }
@@ -155,7 +188,7 @@ pub fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
         .take(MAX_ENTRIES * 2)
     {
         let name = e.file_name().to_string_lossy().into_owned();
-        if is_sensitive(&name) {
+        if blocked(access, &name, cfg!(windows)) {
             continue;
         }
         // 不跟随符号链接：链接本身按普通条目显示
@@ -247,7 +280,18 @@ pub fn save_local(
     data: &[u8],
     base_rev: &str,
 ) -> Result<(u64, String)> {
-    let real = safe_join(project_dir, rel)?;
+    save_local_as(Access::Remote, project_dir, rel, data, base_rev)
+}
+
+/// 同 [`save_local`]，按 `access` 决定哪些名称不可访问。
+pub fn save_local_as(
+    access: Access,
+    project_dir: &Path,
+    rel: &str,
+    data: &[u8],
+    base_rev: &str,
+) -> Result<(u64, String)> {
+    let real = safe_join_as(access, project_dir, rel)?;
     write_checked(&real, data, base_rev)
 }
 
@@ -255,7 +299,7 @@ pub fn save_local(
 // 与读取同一套防线：路径必须相对且落在项目目录内，敏感名称一律拒绝。
 
 /// 校验一个新名字：非空、不是 `.`/`..`、不带路径分隔符、不是敏感名（含 Windows 设备名与结尾点/空格）。
-fn check_new_name(name: &str, windows: bool) -> Result<()> {
+fn check_new_name(access: Access, name: &str, windows: bool) -> Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -265,7 +309,7 @@ fn check_new_name(name: &str, windows: bool) -> Result<()> {
     {
         bail!("invalid name");
     }
-    if is_sensitive_for(name, windows) {
+    if blocked(access, name, windows) {
         bail!("this name is not allowed");
     }
     Ok(())
@@ -273,7 +317,7 @@ fn check_new_name(name: &str, windows: bool) -> Result<()> {
 
 /// 解析一个**可能还不存在**的项目内相对路径：规范化、逐段查敏感名、确认仍落在项目目录内。
 /// 与 [`safe_join`] 的区别是允许目标尚未创建（新建用的正是它）；已存在的路径照样可用。
-fn join_new_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+fn join_new_path(access: Access, project_dir: &Path, rel: &str) -> Result<PathBuf> {
     if rel.contains('\0') {
         bail!("invalid path");
     }
@@ -282,7 +326,7 @@ fn join_new_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
         match c {
             Component::Normal(n) => {
                 let n = n.to_string_lossy();
-                if is_sensitive(&n) {
+                if blocked(access, &n, cfg!(windows)) {
                     bail!("access to this path is not allowed");
                 }
                 clean.push(&*n);
@@ -313,7 +357,7 @@ fn join_new_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     }
     if real.strip_prefix(&root).ok().is_some_and(|r| {
         r.components()
-            .any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))
+            .any(|c| blocked(access, &c.as_os_str().to_string_lossy(), cfg!(windows)))
     }) {
         bail!("access to this path is not allowed");
     }
@@ -328,12 +372,17 @@ fn join_new_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
 
 /// 在项目内新建空文件。父目录必须已存在，目标已存在（或是指向任何东西的链接）时拒绝。
 pub fn create_file(project_dir: &Path, rel: &str) -> Result<PathBuf> {
-    let path = join_new_path(project_dir, rel)?;
+    create_file_as(Access::Remote, project_dir, rel)
+}
+
+/// 同 [`create_file`]，按 `access` 决定哪些名称不可访问。
+pub fn create_file_as(access: Access, project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    let path = join_new_path(access, project_dir, rel)?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow!("invalid name"))?;
-    check_new_name(name, cfg!(windows))?;
+    check_new_name(access, name, cfg!(windows))?;
     // `create_new`：检查和创建之间别处冒出同名文件时失败，而不是把它截断
     std::fs::OpenOptions::new()
         .write(true)
@@ -351,12 +400,17 @@ pub fn create_file(project_dir: &Path, rel: &str) -> Result<PathBuf> {
 
 /// 在项目内新建目录（`a/b/c` 会把中间目录一起建出来）。目标已存在时拒绝。
 pub fn create_dir(project_dir: &Path, rel: &str) -> Result<PathBuf> {
-    let path = join_new_path(project_dir, rel)?;
+    create_dir_as(Access::Remote, project_dir, rel)
+}
+
+/// 同 [`create_dir`]，按 `access` 决定哪些名称不可访问。
+pub fn create_dir_as(access: Access, project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    let path = join_new_path(access, project_dir, rel)?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow!("invalid name"))?;
-    check_new_name(name, cfg!(windows))?;
+    check_new_name(access, name, cfg!(windows))?;
     if path.symlink_metadata().is_ok() {
         bail!("already exists: {rel}");
     }
@@ -371,6 +425,11 @@ pub fn create_dir(project_dir: &Path, rel: &str) -> Result<PathBuf> {
 /// 所以：父目录要解析并确认在项目内（路径中间的链接照样不能带出项目），最后一级只看目录项本身，
 /// 项目根自己不是一个可以被删除或重命名的条目。
 pub fn entry_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
+    entry_path_as(Access::Remote, project_dir, rel)
+}
+
+/// 同 [`entry_path`]，按 `access` 决定哪些名称不可访问。
+pub fn entry_path_as(access: Access, project_dir: &Path, rel: &str) -> Result<PathBuf> {
     if rel.contains('\0') {
         bail!("invalid path");
     }
@@ -379,7 +438,7 @@ pub fn entry_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
         match c {
             Component::Normal(n) => {
                 let n = n.to_string_lossy();
-                if is_sensitive(&n) {
+                if blocked(access, &n, cfg!(windows)) {
                     bail!("access to this path is not allowed");
                 }
                 names.push(n.into_owned());
@@ -402,7 +461,7 @@ pub fn entry_path(project_dir: &Path, rel: &str) -> Result<PathBuf> {
     }
     if parent.strip_prefix(&root).ok().is_some_and(|r| {
         r.components()
-            .any(|c| is_sensitive(&c.as_os_str().to_string_lossy()))
+            .any(|c| blocked(access, &c.as_os_str().to_string_lossy(), cfg!(windows)))
     }) {
         bail!("access to this path is not allowed");
     }
@@ -439,8 +498,18 @@ fn same_entry(a: &Path, b: &Path) -> bool {
 
 /// 同目录内重命名。目标名字过 [`check_new_name`]，已存在时拒绝；对链接改的是链接本身（来源经 [`entry_path`] 校验）。
 pub fn rename_entry(project_dir: &Path, rel: &str, new_name: &str) -> Result<PathBuf> {
-    let old = entry_path(project_dir, rel)?;
-    check_new_name(new_name, cfg!(windows))?;
+    rename_entry_as(Access::Remote, project_dir, rel, new_name)
+}
+
+/// 同 [`rename_entry`]，按 `access` 决定哪些名称不可访问。
+pub fn rename_entry_as(
+    access: Access,
+    project_dir: &Path,
+    rel: &str,
+    new_name: &str,
+) -> Result<PathBuf> {
+    let old = entry_path_as(access, project_dir, rel)?;
+    check_new_name(access, new_name, cfg!(windows))?;
     let parent = old.parent().ok_or_else(|| anyhow!("no parent directory"))?;
     let target = parent.join(new_name);
     if target.symlink_metadata().is_ok() {
@@ -599,7 +668,12 @@ impl EntryId {
 
 /// 读一个目录项的身份（不跟随最后一级链接）。
 pub fn entry_identity(project_dir: &Path, rel: &str) -> Result<EntryId> {
-    let path = entry_path(project_dir, rel)?;
+    entry_identity_as(Access::Remote, project_dir, rel)
+}
+
+/// 同 [`entry_identity`]，按 `access` 决定哪些名称不可访问。
+pub fn entry_identity_as(access: Access, project_dir: &Path, rel: &str) -> Result<EntryId> {
+    let path = entry_path_as(access, project_dir, rel)?;
     let meta = path.symlink_metadata().context("stat")?;
     let kind = if meta.file_type().is_symlink() {
         2
@@ -622,17 +696,32 @@ pub fn entry_identity(project_dir: &Path, rel: &str) -> Result<EntryId> {
 
 /// 同 [`delete_entry`]，但先核对这个条目还是确认时看到的那一个，不是就拒绝，什么都不动。
 pub fn delete_entry_expecting(project_dir: &Path, rel: &str, expect: &EntryId) -> Result<()> {
-    if &entry_identity(project_dir, rel)? != expect {
+    delete_entry_expecting_as(Access::Remote, project_dir, rel, expect)
+}
+
+/// 同 [`delete_entry_expecting`]，按 `access` 决定哪些名称不可访问。
+pub fn delete_entry_expecting_as(
+    access: Access,
+    project_dir: &Path,
+    rel: &str,
+    expect: &EntryId,
+) -> Result<()> {
+    if &entry_identity_as(access, project_dir, rel)? != expect {
         bail!("{}", rd_core::msg!(EntryReplaced, rel));
     }
-    delete_entry(project_dir, rel)
+    delete_entry_as(access, project_dir, rel)
 }
 
 /// 删除文件或整个目录。路径经 [`entry_path`] 校验：项目内、非敏感、不是项目根；**条目本身**不能是敏感名称。
 /// 删除一个普通目录是递归的，里面的敏感子项（`.git`、`.env`）会一起被删——这是“删除文件夹”的本来含义，确认框里写的是文件夹名。
 /// 对链接删的是链接本身，它指向的东西原样保留。
 pub fn delete_entry(project_dir: &Path, rel: &str) -> Result<()> {
-    let path = entry_path(project_dir, rel)?;
+    delete_entry_as(Access::Remote, project_dir, rel)
+}
+
+/// 同 [`delete_entry`]，按 `access` 决定哪些名称不可访问。
+pub fn delete_entry_as(access: Access, project_dir: &Path, rel: &str) -> Result<()> {
+    let path = entry_path_as(access, project_dir, rel)?;
     let meta = path.symlink_metadata().context("stat")?;
     if meta.file_type().is_symlink() {
         // Unix 的符号链接用 remove_file；Windows 的目录链接 / 连接点要用 remove_dir（都只删链接本身）
@@ -1056,6 +1145,28 @@ mod tests {
             std::fs::read_to_string(p.join("keep.txt")).unwrap(),
             "precious"
         );
+    }
+
+    #[test]
+    fn owner_sees_secrets_remote_does_not_and_nobody_touches_git() {
+        let (_t, p) = project();
+        std::fs::write(p.join(".env"), "K=1").unwrap();
+        std::fs::create_dir_all(p.join(".git")).unwrap();
+        let names = |a| -> Vec<String> {
+            let list = list_dir_as(a, &p).unwrap();
+            list.into_iter().map(|e| e.name).collect()
+        };
+        assert!(names(Access::Owner).contains(&".env".to_string()));
+        assert!(!names(Access::Remote).contains(&".env".to_string()));
+        assert!(!names(Access::Owner).contains(&".git".to_string()));
+        assert!(safe_join_as(Access::Owner, &p, ".env").is_ok());
+        assert!(safe_join(&p, ".env").is_err());
+        for bad in [".git", ".GIT/config", "../outside.txt"] {
+            assert!(safe_join_as(Access::Owner, &p, bad).is_err(), "{bad}");
+        }
+        assert!(delete_entry(&p, ".env").is_err());
+        assert!(rename_entry_as(Access::Owner, &p, ".env", ".git").is_err());
+        delete_entry_as(Access::Owner, &p, ".env").unwrap();
     }
 
     #[cfg(unix)]

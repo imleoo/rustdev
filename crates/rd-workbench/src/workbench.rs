@@ -11,7 +11,7 @@ use crate::{
 };
 use rd_core::proto::DirEntry;
 use rd_host::{
-    files,
+    files::{self, Access},
     git::{self, Change},
     projects::{Project, ProjectRegistry, SavedProject},
     workspace::{is_workspace_file, ProjectRoots},
@@ -529,7 +529,12 @@ fn resolve_in_roots(
     if s.is_empty() {
         return PathResolution::NotFound;
     }
-    let usable = |rel: &str| !rel.is_empty() && roots.resolve(rel).is_ok_and(|p| p.is_file());
+    let usable = |rel: &str| {
+        !rel.is_empty()
+            && roots
+                .resolve_as(Access::Owner, rel)
+                .is_ok_and(|p| p.is_file())
+    };
 
     let is_abs =
         s.starts_with('/') || (s.len() >= 3 && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/');
@@ -976,7 +981,7 @@ impl Workbench {
             return Err(crate::lang::t("没有选择项目", "No project selected").into());
         };
         roots
-            .locate(rel)
+            .locate_as(Access::Owner, rel)
             .map(|(dir, inner)| (dir.to_path_buf(), inner))
             .map_err(|e| crate::lang::error(&e))
     }
@@ -1451,7 +1456,7 @@ impl Workbench {
             TabKind::File => {
                 let cjk = self.cjk;
                 let (lines, note, rev, source) = match roots
-                    .resolve(&rel)
+                    .resolve_as(Access::Owner, &rel)
                     .and_then(|p| files::read_file(&p, files::MAX_READ))
                 {
                     Ok(f) if f.binary => (
@@ -1781,7 +1786,7 @@ impl Workbench {
         let Some(edit) = tab.edit.as_mut() else {
             return SaveResult::Error(crate::lang::t("没有在编辑", "Not editing").into());
         };
-        let path = match files::safe_join(&dir, &inner) {
+        let path = match files::safe_join_as(Access::Owner, &dir, &inner) {
             Ok(p) => p,
             Err(e) => return SaveResult::Error(crate::lang::error(&e)),
         };
@@ -1823,7 +1828,7 @@ impl Workbench {
         } else {
             edit.base_rev.clone()
         };
-        match files::save_local(&dir, &inner, out.as_bytes(), &base) {
+        match files::save_local_as(Access::Owner, &dir, &inner, out.as_bytes(), &base) {
             Ok((_, rev)) => {
                 edit.orig = edit.text.clone();
                 edit.base_rev = rev.clone();
@@ -1988,7 +1993,7 @@ impl Workbench {
             );
         }
         // 已存在的目标按磁盘现状校验（不覆盖别人的改动）；不存在的是新文件：先建出来，以空内容为基准
-        let base = match files::safe_join(&dir, &inner) {
+        let base = match files::safe_join_as(Access::Owner, &dir, &inner) {
             Ok(target) => match files::read_file(&target, files::MAX_READ) {
                 Ok(f) if !f.binary && !f.truncated => f.rev,
                 Ok(_) => {
@@ -2002,12 +2007,12 @@ impl Workbench {
                 }
                 Err(e) => return SaveResult::Error(crate::lang::error(&e)),
             },
-            Err(_) => match files::create_file(&dir, &inner) {
+            Err(_) => match files::create_file_as(Access::Owner, &dir, &inner) {
                 Ok(_) => files::rev_of(b""),
                 Err(e) => return SaveResult::Error(crate::lang::error(&e)),
             },
         };
-        let write_res = files::save_local(&dir, &inner, out.as_bytes(), &base);
+        let write_res = files::save_local_as(Access::Owner, &dir, &inner, out.as_bytes(), &base);
         match write_res {
             Ok((_, rev)) => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -2019,7 +2024,7 @@ impl Workbench {
                     }
                     tab.rev = rev;
                     tab.source = Some(out);
-                    tab.mtime = files::safe_join(&dir, &inner)
+                    tab.mtime = files::safe_join_as(Access::Owner, &dir, &inner)
                         .ok()
                         .and_then(|t| std::fs::metadata(t).ok())
                         .and_then(|m| m.modified().ok());
@@ -2287,7 +2292,7 @@ impl Workbench {
     }
 
     fn read_listing(&self, rel: &str) -> Option<Vec<DirEntry>> {
-        let list = self.roots()?.list_dir(rel).ok()?;
+        let list = self.roots()?.list_dir_as(Access::Owner, rel).ok()?;
         Some(
             list.into_iter()
                 .filter(|e| e.name != ".git" && e.name != ".DS_Store" && !is_transient(&e.name))
@@ -2364,7 +2369,7 @@ impl Workbench {
             format!("{parent_rel}/{name}")
         };
         let (dir, inner) = self.locate_entry(&rel)?;
-        files::create_file(&dir, &inner).map_err(|e| crate::lang::error(&e))?;
+        files::create_file_as(Access::Owner, &dir, &inner).map_err(|e| crate::lang::error(&e))?;
         self.listings.remove(parent_rel);
         Ok(rel)
     }
@@ -2380,7 +2385,7 @@ impl Workbench {
             format!("{parent_rel}/{name}")
         };
         let (dir, inner) = self.locate_entry(&rel)?;
-        files::create_dir(&dir, &inner).map_err(|e| crate::lang::error(&e))?;
+        files::create_dir_as(Access::Owner, &dir, &inner).map_err(|e| crate::lang::error(&e))?;
         self.listings.remove(parent_rel);
         Ok(rel)
     }
@@ -2411,7 +2416,8 @@ impl Workbench {
                 "{new_rel} has unsaved edits in another tab; save or close it first"
             ));
         }
-        files::rename_entry(&dir, &inner, new_name).map_err(|e| crate::lang::error(&e))?;
+        files::rename_entry_as(Access::Owner, &dir, &inner, new_name)
+            .map_err(|e| crate::lang::error(&e))?;
         self.apply_rename(rel, &new_rel);
         self.listings.clear();
         Ok(new_rel)
@@ -2466,7 +2472,7 @@ impl Workbench {
             return Err(String::new());
         }
         let (dir, inner) = self.locate_entry(rel)?;
-        files::entry_identity(&dir, &inner).map_err(|e| crate::lang::error(&e))
+        files::entry_identity_as(Access::Owner, &dir, &inner).map_err(|e| crate::lang::error(&e))
     }
 
     /// 删除。`expect` 是确认时记下的对象：现在这个路径上已经是别的对象就拒绝（`None` 表示没有确认环节，不核对）。
@@ -2492,8 +2498,8 @@ impl Workbench {
         }
         let (dir, inner) = self.locate_entry(rel)?;
         match expect {
-            Some(e) => files::delete_entry_expecting(&dir, &inner, e),
-            None => files::delete_entry(&dir, &inner),
+            Some(e) => files::delete_entry_expecting_as(Access::Owner, &dir, &inner, e),
+            None => files::delete_entry_as(Access::Owner, &dir, &inner),
         }
         .map_err(|e| crate::lang::error(&e))?;
         self.apply_delete(rel);
@@ -3126,7 +3132,12 @@ mod tests {
         assert_eq!(w.create_file("", "new.rs").unwrap(), "new.rs");
         assert!(repo.join("new.rs").exists());
         assert!(w.create_file("", "new.rs").is_err(), "重复创建拒绝");
-        assert!(w.create_file("", ".env").is_err(), "敏感名拒绝");
+        assert_eq!(
+            w.create_file("", ".env").unwrap(),
+            ".env",
+            "本机用户可以建 .env"
+        );
+        assert!(w.create_file("", ".git").is_err(), ".git 仍然拒绝");
         assert_eq!(w.create_dir("", "docs/guide").unwrap(), "docs/guide");
 
         // 重命名：打开的标签跟随改名
@@ -3255,8 +3266,8 @@ mod tests {
         );
         assert_eq!(
             r(None, ".env"),
-            PathResolution::NotFound,
-            "敏感文件沿用既有限制"
+            PathResolution::Open(".env".into()),
+            "本机用户可以从终端路径打开 .env"
         );
     }
 
@@ -3284,10 +3295,8 @@ mod tests {
             rows.iter().any(|r| r.name == "src" && r.is_dir && r.dirty),
             "含改动的目录有标记"
         );
-        assert!(
-            !rows.iter().any(|r| r.name == ".git" || r.name == ".env"),
-            "不显示 .git 与敏感文件"
-        );
+        assert!(rows.iter().any(|r| r.name == ".env"), "本机文件树显示 .env");
+        assert!(!rows.iter().any(|r| r.name == ".git"), "不显示 .git");
         assert_eq!(
             rows.iter().find(|r| r.name == "new.txt").unwrap().status,
             Some(('U', Tone::Added))
@@ -3323,12 +3332,11 @@ mod tests {
         });
 
         w.open_file(".env");
-        assert!(
-            w.active_tab().unwrap().lines.is_empty() && w.active_tab().unwrap().note.is_some(),
-            "敏感文件不能读"
+        assert_eq!(
+            w.active_tab().unwrap().lines,
+            ["SECRET=1"],
+            "本机可以读 .env"
         );
-        w.close_tab(0);
-        assert_eq!(w.tabs().len(), 2);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3532,7 +3540,13 @@ mod tests {
         let mut w = Workbench::with_dirs(vec![repo.clone()], false, Arc::new(|| {}));
         wait(&mut w, |w| w.selected().is_some());
 
-        for f in ["bin.dat", "latin.txt", ".env"] {
+        w.open_file(".env");
+        w.begin_edit().expect("本机可以编辑 .env");
+        w.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "K=2\n".into();
+        assert!(matches!(w.save_edit(false), SaveResult::Saved));
+        assert_eq!(std::fs::read_to_string(repo.join(".env")).unwrap(), "K=2\n");
+
+        for f in ["bin.dat", "latin.txt"] {
             w.open_file(f);
             assert!(w.begin_edit().is_err(), "{f} 不能编辑");
             assert!(w.active_tab().unwrap().edit.is_none());
