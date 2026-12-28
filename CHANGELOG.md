@@ -24,6 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 - Phone app: entering or reattaching to a session no longer shows a false "disconnected, input not sent" message. Terminal queries in the replayed history and snapshot are no longer answered.
 - **Earlier terminal output can be reached again in the desktop UI**: the mouse wheel is forwarded to programs that use mouse reporting (such as Codex) and sends arrow keys to other full-screen programs, history is replayed on re-attach and kept for remote hosts, and long histories get a draggable scrollbar.
+- **The desktop bottom terminal did not follow project tabs**: every project now shows its own terminals and switching tabs switches the terminal, for local and remote projects. Terminals created elsewhere (such as from the phone) are still listed in every project.
+- **Desktop terminals could only be hidden, not closed**: each terminal tab now has a close button. A running process is ended after confirmation.
+- **Hidden secret files were missing from the desktop file tree**: `.env`, keys and credential files are now listed, opened and edited in the desktop and terminal hosts. Phone and remote desktop still cannot see or read them, and `.git` stays hidden everywhere.
 - **Open files and the file tree did not follow changes on disk**: unedited files now reload and visible folders are re-read periodically. A file with unsaved edits is kept and flagged.
 
 ## 0.4.2 (preview, 2026-12-25)

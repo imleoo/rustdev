@@ -121,8 +121,8 @@ pub struct Terminals {
     /// 新建 / 接管会话时先传给 PTY 的初始行列数（按槽位分开，AI 与底部 Shell 面板大小不同）；
     /// 界面每帧按当前面板更新，避免新会话先以 30×100 启动再重排。
     initial_size: [(u16, u16); 2],
-    /// 每个项目里右侧 AI 栏最后挂接的会话：切走再切回项目时挂回它，而不是项目里最新的那个
-    last_ai: HashMap<String, u64>,
+    /// 每个项目里 AI 栏 / 底部终端最后挂接的会话（按槽位）：切走再切回项目时挂回它，而不是项目里最新的那个
+    last: [HashMap<String, u64>; 2],
     /// 用户最后一次看着某个会话的时刻
     seen: HashMap<u64, Instant>,
 }
@@ -147,7 +147,7 @@ impl Terminals {
             taking: None,
             failures: Arc::default(),
             initial_size: [(30, 100); 2],
-            last_ai: HashMap::new(),
+            last: Default::default(),
             seen: HashMap::new(),
         }
     }
@@ -331,28 +331,32 @@ impl Terminals {
             return slot;
         };
         match TermCore::attach(s, self.notify.clone()) {
-            Ok(t) => match slot {
-                TermSlot::Ai => {
-                    self.active = Some(t);
-                    self.remember_ai(id);
+            Ok(t) => {
+                match slot {
+                    TermSlot::Ai => self.active = Some(t),
+                    TermSlot::Shell => self.shell_active = Some(t),
                 }
-                TermSlot::Shell => self.shell_active = Some(t),
-            },
+                self.remember(slot, id);
+            }
             Err(e) => self.error = Some(crate::lang::error(&e)),
         }
         slot
     }
 
-    /// 记下“这个项目的 AI 栏最后看的是它”。来源不明（没有所属项目）的会话不记。
-    fn remember_ai(&mut self, id: u64) {
+    /// 记下“这个项目的这个面板最后看的是它”。来源不明（没有所属项目）的会话不记。
+    fn remember(&mut self, slot: TermSlot, id: u64) {
         if let Some(pid) = self.meta.get(&id).and_then(|m| m.project_id.clone()) {
-            self.last_ai.insert(pid, id);
+            self.last[slot.index()].insert(pid, id);
         }
     }
 
     /// 项目里 AI 栏最后挂接的会话（可能已经结束或被移除，调用方要和现有会话列表核对）。
     pub fn last_ai_in(&self, project_id: &str) -> Option<u64> {
-        self.last_ai.get(project_id).copied()
+        self.last_in(TermSlot::Ai, project_id)
+    }
+
+    pub fn last_in(&self, slot: TermSlot, project_id: &str) -> Option<u64> {
+        self.last[slot.index()].get(project_id).copied()
     }
 
     /// 仅从界面分离会话，不结束宿主机进程。
@@ -498,7 +502,7 @@ impl Terminals {
         m.is_shell = false;
         // 接管来的会话是先挂接、后关联项目的：此刻它正在 AI 栏里，就算这个项目最后看的会话
         if self.active.as_ref().is_some_and(|t| t.session_id() == id) {
-            self.remember_ai(id);
+            self.remember(TermSlot::Ai, id);
         }
     }
 
@@ -571,10 +575,12 @@ impl Terminals {
         }
         if let Some(h) = host {
             self.meta.retain(|id, _| h.mgr.get(*id).is_some());
-            self.last_ai.retain(|_, id| h.mgr.get(*id).is_some());
+            for last in &mut self.last {
+                last.retain(|_, id| h.mgr.get(*id).is_some());
+            }
         } else {
             self.meta.clear();
-            self.last_ai.clear();
+            self.last = Default::default();
         }
     }
 

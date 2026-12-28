@@ -2022,10 +2022,18 @@ impl App {
         let proj = self.current_project_name();
         let project_id = self.wb.active_project_id().map(str::to_string);
 
-        let sessions = host
+        // 只列当前项目的终端；来源不明（手机创建）或项目页签已关掉的会话在哪都列出，免得够不着
+        let mut sessions = host
             .as_ref()
             .map(|h| self.terms.sessions_for(h, TermSlot::Shell))
             .unwrap_or_default();
+        sessions.retain(|s| {
+            let owner = self.terms.meta(s.id).and_then(|m| m.project_id.as_deref());
+            owner.is_none_or(|p| {
+                project_id.as_deref().is_none_or(|now| now == p)
+                    || self.wb.project_index(p).is_none()
+            })
+        });
         let active = self.terms.active_id_in(TermSlot::Shell);
         let tab_items: Vec<shell_panel::ShellTab> = sessions
             .iter()
@@ -2035,6 +2043,7 @@ impl App {
                 let proj_tag = self
                     .terms
                     .meta(s.id)
+                    .filter(|m| m.project_id != project_id)
                     .and_then(|m| m.project.as_deref())
                     .map(|p| format!(" [{p}]"))
                     .unwrap_or_default();
@@ -2051,6 +2060,7 @@ impl App {
                     name,
                     custom,
                     other,
+                    running: s.running,
                 }
             })
             .collect();
@@ -2113,11 +2123,18 @@ impl App {
             self.rename_session = Some((id, cur));
         }
         if let Some((id, name, other_attached)) = ev.kill {
-            self.confirm = Some(Confirm::KillSession {
-                id,
-                name,
-                other_attached,
-            });
+            // 进程已经退出的直接移除，没什么可确认的
+            if tab_items.iter().any(|t| t.id == id && t.running) {
+                self.confirm = Some(Confirm::KillSession {
+                    id,
+                    name,
+                    other_attached,
+                });
+            } else if let Some(h) = &host {
+                if let Some(e) = self.terms.close(id, h) {
+                    self.message = Some((e, true));
+                }
+            }
         }
 
         let font = terminal_font;
@@ -2673,7 +2690,8 @@ impl App {
     }
 
     fn on_project_switched(&mut self) {
-        self.follow_project_in_ai_pane();
+        self.follow_project_in_pane(TermSlot::Ai);
+        self.follow_project_in_pane(TermSlot::Shell);
         self.ui_state.on_project_switch();
         self.quick_open = false;
         self.quick_query.clear();
@@ -2681,9 +2699,9 @@ impl App {
         self.link_notice = None;
     }
 
-    /// 切换项目后，右侧 AI 栏跟着换：该项目已有 AI 会话就挂到最近的一个，没有就回到该项目的空状态
-    /// （原会话仍在后台，可从会话标签再挂回来）。
-    fn follow_project_in_ai_pane(&mut self) {
+    /// 切换项目后，右侧 AI 栏和底部终端跟着换：该项目已有会话就挂到最后看的一个，没有就回到该项目的空状态
+    /// （原会话仍在后台）。
+    fn follow_project_in_pane(&mut self, slot: TermSlot) {
         let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
             return;
         };
@@ -2693,24 +2711,24 @@ impl App {
         };
         let current = self
             .terms
-            .active_id_in(TermSlot::Ai)
+            .active_id_in(slot)
             .map(|id| (id, project_of(&self.terms, id)));
         let sessions: Vec<(u64, Option<String>)> = self
             .terms
-            .sessions_for(&host, TermSlot::Ai)
+            .sessions_for(&host, slot)
             .iter()
             .map(|s| (s.id, project_of(&self.terms, s.id)))
             .collect();
         let cur_ref = current.as_ref().map(|(id, p)| (*id, p.as_deref()));
         let session_refs: Vec<(u64, Option<&str>)> =
             sessions.iter().map(|(id, p)| (*id, p.as_deref())).collect();
-        let remembered = target.as_deref().and_then(|t| self.terms.last_ai_in(t));
+        let remembered = target.as_deref().and_then(|t| self.terms.last_in(slot, t));
         match ai_follow(cur_ref, &session_refs, target.as_deref(), remembered) {
             AiFollow::Keep => {}
             AiFollow::Attach(id) => {
-                self.terms.attach_in(TermSlot::Ai, id, &host);
+                self.terms.attach_in(slot, id, &host);
             }
-            AiFollow::Detach => self.terms.detach_in(TermSlot::Ai),
+            AiFollow::Detach => self.terms.detach_in(slot),
         }
     }
 
@@ -5565,6 +5583,48 @@ mod tests {
         assert_eq!(app.focus, DesktopFocus::RightAi);
         app.toggle_right_ai();
         assert_eq!(app.focus, DesktopFocus::Editor);
+    }
+
+    // 会启动真实宿主机并开 shell 会话
+    #[test]
+    fn bottom_shell_follows_the_active_project() {
+        let (ctx, mut app) = app_with_a_project("shell-follow");
+        let first = app.wb.active_project_id().unwrap().to_string();
+        app.start(&ctx);
+        let host = app.running.as_ref().expect("宿主机没起来").state.clone();
+        let new_shell = |app: &mut App| {
+            let (cwd, pid) = (
+                app.wb.project_dir(),
+                app.wb.active_project_id().map(str::to_string),
+            );
+            app.terms
+                .create_in(TermSlot::Shell, &host, cwd, None, pid)
+                .expect("开不出 shell")
+        };
+        let in_first = new_shell(&mut app);
+
+        let other_dir =
+            std::env::temp_dir().join(format!("rd-gui-{}-shell-follow-other", std::process::id()));
+        let _ = std::fs::remove_dir_all(&other_dir);
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let mut seen = Some(first.clone());
+        let other = app.wb.open_dir(&other_dir).unwrap().id;
+        app.note_project_switch(&mut seen);
+        assert_eq!(
+            app.terms.active_id_in(TermSlot::Shell),
+            None,
+            "新项目没有终端时不能还挂着别的项目的"
+        );
+        let in_other = new_shell(&mut app);
+
+        app.wb.select(Some(app.wb.project_index(&first).unwrap()));
+        app.note_project_switch(&mut seen);
+        assert_eq!(app.terms.active_id_in(TermSlot::Shell), Some(in_first));
+        app.wb.select(Some(app.wb.project_index(&other).unwrap()));
+        app.note_project_switch(&mut seen);
+        assert_eq!(app.terms.active_id_in(TermSlot::Shell), Some(in_other));
+        app.stop();
+        let _ = std::fs::remove_dir_all(&other_dir);
     }
 
     #[test]
