@@ -844,3 +844,69 @@ fn reopening_the_connect_dialog_notices_a_revoked_login() {
     assert!(r.view().hosts.is_empty());
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+/// 在宿主机上直接启动的会话（本客户端没建过，不知道归属）：打开项目时按工作目录认领并挂上。
+#[test]
+fn opening_a_project_attaches_the_session_running_in_its_folder() {
+    let w = testkit::world("by-cwd");
+    let other = w.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    w.host.projects.open(&other).unwrap();
+    let sessions: std::collections::HashMap<String, u64> = w
+        .host
+        .projects
+        .list()
+        .iter()
+        .map(|p| {
+            let s = w.srv.block_on(async {
+                rd_host::handler::create_session(
+                    &w.host.mgr,
+                    &w.host.tools,
+                    "ai",
+                    Some(p.dir().to_path_buf()),
+                    24,
+                    80,
+                )
+                .unwrap()
+            });
+            (p.id.clone(), s.id)
+        })
+        .collect();
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+
+    frames_until(&ctx, &mut app, "项目列表", |a| {
+        a.remote_ui.active_project().is_some()
+            && a.remote_ui
+                .host_mut()
+                .is_some_and(|h| h.projects.len() == 2)
+    });
+    let first = app.remote_ui.active_project().unwrap();
+    let second = sessions.keys().find(|p| **p != first).unwrap().clone();
+    for pid in [first, second] {
+        app.remote_ui.show_project(&pid);
+        let want = sessions[&pid];
+        frames_until(&ctx, &mut app, "挂上本项目目录里的会话", |a| {
+            a.remote_ui
+                .host_mut()
+                .is_some_and(|h| h.attached_id(TermSlot::Ai) == Some(want))
+        });
+    }
+    let _ = std::fs::remove_dir_all(&w.dir);
+}

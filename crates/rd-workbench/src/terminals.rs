@@ -3,6 +3,7 @@
 
 use crate::{order_tools, term::TermCore, Notify};
 use rd_core::proto::{ExternalInfo, ExternalStatus};
+use rd_host::projects::Project;
 use rd_host::{
     handler,
     session::{Session, SessionInfo},
@@ -43,6 +44,27 @@ pub struct SessionMeta {
     pub cwd: Option<PathBuf>,
     pub custom_name: Option<String>,
     pub is_shell: bool,
+}
+
+/// 工作目录落在哪个项目里：`roots` 是（项目 ID，根目录绝对路径），嵌套时取最深的那个。
+/// 会话列表不带项目归属，别处启动的会话靠这个认领。
+pub fn owner_by_cwd<'a>(
+    cwd: &str,
+    roots: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<&'a str> {
+    // 对端可能是 Windows
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+    let cwd = norm(cwd);
+    roots
+        .into_iter()
+        .map(|(id, root)| (id, norm(root)))
+        .filter(|(_, root)| !root.is_empty())
+        .filter(|(_, root)| {
+            cwd.strip_prefix(root.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .max_by_key(|(_, root)| root.len())
+        .map(|(id, _)| id)
 }
 
 pub fn is_shell_tool(name: &str) -> bool {
@@ -493,6 +515,39 @@ impl Terminals {
         self.taken_event.take()
     }
 
+    /// 不是本界面启动的会话（手机、其他电脑、`rd-host run`）没有项目归属：按工作目录认领。
+    pub fn adopt(&mut self, host: &HostState, projects: &[Project]) {
+        let roots: Vec<(&str, String)> = projects
+            .iter()
+            .flat_map(|p| {
+                p.roots.all().iter().map(|r| {
+                    let dir = rd_host::simplified_path(r.dir.clone());
+                    (p.id.as_str(), dir.display().to_string())
+                })
+            })
+            .collect();
+        for s in host.mgr.list() {
+            if self.meta.get(&s.id).is_some_and(|m| m.project_id.is_some()) {
+                continue;
+            }
+            let roots = roots.iter().map(|(id, root)| (*id, root.as_str()));
+            let Some(id) = owner_by_cwd(&s.cwd, roots) else {
+                continue;
+            };
+            let Some(project) = projects.iter().find(|p| p.id == id) else {
+                continue;
+            };
+            let m = self.meta.entry(s.id).or_insert_with(|| SessionMeta {
+                // 有了记录就以它分栏，新建记录时不能把 Shell 会话记成 AI
+                is_shell: is_shell_tool(&s.name),
+                ..Default::default()
+            });
+            m.project_id = Some(project.id.clone());
+            m.project = Some(project.name.clone());
+            m.cwd = Some(PathBuf::from(&s.cwd));
+        }
+    }
+
     /// 把已存在的会话（例如接管来的会话）关联到指定项目页签。
     pub fn bind_project(&mut self, id: u64, project_id: String, project: String, cwd: PathBuf) {
         let m = self.meta.entry(id).or_default();
@@ -622,6 +677,19 @@ impl Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_belong_to_the_deepest_project_containing_their_folder() {
+        let roots = [("a", "/w/app"), ("b", "/w/app/sub"), ("c", "C:\\code\\x\\")];
+        let owner = |cwd| owner_by_cwd(cwd, roots);
+        assert_eq!(owner("/w/app"), Some("a"));
+        assert_eq!(owner("/w/app/src"), Some("a"));
+        assert_eq!(owner("/w/app/sub/y"), Some("b"));
+        assert_eq!(owner("C:\\code\\x\\lib"), Some("c"));
+        assert_eq!(owner("/w/app-old"), None, "同前缀的兄弟目录不算");
+        assert_eq!(owner(""), None);
+        assert_eq!(owner_by_cwd("/w", [("a", "")]), None, "根还不知道时不认领");
+    }
     #[cfg(unix)]
     use rd_core::noise::Identity;
     #[cfg(unix)]

@@ -2808,7 +2808,15 @@ impl App {
         }
     }
 
+    /// 别处启动的会话按工作目录归到本机的项目下。
+    fn adopt_sessions(&mut self) {
+        if let Some(r) = &self.running {
+            self.terms.adopt(&r.state, self.wb.projects());
+        }
+    }
+
     fn on_project_switched(&mut self) {
+        self.adopt_sessions();
         self.follow_project_in_pane(TermSlot::Ai);
         self.follow_project_in_pane(TermSlot::Shell);
         self.ui_state.on_project_switch();
@@ -4008,6 +4016,7 @@ impl App {
         self.poll_legacy_import();
         self.poll_update_check();
         self.terms.sync(self.running.as_ref().map(|r| &*r.state));
+        self.adopt_sessions();
         // 远程关了活动项目、tick 里换了项目：下面整帧都不能再带着旧项目的瞬态状态
         self.note_project_switch(&mut active_seen);
 
@@ -5906,6 +5915,41 @@ mod tests {
             ai_follow(Some((3, Some("a"))), &sessions, Some("b"), Some(7)),
             AiFollow::Attach(5)
         );
+    }
+
+    /// 别处启动的会话（手机、`rd-host run`）：打开它所在目录的项目时挂上，Shell 仍归底部面板。
+    #[test]
+    fn opening_a_project_attaches_sessions_started_elsewhere_in_its_folder() {
+        let (ctx, mut app) = app_with_a_project("adopt");
+        app.start(&ctx);
+        let host = app.running.as_ref().unwrap().state.clone();
+        let first = app.wb.project_dir().unwrap();
+        let other = first.parent().unwrap().join("other");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        let other = other.canonicalize().unwrap();
+        let mk = |name: &str| {
+            let spec = rd_host::session::SpawnSpec {
+                program: "sh".into(),
+                args: vec!["-c".into(), "exec cat".into()],
+                cwd: Some(other.clone()),
+                env: vec![],
+                rows: 24,
+                cols: 80,
+            };
+            host.mgr.create(name, spec).unwrap().id
+        };
+        let (ai, shell) = (mk("claude"), mk("sh"));
+
+        app.wb.open_dir(&other).unwrap();
+        app.on_project_switched();
+        assert_eq!(app.terms.active_id_in(TermSlot::Ai), Some(ai));
+        assert_eq!(app.terms.active_id_in(TermSlot::Shell), Some(shell));
+
+        app.wb
+            .select(Some(app.wb.project_index("test-project").unwrap()));
+        app.on_project_switched();
+        assert_eq!(app.terms.active_id_in(TermSlot::Ai), None);
+        app.stop();
     }
 
     /// 同一个项目开了两个会话、正在看较早的那个：打开新项目再切回来，AI 栏不能换成另一个会话。
