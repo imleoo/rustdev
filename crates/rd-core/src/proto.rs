@@ -19,7 +19,7 @@ pub struct ProtoVersion {
 impl ProtoVersion {
     pub const CURRENT: Self = Self {
         major: 10,
-        minor: 3,
+        minor: 4,
     };
     /// 从这个小版本起认识手机贴图
     pub const MINOR_IMAGE_PASTE: u16 = 1;
@@ -28,6 +28,8 @@ impl ProtoVersion {
     /// 从这个小版本起滚动历史按需分页：挂接只发最近的窗口，更早的历史用
     /// `ClientMsg::LoadHistory` 翻页拉取
     pub const MINOR_HISTORY_PAGING: u16 = 3;
+    /// 从这个小版本起认识 [`ProjectRequest::Format`]
+    pub const MINOR_FORMAT: u16 = 4;
 
     /// `Hello` 里的数字：`大版本 * 100 + 小版本`。10.0 与 10.1 发布时用的是 `10`、`11`，保持原样。
     pub const fn wire(self) -> u16 {
@@ -398,6 +400,12 @@ pub enum ProjectRequest {
         project: String,
         path: Option<String>,
     },
+    /// 用宿主机上装的格式化器处理编辑缓冲（协议 10.4）。只算结果，不写文件；`path` 决定格式化器与配置。
+    Format {
+        project: String,
+        path: String,
+        text: String,
+    },
 }
 
 /// [`ProjectRequest::ReadBytes`] 一次返回的上限，以及能整份读取的文件大小上限。
@@ -435,7 +443,8 @@ impl ProjectRequest {
             | Self::Search { project, .. }
             | Self::ReadBytes { project, .. }
             | Self::Status { project }
-            | Self::DiffHead { project, .. } => project,
+            | Self::DiffHead { project, .. }
+            | Self::Format { project, .. } => project,
         }
     }
 
@@ -451,6 +460,7 @@ impl ProjectRequest {
                 | Self::ReadBytes { .. }
                 | Self::Status { .. }
                 | Self::DiffHead { .. }
+                | Self::Format { .. }
         )
     }
 }
@@ -486,6 +496,10 @@ pub enum ProjectResult {
         total: u64,
     },
     Status(String),
+    /// [`ProjectRequest::Format`] 的结果
+    Formatted {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

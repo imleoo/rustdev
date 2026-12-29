@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+Protocol 10.4.
+
+### Added
+
+- **Code formatting in the desktop editor** (`Shift+Alt/Option+F` or the Format button), for local projects and remote hosts. It uses the formatter installed on the machine that holds the file (`docs/Editor-Format.md`); remote formatting needs a 10.4 host.
+
 ## 0.4.8 (preview, 2026-12-29)
 
 Same protocol (10.3) as 0.4.5. Versions 0.4.6 and 0.4.7 were test builds and were not released.

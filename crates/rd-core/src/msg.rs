@@ -52,6 +52,12 @@ catalog! {
     TakeTimeout => "{0}（{1} 秒内），未恢复会话，也没有强制结束它", "{0} (within {1}s); the session was not resumed and the process was not force-killed";
     ProcessReplaced => "进程已不存在或已被替换", "The process no longer exists or was replaced";
     EntryReplaced => "{0} 在你确认之后被换成了另一个对象，没有删除；请重新确认", "{0} was replaced by something else after you confirmed; nothing was deleted, confirm again";
+    FmtUnsupported => "没有适用于这类文件的格式化器：{0}", "No formatter for this file type: {0}";
+    FmtMissing => "文件所在的机器上没有找到格式化器 {0}，请先安装", "{0} was not found on the machine that holds the file; install it first";
+    FmtFailed => "{0} 格式化失败：{1}", "{0} failed: {1}";
+    FmtTimeout => "{0} 超过 {1} 秒没有结束，已中止", "{0} did not finish within {1}s and was stopped";
+    FmtTooBig => "内容超过 1 MB，不能格式化", "Over 1 MB; not formatted";
+    FmtEmpty => "{0} 没有输出任何内容，未改动", "{0} produced no output; nothing was changed";
     GitTimeout => "git 超过 {0} 秒没有结束，已中止", "git did not finish within {0}s and was stopped";
     GitFailed => "git {0} 失败", "git {0} failed";
     EmptyCommitMessage => "提交说明不能为空", "The commit message cannot be empty";

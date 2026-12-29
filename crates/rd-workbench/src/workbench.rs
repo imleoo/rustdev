@@ -27,6 +27,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod format;
+pub use format::FormatOutcome;
+use format::FormatState;
 mod source;
 pub use source::{RemoteCmd, RemoteContent, RemoteEvent};
 use source::{RemoteOp, RemoteSource};
@@ -674,6 +677,8 @@ pub struct Workbench {
     pub cjk: bool,
     /// 有值表示这是远程宿主机上的项目，读写走协议而不是本地磁盘
     remote: Option<Box<RemoteSource>>,
+    /// 在途的格式化与它的结果
+    format: FormatState,
 }
 
 /// 在后台线程里跑一个 async 任务（git 调用是 async 的，界面线程没有运行时）。
@@ -749,6 +754,7 @@ impl Workbench {
             inactive: HashMap::new(),
             cjk,
             remote: None,
+            format: FormatState::default(),
         };
         w.sync_projects();
         w
@@ -1209,6 +1215,7 @@ impl Workbench {
             self.poll_ops();
             self.poll_remote();
             self.reload_changed_tabs();
+            self.poll_format();
             self.poll_tabs();
             return;
         }
@@ -1230,6 +1237,7 @@ impl Workbench {
             }
         }
         self.poll_ops();
+        self.poll_format();
         self.poll_git();
         if self.last_file_poll.elapsed() >= FILE_POLL {
             self.last_file_poll = Instant::now();

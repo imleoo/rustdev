@@ -13,7 +13,7 @@ use crate::{
 use eframe::egui::{self, Color32, RichText};
 use rd_workbench::{
     highlight::{segments, Class},
-    workbench::{PlanState, SaveResult, Side, TabKind, Tone, Workbench},
+    workbench::{FormatOutcome, PlanState, SaveResult, Side, TabKind, Tone, Workbench},
 };
 use std::collections::HashMap;
 
@@ -36,7 +36,7 @@ pub struct UiState {
     /// 文件内查找与替换
     pub find: find_bar::Find,
     /// 上一帧画出来的编辑框（单栏与分栏视图的 id 不同），查找从它读光标
-    editor: Option<egui::Id>,
+    pub(crate) editor: Option<egui::Id>,
     /// Markdown / HTML 每个文件记住的视图模式（源码 / 预览 / 分栏）
     doc_views: HashMap<String, DocViewMode>,
     /// 分栏视图里源码占的比例（0 表示还没拖过，用默认 0.5）
@@ -158,6 +158,47 @@ pub fn save_active_edit(wb: &mut Workbench, st: &mut UiState) {
         // 远程：结果稍后到，成功和冲突由工作台通知
         SaveResult::Pending => {}
     }
+}
+
+/// 编辑框有焦点时消费 ⇧⌥F。macOS 上这个组合同时会打出一个字符，一并丢掉，免得插进正文。
+fn consume_format_key(ui: &egui::Ui, editor: Option<egui::Id>) -> bool {
+    if !editor.is_some_and(|id| ui.memory(|m| m.has_focus(id))) {
+        return false;
+    }
+    ui.input_mut(|i| {
+        let hit = i.consume_key(egui::Modifiers::SHIFT | egui::Modifiers::ALT, egui::Key::F);
+        if hit {
+            i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+        }
+        hit
+    })
+}
+
+/// 格式化有结果了：提示用户，并把光标挪到格式化后的同一处。
+fn show_format_outcome(ctx: &egui::Context, wb: &mut Workbench, st: &mut UiState) {
+    let Some(outcome) = wb.take_format_outcome() else {
+        return;
+    };
+    st.msg = Some(match outcome {
+        FormatOutcome::Failed(e) => (e, true),
+        FormatOutcome::Unchanged => (wb.t("格式无需改动", "Already formatted").into(), false),
+        FormatOutcome::Applied { rel, before } => {
+            let after = wb
+                .active_tab()
+                .filter(|t| t.rel == rel)
+                .and_then(|t| t.edit.as_ref());
+            if let (Some(id), Some(edit)) = (st.editor, after) {
+                if let Some((lo, hi)) = char_range_at(ctx, id) {
+                    let map = |at| rd_workbench::editing::map_cursor(&before, &edit.text, at);
+                    set_char_range(ctx, id, map(lo), map(hi));
+                }
+            }
+            (
+                wb.t("已格式化（未保存）", "Formatted (not saved)").into(),
+                false,
+            )
+        }
+    });
 }
 
 /// 冲突对话框的决定：1 重新载入、2 覆盖、0 取消。对话框开着时活动项目或活动标签被换走，
@@ -1150,6 +1191,7 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
 
     // 面包屑与工具栏：文档视图切换（Markdown/HTML）、Diff 改动块跳转、查找、换行、在 VS Code 中打开、保存
     let save_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+    let format_key = consume_format_key(ui, st.editor);
     let mut open_source_at: Option<(String, usize)> = None;
     let mut doc_kind_cur = None;
     let mut view_mode = DocViewMode::Source;
@@ -1200,6 +1242,14 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
             mut hunk_delta,
             mut jump_src,
         ) = (save_key && editing, false, false, None, 0i32, false);
+        let mut format = format_key && editing;
+        let can_format = editing && !is_diff && rd_host::format::supports(&rel);
+        let formatting = wb.formatting();
+        let l_format = if formatting {
+            wb.t("格式化中…", "Formatting…")
+        } else {
+            wb.t("格式化", "Format")
+        };
         let (l_save, l_find, l_wrap, l_src, l_prev, l_split, l_open_src) = (
             wb.t("保存", "Save"),
             wb.t("查找", "Find"),
@@ -1222,6 +1272,15 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
                     save |= ui
                         .add_enabled(dirty, egui::Button::new(RichText::new(l_save).small()))
                         .on_hover_text("Ctrl/Cmd+S")
+                        .clicked();
+                }
+                if can_format {
+                    format |= ui
+                        .add_enabled(
+                            !formatting,
+                            egui::Button::new(RichText::new(l_format).small()),
+                        )
+                        .on_hover_text("Shift+Alt/Option+F")
                         .clicked();
                 }
                 if editing {
@@ -1331,11 +1390,16 @@ pub fn viewer(wb: &mut Workbench, st: &mut UiState, ui: &mut egui::Ui) {
         if save {
             save_active_edit(wb, st);
         }
+        if format {
+            st.msg = None;
+            wb.start_format();
+        }
     }
 
     if let Some((rel, ln)) = open_source_at {
         wb.open_file_at(&rel, ln, false);
     }
+    show_format_outcome(ui.ctx(), wb, st);
     if let Some((m, err)) = &st.msg {
         ui.add(
             egui::Label::new(RichText::new(m).small().color(if *err {

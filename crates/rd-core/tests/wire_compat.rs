@@ -272,6 +272,15 @@ fn samples() -> Vec<String> {
                 path: Some(s()),
             },
         ),
+        // 10.4
+        (
+            "Format",
+            R::Format {
+                project: s(),
+                path: s(),
+                text: s(),
+            },
+        ),
     ] {
         out.push(line(&format!("ProjectRequest::{name}"), m));
     }
@@ -343,6 +352,8 @@ fn samples() -> Vec<String> {
             },
         ),
         ("Status", P::Status(s())),
+        // 10.4
+        ("Formatted", P::Formatted { text: s() }),
     ] {
         out.push(line(&format!("ProjectResult::{name}"), m));
     }

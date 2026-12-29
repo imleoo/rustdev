@@ -6,6 +6,7 @@ use crate::{
     workspace::ProjectRoots,
 };
 use anyhow::{anyhow, bail, Result};
+use rd_core::msg;
 use rd_core::proto::{
     ProjectMeta, ProjectRequest, ProjectResult, PushPreview, SearchHit, BYTES_CHUNK,
     MAX_PREVIEW_BYTES,
@@ -201,6 +202,16 @@ async fn run(
         Q::ReadBytes { path, offset, .. } => {
             let (d, path) = at(roots, &path)?;
             blocking(move || read_bytes(&d, &path, offset)).await?
+        }
+        Q::Format { path, text, .. } => {
+            let (d, path) = at(roots, &path)?;
+            // 敏感名称远程看不到，也就不让它决定在哪个目录里跑格式化器
+            if hidden(&path) {
+                bail!("{}", msg!(FmtUnsupported, path));
+            }
+            R::Formatted {
+                text: crate::format::format(&d, &path, &text).await?,
+            }
         }
         Q::Status { .. } => ProjectResult::Status(git::status(&owned).await?),
         Q::DiffHead { path, .. } => {

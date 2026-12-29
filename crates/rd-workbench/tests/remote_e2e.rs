@@ -340,7 +340,7 @@ fn a_directory_can_be_browsed_created_opened_as_a_project_with_git_init_and_clos
 fn a_remote_workbench_covers_files_text_and_git_on_a_remote_host() {
     use rd_workbench::{
         remote::sync,
-        workbench::{PathResolution, PlanState, SaveResult, Workbench},
+        workbench::{FormatOutcome, PathResolution, PlanState, SaveResult, Workbench},
     };
     let w = world("ops");
     let demo = w.dir.join("demo");
@@ -410,6 +410,16 @@ fn a_remote_workbench_covers_files_text_and_git_on_a_remote_host() {
         std::fs::read_to_string(demo.join("src/new.rs")).unwrap(),
         "fn a() {}\n"
     );
+    // 格式化在宿主机上跑（真实的 rustfmt），只改缓冲，不落盘
+    wb.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "fn  a( ) {}\n".into();
+    wb.start_format();
+    drive(&mut wb, "远程格式化", &mut |wb| !wb.formatting());
+    let outcome = wb.take_format_outcome();
+    assert!(
+        matches!(outcome, Some(FormatOutcome::Applied { .. })),
+        "{outcome:?}"
+    );
+    assert!(!wb.has_unsaved(), "格式化后应与磁盘上的内容一致");
     wb.rename_entry("src/new.rs", "renamed.rs").unwrap();
     drive(&mut wb, "改名", &mut |wb| {
         wb.active_tab().is_some_and(|t| t.rel == "src/renamed.rs")

@@ -42,6 +42,7 @@ ProjectRequest::Search 110173017301
 ProjectRequest::ReadBytes 120173017301
 ProjectRequest::Status 130173
 ProjectRequest::DiffHead 140173010173
+ProjectRequest::Format 15017301730173
 ProjectResult::Failed 000173
 ProjectResult::Meta 010173010173010173010173010173014d0120010173
 ProjectResult::Path 020173
@@ -56,6 +57,7 @@ ProjectResult::Files 0a010173
 ProjectResult::Hits 0b010173010173
 ProjectResult::Bytes 0c010102
 ProjectResult::Status 0d0173
+ProjectResult::Formatted 0e0173
 HostMsg::Hello 000a
 HostMsg::Sessions 01010101730203010108050173
 HostMsg::Tools 02010173

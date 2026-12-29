@@ -77,6 +77,8 @@ struct Download {
 
 pub(super) struct RemoteSource {
     project: String,
+    /// 和这台宿主机协商出的协议小版本；还不知道时是 0
+    minor: u16,
     root: String,
     out: Vec<RemoteCmd>,
     dirs_asked: HashSet<String>,
@@ -122,6 +124,19 @@ impl RemoteSource {
         &self.root
     }
 
+    pub(super) fn minor(&self) -> u16 {
+        self.minor
+    }
+
+    pub(super) fn send_format(&mut self, path: String, text: String) {
+        let project = self.project.clone();
+        self.request(ProjectRequest::Format {
+            project,
+            path,
+            text,
+        });
+    }
+
     fn request(&mut self, req: ProjectRequest) {
         self.out.push(RemoteCmd::Request(req));
     }
@@ -150,6 +165,7 @@ impl Workbench {
         w.active_id = Some(id.to_string());
         w.remote = Some(Box::new(RemoteSource {
             project: id.to_string(),
+            minor: 0,
             root: String::new(),
             out: vec![],
             dirs_asked: HashSet::new(),
@@ -185,6 +201,13 @@ impl Workbench {
         self.remote.is_some()
     }
 
+    /// 连接协商出的协议小版本；据此决定能不能发新增的请求。
+    pub fn set_host_minor(&mut self, minor: u16) {
+        if let Some(r) = self.remote.as_mut() {
+            r.minor = minor;
+        }
+    }
+
     /// （重新）连上宿主机：在途的请求随旧连接作废，需要的内容重新要一遍。编辑缓冲和撤销记录不动。
     pub fn remote_connected(&mut self) {
         let Some(r) = self.remote.as_mut() else {
@@ -204,6 +227,7 @@ impl Workbench {
         r.plan_tx = None;
         r.search_asked = None;
         r.downloads.clear();
+        self.format.cancel();
         self.op = None;
         self.plan = PlanState::Idle;
         self.plan_rx = None;
@@ -552,6 +576,12 @@ impl Workbench {
             }
             (Q::DiffHead { path, .. }, R::Failed(e)) => {
                 self.set_diff(&path.unwrap_or_default(), None, Err(e));
+            }
+            (Q::Format { path, text, .. }, R::Formatted { text: out }) => {
+                self.on_formatted(&path, &text, Ok(out));
+            }
+            (Q::Format { path, text, .. }, R::Failed(e)) => {
+                self.on_formatted(&path, &text, Err(crate::lang::render(&e)));
             }
             (Q::CommitBase { .. }, R::CommitBase(base)) => self.on_commit_base(base),
             (Q::PushPlan { .. }, R::PushPlan(p)) => {
