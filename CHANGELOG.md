@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+## 0.4.10 (preview, 2026-12-30)
+
+Protocol 10.4, unchanged. No relay upgrade needed.
+
 ### Changed
 
 - **A session is removed from the host as soon as it ends**, so ended sessions no longer pile up in any list. The desktop UI closes its tab, so the last output and exit code are no longer kept there. A session whose processes could not all be ended stays listed. Needs an updated host.
