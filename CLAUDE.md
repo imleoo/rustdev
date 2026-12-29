@@ -53,6 +53,8 @@ scripts/publish-update.sh <版本> <目录>
 
 脚本生成签名清单,上传到 `server.yaml` 所指中继的 `/www/wwwroot/<域名>/rustdev/update/`,并回读核对。
 
+正式中继的版本还要把同一批文件传到 GitHub Release 作备用源（**同样先问用户**）：`gh release upload v<版本> <目录>/manifest.json <目录>/manifest.json.sig <安装包…>`。客户端只接受清单里 `relay` 与自身一致的备用包，测试中继的包不要传。
+
 5. 验收:用上一版客户端点“检查新版本”,能下载、安装,登录状态保留。脚本输出里的“跳过 <平台>”逐条确认是有意的。
 
 ### 限制

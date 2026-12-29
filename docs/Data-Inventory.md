@@ -26,6 +26,7 @@ Terminal input and output, project file contents, git diffs, and any path on the
 | Resend (email) | Recipient address, verification email body | A user requests an email code |
 | GitHub (api.github.com), only builds without an update key | The request itself: source IP and User-Agent (`rustdev-app/version` or `rustdev-host/version`); no account, email or device information | Only when the user taps "Check for updates" in the app or host UI; never automatically in the background |
 | The relay's web server (`/rustdev/update/`), builds with an update key | The request itself: source IP and User-Agent | At start-up, every few hours, and on "Check for updates" |
+| GitHub Releases (github.com and its download host), builds with an update key, only when the relay cannot serve the update | The request itself: source IP and User-Agent | Same times as the relay check, including in the background |
 | ~~Tencent Cloud SMS~~ | Nothing (phone sign-in was removed on 2026-12-20; no data is sent to this service) | — |
 
 ## 4. Data stored locally on host and phone

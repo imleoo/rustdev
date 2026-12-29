@@ -13,7 +13,7 @@ KEY="${RD_UPDATE_KEY_FILE:-$HOME/.config/rustdev/update.key}"
 [ -f "$KEY" ] || { echo "找不到签名私钥 ${KEY}" >&2; exit 1; }
 
 export PATH="$HOME/.cargo/bin:$PATH"
-( cd "$ROOT" && cargo run -q --release --locked -p rd-update --bin rd-release -- manifest "$VERSION" "$DIR" "$KEY" )
+( cd "$ROOT" && cargo run -q --release --locked -p rd-update --bin rd-release -- manifest "$VERSION" "$DIR" "$KEY" "$DOMAIN" )
 
 # 只传清单里列出的文件
 FILES=()
@@ -30,3 +30,4 @@ CODE="$(curl -s -o /dev/null -m 15 -w '%{http_code}' "https://$DOMAIN/rustdev/up
 [ "$CODE" = 200 ] || { echo "上传完成但 https://$DOMAIN/rustdev/update/manifest.json 返回 ${CODE}" >&2; exit 1; }
 curl -fsS -m 15 "https://$DOMAIN/rustdev/update/manifest.json" | cmp - "$DIR/manifest.json"
 echo "已发布 ${VERSION} 到 https://$DOMAIN/rustdev/update/"
+echo "备用源（正式版才做）：把 $DIR 里的 manifest.json、manifest.json.sig 和安装包传到 GitHub Release v${VERSION}"

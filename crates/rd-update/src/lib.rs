@@ -1,4 +1,5 @@
-//! 在线更新：从本包所连中继读签名清单，下载、校验，再交给 [`install`] 安装。
+//! 在线更新：先从本包所连中继读签名清单，中继不可用时改读 GitHub Release；
+//! 下载、校验，再交给 [`install`] 安装。
 //!
 //! 清单用离线保存的 Ed25519 私钥签名，服务器上只放签好的文件；公钥在构建时写进客户端。
 //! 协议见 docs/Auto-Update.md。
@@ -20,10 +21,16 @@ use std::{
 pub const MANIFEST: &str = "manifest.json";
 pub const SIGNATURE: &str = "manifest.json.sig";
 const MAX_MANIFEST: u64 = 64 * 1024;
+const NOT_PUBLISHED: &str = "中继上还没有发布更新清单";
+/// 备用源。
+const GITHUB: &str = "https://github.com/imleoo/rustdev/releases/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: String,
+    /// 这批安装包内置的中继（`域名[:端口]`）。从备用源更新时必须与本包一致。
+    #[serde(default)]
+    pub relay: String,
     /// 平台键（见 [`install::InstallKind::key`]，Android 是 `android-arm64`）→ 安装包
     pub artifacts: BTreeMap<String, Artifact>,
 }
@@ -35,11 +42,13 @@ pub struct Artifact {
     pub sha256: String,
 }
 
-/// 一个更新源：目录地址与验签公钥。
+/// 更新源：中继上的目录、备用的 Release 地址与验签公钥。
 #[derive(Debug, Clone)]
 pub struct Source {
     base: String,
     key: Vec<u8>,
+    relay: String,
+    github: Option<String>,
 }
 
 /// 查到的新版本。
@@ -47,7 +56,8 @@ pub struct Source {
 pub struct Update {
     pub version: String,
     pub artifact: Artifact,
-    url: String,
+    /// 按顺序尝试；内容都要过同一份大小与 SHA-256
+    urls: Vec<String>,
 }
 
 impl Source {
@@ -57,7 +67,10 @@ impl Source {
         if authority.is_empty() {
             return None;
         }
-        Source::new(&format!("https://{authority}/rustdev/update/"), key_hex)
+        let mut source = Source::new(&format!("https://{authority}/rustdev/update/"), key_hex)?;
+        source.relay = authority.to_string();
+        source.github = Some(GITHUB.to_string());
+        Some(source)
     }
 
     fn new(base: &str, key_hex: &str) -> Option<Source> {
@@ -65,18 +78,49 @@ impl Source {
         Some(Source {
             base: base.to_string(),
             key,
+            relay: String::new(),
+            github: None,
         })
     }
 
     /// 查 `platform` 有没有比 `current` 新的版本。同步阻塞。
+    ///
+    /// 中继给出了有效清单就以它为准；取不到或验不过才问备用源，备用源也不行时报中继的错误。
     pub fn check(&self, platform: &str, current: &str) -> Result<Option<Update>> {
-        let body = self.fetch_small(MANIFEST)?;
-        let sig = self.fetch_small(SIGNATURE)?;
+        let primary = self.check_at(&self.base, None, platform, current);
+        match (primary, &self.github) {
+            (Err(e), Some(github)) => self
+                .check_at(
+                    &format!("{github}latest/download/"),
+                    Some(github),
+                    platform,
+                    current,
+                )
+                .map_err(|_| e),
+            (result, _) => result,
+        }
+    }
+
+    /// `backup` 有值表示 `dir` 是备用源。
+    fn check_at(
+        &self,
+        dir: &str,
+        backup: Option<&str>,
+        platform: &str,
+        current: &str,
+    ) -> Result<Option<Update>> {
+        let body = fetch_small(dir, MANIFEST)?;
+        let sig = fetch_small(dir, SIGNATURE)?;
         let sig = hex::decode(String::from_utf8_lossy(&sig).trim()).context("签名不是十六进制")?;
         ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &self.key)
             .verify(&body, &sig)
             .map_err(|_| anyhow::anyhow!("更新清单签名不对，已拒绝"))?;
         let manifest: Manifest = serde_json::from_slice(&body).context("更新清单无法解析")?;
+        // 装了别的中继的包会换掉客户端内置的地址，登录随之失效
+        ensure!(
+            backup.is_none() || manifest.relay == self.relay,
+            "备用源的安装包属于另一个中继"
+        );
         if !is_newer(&manifest.version, current)? {
             return Ok(None);
         }
@@ -84,28 +128,39 @@ impl Source {
             return Ok(None);
         };
         ensure!(is_plain_name(&artifact.file), "安装包文件名不合法");
+        // 按版本 tag 取，不受检查与下载之间发了新版影响
+        let tagged =
+            |github: &str| format!("{github}download/v{}/{}", manifest.version, artifact.file);
+        let urls = match backup {
+            Some(github) => vec![tagged(github)],
+            None => std::iter::once(format!("{dir}{}", artifact.file))
+                .chain(self.github.as_deref().map(tagged))
+                .collect(),
+        };
         Ok(Some(Update {
-            url: format!("{}{}", self.base, artifact.file),
+            urls,
             version: manifest.version,
             artifact: artifact.clone(),
         }))
     }
+}
 
-    fn fetch_small(&self, name: &str) -> Result<Vec<u8>> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .into();
-        let mut resp = agent
-            .get(format!("{}{name}", self.base))
-            .call()
-            .with_context(|| format!("读取 {name} 失败"))?;
-        Ok(resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_MANIFEST)
-            .read_to_vec()?)
-    }
+fn fetch_small(dir: &str, name: &str) -> Result<Vec<u8>> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into();
+    let mut resp = match agent.get(format!("{dir}{name}")).call() {
+        Err(ureq::Error::StatusCode(404)) => bail!(NOT_PUBLISHED),
+        resp => resp.with_context(|| format!("读取 {name} 失败"))?,
+    };
+    // 很多站点对不存在的路径回 200 和首页
+    ensure!(resp.body().mime_type() != Some("text/html"), NOT_PUBLISHED);
+    Ok(resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_MANIFEST)
+        .read_to_vec()?)
 }
 
 impl Update {
@@ -123,23 +178,30 @@ impl Update {
             }
         }
         let part = dir.join(format!("{}.part", self.artifact.file));
-        let done = self.fetch_to(&part).and_then(|()| self.verify(&part));
-        if let Err(e) = done {
-            let _ = fs::remove_file(&part);
-            return Err(e);
+        let mut first_error = None;
+        for url in &self.urls {
+            match self.fetch_to(url, &part).and_then(|()| self.verify(&part)) {
+                Ok(()) => {
+                    fs::rename(&part, &dest)?;
+                    return Ok(dest);
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&part);
+                    first_error.get_or_insert(e);
+                }
+            }
         }
-        fs::rename(&part, &dest)?;
-        Ok(dest)
+        Err(first_error.context("没有下载地址")?)
     }
 
-    fn fetch_to(&self, path: &Path) -> Result<()> {
+    fn fetch_to(&self, url: &str, path: &Path) -> Result<()> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
             .build()
             .into();
-        let mut resp = agent.get(&self.url).call().context("下载安装包失败")?;
+        let mut resp = agent.get(url).call().context("下载安装包失败")?;
         // 多读一个字节就能发现超长内容，又不会被无限长的响应写满磁盘
         let mut body = resp.body_mut().as_reader().take(self.artifact.size + 1);
         std::io::copy(&mut body, &mut fs::File::create(path)?).context("下载中断")?;
