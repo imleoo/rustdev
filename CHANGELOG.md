@@ -10,6 +10,10 @@ Protocol 10.4.
 
 - **Code formatting in the desktop editor** (`Shift+Alt/Option+F` or the Format button), for local projects and remote hosts. It uses the formatter installed on the machine that holds the file (`docs/Editor-Format.md`); remote formatting needs a 10.4 host.
 
+### Fixed
+
+- **Opening a project attaches the sessions running in its folder**, including ones started from another device or `rd-host run`. They are matched by working directory; no protocol change.
+
 ## 0.4.8 (preview, 2026-12-29)
 
 Same protocol (10.3) as 0.4.5. Versions 0.4.6 and 0.4.7 were test builds and were not released.

@@ -7,7 +7,8 @@ use crate::{
     shell_panel, terminal, widgets,
 };
 use eframe::egui::{self, Color32, RichText};
-use rd_core::proto::{ExternalInfo, ExternalStatus};
+use rd_core::proto::{ExternalInfo, ExternalStatus, SessionInfo};
+use rd_workbench::terminals::owner_by_cwd;
 use rd_workbench::{
     remote::{self, AccountView, ClientCfg, HostEntry, Login, Remote, RemoteHost, Status},
     terminals::{assess, is_shell_tool, Assess, Caveat, TermSlot},
@@ -45,6 +46,31 @@ struct HostState {
     last_shell: HashMap<String, u64>,
     /// 上次浏览到的目录：下次打开对话框从这里继续；空串是对端主目录
     last_browse: String,
+}
+
+impl HostState {
+    /// 别处启动的会话没有归属记录：按工作目录认领。当前项目认领到了新的，就让两个面板重新跟随一次。
+    fn adopt(
+        &mut self,
+        sessions: &[SessionInfo],
+        roots: &[(String, String)],
+        current: Option<&str>,
+    ) {
+        for s in sessions {
+            if self.session_projects.contains_key(&s.id) {
+                continue;
+            }
+            let roots = roots.iter().map(|(id, root)| (id.as_str(), root.as_str()));
+            let Some(id) = owner_by_cwd(&s.cwd, roots) else {
+                continue;
+            };
+            self.session_projects.insert(s.id, id.to_string());
+            if current == Some(id) {
+                self.followed_project = None;
+                self.followed_shell_project = None;
+            }
+        }
+    }
 }
 
 /// 远程标签里和 AI 会话、目录选择有关的状态；文件、改动和编辑在标签自己的 [`Workbench`] 里。
@@ -1141,6 +1167,17 @@ impl RemoteUi {
             remote::sync(&mut t.wb, host);
             self.notices.extend(t.wb.take_notices());
         }
+        // 项目根要等对端的元数据回来才知道，所以放在上面同步之后
+        let roots: Vec<(String, String)> = tabs
+            .iter()
+            .filter(|t| t.entry.id == host.entry.id)
+            .filter_map(|t| Some((t.st.project.clone()?, t.wb.root_display()?)))
+            .collect();
+        self.hosts.entry(host.entry.id.clone()).or_default().adopt(
+            &host.sessions,
+            &roots,
+            tabs[i].st.project.as_deref(),
+        );
         host.drop_events();
         if let Some(p) = goto {
             self.show_project(&p);
