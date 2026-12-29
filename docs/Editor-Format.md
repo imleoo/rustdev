@@ -1,6 +1,6 @@
 # Editor code formatting
 
-Status: implemented (protocol 10.4), unreleased.
+Status: released in 0.4.9 (protocol 10.4).
 
 `Shift+Alt/Option+F` (with the editor focused) or the Format button pipes the editor buffer through the formatter installed on the machine that holds the file. No formatter is bundled and no LSP client is used.
 
