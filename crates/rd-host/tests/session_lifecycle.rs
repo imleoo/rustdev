@@ -133,7 +133,7 @@ fn fill_input_queue(s: &Session) {
 }
 
 #[test]
-fn exited_sessions_give_back_their_pty_and_threads_but_keep_the_screen() {
+fn exited_sessions_give_back_their_pty_and_threads_and_leave_the_manager() {
     let _g = serial();
     let m = SessionManager::new();
     let base = wait_fds_at_most(0, 0);
@@ -150,14 +150,17 @@ fn exited_sessions_give_back_their_pty_and_threads_but_keep_the_screen() {
     for s in &sessions {
         assert!(wait_until(5, || !s.is_running()), "会话没有退出");
     }
-    // 会话对象仍然被管理器保留（手机还要看历史），但终端设备与读写线程都要还回去
+    // 这里还持有着会话对象（相当于挂接中的连接），终端设备与读写线程也要还回去
     let after = wait_fds_at_most(base, 5);
     assert!(
         after <= base,
         "已退出的会话仍占着描述符：基线 {base}，现在 {after}"
     );
-    assert_eq!(m.list().len(), 6);
-    // 画面和退出码保留：之后挂接的客户端仍能看到最后的输出
+    assert!(
+        wait_until(5, || m.list().is_empty()),
+        "结束的会话应从列表消失"
+    );
+    // 已经持有会话对象的连接仍能拿到画面和退出码
     let mut late = sessions[3].attach(24, 80).unwrap();
     assert_eq!(late.exited, Some(Some(0)));
     assert!(
@@ -1001,7 +1004,7 @@ fn a_dead_sessions_pid_is_never_signalled_again() {
         s.kill_with_grace(Duration::from_millis(1)).unwrap();
     }
     drop(s);
-    assert!(m.remove(m.list()[0].id));
+    assert!(wait_until(5, || m.list().is_empty()));
 }
 
 #[test]

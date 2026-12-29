@@ -1507,19 +1507,20 @@ impl SessionManager {
         Ok(s)
     }
 
+    /// 取注册表，顺手删掉已经结束的会话记录。没收尾干净的（进程组里还有成员、强制结束失败）保留，
+    /// 否则就没有入口再去结束它了。还挂接着的连接自己持有会话对象，不受影响。
+    fn live(&self) -> std::sync::MutexGuard<'_, Registry> {
+        let mut reg = self.reg.lock().unwrap();
+        reg.sessions.retain(|_, s| !s.is_settled());
+        reg
+    }
+
     pub fn get(&self, id: u64) -> Option<Arc<Session>> {
-        self.reg.lock().unwrap().sessions.get(&id).cloned()
+        self.live().sessions.get(&id).cloned()
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
-        let mut v: Vec<_> = self
-            .reg
-            .lock()
-            .unwrap()
-            .sessions
-            .values()
-            .map(|s| s.info())
-            .collect();
+        let mut v: Vec<_> = self.live().sessions.values().map(|s| s.info()).collect();
         v.sort_by_key(|i| i.id);
         v
     }
@@ -1529,9 +1530,7 @@ impl SessionManager {
     /// 客户端据此显示“已结束”并去掉结束按钮，用户就没有办法再试了。这里让它继续显示为运行中，保留结束入口。
     pub fn list_for_clients(&self) -> Vec<SessionInfo> {
         let mut v: Vec<_> = self
-            .reg
-            .lock()
-            .unwrap()
+            .live()
             .sessions
             .values()
             .map(|s| {

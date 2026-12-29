@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+### Changed
+
+- **A session is removed from the host as soon as it ends**, so ended sessions no longer pile up in any list. The desktop UI closes its tab, so the last output and exit code are no longer kept there. A session whose processes could not all be ended stays listed. Needs an updated host.
+- **The app lists offline hosts in a collapsed group** and refreshes the session list while it is open.
+
 ## 0.4.9 (preview, 2026-12-29)
 
 Protocol 10.4; works with 10.3. No relay upgrade needed.

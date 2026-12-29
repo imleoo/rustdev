@@ -787,7 +787,7 @@ async fn killing_a_detached_session_pushes_a_finished_session_list() {
     timeout(T, async {
         loop {
             match m.recv::<HostMsg>().await.unwrap() {
-                HostMsg::Sessions(list) if list.iter().any(|s| s.id == session && !s.running) => {
+                HostMsg::Sessions(list) if list.iter().all(|s| s.id != session) => {
                     break;
                 }
                 HostMsg::Error(e) => panic!("结束会话失败：{e}"),

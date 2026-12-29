@@ -43,4 +43,19 @@ void main() {
     await t.pump();
     expect(find.text('需要确认'), findsNothing);
   });
+
+  testWidgets('停在列表页时定时刷新，电脑上结束的会话会自己消失；离开后停止', (t) async {
+    final net = FakeNet();
+    final r = RemoteTerminal(params: params, connector: net.connect);
+    await r.connect();
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    int lists() => net.current.calls.where((c) => c == 'listSessions').length;
+    final before = lists();
+    await t.pump(const Duration(seconds: 5));
+    expect(lists(), before + 1);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 10));
+    expect(lists(), before + 1);
+    r.close();
+  });
 }

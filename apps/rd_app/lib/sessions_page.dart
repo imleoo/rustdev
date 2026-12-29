@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'remote_terminal.dart';
@@ -21,15 +23,21 @@ class SessionsPage extends StatefulWidget {
 
 class _SessionsPageState extends State<SessionsPage> {
   RemoteTerminal get r => widget.remote;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
     r.lastError.addListener(_showError);
+    // 宿主机不主动推送列表：会话在电脑上结束后，靠这里定时刷新让它消失
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) r.refreshSessions();
+    });
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
     r.lastError.removeListener(_showError);
     super.dispose();
   }
