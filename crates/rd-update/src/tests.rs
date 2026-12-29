@@ -33,8 +33,13 @@ fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
                 Some((_, body)) => ("200 OK", body.clone()),
                 None => ("404 Not Found", vec![]),
             };
+            let kind = if body.starts_with(b"<") {
+                "text/html; charset=utf-8"
+            } else {
+                "application/octet-stream"
+            };
             let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             let _ = stream.write_all(head.as_bytes());
@@ -47,6 +52,7 @@ fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
 fn published(version: &str, file: &str, listed: &[u8], served: &[u8]) -> (Source, String) {
     let manifest = Manifest {
         version: version.into(),
+        relay: String::new(),
         artifacts: [(
             "test".to_string(),
             Artifact {
@@ -92,6 +98,123 @@ fn same_or_older_version_is_not_offered() {
     assert!(source.check("test", "1.2.0").unwrap().is_none());
     assert!(source.check("test", "1.10.0").unwrap().is_none());
     assert!(source.check("other-platform", "1.0.0").unwrap().is_none());
+}
+
+#[test]
+fn relay_without_a_manifest_says_nothing_is_published() {
+    let key = hex::encode(keypair().public_key());
+    // 一种回 404，一种像单页应用那样对任何路径都回首页
+    let page = [
+        b"<!doctype html>".to_vec(),
+        vec![b' '; MAX_MANIFEST as usize],
+    ]
+    .concat();
+    for files in [vec![], vec![(MANIFEST, page)]] {
+        let source = Source::new(&serve(files), &key).unwrap();
+        let err = source.check("test", "1.0.0").unwrap_err();
+        assert!(err.to_string().contains("还没有发布"), "{err}");
+    }
+}
+
+/// 一个 GitHub Release 布局的备用源：清单在 latest/download，安装包按版本 tag 取。
+fn github(key: &Ed25519KeyPair, version: &str, relay: &str, package: &[u8]) -> String {
+    let manifest = Manifest {
+        version: version.into(),
+        relay: relay.into(),
+        artifacts: [(
+            "test".to_string(),
+            Artifact {
+                file: "app.zip".into(),
+                size: package.len() as u64,
+                sha256: hex::encode(Sha256::digest(package)),
+            },
+        )]
+        .into(),
+    };
+    let body = serde_json::to_vec(&manifest).unwrap();
+    let sig = hex::encode(key.sign(&body)).into_bytes();
+    let tagged = format!("download/v{version}/app.zip").leak();
+    serve(vec![
+        ("latest/download/manifest.json", body),
+        ("latest/download/manifest.json.sig", sig),
+        (tagged, package.to_vec()),
+    ])
+}
+
+/// 中继地址上只有 `files`，备用源是 `github`。
+fn with_fallback(
+    key: &Ed25519KeyPair,
+    files: Vec<(&'static str, Vec<u8>)>,
+    github: String,
+) -> Source {
+    let mut source = Source::new(&serve(files), &hex::encode(key.public_key())).unwrap();
+    source.relay = "relay.example".into();
+    source.github = Some(github);
+    source
+}
+
+#[test]
+fn github_is_used_when_the_relay_fails() {
+    let key = keypair();
+    let backup = github(&key, "2.0.0", "relay.example", b"from github");
+    let source = with_fallback(&key, vec![], backup);
+    let update = source.check("test", "1.0.0").unwrap().unwrap();
+    let dir = scratch("fallback");
+    assert_eq!(
+        fs::read(update.download(&dir).unwrap()).unwrap(),
+        b"from github"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn github_package_built_for_another_relay_is_not_offered() {
+    let key = keypair();
+    let backup = github(&key, "2.0.0", "other.example", b"x");
+    let source = with_fallback(&key, vec![], backup);
+    let err = source.check("test", "1.0.0").unwrap_err();
+    assert!(err.to_string().contains("还没有发布"), "{err}");
+}
+
+#[test]
+fn github_is_not_asked_when_the_relay_answers() {
+    let key = keypair();
+    let body = serde_json::to_vec(&Manifest {
+        version: "1.0.0".into(),
+        relay: "relay.example".into(),
+        artifacts: Default::default(),
+    })
+    .unwrap();
+    let sig = hex::encode(key.sign(&body)).into_bytes();
+    let backup = github(&key, "2.0.0", "relay.example", b"x");
+    let source = with_fallback(&key, vec![(MANIFEST, body), (SIGNATURE, sig)], backup);
+    assert!(source.check("test", "1.0.0").unwrap().is_none());
+}
+
+#[test]
+fn package_missing_on_the_relay_is_downloaded_from_github() {
+    let key = keypair();
+    let body = serde_json::to_vec(&Manifest {
+        version: "2.0.0".into(),
+        relay: "relay.example".into(),
+        artifacts: [(
+            "test".to_string(),
+            Artifact {
+                file: "app.zip".into(),
+                size: 5,
+                sha256: hex::encode(Sha256::digest(b"build")),
+            },
+        )]
+        .into(),
+    })
+    .unwrap();
+    let sig = hex::encode(key.sign(&body)).into_bytes();
+    let backup = github(&key, "2.0.0", "relay.example", b"build");
+    let source = with_fallback(&key, vec![(MANIFEST, body), (SIGNATURE, sig)], backup);
+    let update = source.check("test", "1.0.0").unwrap().unwrap();
+    let dir = scratch("mirror");
+    assert_eq!(fs::read(update.download(&dir).unwrap()).unwrap(), b"build");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

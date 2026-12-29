@@ -8,7 +8,7 @@ use std::{fs, io::Write, path::Path};
 
 const USAGE: &str = "usage:
   rd-release keygen <私钥文件>
-  rd-release manifest <版本号> <安装包目录> <私钥文件>";
+  rd-release manifest <版本号> <安装包目录> <私钥文件> <中继域名>";
 
 fn load(path: &str) -> Result<Ed25519KeyPair> {
     let text = fs::read_to_string(path).with_context(|| format!("读不到私钥 {path}"))?;
@@ -34,7 +34,7 @@ fn keygen(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn manifest(version: &str, dir: &str, key: &str) -> Result<()> {
+fn manifest(version: &str, dir: &str, key: &str, relay: &str) -> Result<()> {
     let key = load(key)?;
     let dir = Path::new(dir);
     let names = [
@@ -69,6 +69,7 @@ fn manifest(version: &str, dir: &str, key: &str) -> Result<()> {
     ensure!(!artifacts.is_empty(), "目录里没有任何安装包");
     let body = serde_json::to_vec_pretty(&Manifest {
         version: version.into(),
+        relay: relay.into(),
         artifacts,
     })?;
     fs::write(dir.join(MANIFEST), &body)?;
@@ -81,7 +82,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["keygen", path] => keygen(path),
-        ["manifest", version, dir, key] => manifest(version, dir, key),
+        ["manifest", version, dir, key, relay] => manifest(version, dir, key, relay),
         _ => bail!("{USAGE}"),
     }
 }

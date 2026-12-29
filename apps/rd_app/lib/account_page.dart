@@ -137,7 +137,7 @@ class _AccountPageState extends State<AccountPage> {
         await SelfUpdate.instance.prompt(update);
       }
     } catch (e) {
-      if (mounted) _snack('检查新版本失败：$e');
+      if (mounted) _snack('检查新版本失败：${shortError(e)}');
     }
   }
 

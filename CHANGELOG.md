@@ -4,9 +4,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+## 0.4.8 (preview, 2026-12-29)
+
+Same protocol (10.3) as 0.4.5. Versions 0.4.6 and 0.4.7 were test builds and were not released.
+
 ### Added
 
 - **Online update for every client** (`docs/Auto-Update.md`): builds that carry an update public key download signed packages from their relay, verify them and install on request (Android, macOS, Windows, Linux; `update` subcommand in `rd-host`, `rd-host-tui`, `rd-cli`). Older installs need one manual update first.
+
+### Fixed
+
+- Checking for updates on a relay with nothing published now says so, instead of showing a "response body is larger than request limit" error with a backtrace.
+- **Update source fallback**: the relay comes first; if it cannot serve the update, clients read the latest GitHub release, accepting only packages built for their own relay.
 
 ## 0.4.5 (preview, 2026-12-28)
 
