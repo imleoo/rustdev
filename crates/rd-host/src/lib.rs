@@ -3,6 +3,7 @@ pub mod clone;
 pub mod config;
 pub mod external;
 pub mod files;
+pub mod format;
 pub mod git;
 pub mod git_write;
 pub mod handler;

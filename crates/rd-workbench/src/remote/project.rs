@@ -11,6 +11,7 @@ pub fn sync(wb: &mut Workbench, host: &mut RemoteHost) {
     let Some(project) = wb.active_project_id().map(str::to_string) else {
         return;
     };
+    wb.set_host_minor(host.minor);
     for ev in host.take_events(&project) {
         wb.on_remote(ev);
     }

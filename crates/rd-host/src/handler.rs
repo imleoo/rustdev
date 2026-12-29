@@ -150,6 +150,8 @@ async fn loop_messages(
             }
         }
     });
+    // 每条连接同时最多跑几个格式化器
+    let formats = Arc::new(tokio::sync::Semaphore::new(2));
     let worker = tokio::spawn({
         let (mgr, tools, projects, ext) =
             (mgr.clone(), tools.clone(), projects.clone(), ext.clone());
@@ -198,6 +200,22 @@ async fn loop_messages(
                         continue;
                     }
                     if let ClientMsg::ProjectReq { id, req } = &msg {
+                        // 格式化最长要跑十几秒，单独跑：不堵读取，也不堵保存和推送
+                        if matches!(req, ProjectRequest::Format { .. }) {
+                            let Ok(permit) = formats.clone().try_acquire_owned() else {
+                                conn.send(&project_refused(*id)).await?;
+                                continue;
+                            };
+                            let (projects, notices) = (projects.clone(), notices.clone());
+                            let (id, req) = (*id, req.clone());
+                            tokio::spawn(async move {
+                                let result =
+                                    project_ops::handle(&projects, &mut Default::default(), req).await;
+                                let _ = notices.send(vec![HostMsg::ProjectReply { id, result }]).await;
+                                drop(permit);
+                            });
+                            continue;
+                        }
                         if req.is_write() {
                             if write_tx.try_send((*id, req.clone())).is_err() {
                                 conn.send(&project_refused(*id)).await?;

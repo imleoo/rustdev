@@ -33,6 +33,23 @@ pub fn indent_unit(text: &str) -> String {
     }
 }
 
+/// 格式化前光标在字符下标 `pos`，返回它在格式化后文本里的下标。格式化主要改空白，
+/// 所以按“光标前有几个非空白字符”对位；光标原来在一段空白之后（行首缩进后）时也停在对应空白之后。
+pub fn map_cursor(before: &str, after: &str, pos: usize) -> usize {
+    let head: Vec<char> = before.chars().take(pos).collect();
+    let solid = head.iter().filter(|c| !c.is_whitespace()).count();
+    let past_space = head.last().is_some_and(|c| c.is_whitespace());
+    let (mut seen, mut at) = (0, 0);
+    for c in after.chars() {
+        if seen == solid && !(past_space && c.is_whitespace()) {
+            break;
+        }
+        seen += usize::from(!c.is_whitespace());
+        at += 1;
+    }
+    at
+}
+
 fn line_start_of(chars: &[char], pos: usize) -> usize {
     chars[..pos.min(chars.len())]
         .iter()
@@ -219,6 +236,18 @@ pub fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<std::o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cursor_follows_the_same_character_across_reformatting() {
+        let (a, b) = ("fn  a( ){let x=1;}", "fn a() {\n    let x = 1;\n}");
+        let at = |s: &str, needle: &str| s.find(needle).unwrap();
+        assert_eq!(map_cursor(a, b, at(a, "x=")), at(b, "x ="));
+        assert_eq!(map_cursor(a, b, at(a, "=1") + 1), at(b, "= 1") + 1);
+        assert_eq!(map_cursor(a, b, 0), 0);
+        assert_eq!(map_cursor(a, b, a.len()), b.len());
+        // 中文按字符计
+        assert_eq!(map_cursor("中 =1", "中 = 1", 2), 2);
+    }
 
     #[test]
     #[allow(clippy::single_range_in_vec_init)] // 期望值就是“只有一处匹配”

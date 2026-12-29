@@ -4560,6 +4560,60 @@ mod tests {
         (ctx, app)
     }
 
+    /// ⇧⌥F 用本机的 rustfmt 格式化编辑缓冲：不落盘，macOS 上随组合键打出的字符也不能进正文。
+    #[test]
+    fn the_format_shortcut_formats_the_buffer_without_saving() {
+        let (ctx, mut app) = app_with_a_project("format-key");
+        let file = "a-file-with-a-rather-long-name-to-widen-the-tree.rs";
+        app.wb.open_file(file);
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        app.wb.begin_edit().expect("进入编辑");
+        app.wb.active_tab_mut().unwrap().edit.as_mut().unwrap().text = "fn  mine( ) {}\n".into();
+        let path = app.wb.project_dir().unwrap().join(file);
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        let editor = app.ui_state.editor.expect("编辑框已显示");
+        ctx.memory_mut(|m| m.request_focus(editor));
+        frame(&ctx, &mut app, 1400.0, 900.0);
+
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            events: vec![
+                egui::Event::Key {
+                    key: egui::Key::F,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::SHIFT | egui::Modifiers::ALT,
+                },
+                egui::Event::Text("Ï".into()),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.layout(ui, None))
+            .textures_delta
+            .clear();
+        let buffer = |app: &App| {
+            let t = app.wb.active_tab().unwrap();
+            t.edit.as_ref().unwrap().text.clone()
+        };
+        for _ in 0..500 {
+            app.wb.tick();
+            frame(&ctx, &mut app, 1400.0, 900.0);
+            if !app.wb.formatting() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(buffer(&app), "fn mine() {}\n", "{:?}", app.ui_state.msg);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), on_disk);
+
+        app.stop();
+    }
+
     /// ⌘S 以前在快捷键分派里被消费、结果被丢掉：磁盘上的文件被改过时没有冲突对话框，也没有任何提示。
     #[test]
     fn the_save_shortcut_reports_conflicts_and_is_blocked_by_open_dialogs() {

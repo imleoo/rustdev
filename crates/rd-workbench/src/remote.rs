@@ -410,7 +410,8 @@ impl Remote {
 // ───────────────────────────── 连接 ─────────────────────────────
 
 enum ConnEvent {
-    Ready,
+    /// 连上了，带协商出的协议小版本
+    Ready(u16),
     Msg(Box<HostMsg>),
     Closed(String),
 }
@@ -485,7 +486,7 @@ async fn run_conn(
             return;
         }
     };
-    let _ = ev.send(ConnEvent::Ready);
+    let _ = ev.send(ConnEvent::Ready(m.peer.minor));
     notify();
     let reason = loop {
         tokio::select! {
@@ -599,6 +600,8 @@ pub struct RemoteHost {
     conn: Conn,
     notify: Notify,
     pub status: Status,
+    /// 协商出的协议小版本
+    minor: u16,
     pub tools: Vec<String>,
     pub sessions: Vec<SessionInfo>,
     pub sessions_loaded: bool,
@@ -636,6 +639,7 @@ impl RemoteHost {
             conn,
             notify,
             status: Status::Connecting,
+            minor: 0,
             tools: vec![],
             sessions: vec![],
             sessions_loaded: false,
@@ -885,7 +889,8 @@ impl RemoteHost {
         while let Ok(ev) = self.conn.rx.try_recv() {
             match ev {
                 _ if self.dead => {} // 连接已作废：Ready、Closed 也不能再改状态（比如把“换会话没有应答”的原因覆盖掉）
-                ConnEvent::Ready => {
+                ConnEvent::Ready(minor) => {
+                    self.minor = minor;
                     self.status = Status::Ready;
                     self.refresh_all();
                 }
