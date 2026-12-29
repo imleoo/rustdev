@@ -4,7 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
-Protocol 10.4.
+## 0.4.9 (preview, 2026-12-29)
+
+Protocol 10.4; works with 10.3. No relay upgrade needed.
 
 ### Added
 
