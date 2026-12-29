@@ -191,6 +191,23 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Widget _hostCard(AccountDevice h) => Card(
+        child: Opacity(
+          opacity: h.online ? 1.0 : 0.65,
+          child: ListTile(
+            leading: Icon(h.online ? Icons.computer : Icons.computer_outlined, color: h.online ? Colors.greenAccent : null),
+            title: Text(h.name),
+            subtitle: Text(
+                _connecting == h.idHex ? '正在连接…' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
+                style: const TextStyle(fontSize: 12)),
+            trailing: _connecting == h.idHex
+                ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : (h.online ? const Icon(Icons.chevron_right) : null),
+            onTap: () => _open(h),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final hosts = (_devices ?? const <AccountDevice>[]).where((d) => d.isHost).toList();
@@ -225,21 +242,17 @@ class _HomePageState extends State<HomePage> {
                 child: Text('还没有宿主机。\n\n打开要被控制电脑上的 RustDev 宿主机程序，窗口里会显示一个 8 位数字设备码；点右下角“添加宿主机”输入即可。'),
               ),
             for (final h in hosts)
-              Card(
-                child: Opacity(
-                  opacity: h.online ? 1.0 : 0.65,
-                  child: ListTile(
-                    leading: Icon(h.online ? Icons.computer : Icons.computer_outlined, color: h.online ? Colors.greenAccent : null),
-                    title: Text(h.name),
-                    subtitle: Text(
-                        _connecting == h.idHex ? '正在连接…' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
-                        style: const TextStyle(fontSize: 12)),
-                    trailing: _connecting == h.idHex
-                        ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                        : (h.online ? const Icon(Icons.chevron_right) : null),
-                    onTap: () => _open(h),
-                  ),
-                ),
+              if (h.online) _hostCard(h),
+            if (hosts.any((h) => !h.online))
+              ExpansionTile(
+                title: Text('离线 (${hosts.where((h) => !h.online).length})'),
+                shape: const Border(),
+                tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+                childrenPadding: EdgeInsets.zero,
+                children: [
+                  for (final h in hosts)
+                    if (!h.online) _hostCard(h),
+                ],
               ),
           ],
         ),

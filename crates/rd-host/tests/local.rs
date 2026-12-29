@@ -10,7 +10,10 @@ use rd_host::{
 };
 use std::{
     collections::HashMap,
-    os::unix::fs::{symlink, PermissionsExt},
+    os::{
+        fd::AsFd,
+        unix::fs::{symlink, PermissionsExt},
+    },
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -364,7 +367,23 @@ async fn bind_does_not_steal_from_a_live_host_but_cleans_a_stale_socket() {
     let e = local::bind(&sock).unwrap_err();
     assert!(format!("{e:#}").contains("已有 host"), "{e:#}");
 
-    drop(live); // 监听器关闭后 socket 文件仍在，但没有人在监听
+    // 并行测试启动子进程时，子进程在 exec 之前持有监听描述符的副本：原监听器关了也还连得上。
+    // 这里直接造一个副本，让这种情况每次都出现
+    let copy = live.as_fd().try_clone_to_owned().unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(copy);
+    });
+
+    drop(live); // 监听器关闭后 socket 文件仍在，等最后一个副本也关掉就没有人在监听了
+    timeout(Duration::from_secs(10), async {
+        while UnixStream::connect(&sock).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("old listener never went away");
+    release.join().unwrap();
     assert!(sock.exists());
     let _again = local::bind(&sock).expect("stale socket should be replaced");
 }

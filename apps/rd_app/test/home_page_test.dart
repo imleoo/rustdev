@@ -20,14 +20,16 @@ class _FakeApi implements RustLibApi {
   int connects = 0;
   final claimedCodes = <String>[];
   final deviceNames = <String>[];
+  var offlineHosts = <AccountDevice>[];
 
 
   @override
   Future<AccountStatus> crateApiAccountAccountStatus({required AccountParams params}) async => const AccountStatus(loggedIn: true);
 
   @override
-  Future<List<AccountDevice>> crateApiAccountAccountDevices({required AccountParams params}) async => const [
-        AccountDevice(idHex: 'aa', name: 'my-mac', isHost: true, fingerprint: 'f1', online: true, isSelf: false, added: 0),
+  Future<List<AccountDevice>> crateApiAccountAccountDevices({required AccountParams params}) async => [
+        ...offlineHosts,
+        const AccountDevice(idHex: 'aa', name: 'my-mac', isHost: true, fingerprint: 'f1', online: true, isSelf: false, added: 0),
       ];
 
   @override
@@ -86,6 +88,19 @@ void main() {
     expect(find.byType(SnackBar), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('离线宿主机收进折叠分组，展开后仍能看到', (t) async {
+    api.offlineHosts = const [AccountDevice(idHex: 'bb', name: 'old-pc', isHost: true, fingerprint: 'f2', online: false, isSelf: false, added: 0)];
+    addTearDown(() => api.offlineHosts = []);
+    await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
+    await t.pumpAndSettle();
+    expect(find.text('my-mac'), findsOneWidget);
+    expect(find.text('old-pc'), findsNothing);
+    await t.tap(find.text('离线 (1)'));
+    await t.pumpAndSettle();
+    expect(find.text('old-pc'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('添加宿主机可取消或提交，关闭动画期间输入框仍可用', (t) async {
     await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
     await t.pumpAndSettle();

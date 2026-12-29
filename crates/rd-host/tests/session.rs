@@ -425,6 +425,22 @@ async fn manager_lists_and_removes() {
 }
 
 #[tokio::test]
+async fn ended_sessions_leave_the_manager() {
+    let m = SessionManager::new();
+    let keep = m.create("keep", sh("sleep 30")).unwrap();
+    let exits = m.create("exits", sh("exit 0")).unwrap();
+    let killed = m.create("killed", sh("sleep 30")).unwrap();
+    killed.kill().unwrap();
+    assert!(wait_until(10, || exits.is_settled() && killed.is_settled()).await);
+
+    let ids: Vec<_> = m.list_for_clients().iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![keep.id]);
+    assert_eq!(m.list().len(), 1);
+    assert!(m.get(exits.id).is_none() && m.get(killed.id).is_none());
+    keep.kill().unwrap();
+}
+
+#[tokio::test]
 async fn screen_mode_follows_the_program_into_and_out_of_the_alternate_screen() {
     let m = SessionManager::new();
 

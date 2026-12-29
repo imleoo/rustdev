@@ -2050,10 +2050,9 @@ mod tests {
         assert_ne!(first, next, "退出后按 t 应新建会话");
         assert!(ended.contains("t new session") && !ended.contains("Keys go to the tool"));
         assert_eq!(app.terms.meta(next).unwrap().cwd.as_ref(), Some(&root));
+        // 结束的会话已经删掉，切换会话只剩新建的这一个
         app.on_key(ctrl(']'));
         app.on_key(key('N'));
-        assert_eq!(app.terms.active_id(), Some(first));
-        app.on_key(key('n'));
         assert_eq!(app.terms.active_id(), Some(next));
         app.stop();
     }

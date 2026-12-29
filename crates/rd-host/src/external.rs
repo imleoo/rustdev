@@ -2727,17 +2727,17 @@ mod tests {
         assert!(e.starts_with("not found"), "{e}");
         assert!(fake.terminated().is_empty());
 
-        // 会话结束后 PTY 已经放掉（历史画面还在管理器里），终端名随时会被别的终端复用——
+        // 会话结束后 PTY 已经放掉，终端名随时会被别的终端复用——
         // 它不能再排除，复用这个名字的外部工具要能被发现
         own.kill().unwrap();
         for _ in 0..250 {
-            if !own.is_running() {
+            if own.is_settled() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(!own.is_running(), "会话应当已经结束");
-        assert_eq!(mgr.list().len(), 1, "历史会话还在管理器里");
+        assert!(own.is_settled(), "会话应当已经结束");
+        assert!(mgr.list().is_empty(), "结束的会话应从管理器里删掉");
         assert!(
             mgr.ttys().is_empty(),
             "结束的会话不再占用终端名：{:?}",
