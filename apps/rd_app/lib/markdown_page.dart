@@ -9,6 +9,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'code_highlight.dart';
 import 'image_page.dart';
 import 'remote_terminal.dart';
+import 'i18n.dart';
 
 bool isMarkdownName(String name) {
   final n = name.toLowerCase();
@@ -89,7 +90,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
       if (f.binary) {
         setState(() {
           _loading = false;
-          _loadError = '这不是文本文件（${f.size} 字节）';
+          _loadError = tr('这不是文本文件（${f.size} 字节）', 'Not a text file (${f.size} bytes)');
         });
         return;
       }
@@ -100,9 +101,9 @@ class _MarkdownPageState extends State<MarkdownPage> {
       } on FormatException {
         // 有损解码后再保存会改坏原文，所以只读
         text = const Utf8Decoder(allowMalformed: true).convert(f.data);
-        reason = '文件不是 UTF-8 编码，只能查看';
+        reason = tr('文件不是 UTF-8 编码，只能查看', 'The file is not UTF-8; view only');
       }
-      if (f.truncated) reason = '文件有 ${f.size} 字节，超过 1 MB，只显示开头，只能查看';
+      if (f.truncated) reason = tr('文件有 ${f.size} 字节，超过 1 MB，只显示开头，只能查看', 'The file is ${f.size} bytes, over 1 MB; only the beginning is shown, view only');
       _text.removeListener(_onChanged);
       _text.text = text;
       _text.addListener(_onChanged);
@@ -136,19 +137,19 @@ class _MarkdownPageState extends State<MarkdownPage> {
         final r = await widget.remote.readFile(widget.project, widget.path);
         // 读回期间用户可能已经放弃修改并退出了：不能再发起写入，否则会把用户明确放弃的内容写到宿主机
         if (!mounted || _abandoned) return;
-        if (r.binary || r.truncated || r.rev.isEmpty) throw '无法确认保存结果：宿主机上的文件现在不是完整的文本';
+        if (r.binary || r.truncated || r.rev.isEmpty) throw tr('无法确认保存结果：宿主机上的文件现在不是完整的文本', 'Cannot confirm the save: the file on the host is no longer complete text');
         final String remote;
         try {
           remote = utf8.decode(r.data); // 严格解码：有损解码会把不同内容看成相同
         } on FormatException {
-          throw '无法确认保存结果：宿主机上的文件不是有效的 UTF-8';
+          throw tr('无法确认保存结果：宿主机上的文件不是有效的 UTF-8', 'Cannot confirm the save: the file on the host is not valid UTF-8');
         }
         if (remote == unknown) {
           // 上次其实成功了
           _rev = r.rev;
           _saved = remote;
         } else if (remote != _saved && !overwrite) {
-          throw 'conflict: 宿主机上的文件在保存期间被改过';
+          throw tr('conflict: 宿主机上的文件在保存期间被改过', 'conflict: the file on the host changed while saving');
         }
         base = r.rev;
         verified = true;
@@ -159,7 +160,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
           _saved = text;
           if (!mounted) return;
           setState(() {});
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已保存'), duration: Duration(seconds: 2)));
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('已保存', 'Saved')), duration: Duration(seconds: 2)));
           return;
         }
       }
@@ -176,7 +177,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
         _rev = w.rev;
         _saved = text;
       });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已保存（${w.size} 字节）'), duration: const Duration(seconds: 2)));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('已保存（${w.size} 字节）', 'Saved (${w.size} bytes)')), duration: const Duration(seconds: 2)));
     } catch (e) {
       if (!mounted || e is CancelledRequest) return; // 用户已经放弃：写入根本没有发出，没有失败可以报告
       final msg = '$e';
@@ -186,8 +187,8 @@ class _MarkdownPageState extends State<MarkdownPage> {
       } else {
         // 已经处于“结果未知”时，读回超时不能把记录改成这次还没发出的文本
         // 读回本身超时（还没验证过）时保持原记录；读回之后的写入超时，未知的就是这次发出的文本
-        if (msg.contains('没有应答') && (_unknownText == null || verified)) _unknownText = text;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存失败：$msg'), duration: const Duration(seconds: 6)));
+        if (msg.contains(tr('没有应答', 'did not respond')) && (_unknownText == null || verified)) _unknownText = text;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('保存失败：$msg', 'Save failed: $msg')), duration: const Duration(seconds: 6)));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -200,12 +201,12 @@ class _MarkdownPageState extends State<MarkdownPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: const Text('宿主机上的文件已被改动'),
-        content: const Text('你打开这个文件之后，它在宿主机上又被修改过。\n\n• 载入新版本：放弃你在这里的修改\n• 覆盖保存：用你现在的内容盖掉宿主机上的新改动'),
+        title: Text(tr('宿主机上的文件已被改动', 'The file changed on the host')),
+        content: Text(tr('你打开这个文件之后，它在宿主机上又被修改过。\n\n• 载入新版本：放弃你在这里的修改\n• 覆盖保存：用你现在的内容盖掉宿主机上的新改动', 'The file was modified on the host after you opened it.\n\n• Load new version: discard your changes here\n• Overwrite: replace the newer changes on the host with yours')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'reload'), child: const Text('载入新版本')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'overwrite'), child: Text('覆盖保存', style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: Text(tr('取消', 'Cancel'))),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'reload'), child: Text(tr('载入新版本', 'Load new version'))),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'overwrite'), child: Text(tr('覆盖保存', 'Overwrite'), style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
         ],
       ),
     );
@@ -222,11 +223,11 @@ class _MarkdownPageState extends State<MarkdownPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: const Text('有未保存的修改'),
-        content: const Text('现在离开会丢掉这些修改。'),
+        title: Text(tr('有未保存的修改', 'Unsaved changes')),
+        content: Text(tr('现在离开会丢掉这些修改。', 'Leaving now discards them.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('继续编辑')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('放弃修改', style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('继续编辑', 'Keep editing'))),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('放弃修改', 'Discard'), style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
         ],
       ),
     );
@@ -252,10 +253,10 @@ class _MarkdownPageState extends State<MarkdownPage> {
       );
 
   Widget _markdownImage(Uri uri, String? alt) {
-    final label = alt == null || alt.isEmpty ? '图片' : '图片：$alt';
+    final label = alt == null || alt.isEmpty ? tr('图片', 'Image') : tr('图片：$alt', 'Image: $alt');
     final path = resolveMarkdownImagePath(widget.path, uri);
     if (path == null) {
-      final reason = uri.hasScheme || uri.hasAuthority ? '不加载' : '不在项目内';
+      final reason = uri.hasScheme || uri.hasAuthority ? tr('不加载', 'not loaded') : tr('不在项目内', 'outside the project');
       return _imagePlaceholder('$label（$reason）');
     }
     final future = _imageCache.putIfAbsent(
@@ -265,9 +266,9 @@ class _MarkdownPageState extends State<MarkdownPage> {
     return FutureBuilder<Uint8List>(
       future: future,
       builder: (context, snap) {
-        if (snap.hasError) return _imagePlaceholder('$label 加载失败：${shortError(snap.error!)}');
+        if (snap.hasError) return _imagePlaceholder(tr('$label 加载失败：${shortError(snap.error!)}', '$label failed to load: ${shortError(snap.error!)}'));
         final data = snap.data;
-        if (data == null) return _imagePlaceholder('$label 正在加载…', icon: Icons.image_outlined);
+        if (data == null) return _imagePlaceholder(tr('$label 正在加载…', '$label loading…'), icon: Icons.image_outlined);
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: LayoutBuilder(
@@ -276,7 +277,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
               width: c.hasBoundedWidth ? c.maxWidth : null,
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
-              errorBuilder: (_, error, _) => _imagePlaceholder('$label 无法显示：$error'),
+              errorBuilder: (_, error, _) => _imagePlaceholder(tr('$label 无法显示：$error', '$label cannot be shown: $error')),
             ),
           ),
         );
@@ -306,7 +307,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
           // 不直接打开链接，只显示出来，避免误点跳到别处
           onTapLink: (text, href, title) {
             if (href == null) return;
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('链接：$href'), duration: const Duration(seconds: 4)));
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('链接：$href', 'Link: $href')), duration: const Duration(seconds: 4)));
           },
         ),
       ),
@@ -339,14 +340,14 @@ class _MarkdownPageState extends State<MarkdownPage> {
       child: LayoutBuilder(builder: (context, c) {
         final wide = c.maxWidth >= 840;
         final actions = [
-          IconButton(tooltip: '重新载入', icon: const Icon(Icons.refresh), onPressed: _loading || _saving ? null : _reload),
+          IconButton(tooltip: tr('重新载入', 'Reload'), icon: const Icon(Icons.refresh), onPressed: _loading || _saving ? null : _reload),
           if (_readOnlyReason == null)
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: FilledButton.icon(
                 onPressed: _dirty && !_saving && !_loading ? _save : null,
                 icon: _saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save, size: 18),
-                label: const Text('保存'),
+                label: Text(tr('保存', 'Save')),
               ),
             ),
         ];
@@ -380,7 +381,7 @@ class _MarkdownPageState extends State<MarkdownPage> {
         return DefaultTabController(
           length: 2,
           child: Scaffold(
-            appBar: AppBar(title: title, actions: actions, bottom: const TabBar(tabs: [Tab(text: '预览'), Tab(text: '源码')])),
+            appBar: AppBar(title: title, actions: actions, bottom: TabBar(tabs: [Tab(text: tr('预览', 'Preview')), Tab(text: tr('源码', 'Source'))])),
             body: Column(children: [
               ?banner,
               Expanded(child: TabBarView(physics: const NeverScrollableScrollPhysics(), children: [_previewView(), _sourceView()])),

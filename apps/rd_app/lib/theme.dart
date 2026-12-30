@@ -10,6 +10,7 @@ abstract final class AppColors {
   static const muted = Color(0xFF9AA0B5);
   static const primary = Color(0xFF5752DE);
   static const accent = Color(0xFFA9A4FF);
+  static const info = Color(0xFF6B9BFF);
   static const success = Color(0xFF41CC70);
   static const warning = Colors.orangeAccent;
   static const danger = Colors.redAccent;

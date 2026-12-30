@@ -9,6 +9,7 @@ import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_link.dart';
 import 'theme.dart';
+import 'i18n.dart';
 
 class TerminalPage extends StatefulWidget {
   const TerminalPage({super.key, required this.remote, required this.title, this.project});
@@ -85,7 +86,7 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
     }
     final path = link.relativeTo(p.name, p.relPath);
     if (path == null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('无法在项目 ${p.name} 中定位该路径')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('无法在项目 ${p.name} 中定位该路径', 'Cannot locate that path in project ${p.name}'))));
       return;
     }
     await nav.push(MaterialPageRoute<void>(
@@ -119,7 +120,7 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
     _failureHandled = true;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('无法进入会话：$failure'), duration: const Duration(seconds: 5)));
+      ..showSnackBar(SnackBar(content: Text(tr('无法进入会话：$failure', 'Cannot open the session: $failure')), duration: const Duration(seconds: 5)));
     _needExit = true;
     _exitIfOnTop();
   }
@@ -149,7 +150,7 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('连接中断，这次输入没有发送'), duration: Duration(seconds: 2)));
+      ..showSnackBar(SnackBar(content: Text(tr('连接中断，这次输入没有发送', 'Connection lost; that input was not sent')), duration: Duration(seconds: 2)));
   }
 
   /// 用户向上翻到顶附近时，再向宿主机拉取一页更早的历史。
@@ -244,17 +245,17 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
       final bytes = await ClipboardImage.read();
       if (!mounted) return;
       if (bytes == null || bytes.isEmpty) {
-        _snack('剪贴板里没有图片');
+        _snack(tr('剪贴板里没有图片', 'No image in the clipboard'));
         return;
       }
       if (!widget.remote.pasteImage(bytes)) {
-        _snack('连接未就绪，图片没有发送');
+        _snack(tr('连接未就绪，图片没有发送', 'Not connected; the image was not sent'));
         return;
       }
-      _snack('图片已发送，等待宿主机粘贴');
+      _snack(tr('图片已发送，等待宿主机粘贴', 'Image sent; waiting for the host to paste it'));
     } catch (e) {
       if (!mounted) return;
-      _snack('读取剪贴板图片失败：$e');
+      _snack(tr('读取剪贴板图片失败：$e', 'Could not read the clipboard image: $e'));
     }
   }
 
@@ -267,14 +268,14 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
     try {
       final bytes = await ClipboardImage.pick();
       if (!mounted || bytes == null || bytes.isEmpty) return;
-      _snack('正在上传图片…');
+      _snack(tr('正在上传图片…', 'Uploading image…'));
       final path = await widget.remote.uploadImage(bytes);
       if (!mounted) return;
       _insertPath(path);
-      _snack('图片已上传，路径已填入撰写栏');
+      _snack(tr('图片已上传，路径已填入撰写栏', 'Image uploaded; its path is in the composer'));
     } catch (e) {
       if (!mounted) return;
-      _snack('图片上传失败：$e');
+      _snack(tr('图片上传失败：$e', 'Image upload failed: $e'));
     } finally {
       if (mounted) {
         setState(() => _uploading = false);
@@ -312,13 +313,13 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
           actions: [
             IconButton(
               icon: const Icon(Icons.folder_open_outlined),
-              tooltip: '项目文件',
+              tooltip: tr('项目文件', 'Project files'),
               onPressed: () => _openFiles(),
             ),
             // 软键盘会占掉大半屏幕：默认不自动弹出，只在这里手动唤出 / 收起
             IconButton(
               icon: const Icon(Icons.keyboard),
-              tooltip: '收起 / 唤出键盘',
+              tooltip: tr('收起 / 唤出键盘', 'Hide / show keyboard'),
               onPressed: () {
                 // 系统返回键收起键盘后焦点可能还在终端上，不能只看 _focus.hasFocus
                 if (MediaQuery.viewInsetsOf(context).bottom > 0) {
@@ -331,11 +332,11 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
             // 撰写栏：原生文本框写长提示词（多行、输入法、语音听写），整段一次发送
             IconButton(
               icon: Icon(_composerOpen ? Icons.close : Icons.edit_note),
-              tooltip: _composerOpen ? '收起撰写栏' : '展开撰写栏',
+              tooltip: _composerOpen ? tr('收起撰写栏', 'Hide composer') : tr('展开撰写栏', 'Show composer'),
               onPressed: () => setState(() => _composerOpen = !_composerOpen),
             ),
             PopupMenuButton<int>(
-              tooltip: '终端选项',
+              tooltip: tr('终端选项', 'Terminal options'),
               onSelected: (value) {
                 if (value == 0) {
                   _openFiles(switchProject: true);
@@ -344,9 +345,9 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
                 }
               },
               itemBuilder: (_) => [
-                PopupMenuItem(value: -1, enabled: _fontSize > _minFontSize, child: const Text('缩小字号（增加列数）')),
-                PopupMenuItem(value: 1, enabled: _fontSize < _maxFontSize, child: const Text('放大字号')),
-                if (_project != null) const PopupMenuItem(value: 0, child: Text('切换文件浏览项目')),
+                PopupMenuItem(value: -1, enabled: _fontSize > _minFontSize, child: Text(tr('缩小字号（增加列数）', 'Smaller text (more columns)'))),
+                PopupMenuItem(value: 1, enabled: _fontSize < _maxFontSize, child: Text(tr('放大字号', 'Larger text'))),
+                if (_project != null) PopupMenuItem(value: 0, child: Text(tr('切换文件浏览项目', 'Switch project for files'))),
               ],
             ),
             ValueListenableBuilder<LinkState>(
@@ -392,7 +393,7 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
                         width: double.infinity,
                         color: Colors.red.shade900,
                         padding: const EdgeInsets.all(8),
-                        child: Text('会话已结束，退出码 $code', style: const TextStyle(color: Colors.white)),
+                        child: Text(tr('会话已结束，退出码 $code', 'Session ended, exit code $code'), style: const TextStyle(color: Colors.white)),
                       ),
               ),
               if (_composerOpen)
@@ -426,10 +427,10 @@ class _StateDot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (color, label) = switch (state) {
-      LinkState.connected => (Colors.greenAccent, '已连接'),
-      LinkState.reconnecting => (Colors.orangeAccent, '重连中'),
-      LinkState.connecting => (Colors.orangeAccent, '连接中'),
-      _ => (Colors.redAccent, '已断开'),
+      LinkState.connected => (Colors.greenAccent, tr('已连接', 'Connected')),
+      LinkState.reconnecting => (Colors.orangeAccent, tr('重连中', 'Reconnecting')),
+      LinkState.connecting => (Colors.orangeAccent, tr('连接中', 'Connecting')),
+      _ => (Colors.redAccent, tr('已断开', 'Disconnected')),
     };
     return Tooltip(
       message: label,
@@ -472,8 +473,8 @@ class _Composer extends StatelessWidget {
               minLines: 1,
               maxLines: 6,
               style: const TextStyle(fontSize: 14),
-              decoration: const InputDecoration(
-                hintText: '写提示词…（多行、输入法、语音听写）',
+              decoration: InputDecoration(
+                hintText: tr('写提示词…（多行、输入法、语音听写）', 'Write a prompt… (multi-line, IME, dictation)'),
                 border: OutlineInputBorder(),
                 contentPadding: EdgeInsets.all(8),
               ),
@@ -488,7 +489,7 @@ class _Composer extends StatelessWidget {
               icon: uploading
                   ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.add_photo_alternate_outlined),
-              tooltip: uploading ? '正在上传图片…' : '从相册上传图片',
+              tooltip: uploading ? tr('正在上传图片…', 'Uploading image…') : tr('从相册上传图片', 'Upload a photo'),
             ),
           ),
           if (onPasteImage != null) Padding(
@@ -496,7 +497,7 @@ class _Composer extends StatelessWidget {
             child: IconButton(
               onPressed: onPasteImage,
               icon: const Icon(Icons.image_outlined),
-              tooltip: '粘贴图片',
+              tooltip: tr('粘贴图片', 'Paste image'),
             ),
           ),
           const SizedBox(width: 4),
@@ -507,7 +508,7 @@ class _Composer extends StatelessWidget {
                 final text = controller.text;
                 if (text.trim().isNotEmpty) onSend(text);
               },
-              child: const Text('发送'),
+              child: Text(tr('发送', 'Send')),
             ),
           ),
         ],

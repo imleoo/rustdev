@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'src/rust/api/client.dart';
 import 'theme.dart';
+import 'i18n.dart';
 
 /// 条上的一项：`5h` + `43%`。
 class UsageSegment {
@@ -54,9 +55,9 @@ String durationText(int seconds) {
   final d = seconds ~/ 86400,
       h = seconds % 86400 ~/ 3600,
       m = seconds % 3600 ~/ 60;
-  if (d > 0) return '$d 天 $h 小时';
-  if (h > 0) return '$h 小时 $m 分';
-  return '${m < 1 ? 1 : m} 分';
+  if (d > 0) return tr('$d 天 $h 小时', '$d d $h h');
+  if (h > 0) return tr('$h 小时 $m 分', '$h h $m min');
+  return tr('${m < 1 ? 1 : m} 分', '${m < 1 ? 1 : m} min');
 }
 
 (IconData, Color) _toolIcon(String tool) => switch (tool) {
@@ -98,13 +99,13 @@ class UsageBar extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '模型资源统计',
+                          tr('模型资源统计', 'Model usage'),
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                         Text(
-                          '5小时 / 7天累计用量',
+                          tr('5小时 / 7天累计用量', '5-hour / 7-day usage'),
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: AppColors.muted,
                           ),
@@ -256,7 +257,7 @@ class _UsageSheet extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  '模型用量详情',
+                  tr('模型用量详情', 'Model usage details'),
                   style: Theme.of(
                     context,
                   ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
@@ -265,13 +266,13 @@ class _UsageSheet extends StatelessWidget {
               if (onRefresh != null)
                 IconButton.filledTonal(
                   icon: const Icon(Icons.refresh),
-                  tooltip: '刷新',
+                  tooltip: tr('刷新', 'Refresh'),
                   style: _round,
                   onPressed: onRefresh,
                 ),
               IconButton.filledTonal(
                 icon: const Icon(Icons.close),
-                tooltip: '关闭',
+                tooltip: tr('关闭', 'Close'),
                 style: _round,
                 onPressed: () => Navigator.pop(context),
               ),
@@ -365,7 +366,7 @@ class _ToolCard extends StatelessWidget {
     const SizedBox(width: 8),
     const Icon(Icons.schedule, size: 14, color: AppColors.muted),
     const SizedBox(width: 4),
-    Text(seconds < 60 ? '刚刚' : '${durationText(seconds)}前', style: _muted),
+    Text(seconds < 60 ? tr('刚刚', 'just now') : tr('${durationText(seconds)}前', '${durationText(seconds)} ago'), style: _muted),
   ];
 
   /// 没有重置时间的相邻两个窗口并排放，其余各占一行。
@@ -408,15 +409,15 @@ class _ToolCard extends StatelessWidget {
             const SizedBox(width: 10),
             if (!expired)
               Text(
-                '已用 ${w.usedPct}%',
+                tr('已用 ${w.usedPct}%', '${w.usedPct}% used'),
                 style: TextStyle(fontSize: 13, color: warn),
               ),
             Expanded(
               child: Align(
                 alignment: Alignment.centerRight,
                 child: expired
-                    ? const _Tag(
-                        '窗口已重置',
+                    ? _Tag(
+                        tr('窗口已重置', 'Window has reset'),
                         color: AppColors.success,
                         icon: Icons.check,
                       )
@@ -425,7 +426,7 @@ class _ToolCard extends StatelessWidget {
                     : FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          '${durationText(w.resetsAt! - now)}后重置',
+                          tr('${durationText(w.resetsAt! - now)}后重置', 'Resets in ${durationText(w.resetsAt! - now)}'),
                           style: _muted,
                         ),
                       ),
@@ -454,7 +455,7 @@ class _ToolCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('${c.label} 已消耗', style: _muted),
+                  Text(tr('${c.label} 已消耗', '${c.label} used'), style: _muted),
                   Text.rich(
                     TextSpan(
                       text: c.credits.toStringAsFixed(1),
@@ -462,7 +463,7 @@ class _ToolCard extends StatelessWidget {
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
                       ),
-                      children: const [TextSpan(text: ' 积分', style: _muted)],
+                      children: [TextSpan(text: tr(' 积分', ' credits'), style: _muted)],
                     ),
                   ),
                 ],
@@ -473,11 +474,11 @@ class _ToolCard extends StatelessWidget {
       ],
     ),
     const SizedBox(height: 8),
-    const Row(
+    Row(
       children: [
         Icon(Icons.info_outline, size: 14, color: AppColors.muted),
         SizedBox(width: 6),
-        Flexible(child: Text('以上为累计消耗积分，非剩余余额', style: _muted)),
+        Flexible(child: Text(tr('以上为累计消耗积分，非剩余余额', 'Credits used so far, not the remaining balance'), style: _muted)),
       ],
     ),
   ];
@@ -503,7 +504,7 @@ class _ToolCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '读取失败：$title',
+                  tr('读取失败：$title', 'Could not read: $title'),
                   style: const TextStyle(
                     fontSize: 13,
                     color: AppColors.warning,
@@ -520,7 +521,7 @@ class _ToolCard extends StatelessWidget {
           if (onRefresh != null)
             IconButton(
               icon: const Icon(Icons.refresh, size: 18),
-              tooltip: '重试',
+              tooltip: tr('重试', 'Retry'),
               onPressed: onRefresh,
             )
           else

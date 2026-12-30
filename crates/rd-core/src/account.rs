@@ -217,6 +217,14 @@ pub async fn ctl_call(
 
 /// 把服务端错误转成给人看的中文提示。
 pub fn describe_error(code: CtlError, retry_after_secs: u32) -> String {
+    describe_error_in(code, retry_after_secs, true)
+}
+
+/// 同 [`describe_error`]，语言由调用方指定。
+pub fn describe_error_in(code: CtlError, retry_after_secs: u32, zh: bool) -> String {
+    if !zh {
+        return describe_error_en(code, retry_after_secs);
+    }
     let wait = if retry_after_secs > 0 {
         format!("，请 {retry_after_secs} 秒后再试")
     } else {
@@ -241,9 +249,54 @@ pub fn describe_error(code: CtlError, retry_after_secs: u32) -> String {
     }
 }
 
+fn describe_error_en(code: CtlError, retry_after_secs: u32) -> String {
+    let wait = if retry_after_secs > 0 {
+        format!("; try again in {retry_after_secs}s")
+    } else {
+        String::new()
+    };
+    match code {
+        CtlError::BadRequest => "Invalid request".into(),
+        CtlError::InvalidPhone => "Invalid phone number".into(),
+        CtlError::InvalidEmail => "Invalid email address".into(),
+        CtlError::CountryNotAllowed => {
+            "Phone numbers from this country or region are not supported".into()
+        }
+        CtlError::RateLimited => format!("Too many requests{wait}"),
+        CtlError::DailyCapReached => "Daily sending limit reached; try again tomorrow".into(),
+        CtlError::BadCode => "The code is wrong or has expired".into(),
+        CtlError::NotLoggedIn => "Not signed in".into(),
+        CtlError::NotAllowed => "You are not allowed to do this".into(),
+        CtlError::NotFound => "Not found, or the device code is invalid or expired".into(),
+        CtlError::TooManyDevices => {
+            "This account has too many devices; remove unused ones first".into()
+        }
+        CtlError::Unavailable => "The service is temporarily unavailable; try again later".into(),
+        CtlError::Internal => "Internal server error".into(),
+        CtlError::Suspended => "This account is suspended; contact the administrator".into(),
+        CtlError::MethodUnavailable => "Phone sign-in is off; use email".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_follow_the_requested_language() {
+        for code in [
+            CtlError::BadCode,
+            CtlError::NotLoggedIn,
+            CtlError::Suspended,
+        ] {
+            assert!(describe_error_in(code, 0, false).is_ascii());
+            assert_eq!(describe_error_in(code, 0, true), describe_error(code, 0));
+        }
+        assert_eq!(
+            describe_error_in(CtlError::RateLimited, 5, false),
+            "Too many requests; try again in 5s"
+        );
+    }
 
     #[test]
     fn messages_roundtrip() {

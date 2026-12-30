@@ -10,6 +10,7 @@ import 'remote_terminal.dart';
 import 'sessions_page.dart';
 import 'src/rust/api/account.dart';
 import 'theme.dart';
+import 'i18n.dart';
 
 /// 我的宿主机：列出账号下的宿主机，点在线的进入终端；右下角添加新宿主机。
 ///
@@ -90,7 +91,7 @@ class _HomePageState extends State<HomePage> {
     if (!h.online) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text('宿主机不在线。请确认它上面的 rd-host 在运行。')));
+        ..showSnackBar(SnackBar(content: Text(tr('宿主机不在线。请确认它上面的 rd-host 在运行。', 'The host is offline. Make sure rd-host is running on it.'))));
       return;
     }
     setState(() {
@@ -132,9 +133,9 @@ class _HomePageState extends State<HomePage> {
       builder: (ctx) => StatefulBuilder(
         builder: (_, setDialogState) => AlertDialog(
           scrollable: true,
-          title: const Text('添加宿主机'),
+          title: Text(tr('添加宿主机', 'Add host')),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('输入宿主机窗口里显示的 8 位数字设备码', style: TextStyle(fontSize: 13)),
+            Text(tr('输入宿主机窗口里显示的 8 位数字设备码', 'Enter the 8-digit device code shown in the host window'), style: TextStyle(fontSize: 13)),
             const SizedBox(height: 12),
             TextField(
               autofocus: true,
@@ -144,7 +145,7 @@ class _HomePageState extends State<HomePage> {
               enableSuggestions: false,
               style: const TextStyle(fontSize: 24, letterSpacing: 2, fontFeatures: [FontFeature.tabularFigures()]),
               inputFormatters: [_DeviceCodeFormatter()],
-              decoration: const InputDecoration(labelText: '设备码', hintText: '1234 5678', border: OutlineInputBorder()),
+              decoration: InputDecoration(labelText: tr('设备码', 'Device code'), hintText: '1234 5678', border: OutlineInputBorder()),
               onChanged: (value) => setDialogState(() => input = value),
               onSubmitted: (value) {
                 if (valid(value)) Navigator.of(ctx).pop(value);
@@ -152,8 +153,8 @@ class _HomePageState extends State<HomePage> {
             ),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-            FilledButton(onPressed: valid(input) ? () => Navigator.of(ctx).pop(input) : null, child: const Text('添加')),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(tr('取消', 'Cancel'))),
+            FilledButton(onPressed: valid(input) ? () => Navigator.of(ctx).pop(input) : null, child: Text(tr('添加', 'Add'))),
           ],
         ),
       ),
@@ -165,7 +166,7 @@ class _HomePageState extends State<HomePage> {
       if (mounted) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text('已添加宿主机“${d.name}”')));
+          ..showSnackBar(SnackBar(content: Text(tr('已添加宿主机“${d.name}”', 'Added host “${d.name}”'))));
       }
     } catch (e) {
       if (mounted) {
@@ -199,7 +200,7 @@ class _HomePageState extends State<HomePage> {
             leading: IconTile(h.online ? Icons.computer : Icons.computer_outlined, h.online ? AppColors.success : AppColors.muted),
             title: Text(h.name),
             subtitle: Text(
-                _connecting == h.idHex ? '正在连接…' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',
+                _connecting == h.idHex ? tr('正在连接…', 'Connecting…') : '${h.online ? tr('在线', 'Online') : tr('离线', 'Offline')}  ·  指纹 ${h.fingerprint}',
                 style: const TextStyle(fontSize: 12)),
             trailing: _connecting == h.idHex
                 ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
@@ -214,13 +215,13 @@ class _HomePageState extends State<HomePage> {
     final hosts = (_devices ?? const <AccountDevice>[]).where((d) => d.isHost).toList();
     return Scaffold(
       appBar: AppBar(
-        title: const Text('我的宿主机'),
+        title: Text(tr('我的宿主机', 'My hosts')),
         actions: [
-          IconButton(onPressed: _loading ? null : () => _refresh(), icon: const Icon(Icons.refresh), tooltip: '刷新'),
-          IconButton(onPressed: _openAccount, icon: const Icon(Icons.account_circle_outlined), tooltip: _account?.contact ?? '账号'),
+          IconButton(onPressed: _loading ? null : () => _refresh(), icon: const Icon(Icons.refresh), tooltip: tr('刷新', 'Refresh')),
+          IconButton(onPressed: _openAccount, icon: const Icon(Icons.account_circle_outlined), tooltip: _account?.contact ?? tr('账号', 'Account')),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(onPressed: _addHost, icon: const Icon(Icons.add), label: const Text('添加宿主机')),
+      floatingActionButton: FloatingActionButton.extended(onPressed: _addHost, icon: const Icon(Icons.add), label: Text(tr('添加宿主机', 'Add host'))),
       body: RefreshIndicator(
         onRefresh: () => _refresh(),
         child: ListView(
@@ -233,20 +234,20 @@ class _HomePageState extends State<HomePage> {
                 child: ListTile(
                   leading: const Icon(Icons.error_outline),
                   title: Text(_error!),
-                  subtitle: const Text('下拉或点右侧重试'),
-                  trailing: TextButton(onPressed: _loading ? null : () => _refresh(), child: const Text('重试')),
+                  subtitle: Text(tr('下拉或点右侧重试', 'Pull down or tap Retry')),
+                  trailing: TextButton(onPressed: _loading ? null : () => _refresh(), child: Text(tr('重试', 'Retry'))),
                 ),
               ),
             if (_devices != null && hosts.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.all(24),
-                child: Text('还没有宿主机。\n\n打开要被控制电脑上的 RustDev 宿主机程序，窗口里会显示一个 8 位数字设备码；点右下角“添加宿主机”输入即可。'),
+                child: Text(tr('还没有宿主机。\n\n打开要被控制电脑上的 RustDev 宿主机程序，窗口里会显示一个 8 位数字设备码；点右下角“添加宿主机”输入即可。', 'No hosts yet.\n\nOpen RustDev Host on the computer you want to control. Its window shows an 8-digit device code; tap “Add host” below and enter it.')),
               ),
             for (final h in hosts)
               if (h.online) _hostCard(h),
             if (hosts.any((h) => !h.online))
               ExpansionTile(
-                title: Text('离线 (${hosts.where((h) => !h.online).length})'),
+                title: Text(tr('离线 (${hosts.where((h) => !h.online).length})', 'Offline (${hosts.where((h) => !h.online).length})')),
                 shape: const Border(),
                 tilePadding: const EdgeInsets.symmetric(horizontal: 4),
                 childrenPadding: EdgeInsets.zero,

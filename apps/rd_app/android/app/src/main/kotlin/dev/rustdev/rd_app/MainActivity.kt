@@ -32,7 +32,14 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
-                        "start" -> KeepAliveService.start(app)
+                        "start" -> {
+                            KeepAliveService.labels = call.arguments<Map<String, String>>() ?: emptyMap()
+                            KeepAliveService.start(app)
+                        }
+                        "refresh" -> {
+                            KeepAliveService.labels = call.arguments<Map<String, String>>() ?: emptyMap()
+                            if (KeepAliveService.running) KeepAliveService.start(app)
+                        }
                         "stop" -> KeepAliveService.stop(app)
                         else -> return@setMethodCallHandler result.notImplemented()
                     }
@@ -140,7 +147,7 @@ class MainActivity : FlutterActivity() {
             options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
         }
         return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-            ?: throw IllegalArgumentException("无法解码这张图片")
+            ?: throw IllegalArgumentException("无法解码这张图片 / Cannot decode this image")
     }
 
     // 读取剪贴板里的第一张图片，统一转成不超过 3 MB 的 PNG；没有图片返回 null。

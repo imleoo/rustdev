@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'i18n.dart';
 
 /// 本地通知（推送第 0 步）：宿主机检测到“会话在等你”时弹通知。
 ///
@@ -53,13 +54,13 @@ class Notifier {
     try {
       await _plugin.show(
         0, // 固定 id：新的通知覆盖旧的，通知栏里只留一条
-        '会话在等你',
-        '$tool 会话已完成，等你继续。',
-        const NotificationDetails(
+        tr('会话在等你', 'A session needs you'),
+        tr('$tool 会话已完成，等你继续。', 'The $tool session finished and is waiting for you.'),
+        NotificationDetails(
           android: AndroidNotificationDetails(
             'session_waiting',
-            '会话提醒',
-            channelDescription: 'AI CLI 会话从忙变闲时提醒',
+            tr('会话提醒', 'Session alerts'),
+            channelDescription: tr('AI CLI 会话从忙变闲时提醒', 'Alerts when an AI CLI session goes from busy to idle'),
             importance: Importance.high,
             priority: Priority.high,
           ),

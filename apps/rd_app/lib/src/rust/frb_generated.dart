@@ -5,6 +5,7 @@
 
 import 'api/account.dart';
 import 'api/client.dart';
+import 'api/simple.dart';
 import 'api/update.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -68,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 285627286;
+  int get rustContentHash => 1838583193;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -275,6 +276,8 @@ abstract class RustLibApi extends BaseApi {
   String crateApiClientLoadOrCreateIdentity({required String keyPath});
 
   Future<String> crateApiAccountRelayServerKey({required AccountParams params});
+
+  void crateApiSimpleSetUiLanguage({required bool zh});
 
   Future<DownloadedUpdate?> crateApiUpdateUpdateFetch({
     required String serverUrl,
@@ -1698,6 +1701,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "relay_server_key", argNames: ["params"]);
 
   @override
+  void crateApiSimpleSetUiLanguage({required bool zh}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_bool(zh, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSimpleSetUiLanguageConstMeta,
+        argValues: [zh],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSimpleSetUiLanguageConstMeta =>
+      const TaskConstMeta(debugName: "set_ui_language", argNames: ["zh"]);
+
+  @override
   Future<DownloadedUpdate?> crateApiUpdateUpdateFetch({
     required String serverUrl,
     required String keyHex,
@@ -1715,7 +1741,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 44,
             port: port_,
           );
         },

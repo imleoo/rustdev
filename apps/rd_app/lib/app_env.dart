@@ -7,13 +7,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'secure_storage.dart';
 import 'src/rust/api/account.dart';
 import 'src/rust/api/client.dart';
+import 'i18n.dart';
 
 // 发布构建时用 --dart-define 写入服务地址与 server 公钥，用户不需要输入
 const defServer = String.fromEnvironment('RD_SERVER');
 const defPin = String.fromEnvironment('RD_PIN');
 
 /// App 版本，与 pubspec.yaml 的 `version:` 保持一致；“检查新版本”拿它与 GitHub 上的最新 tag 比较。
-const appVersion = '0.4.15';
+const appVersion = '0.4.18';
 
 /// 本机运行环境：服务地址、钉扎公钥、设备密钥路径与设备名。账号与终端连接共用。
 class AppEnv {
@@ -49,7 +50,7 @@ class AppEnv {
       server: defServer.isNotEmpty ? defServer : (prefs.getString('server') ?? ''),
       pin: defServer.isNotEmpty ? defPin : (prefs.getString('pin') ?? ''),
       keyPath: '${dir.path}/device.key',
-      deviceName: prefs.getString('name') ?? 'Android 设备',
+      deviceName: prefs.getString('name') ?? tr('Android 设备', 'Android device'),
     );
   }
 
@@ -68,7 +69,7 @@ class AppEnv {
 
   /// 发布版只允许 wss://：账号与终端的控制帧要经过 server 中转，明文 ws:// 会被网络上的人读到或篡改。
   /// 调试版不限制，方便连本机或局域网的开发 server。
-  String? get insecureReason => _release && !server.trim().toLowerCase().startsWith('wss://') ? '发布版只允许 wss:// 服务地址，当前地址不安全：$server' : null;
+  String? get insecureReason => _release && !server.trim().toLowerCase().startsWith('wss://') ? tr('发布版只允许 wss:// 服务地址，当前地址不安全：$server', 'Release builds only allow wss:// server addresses. This one is not secure: $server') : null;
 
   /// 发布版遇到明文地址就抛出：账号和终端的连接参数都经过这里，登录页改了地址也绕不过去。
   void _requireSecure() {
@@ -85,7 +86,7 @@ class AppEnv {
   /// 设备密钥还没准备好就去连接，桥接层会退回明文文件，新装机上等于用一个临时身份登录。
   /// 宁可在这里直接报错：调用前先 `await ensureDeviceKey()`。
   void _requireKey() {
-    if (_deviceKeyHex == null) throw StateError('设备密钥还没准备好：先调用 ensureDeviceKey()');
+    if (_deviceKeyHex == null) throw StateError(tr('设备密钥还没准备好：先调用 ensureDeviceKey()', 'Device key not ready: call ensureDeviceKey() first'));
   }
 
   AccountParams get _account => AccountParams(
@@ -118,7 +119,7 @@ class AppEnv {
     try {
       stored = await _vault.read(keyPath);
     } catch (e) {
-      throw '读取安全存储里的设备密钥失败（没有改动任何数据）：$e';
+      throw tr('读取安全存储里的设备密钥失败（没有改动任何数据）：$e', 'Could not read the device key from secure storage (nothing was changed): $e');
     }
     if (stored != null && stored.trim().isNotEmpty) {
       _deviceKeyHex = stored;
@@ -141,7 +142,7 @@ class AppEnv {
 
     final generated = _generateKey();
     if (!await _store(generated)) {
-      throw '设备密钥无法写入安全存储，已放弃：用一个没存下来的身份登录，下次启动就会变成另一台设备';
+      throw tr('设备密钥无法写入安全存储，已放弃：用一个没存下来的身份登录，下次启动就会变成另一台设备', 'Could not save the device key to secure storage, so sign-in was abandoned: an unsaved identity would become a different device on next launch');
     }
     _deviceKeyHex = generated;
   }

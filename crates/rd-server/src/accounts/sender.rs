@@ -63,8 +63,8 @@ impl ResendEmail {
         json!({
             "from": self.from,
             "to": [to],
-            "subject": format!("RustDev 登录验证码 {code}"),
-            "text": format!("你的 RustDev 登录验证码是 {code}，{ttl} 分钟内有效。\n如果不是你本人操作，请忽略这封邮件，不要把验证码告诉任何人。"),
+            "subject": format!("RustDev 登录验证码 / sign-in code {code}"),
+            "text": format!("你的 RustDev 登录验证码是 {code}，{ttl} 分钟内有效。\n如果不是你本人操作，请忽略这封邮件，不要把验证码告诉任何人。\n\nYour RustDev sign-in code is {code}, valid for {ttl} minutes.\nIf you did not request it, ignore this email and do not share the code with anyone."),
         })
     }
 }

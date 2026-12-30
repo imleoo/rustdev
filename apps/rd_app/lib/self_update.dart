@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'app_env.dart';
 import 'src/rust/api/update.dart';
+import 'i18n.dart';
 
 /// 在线更新（仅 Android 且构建时写入了更新公钥）：后台下载验签后的 APK，用户点“安装”才交给系统安装器。
 const defUpdateKey = String.fromEnvironment('RD_UPDATE_KEY');
@@ -77,11 +78,11 @@ class SelfUpdate {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('有新版本'),
-          content: Text('版本 ${update.version} 已下载（当前 $appVersion）。\n安装时应用会重启，终端会话在宿主机上继续运行。'),
+          title: Text(tr('有新版本', 'Update available')),
+          content: Text(tr('版本 ${update.version} 已下载（当前 $appVersion）。\n安装时应用会重启，终端会话在宿主机上继续运行。', 'Version ${update.version} is downloaded (you have $appVersion).\nThe app restarts during installation; terminal sessions keep running on the host.')),
           actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('稍后')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('安装')),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(tr('稍后', 'Later'))),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text(tr('安装', 'Install'))),
           ],
         ),
       );
@@ -95,10 +96,10 @@ class SelfUpdate {
     String? message;
     try {
       if (await _install(path) == 'need_permission') {
-        message = '请先允许 RustDev 安装应用，返回后在“账号与设备”里点“检查新版本”';
+        message = tr('请先允许 RustDev 安装应用，返回后在“账号与设备”里点“检查新版本”', 'Allow RustDev to install apps, then go back and tap “Check for updates” in “Account & devices”');
       }
     } catch (e) {
-      message = '无法打开安装器：$e';
+      message = tr('无法打开安装器：$e', 'Could not open the installer: $e');
     }
     final context = navigatorKey.currentContext;
     if (message != null && context != null && context.mounted) {

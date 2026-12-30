@@ -10,6 +10,7 @@ import 'keep_alive.dart';
 import 'notify.dart';
 import 'session_flow.dart';
 import 'src/rust/api/client.dart';
+import 'i18n.dart';
 
 enum LinkState { idle, connecting, connected, reconnecting, closed }
 
@@ -20,6 +21,13 @@ String shortError(Object e) {
   const prefix = 'AnyhowException(';
   if (s.startsWith(prefix)) s = s.substring(prefix.length);
   s = s.split('\n').first.trim();
+  // 版本不符的提示保持明文中文（旧版本认不出消息码），在这里按界面语言改写
+  if (!isZh) {
+    s = s.replaceFirstMapped(
+      RegExp(r'协议版本不一致（宿主机 ([\d.]+)，客户端 ([\d.]+)），请把两端升级到同一大?版本'),
+      (m) => 'Protocol version mismatch (host ${m[1]}, this app ${m[2]}); upgrade both to the same major version',
+    );
+  }
   return s.length > 160 ? '${s.substring(0, 160)}…' : s;
 }
 
@@ -280,7 +288,7 @@ class RemoteTerminal {
       // 在途的换会话请求超时：这条连接上之后的回执不能再信，断开重连，旧连接上迟到的回执随之消失
       if (_flow.checkTimeout()) {
         _publishFlow();
-        _dropConnection('宿主机没有应答，重新连接');
+        _dropConnection(tr('宿主机没有应答，重新连接', 'The host did not respond; reconnecting'));
       }
     });
   }
@@ -490,8 +498,8 @@ class RemoteTerminal {
     _sub = null;
     _client = null;
     historyLoading.value = false;
-    _failRequests('连接已断开');
-    if (projectsLoading.value) _projectsFailed('连接已断开');
+    _failRequests(tr('连接已断开', 'Disconnected'));
+    if (projectsLoading.value) _projectsFailed(tr('连接已断开', 'Disconnected'));
     // 重连后会重新取一遍列表，这段时间不要拿旧的“空”当结论
     sessionsLoaded.value = false;
     toolsLoaded.value = false;
@@ -605,7 +613,7 @@ class RemoteTerminal {
   void refreshProjects() {
     final c = _client;
     if (c == null) {
-      projectsError.value = '还没有连上宿主机';
+      projectsError.value = tr('还没有连上宿主机', 'Not connected to the host yet');
       return;
     }
     projectsLoading.value = true;
@@ -613,7 +621,7 @@ class RemoteTerminal {
     _projectsTimer?.cancel();
     // 兜底：宿主机一直不应答时不能让转圈永远转下去
     _projectsTimer = Timer(const Duration(seconds: 60), () {
-      if (projectsLoading.value) _projectsFailed('宿主机 60 秒内没有应答');
+      if (projectsLoading.value) _projectsFailed(tr('宿主机 60 秒内没有应答', 'The host did not respond within 60 seconds'));
     });
     c.listProjects();
   }
@@ -657,13 +665,13 @@ class RemoteTerminal {
 
   Future<T> _request<T extends HostEvent>(void Function(RdClient c, int id) send, Duration limit) async {
     final c = _client;
-    if (c == null) throw '未连接';
-    if (!canUploadOrClone) throw '宿主机版本过旧，请先升级宿主机';
+    if (c == null) throw tr('未连接', 'Not connected');
+    if (!canUploadOrClone) throw tr('宿主机版本过旧，请先升级宿主机', 'The host is too old; upgrade it first');
     final id = ++_nextRequest;
     final done = _requests[id] = Completer<HostEvent>();
     try {
       send(c, id);
-      return await done.future.timeout(limit, onTimeout: () => throw '宿主机没有应答') as T;
+      return await done.future.timeout(limit, onTimeout: () => throw tr('宿主机没有应答', 'The host did not respond')) as T;
     } finally {
       _requests.remove(id);
     }
@@ -684,7 +692,7 @@ class RemoteTerminal {
   /// 把图片传到宿主机的临时目录，返回它在宿主机上的路径。失败、断线、超时抛出原因字符串。
   Future<String> uploadImage(Uint8List bytes) async {
     final reply = await _request<HostEvent_ImageUploaded>((c, id) => c.uploadImage(id: id, data: bytes), const Duration(seconds: 60));
-    return reply.path ?? (throw reply.error ?? '上传失败');
+    return reply.path ?? (throw reply.error ?? tr('上传失败', 'Upload failed'));
   }
 
   /// 宿主机上 `gh` 账号能访问的 GitHub 仓库。
@@ -699,7 +707,7 @@ class RemoteTerminal {
   Future<String> cloneRepo(String source, String parent) async {
     // 比宿主机自己的 30 分钟上限稍长
     final reply = await _request<HostEvent_Cloned>((c, id) => c.cloneRepo(id: id, source: source, parent: parent), const Duration(minutes: 31));
-    return reply.path ?? (throw reply.error ?? '克隆失败');
+    return reply.path ?? (throw reply.error ?? tr('克隆失败', 'Clone failed'));
   }
 
   /// 宿主机上一个目录的子目录；空串是主目录。
@@ -768,7 +776,7 @@ class RemoteTerminal {
 
   Future<T> _askNow<T extends HostEvent>(void Function(RdClient c) send, bool Function(T) match) async {
     final c = _client;
-    if (c == null) throw StateError('未连接');
+    if (c == null) throw StateError(tr('未连接', 'Not connected'));
     final done = Completer<T>();
     final subs = <StreamSubscription<Object?>>[
       _browse.stream.listen((e) {
@@ -780,7 +788,7 @@ class RemoteTerminal {
     ];
     try {
       send(c);
-      return await done.future.timeout(const Duration(seconds: 15), onTimeout: () => throw '宿主机没有应答');
+      return await done.future.timeout(const Duration(seconds: 15), onTimeout: () => throw tr('宿主机没有应答', 'The host did not respond'));
     } finally {
       for (final s in subs) {
         s.cancel();
@@ -798,7 +806,7 @@ class RemoteTerminal {
   ///
   /// [cancelled]：页面已经退出就不再要下一块。
   Future<Uint8List> readBytes(String project, String path, {void Function(int got, int total)? onProgress, bool Function()? cancelled}) async {
-    const changed = '文件在读取时被改动，请重试';
+    final changed = tr('文件在读取时被改动，请重试', 'The file changed while being read; try again');
     final out = BytesBuilder(copy: false);
     int? total;
     do {
@@ -866,7 +874,7 @@ class RemoteTerminal {
     _client?.close();
     _sub?.cancel();
     _client = null;
-    _failRequests('连接已断开');
+    _failRequests(tr('连接已断开', 'Disconnected'));
     unawaited(keepAlive.release(this));
     state.value = LinkState.closed;
   }
@@ -876,7 +884,7 @@ class RemoteTerminal {
 class CancelledRequest {
   const CancelledRequest();
   @override
-  String toString() => '请求已取消';
+  String toString() => tr('请求已取消', 'Request cancelled');
 }
 
 class _TermSink implements Sink<String> {

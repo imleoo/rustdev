@@ -44,7 +44,7 @@ class KeepAliveService : Service() {
     private fun notification(): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "保持连接", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL, labels["channel"] ?: "保持连接", NotificationManager.IMPORTANCE_LOW),
             )
             Notification.Builder(this, CHANNEL)
         } else {
@@ -64,10 +64,10 @@ class KeepAliveService : Service() {
         )
         return builder
             .setSmallIcon(R.drawable.ic_stat_rd)
-            .setContentTitle("正在保持与电脑的连接")
-            .setContentText("会话等你时会提醒")
+            .setContentTitle(labels["title"] ?: "正在保持与电脑的连接")
+            .setContentText(labels["text"] ?: "会话等你时会提醒")
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "停止后台连接", stop).build())
+            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, labels["stop"] ?: "停止后台连接", stop).build())
             .setOngoing(true)
             .build()
     }
@@ -75,6 +75,9 @@ class KeepAliveService : Service() {
     companion object {
         private const val CHANNEL = "keep_alive"
         private const val ID = 100
+
+        /** 通知文案，由 Flutter 按界面语言给出。 */
+        var labels: Map<String, String> = emptyMap()
         private const val ACTION_STOP = "dev.rustdev.rd_app.STOP_KEEP_ALIVE"
 
         /** 服务在运行（或刚请求启动）：此时界面销毁不带走 Flutter 引擎。 */
