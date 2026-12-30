@@ -2,6 +2,14 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
+## 0.4.14 (preview, 2026-12-30, test relay only)
+
+Protocol 10.5, unchanged.
+
+### Changed
+
+- The phone app has a new dark card theme: the session list shows each session as a card with its status, a copyable path and size, and the usage summary scrolls with it. Host and project lists use the same cards.
+
 ## 0.4.13 (preview, 2026-12-30, test relay only)
 
 Protocol 10.5. No relay upgrade needed; older hosts and apps keep working, without the new feature.
