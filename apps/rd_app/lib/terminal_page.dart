@@ -8,6 +8,7 @@ import 'projects_page.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_link.dart';
+import 'theme.dart';
 
 class TerminalPage extends StatefulWidget {
   const TerminalPage({super.key, required this.remote, required this.title, this.project});
@@ -459,7 +460,7 @@ class _Composer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: Colors.grey.shade900,
+      color: AppColors.card,
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -523,7 +524,7 @@ class _ShortcutBar extends StatelessWidget {
   Widget _btn(String label, VoidCallback onTap, {bool active = false}) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
         child: Material(
-          color: active ? Colors.indigoAccent : Colors.grey.shade800,
+          color: active ? AppColors.primary : AppColors.chip,
           borderRadius: BorderRadius.circular(6),
           child: InkWell(
             borderRadius: BorderRadius.circular(6),
@@ -542,7 +543,7 @@ class _ShortcutBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final r = remote;
     return Container(
-      color: Colors.grey.shade900,
+      color: AppColors.card,
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: ValueListenableBuilder<bool>(

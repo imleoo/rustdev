@@ -60,10 +60,11 @@ void main() {
     expect(find.byIcon(Icons.chevron_right), findsNothing);
     net.current.emit(const HostEvent.usage(list: [claude]));
     await t.pump();
-    final line = find.text('43%');
+    final line = find.text('5h · 43%');
     expect(line, findsOneWidget);
+    expect(find.text('7d · 91%'), findsOneWidget);
     expect(find.text('91%'), findsOneWidget);
-    expect(find.text('10%'), findsNothing);
+    expect(find.textContaining('10%'), findsNothing);
     await t.tap(line);
     await t.pump();
     await t.pump(const Duration(seconds: 1)); // 会话列表还在转圈，不能 pumpAndSettle

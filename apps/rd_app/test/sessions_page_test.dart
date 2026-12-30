@@ -36,7 +36,7 @@ void main() {
     r.waitingSessions.value = {2};
     await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
     expect(find.text('需要确认'), findsOneWidget);
-    final tile2 = find.ancestor(of: find.text('claude  #2'), matching: find.byType(ListTile));
+    final tile2 = find.ancestor(of: find.text('claude #2'), matching: find.byType(Card));
     expect(find.descendant(of: tile2, matching: find.text('需要确认')), findsOneWidget);
 
     r.waitingSessions.value = {};

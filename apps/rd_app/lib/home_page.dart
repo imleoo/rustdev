@@ -9,6 +9,7 @@ import 'login_page.dart';
 import 'remote_terminal.dart';
 import 'sessions_page.dart';
 import 'src/rust/api/account.dart';
+import 'theme.dart';
 
 /// 我的宿主机：列出账号下的宿主机，点在线的进入终端；右下角添加新宿主机。
 ///
@@ -195,7 +196,7 @@ class _HomePageState extends State<HomePage> {
         child: Opacity(
           opacity: h.online ? 1.0 : 0.65,
           child: ListTile(
-            leading: Icon(h.online ? Icons.computer : Icons.computer_outlined, color: h.online ? Colors.greenAccent : null),
+            leading: IconTile(h.online ? Icons.computer : Icons.computer_outlined, h.online ? AppColors.success : AppColors.muted),
             title: Text(h.name),
             subtitle: Text(
                 _connecting == h.idHex ? '正在连接…' : '${h.online ? '在线' : '离线'}  ·  指纹 ${h.fingerprint}',

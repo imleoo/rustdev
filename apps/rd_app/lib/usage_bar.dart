@@ -1,7 +1,8 @@
-// 会话列表顶部的订阅用量条与详情面板。数据来自宿主机（协议 10.5），这里只做显示。
+// 会话列表顶部的订阅用量卡片与详情面板。数据来自宿主机（协议 10.5），这里只做显示。
 import 'package:flutter/material.dart';
 
 import 'src/rust/api/client.dart';
+import 'theme.dart';
 
 /// 条上的一项：`5h` + `43%`。
 class UsageSegment {
@@ -57,6 +58,14 @@ String durationText(int seconds) {
   return '${m < 1 ? 1 : m} 分';
 }
 
+(IconData, Color) _toolIcon(String tool) => switch (tool) {
+  'claude' => (Icons.emergency, const Color(0xFFE08A6A)),
+  'codex' => (Icons.data_object, const Color(0xFF5B9BFF)),
+  'agy' => (Icons.link, const Color(0xFF2CCFE0)),
+  'codebuddy' => (Icons.smart_toy_outlined, const Color(0xFF8B83FF)),
+  _ => (Icons.terminal, AppColors.muted),
+};
+
 class UsageBar extends StatelessWidget {
   const UsageBar({super.key, required this.usage});
   final List<ToolUsage> usage;
@@ -65,35 +74,56 @@ class UsageBar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (usage.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: Material(
-        color: theme.colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(12),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            builder: (_) => _UsageSheet(usage: usage),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    children: [for (final u in usage) _line(context, u)],
+    return Card(
+      child: InkWell(
+        onTap: () => showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          builder: (_) => _UsageSheet(usage: usage),
+        ),
+        child: Column(
+          children: [
+            Container(
+              color: AppColors.cardHeader,
+              padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '模型资源统计',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          '5小时 / 7天累计用量',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ],
+                  const Icon(Icons.chevron_right, color: AppColors.muted),
+                ],
+              ),
             ),
-          ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Column(
+                children: [
+                  for (final (i, u) in usage.indexed) ...[
+                    if (i > 0) const Divider(height: 1),
+                    _line(context, u),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -101,21 +131,27 @@ class UsageBar extends StatelessWidget {
 
   /// 一个工具一行：名称列定宽、数值列等宽，多个工具之间上下对齐。
   Widget _line(BuildContext context, ToolUsage u) {
-    final theme = Theme.of(context);
-    final style = theme.textTheme.labelMedium!;
+    final style = Theme.of(context).textTheme.labelMedium!;
     final segments = usageSegments(u);
+    final (icon, color) = _toolIcon(u.tool);
+    final columns = segments.length < 2 ? 2 : segments.length;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
         children: [
+          IconTile(icon, color, size: 30),
+          const SizedBox(width: 8),
           SizedBox(
-            width: MediaQuery.textScalerOf(context).scale(84),
+            width: MediaQuery.textScalerOf(context).scale(76),
             child: Row(
               children: [
                 Flexible(
                   child: Text(
                     u.tool,
-                    style: style.copyWith(fontWeight: FontWeight.bold),
+                    style: style.copyWith(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -126,18 +162,18 @@ class UsageBar extends StatelessWidget {
                   const Icon(
                     Icons.error_outline,
                     size: 13,
-                    color: Colors.orangeAccent,
+                    color: AppColors.warning,
                   ),
                 ],
               ],
             ),
           ),
           // 不足两项时补空列，保持和其他行对齐
-          for (var i = 0; i < 2 || i < segments.length; i++) ...[
-            const SizedBox(width: 12),
+          for (var i = 0; i < columns; i++) ...[
+            const SizedBox(width: 10),
             Expanded(
               child: i < segments.length
-                  ? _Meter(segments[i])
+                  ? _Meter(segments[i], emphasize: i == columns - 1)
                   : i == 0
                   ? Text('—', style: style)
                   : const SizedBox.shrink(),
@@ -149,47 +185,72 @@ class UsageBar extends StatelessWidget {
   }
 }
 
-/// 窗口名靠左、数值靠右，下面一条细进度条；累计消耗没有上限，不画条。
+/// `5h · 7%` 加一条渐变进度条；最后一列右侧再放大显示百分比。
+/// 累计消耗没有上限可比，只写数字，不画条。
 class _Meter extends StatelessWidget {
-  const _Meter(this.segment);
+  const _Meter(this.segment, {required this.emphasize});
   final UsageSegment segment;
+  final bool emphasize;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final style = theme.textTheme.labelSmall!;
+    final style = Theme.of(context).textTheme.labelSmall!;
     final percent = segment.percent;
+    final warn = usageColor(percent);
     return Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Text(
-              segment.label,
-              style: style.copyWith(color: theme.colorScheme.onSurfaceVariant),
-            ),
-            const SizedBox(width: 4),
+            // 窄屏上缩小而不是截断：数字被省略号吃掉就没法看了
             Expanded(
-              child: Text(
-                segment.value,
-                style: style.copyWith(color: usageColor(percent)),
-                textAlign: TextAlign.end,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${segment.label} · ${segment.value}',
+                  style: style.copyWith(color: warn ?? AppColors.muted),
+                ),
               ),
             ),
+            if (emphasize && percent != null) ...[
+              const SizedBox(width: 4),
+              Text(
+                segment.value,
+                style: style.copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: warn,
+                ),
+              ),
+            ],
           ],
         ),
-        const SizedBox(height: 3),
+        const SizedBox(height: 6),
         if (percent == null)
-          const SizedBox(height: 4)
+          const SizedBox(height: 6)
         else
-          LinearProgressIndicator(
-            value: (percent / 100).clamp(0, 1).toDouble(),
-            minHeight: 4,
-            borderRadius: BorderRadius.circular(2),
-            color: usageColor(percent),
-            backgroundColor: theme.colorScheme.surfaceContainerHighest,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: Container(
+              height: 6,
+              color: AppColors.chip,
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: (percent / 100).clamp(0, 1).toDouble(),
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(3),
+                    color: warn,
+                    gradient: warn == null
+                        ? const LinearGradient(colors: AppColors.meter)
+                        : null,
+                  ),
+                ),
+              ),
+            ),
           ),
       ],
     );
