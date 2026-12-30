@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -665893081;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 285627286;
 
 // Section: executor
 
@@ -896,6 +896,54 @@ fn wire__crate__api__client__RdClient_list_tools_impl(
                     }
                     let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::client::RdClient::list_tools(&*api_that_guard)?;
+                    std::result::Result::Ok(output_ok)
+                })(),
+            )
+        },
+    )
+}
+fn wire__crate__api__client__RdClient_list_usage_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "RdClient_list_usage",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RdClient>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                (move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::client::RdClient::list_usage(&*api_that_guard)?;
                     std::result::Result::Ok(output_ok)
                 })(),
             )
@@ -2230,6 +2278,13 @@ impl SseDecode for crate::api::client::ExternalStatus {
     }
 }
 
+impl SseDecode for f64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_f64::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for crate::api::client::GithubRepo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2263,6 +2318,10 @@ impl SseDecode for crate::api::client::HostEvent {
                 return crate::api::client::HostEvent::Tools { names: var_names };
             }
             3 => {
+                let mut var_list = <Vec<crate::api::client::ToolUsage>>::sse_decode(deserializer);
+                return crate::api::client::HostEvent::Usage { list: var_list };
+            }
+            4 => {
                 let mut var_session = <i64>::sse_decode(deserializer);
                 let mut var_rows = <u16>::sse_decode(deserializer);
                 let mut var_cols = <u16>::sse_decode(deserializer);
@@ -2272,15 +2331,15 @@ impl SseDecode for crate::api::client::HostEvent {
                     cols: var_cols,
                 };
             }
-            4 => {
+            5 => {
                 let mut var_data = <Vec<u8>>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::Snapshot { data: var_data };
             }
-            5 => {
+            6 => {
                 let mut var_data = <Vec<u8>>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::Output { data: var_data };
             }
-            6 => {
+            7 => {
                 let mut var_session = <i64>::sse_decode(deserializer);
                 let mut var_code = <Option<i32>>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::Exited {
@@ -2288,22 +2347,22 @@ impl SseDecode for crate::api::client::HostEvent {
                     code: var_code,
                 };
             }
-            7 => {
+            8 => {
                 return crate::api::client::HostEvent::Detached;
             }
-            8 => {
+            9 => {
                 let mut var_message = <String>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::Error {
                     message: var_message,
                 };
             }
-            9 => {
+            10 => {
                 let mut var_message = <String>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::SwitchFailed {
                     message: var_message,
                 };
             }
-            10 => {
+            11 => {
                 let mut var_id = <i64>::sse_decode(deserializer);
                 let mut var_repos = <Vec<crate::api::client::GithubRepo>>::sse_decode(deserializer);
                 let mut var_error = <Option<String>>::sse_decode(deserializer);
@@ -2313,7 +2372,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     error: var_error,
                 };
             }
-            11 => {
+            12 => {
                 let mut var_id = <i64>::sse_decode(deserializer);
                 let mut var_path = <Option<String>>::sse_decode(deserializer);
                 let mut var_error = <Option<String>>::sse_decode(deserializer);
@@ -2323,7 +2382,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     error: var_error,
                 };
             }
-            12 => {
+            13 => {
                 let mut var_path = <String>::sse_decode(deserializer);
                 let mut var_parent = <Option<String>>::sse_decode(deserializer);
                 let mut var_dirs = <Vec<String>>::sse_decode(deserializer);
@@ -2335,7 +2394,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     truncated: var_truncated,
                 };
             }
-            13 => {
+            14 => {
                 let mut var_id = <i64>::sse_decode(deserializer);
                 let mut var_path = <Option<String>>::sse_decode(deserializer);
                 let mut var_error = <Option<String>>::sse_decode(deserializer);
@@ -2345,11 +2404,11 @@ impl SseDecode for crate::api::client::HostEvent {
                     error: var_error,
                 };
             }
-            14 => {
+            15 => {
                 let mut var_list = <Vec<crate::api::client::ProjectInfo>>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::Projects { list: var_list };
             }
-            15 => {
+            16 => {
                 let mut var_project = <String>::sse_decode(deserializer);
                 let mut var_path = <String>::sse_decode(deserializer);
                 let mut var_entries = <Vec<crate::api::client::DirEntry>>::sse_decode(deserializer);
@@ -2359,7 +2418,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     entries: var_entries,
                 };
             }
-            16 => {
+            17 => {
                 let mut var_project = <String>::sse_decode(deserializer);
                 let mut var_path = <String>::sse_decode(deserializer);
                 let mut var_size = <u64>::sse_decode(deserializer);
@@ -2377,7 +2436,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     rev: var_rev,
                 };
             }
-            17 => {
+            18 => {
                 let mut var_project = <String>::sse_decode(deserializer);
                 let mut var_path = <String>::sse_decode(deserializer);
                 let mut var_size = <u64>::sse_decode(deserializer);
@@ -2389,7 +2448,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     rev: var_rev,
                 };
             }
-            18 => {
+            19 => {
                 let mut var_project = <String>::sse_decode(deserializer);
                 let mut var_path = <String>::sse_decode(deserializer);
                 let mut var_offset = <u64>::sse_decode(deserializer);
@@ -2403,7 +2462,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     total: var_total,
                 };
             }
-            19 => {
+            20 => {
                 let mut var_project = <String>::sse_decode(deserializer);
                 let mut var_text = <String>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::GitStatus {
@@ -2411,7 +2470,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     text: var_text,
                 };
             }
-            20 => {
+            21 => {
                 let mut var_project = <String>::sse_decode(deserializer);
                 let mut var_path = <Option<String>>::sse_decode(deserializer);
                 let mut var_text = <String>::sse_decode(deserializer);
@@ -2423,11 +2482,11 @@ impl SseDecode for crate::api::client::HostEvent {
                     truncated: var_truncated,
                 };
             }
-            21 => {
+            22 => {
                 let mut var_reason = <String>::sse_decode(deserializer);
                 return crate::api::client::HostEvent::Closed { reason: var_reason };
             }
-            22 => {
+            23 => {
                 let mut var_session = <Option<i64>>::sse_decode(deserializer);
                 let mut var_tool = <String>::sse_decode(deserializer);
                 let mut var_cwd = <String>::sse_decode(deserializer);
@@ -2437,7 +2496,7 @@ impl SseDecode for crate::api::client::HostEvent {
                     cwd: var_cwd,
                 };
             }
-            23 => {
+            24 => {
                 let mut var_start = <u64>::sse_decode(deserializer);
                 let mut var_data = <Vec<u8>>::sse_decode(deserializer);
                 let mut var_hasMore = <bool>::sse_decode(deserializer);
@@ -2568,6 +2627,42 @@ impl SseDecode for Vec<crate::api::client::SessionInfo> {
     }
 }
 
+impl SseDecode for Vec<crate::api::client::ToolUsage> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::client::ToolUsage>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::client::UsageAmount> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::client::UsageAmount>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::client::UsageWindow> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::client::UsageWindow>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Option<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2691,6 +2786,26 @@ impl SseDecode for crate::api::client::SessionInfo {
     }
 }
 
+impl SseDecode for crate::api::client::ToolUsage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_tool = <String>::sse_decode(deserializer);
+        let mut var_plan = <Option<String>>::sse_decode(deserializer);
+        let mut var_windows = <Vec<crate::api::client::UsageWindow>>::sse_decode(deserializer);
+        let mut var_consumed = <Vec<crate::api::client::UsageAmount>>::sse_decode(deserializer);
+        let mut var_asOf = <i64>::sse_decode(deserializer);
+        let mut var_error = <Option<String>>::sse_decode(deserializer);
+        return crate::api::client::ToolUsage {
+            tool: var_tool,
+            plan: var_plan,
+            windows: var_windows,
+            consumed: var_consumed,
+            as_of: var_asOf,
+            error: var_error,
+        };
+    }
+}
+
 impl SseDecode for u16 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2724,6 +2839,32 @@ impl SseDecode for () {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {}
 }
 
+impl SseDecode for crate::api::client::UsageAmount {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_label = <String>::sse_decode(deserializer);
+        let mut var_credits = <f64>::sse_decode(deserializer);
+        return crate::api::client::UsageAmount {
+            label: var_label,
+            credits: var_credits,
+        };
+    }
+}
+
+impl SseDecode for crate::api::client::UsageWindow {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_label = <String>::sse_decode(deserializer);
+        let mut var_usedPct = <u8>::sse_decode(deserializer);
+        let mut var_resetsAt = <Option<i64>>::sse_decode(deserializer);
+        return crate::api::client::UsageWindow {
+            label: var_label,
+            used_pct: var_usedPct,
+            resets_at: var_resetsAt,
+        };
+    }
+}
+
 impl SseDecode for usize {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2742,22 +2883,22 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         5 => wire__crate__api__client__RdClient_connect_impl(port, ptr, rust_vec_len, data_len),
         7 => wire__crate__api__client__RdClient_events_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__account__account_claim_host_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__account__account_delete_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__account__account_devices_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__account__account_logout_impl(port, ptr, rust_vec_len, data_len),
-        32 => {
+        29 => wire__crate__api__account__account_claim_host_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__account__account_delete_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__account__account_devices_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__account__account_logout_impl(port, ptr, rust_vec_len, data_len),
+        33 => {
             wire__crate__api__account__account_remove_device_impl(port, ptr, rust_vec_len, data_len)
         }
-        33 => {
+        34 => {
             wire__crate__api__account__account_rename_device_impl(port, ptr, rust_vec_len, data_len)
         }
-        34 => wire__crate__api__account__account_send_code_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__account__account_status_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__account__account_verify_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__account__relay_server_key_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__update__update_fetch_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__account__account_send_code_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__account__account_status_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__account__account_verify_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__account__relay_server_key_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__update__update_fetch_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2785,23 +2926,24 @@ fn pde_ffi_dispatcher_sync_impl(
         15 => wire__crate__api__client__RdClient_list_projects_impl(ptr, rust_vec_len, data_len),
         16 => wire__crate__api__client__RdClient_list_sessions_impl(ptr, rust_vec_len, data_len),
         17 => wire__crate__api__client__RdClient_list_tools_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__client__RdClient_load_history_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__client__RdClient_new_session_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__client__RdClient_new_session_in_project_impl(
+        18 => wire__crate__api__client__RdClient_list_usage_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__client__RdClient_load_history_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__client__RdClient_new_session_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__client__RdClient_new_session_in_project_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        21 => wire__crate__api__client__RdClient_protocol_minor_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__client__RdClient_read_bytes_impl(ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__client__RdClient_read_file_impl(ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__client__RdClient_resize_impl(ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__client__RdClient_takeover_impl(ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__client__RdClient_upload_image_impl(ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__client__RdClient_write_file_impl(ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__client__generate_device_key_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__client__load_identity_from_key_impl(ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__client__load_or_create_identity_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__client__RdClient_protocol_minor_impl(ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__client__RdClient_read_bytes_impl(ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__client__RdClient_read_file_impl(ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__client__RdClient_resize_impl(ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__client__RdClient_takeover_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__client__RdClient_upload_image_impl(ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__client__RdClient_write_file_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__client__generate_device_key_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__client__load_identity_from_key_impl(ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__client__load_or_create_identity_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3063,45 +3205,48 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
             crate::api::client::HostEvent::Tools { names } => {
                 [2.into_dart(), names.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::client::HostEvent::Usage { list } => {
+                [3.into_dart(), list.into_into_dart().into_dart()].into_dart()
+            }
             crate::api::client::HostEvent::Attached {
                 session,
                 rows,
                 cols,
             } => [
-                3.into_dart(),
+                4.into_dart(),
                 session.into_into_dart().into_dart(),
                 rows.into_into_dart().into_dart(),
                 cols.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::client::HostEvent::Snapshot { data } => {
-                [4.into_dart(), data.into_into_dart().into_dart()].into_dart()
-            }
-            crate::api::client::HostEvent::Output { data } => {
                 [5.into_dart(), data.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::client::HostEvent::Output { data } => {
+                [6.into_dart(), data.into_into_dart().into_dart()].into_dart()
+            }
             crate::api::client::HostEvent::Exited { session, code } => [
-                6.into_dart(),
+                7.into_dart(),
                 session.into_into_dart().into_dart(),
                 code.into_into_dart().into_dart(),
             ]
             .into_dart(),
-            crate::api::client::HostEvent::Detached => [7.into_dart()].into_dart(),
+            crate::api::client::HostEvent::Detached => [8.into_dart()].into_dart(),
             crate::api::client::HostEvent::Error { message } => {
-                [8.into_dart(), message.into_into_dart().into_dart()].into_dart()
-            }
-            crate::api::client::HostEvent::SwitchFailed { message } => {
                 [9.into_dart(), message.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::client::HostEvent::SwitchFailed { message } => {
+                [10.into_dart(), message.into_into_dart().into_dart()].into_dart()
+            }
             crate::api::client::HostEvent::GithubRepos { id, repos, error } => [
-                10.into_dart(),
+                11.into_dart(),
                 id.into_into_dart().into_dart(),
                 repos.into_into_dart().into_dart(),
                 error.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::client::HostEvent::Cloned { id, path, error } => [
-                11.into_dart(),
+                12.into_dart(),
                 id.into_into_dart().into_dart(),
                 path.into_into_dart().into_dart(),
                 error.into_into_dart().into_dart(),
@@ -3113,7 +3258,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
                 dirs,
                 truncated,
             } => [
-                12.into_dart(),
+                13.into_dart(),
                 path.into_into_dart().into_dart(),
                 parent.into_into_dart().into_dart(),
                 dirs.into_into_dart().into_dart(),
@@ -3121,21 +3266,21 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
             ]
             .into_dart(),
             crate::api::client::HostEvent::ImageUploaded { id, path, error } => [
-                13.into_dart(),
+                14.into_dart(),
                 id.into_into_dart().into_dart(),
                 path.into_into_dart().into_dart(),
                 error.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::client::HostEvent::Projects { list } => {
-                [14.into_dart(), list.into_into_dart().into_dart()].into_dart()
+                [15.into_dart(), list.into_into_dart().into_dart()].into_dart()
             }
             crate::api::client::HostEvent::Dir {
                 project,
                 path,
                 entries,
             } => [
-                15.into_dart(),
+                16.into_dart(),
                 project.into_into_dart().into_dart(),
                 path.into_into_dart().into_dart(),
                 entries.into_into_dart().into_dart(),
@@ -3150,7 +3295,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
                 data,
                 rev,
             } => [
-                16.into_dart(),
+                17.into_dart(),
                 project.into_into_dart().into_dart(),
                 path.into_into_dart().into_dart(),
                 size.into_into_dart().into_dart(),
@@ -3166,7 +3311,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
                 size,
                 rev,
             } => [
-                17.into_dart(),
+                18.into_dart(),
                 project.into_into_dart().into_dart(),
                 path.into_into_dart().into_dart(),
                 size.into_into_dart().into_dart(),
@@ -3180,7 +3325,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
                 data,
                 total,
             } => [
-                18.into_dart(),
+                19.into_dart(),
                 project.into_into_dart().into_dart(),
                 path.into_into_dart().into_dart(),
                 offset.into_into_dart().into_dart(),
@@ -3189,7 +3334,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
             ]
             .into_dart(),
             crate::api::client::HostEvent::GitStatus { project, text } => [
-                19.into_dart(),
+                20.into_dart(),
                 project.into_into_dart().into_dart(),
                 text.into_into_dart().into_dart(),
             ]
@@ -3200,7 +3345,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
                 text,
                 truncated,
             } => [
-                20.into_dart(),
+                21.into_dart(),
                 project.into_into_dart().into_dart(),
                 path.into_into_dart().into_dart(),
                 text.into_into_dart().into_dart(),
@@ -3208,10 +3353,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
             ]
             .into_dart(),
             crate::api::client::HostEvent::Closed { reason } => {
-                [21.into_dart(), reason.into_into_dart().into_dart()].into_dart()
+                [22.into_dart(), reason.into_into_dart().into_dart()].into_dart()
             }
             crate::api::client::HostEvent::SessionWaiting { session, tool, cwd } => [
-                22.into_dart(),
+                23.into_dart(),
                 session.into_into_dart().into_dart(),
                 tool.into_into_dart().into_dart(),
                 cwd.into_into_dart().into_dart(),
@@ -3223,7 +3368,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::HostEvent {
                 has_more,
                 snapshot,
             } => [
-                23.into_dart(),
+                24.into_dart(),
                 start.into_into_dart().into_dart(),
                 data.into_into_dart().into_dart(),
                 has_more.into_into_dart().into_dart(),
@@ -3294,6 +3439,71 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::client::SessionInfo>
     for crate::api::client::SessionInfo
 {
     fn into_into_dart(self) -> crate::api::client::SessionInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::client::ToolUsage {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.tool.into_into_dart().into_dart(),
+            self.plan.into_into_dart().into_dart(),
+            self.windows.into_into_dart().into_dart(),
+            self.consumed.into_into_dart().into_dart(),
+            self.as_of.into_into_dart().into_dart(),
+            self.error.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::client::ToolUsage {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::client::ToolUsage>
+    for crate::api::client::ToolUsage
+{
+    fn into_into_dart(self) -> crate::api::client::ToolUsage {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::client::UsageAmount {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.label.into_into_dart().into_dart(),
+            self.credits.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::client::UsageAmount
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::client::UsageAmount>
+    for crate::api::client::UsageAmount
+{
+    fn into_into_dart(self) -> crate::api::client::UsageAmount {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::client::UsageWindow {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.label.into_into_dart().into_dart(),
+            self.used_pct.into_into_dart().into_dart(),
+            self.resets_at.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::client::UsageWindow
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::client::UsageWindow>
+    for crate::api::client::UsageWindow
+{
+    fn into_into_dart(self) -> crate::api::client::UsageWindow {
         self
     }
 }
@@ -3445,6 +3655,13 @@ impl SseEncode for crate::api::client::ExternalStatus {
     }
 }
 
+impl SseEncode for f64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_f64::<NativeEndian>(self).unwrap();
+    }
+}
+
 impl SseEncode for crate::api::client::GithubRepo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3470,48 +3687,52 @@ impl SseEncode for crate::api::client::HostEvent {
                 <i32>::sse_encode(2, serializer);
                 <Vec<String>>::sse_encode(names, serializer);
             }
+            crate::api::client::HostEvent::Usage { list } => {
+                <i32>::sse_encode(3, serializer);
+                <Vec<crate::api::client::ToolUsage>>::sse_encode(list, serializer);
+            }
             crate::api::client::HostEvent::Attached {
                 session,
                 rows,
                 cols,
             } => {
-                <i32>::sse_encode(3, serializer);
+                <i32>::sse_encode(4, serializer);
                 <i64>::sse_encode(session, serializer);
                 <u16>::sse_encode(rows, serializer);
                 <u16>::sse_encode(cols, serializer);
             }
             crate::api::client::HostEvent::Snapshot { data } => {
-                <i32>::sse_encode(4, serializer);
-                <Vec<u8>>::sse_encode(data, serializer);
-            }
-            crate::api::client::HostEvent::Output { data } => {
                 <i32>::sse_encode(5, serializer);
                 <Vec<u8>>::sse_encode(data, serializer);
             }
-            crate::api::client::HostEvent::Exited { session, code } => {
+            crate::api::client::HostEvent::Output { data } => {
                 <i32>::sse_encode(6, serializer);
+                <Vec<u8>>::sse_encode(data, serializer);
+            }
+            crate::api::client::HostEvent::Exited { session, code } => {
+                <i32>::sse_encode(7, serializer);
                 <i64>::sse_encode(session, serializer);
                 <Option<i32>>::sse_encode(code, serializer);
             }
             crate::api::client::HostEvent::Detached => {
-                <i32>::sse_encode(7, serializer);
+                <i32>::sse_encode(8, serializer);
             }
             crate::api::client::HostEvent::Error { message } => {
-                <i32>::sse_encode(8, serializer);
-                <String>::sse_encode(message, serializer);
-            }
-            crate::api::client::HostEvent::SwitchFailed { message } => {
                 <i32>::sse_encode(9, serializer);
                 <String>::sse_encode(message, serializer);
             }
-            crate::api::client::HostEvent::GithubRepos { id, repos, error } => {
+            crate::api::client::HostEvent::SwitchFailed { message } => {
                 <i32>::sse_encode(10, serializer);
+                <String>::sse_encode(message, serializer);
+            }
+            crate::api::client::HostEvent::GithubRepos { id, repos, error } => {
+                <i32>::sse_encode(11, serializer);
                 <i64>::sse_encode(id, serializer);
                 <Vec<crate::api::client::GithubRepo>>::sse_encode(repos, serializer);
                 <Option<String>>::sse_encode(error, serializer);
             }
             crate::api::client::HostEvent::Cloned { id, path, error } => {
-                <i32>::sse_encode(11, serializer);
+                <i32>::sse_encode(12, serializer);
                 <i64>::sse_encode(id, serializer);
                 <Option<String>>::sse_encode(path, serializer);
                 <Option<String>>::sse_encode(error, serializer);
@@ -3522,20 +3743,20 @@ impl SseEncode for crate::api::client::HostEvent {
                 dirs,
                 truncated,
             } => {
-                <i32>::sse_encode(12, serializer);
+                <i32>::sse_encode(13, serializer);
                 <String>::sse_encode(path, serializer);
                 <Option<String>>::sse_encode(parent, serializer);
                 <Vec<String>>::sse_encode(dirs, serializer);
                 <bool>::sse_encode(truncated, serializer);
             }
             crate::api::client::HostEvent::ImageUploaded { id, path, error } => {
-                <i32>::sse_encode(13, serializer);
+                <i32>::sse_encode(14, serializer);
                 <i64>::sse_encode(id, serializer);
                 <Option<String>>::sse_encode(path, serializer);
                 <Option<String>>::sse_encode(error, serializer);
             }
             crate::api::client::HostEvent::Projects { list } => {
-                <i32>::sse_encode(14, serializer);
+                <i32>::sse_encode(15, serializer);
                 <Vec<crate::api::client::ProjectInfo>>::sse_encode(list, serializer);
             }
             crate::api::client::HostEvent::Dir {
@@ -3543,7 +3764,7 @@ impl SseEncode for crate::api::client::HostEvent {
                 path,
                 entries,
             } => {
-                <i32>::sse_encode(15, serializer);
+                <i32>::sse_encode(16, serializer);
                 <String>::sse_encode(project, serializer);
                 <String>::sse_encode(path, serializer);
                 <Vec<crate::api::client::DirEntry>>::sse_encode(entries, serializer);
@@ -3557,7 +3778,7 @@ impl SseEncode for crate::api::client::HostEvent {
                 data,
                 rev,
             } => {
-                <i32>::sse_encode(16, serializer);
+                <i32>::sse_encode(17, serializer);
                 <String>::sse_encode(project, serializer);
                 <String>::sse_encode(path, serializer);
                 <u64>::sse_encode(size, serializer);
@@ -3572,7 +3793,7 @@ impl SseEncode for crate::api::client::HostEvent {
                 size,
                 rev,
             } => {
-                <i32>::sse_encode(17, serializer);
+                <i32>::sse_encode(18, serializer);
                 <String>::sse_encode(project, serializer);
                 <String>::sse_encode(path, serializer);
                 <u64>::sse_encode(size, serializer);
@@ -3585,7 +3806,7 @@ impl SseEncode for crate::api::client::HostEvent {
                 data,
                 total,
             } => {
-                <i32>::sse_encode(18, serializer);
+                <i32>::sse_encode(19, serializer);
                 <String>::sse_encode(project, serializer);
                 <String>::sse_encode(path, serializer);
                 <u64>::sse_encode(offset, serializer);
@@ -3593,7 +3814,7 @@ impl SseEncode for crate::api::client::HostEvent {
                 <u64>::sse_encode(total, serializer);
             }
             crate::api::client::HostEvent::GitStatus { project, text } => {
-                <i32>::sse_encode(19, serializer);
+                <i32>::sse_encode(20, serializer);
                 <String>::sse_encode(project, serializer);
                 <String>::sse_encode(text, serializer);
             }
@@ -3603,18 +3824,18 @@ impl SseEncode for crate::api::client::HostEvent {
                 text,
                 truncated,
             } => {
-                <i32>::sse_encode(20, serializer);
+                <i32>::sse_encode(21, serializer);
                 <String>::sse_encode(project, serializer);
                 <Option<String>>::sse_encode(path, serializer);
                 <String>::sse_encode(text, serializer);
                 <bool>::sse_encode(truncated, serializer);
             }
             crate::api::client::HostEvent::Closed { reason } => {
-                <i32>::sse_encode(21, serializer);
+                <i32>::sse_encode(22, serializer);
                 <String>::sse_encode(reason, serializer);
             }
             crate::api::client::HostEvent::SessionWaiting { session, tool, cwd } => {
-                <i32>::sse_encode(22, serializer);
+                <i32>::sse_encode(23, serializer);
                 <Option<i64>>::sse_encode(session, serializer);
                 <String>::sse_encode(tool, serializer);
                 <String>::sse_encode(cwd, serializer);
@@ -3625,7 +3846,7 @@ impl SseEncode for crate::api::client::HostEvent {
                 has_more,
                 snapshot,
             } => {
-                <i32>::sse_encode(23, serializer);
+                <i32>::sse_encode(24, serializer);
                 <u64>::sse_encode(start, serializer);
                 <Vec<u8>>::sse_encode(data, serializer);
                 <bool>::sse_encode(has_more, serializer);
@@ -3732,6 +3953,36 @@ impl SseEncode for Vec<crate::api::client::SessionInfo> {
     }
 }
 
+impl SseEncode for Vec<crate::api::client::ToolUsage> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::client::ToolUsage>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::client::UsageAmount> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::client::UsageAmount>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::client::UsageWindow> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::client::UsageWindow>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3827,6 +4078,18 @@ impl SseEncode for crate::api::client::SessionInfo {
     }
 }
 
+impl SseEncode for crate::api::client::ToolUsage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.tool, serializer);
+        <Option<String>>::sse_encode(self.plan, serializer);
+        <Vec<crate::api::client::UsageWindow>>::sse_encode(self.windows, serializer);
+        <Vec<crate::api::client::UsageAmount>>::sse_encode(self.consumed, serializer);
+        <i64>::sse_encode(self.as_of, serializer);
+        <Option<String>>::sse_encode(self.error, serializer);
+    }
+}
+
 impl SseEncode for u16 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3858,6 +4121,23 @@ impl SseEncode for u8 {
 impl SseEncode for () {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
+}
+
+impl SseEncode for crate::api::client::UsageAmount {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.label, serializer);
+        <f64>::sse_encode(self.credits, serializer);
+    }
+}
+
+impl SseEncode for crate::api::client::UsageWindow {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.label, serializer);
+        <u8>::sse_encode(self.used_pct, serializer);
+        <Option<i64>>::sse_encode(self.resets_at, serializer);
+    }
 }
 
 impl SseEncode for usize {

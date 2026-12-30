@@ -22,6 +22,7 @@ Both ends require an identical `PROTO_VERSION` (`handler.rs` `hello`, `rd-core/s
 | 10.2 | `1002` | gallery upload (the unreleased "12"), repository clone | release 0.4.3 |
 | 10.3 | `1003` | scrollback history paging (`LoadHistory` / `HistoryPage`; attach sends the recent 64 KiB window) | release 0.4.3 |
 | 10.4 | `1004` | code formatting (`ProjectRequest::Format`; desktop client only) | release 0.4.9 |
+| 10.5 | `1005` | AI tool usage on the phone (`ClientMsg::Usage` / `HostMsg::Usage`) | unreleased |
 | 11.0 | `1100` | next breaking change | |
 
 ## Handshake

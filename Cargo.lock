@@ -5012,6 +5012,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "vt100",
  "windows-sys 0.59.0",
 ]

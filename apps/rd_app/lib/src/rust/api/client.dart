@@ -10,7 +10,7 @@ part 'client.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `decode_key`, `load_identity_from_params`, `on_message`, `project_event`, `project`, `request`, `rt`, `run`, `send`, `to_event`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Bridge`, `Cmd`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// 生成一把新的设备密钥，返回两行 hex（私钥、公钥）。不落盘：由 Dart 侧写进 Android Keystore 保护的安全存储。
@@ -85,6 +85,9 @@ abstract class RdClient implements RustOpaqueInterface {
   void listSessions();
 
   void listTools();
+
+  /// 问宿主机各 AI 工具的订阅用量。只在协议 10.5 起的宿主机上发：旧版读到不认识的消息会断开连接。
+  void listUsage();
 
   /// 拉取更早的滚动历史（协议 10.3）：`before` 是客户端当前已加载的最早绝对偏移。
   /// 应答是 `HostEvent::HistoryPage`（附带当时的整屏快照，供客户端重建终端）。
@@ -329,6 +332,10 @@ sealed class HostEvent with _$HostEvent {
       HostEvent_Externals;
   const factory HostEvent.tools({required List<String> names}) =
       HostEvent_Tools;
+
+  /// 各 AI 工具的订阅用量（协议 10.5）。
+  const factory HostEvent.usage({required List<ToolUsage> list}) =
+      HostEvent_Usage;
   const factory HostEvent.attached({
     required PlatformInt64 session,
     required int rows,
@@ -539,4 +546,85 @@ class SessionInfo {
           exitCode == other.exitCode &&
           attached == other.attached &&
           cwd == other.cwd;
+}
+
+class ToolUsage {
+  final String tool;
+  final String? plan;
+  final List<UsageWindow> windows;
+  final List<UsageAmount> consumed;
+  final PlatformInt64 asOf;
+  final String? error;
+
+  const ToolUsage({
+    required this.tool,
+    this.plan,
+    required this.windows,
+    required this.consumed,
+    required this.asOf,
+    this.error,
+  });
+
+  @override
+  int get hashCode =>
+      tool.hashCode ^
+      plan.hashCode ^
+      windows.hashCode ^
+      consumed.hashCode ^
+      asOf.hashCode ^
+      error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ToolUsage &&
+          runtimeType == other.runtimeType &&
+          tool == other.tool &&
+          plan == other.plan &&
+          windows == other.windows &&
+          consumed == other.consumed &&
+          asOf == other.asOf &&
+          error == other.error;
+}
+
+class UsageAmount {
+  final String label;
+  final double credits;
+
+  const UsageAmount({required this.label, required this.credits});
+
+  @override
+  int get hashCode => label.hashCode ^ credits.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UsageAmount &&
+          runtimeType == other.runtimeType &&
+          label == other.label &&
+          credits == other.credits;
+}
+
+class UsageWindow {
+  final String label;
+  final int usedPct;
+  final PlatformInt64? resetsAt;
+
+  const UsageWindow({
+    required this.label,
+    required this.usedPct,
+    this.resetsAt,
+  });
+
+  @override
+  int get hashCode => label.hashCode ^ usedPct.hashCode ^ resetsAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UsageWindow &&
+          runtimeType == other.runtimeType &&
+          label == other.label &&
+          usedPct == other.usedPct &&
+          resetsAt == other.resetsAt;
 }

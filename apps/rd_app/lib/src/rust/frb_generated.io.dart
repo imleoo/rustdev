@@ -100,6 +100,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExternalStatus dco_decode_external_status(dynamic raw);
 
   @protected
+  double dco_decode_f_64(dynamic raw);
+
+  @protected
   GithubRepo dco_decode_github_repo(dynamic raw);
 
   @protected
@@ -139,6 +142,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SessionInfo> dco_decode_list_session_info(dynamic raw);
 
   @protected
+  List<ToolUsage> dco_decode_list_tool_usage(dynamic raw);
+
+  @protected
+  List<UsageAmount> dco_decode_list_usage_amount(dynamic raw);
+
+  @protected
+  List<UsageWindow> dco_decode_list_usage_window(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
@@ -166,6 +178,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionInfo dco_decode_session_info(dynamic raw);
 
   @protected
+  ToolUsage dco_decode_tool_usage(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -179,6 +194,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  UsageAmount dco_decode_usage_amount(dynamic raw);
+
+  @protected
+  UsageWindow dco_decode_usage_window(dynamic raw);
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
@@ -267,6 +288,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExternalStatus sse_decode_external_status(SseDeserializer deserializer);
 
   @protected
+  double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
   GithubRepo sse_decode_github_repo(SseDeserializer deserializer);
 
   @protected
@@ -310,6 +334,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SessionInfo> sse_decode_list_session_info(SseDeserializer deserializer);
 
   @protected
+  List<ToolUsage> sse_decode_list_tool_usage(SseDeserializer deserializer);
+
+  @protected
+  List<UsageAmount> sse_decode_list_usage_amount(SseDeserializer deserializer);
+
+  @protected
+  List<UsageWindow> sse_decode_list_usage_window(SseDeserializer deserializer);
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
@@ -341,6 +374,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionInfo sse_decode_session_info(SseDeserializer deserializer);
 
   @protected
+  ToolUsage sse_decode_tool_usage(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -354,6 +390,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  UsageAmount sse_decode_usage_amount(SseDeserializer deserializer);
+
+  @protected
+  UsageWindow sse_decode_usage_window(SseDeserializer deserializer);
 
   @protected
   BigInt sse_decode_usize(SseDeserializer deserializer);
@@ -464,6 +506,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_github_repo(GithubRepo self, SseSerializer serializer);
 
   @protected
@@ -521,6 +566,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_tool_usage(
+    List<ToolUsage> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_usage_amount(
+    List<UsageAmount> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_usage_window(
+    List<UsageWindow> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
@@ -563,6 +626,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_session_info(SessionInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_tool_usage(ToolUsage self, SseSerializer serializer);
+
+  @protected
   void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
@@ -576,6 +642,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_usage_amount(UsageAmount self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_usage_window(UsageWindow self, SseSerializer serializer);
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);

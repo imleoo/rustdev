@@ -52,6 +52,7 @@ Adding more phones or hosts to the same account never requires handling public k
 | Ctrl combinations | Tap `Ctrl` (it turns blue), then a letter; `^C` and `^D` have their own buttons |
 | Leave but keep the session | Just go back; the session keeps running on the host. Tap it in the session list later and the screen is fully restored |
 | Keyboard takes too much screen | The keyboard button at the top right of the terminal hides or shows it |
+| Check AI tool usage | The bar at the top of the session list shows each tool's 5-hour and weekly usage; tap it for reset times. Needs a host that speaks protocol 10.5 |
 | End a session | Tap ✕ in the session list |
 
 Relative paths in the terminal resolve against the session's project directory and do not follow `cd`. Absolute paths and `file:///` links must match a project directory, and only files inside the selected project are read.

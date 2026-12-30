@@ -6,6 +6,7 @@ import 'remote_terminal.dart';
 import 'projects_page.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
+import 'usage_bar.dart';
 
 /// 会话所属项目名：启动目录的最后一段。宿主机可能是 Windows，两种分隔符都认。
 String projectName(String cwd) {
@@ -31,7 +32,10 @@ class _SessionsPageState extends State<SessionsPage> {
     r.lastError.addListener(_showError);
     // 宿主机不主动推送列表：会话在电脑上结束后，靠这里定时刷新让它消失
     _timer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) r.refreshSessions();
+      if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
+      r.refreshSessions();
+      // 用量变得慢，一分钟问一次就够
+      if (_timer!.tick % 12 == 0) r.refreshUsage();
     });
   }
 
@@ -189,7 +193,14 @@ class _SessionsPageState extends State<SessionsPage> {
             tooltip: '项目',
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProjectsPage(remote: r))),
           ),
-          IconButton(icon: const Icon(Icons.refresh), tooltip: '刷新', onPressed: r.refreshSessions),
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: '刷新',
+            onPressed: () {
+              r.refreshSessions();
+              r.refreshUsage();
+            },
+          ),
           ValueListenableBuilder<LinkState>(
             valueListenable: r.state,
             builder: (_, st, _) {
@@ -218,7 +229,18 @@ class _SessionsPageState extends State<SessionsPage> {
           ),
         ],
       ),
-      body: ListenableBuilder(
+      body: Column(
+        children: [
+          ValueListenableBuilder<List<ToolUsage>>(valueListenable: r.usage, builder: (_, list, _) => UsageBar(usage: list)),
+          Expanded(child: _sessionList()),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(onPressed: _newSession, icon: const Icon(Icons.add), label: const Text('新建会话')),
+    );
+  }
+
+  Widget _sessionList() {
+    return ListenableBuilder(
         listenable: Listenable.merge([r.sessions, r.sessionsLoaded, r.waitingSessions]),
         builder: (_, _) {
           final list = r.sessions.value;
@@ -314,8 +336,6 @@ class _SessionsPageState extends State<SessionsPage> {
                   ),
           );
         },
-      ),
-      floatingActionButton: FloatingActionButton.extended(onPressed: _newSession, icon: const Icon(Icons.add), label: const Text('新建会话')),
     );
   }
 }

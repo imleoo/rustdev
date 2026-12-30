@@ -482,6 +482,20 @@ async fn handle(
     let err = |m: &str| HostMsg::Error(m.to_string());
     match msg {
         ClientMsg::Hello { .. } => conn.send(&err("duplicate Hello")).await?,
+        // 读用量要联网，可能要十几秒：单独开任务，不占慢请求队列
+        ClientMsg::Usage => {
+            let notices = notices.clone();
+            tokio::spawn(async move {
+                let usage = blocking(|| {
+                    crate::quota::refresh_due(&crate::ipc::default_host_dir());
+                    Ok(crate::quota::to_wire(&crate::quota::snapshot()))
+                })
+                .await;
+                if let Ok(usage) = usage {
+                    let _ = notices.send(vec![HostMsg::Usage(usage)]).await;
+                }
+            });
+        }
         ClientMsg::ListTools => conn.send(&HostMsg::Tools(tools.names())).await?,
         ClientMsg::ListSessions => {
             conn.send(&HostMsg::Sessions(

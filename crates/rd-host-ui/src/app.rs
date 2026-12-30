@@ -2590,7 +2590,7 @@ impl App {
         );
         let result = if on {
             std::env::current_exe()
-                .map_err(|e| e.to_string())
+                .map_err(|e| quota::Text::from(e.to_string()))
                 .and_then(|exe| quota::agy_bridge_enable(&settings_path, &script, &exe, &backup))
         } else {
             quota::agy_bridge_disable(&settings_path, &script, &backup)
@@ -2613,7 +2613,7 @@ impl App {
                 .to_string(),
                 false,
             ),
-            Err(e) => (e, true),
+            Err(e) => (e.pick(self.cjk).to_string(), true),
         });
     }
 

@@ -1,0 +1,74 @@
+// 订阅用量：旧宿主机不发请求、不显示；新宿主机的数据整理与桌面端一致。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rd_app/remote_terminal.dart';
+import 'package:rd_app/sessions_page.dart';
+import 'package:rd_app/src/rust/api/client.dart';
+import 'package:rd_app/usage_bar.dart';
+
+import 'remote_terminal_test.dart' show FakeNet, params;
+
+const claude = ToolUsage(
+  tool: 'claude',
+  plan: 'pro',
+  windows: [
+    UsageWindow(label: '5h', usedPct: 43),
+    UsageWindow(label: '7d', usedPct: 91),
+    UsageWindow(label: 'old', usedPct: 10, resetsAt: 1),
+  ],
+  consumed: [],
+  asOf: 100,
+);
+
+void main() {
+  test('过期窗口不显示，同名窗口留最紧的', () {
+    const u = ToolUsage(
+      tool: 'agy',
+      windows: [
+        UsageWindow(label: 'gemini 5h', usedPct: 20),
+        UsageWindow(label: 'claude 5h', usedPct: 80),
+        UsageWindow(label: '7d', usedPct: 5, resetsAt: 10),
+      ],
+      consumed: [],
+      asOf: 0,
+    );
+    expect(usageSegments(u, now: 100).map((s) => '${s.label} ${s.value}'), [
+      '5h 80%',
+    ]);
+  });
+
+  test('10.5 之前的宿主机不发用量请求，10.5 起连上就问', () async {
+    for (final (minor, asked) in [(4, false), (5, true)]) {
+      final net = FakeNet()..minor = minor;
+      final r = RemoteTerminal(params: params, connector: net.connect);
+      await r.connect();
+      r.refreshUsage();
+      expect(
+        net.current.calls.contains('listUsage'),
+        asked,
+        reason: '10.$minor',
+      );
+      r.close();
+    }
+  });
+
+  testWidgets('宿主机回了用量就显示在会话列表顶部，点开看详情', (t) async {
+    final net = FakeNet()..minor = 5;
+    final r = RemoteTerminal(params: params, connector: net.connect);
+    await r.connect();
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    expect(find.byIcon(Icons.chevron_right), findsNothing);
+    net.current.emit(const HostEvent.usage(list: [claude]));
+    await t.pump();
+    final line = find.textContaining('5h 43% · 7d 91%', findRichText: true);
+    expect(line, findsOneWidget);
+    await t.tap(line);
+    await t.pump();
+    await t.pump(const Duration(seconds: 1)); // 会话列表还在转圈，不能 pumpAndSettle
+    expect(find.text('claude（pro）'), findsOneWidget);
+    expect(find.textContaining('已用 91%'), findsOneWidget);
+    expect(find.text('old：窗口已重置'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    r.close();
+  });
+}
