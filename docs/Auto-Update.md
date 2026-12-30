@@ -27,8 +27,8 @@ A manifest from GitHub is accepted only if its signed `relay` field equals the r
 | macOS app | `RustDev-Host-macos-arm64.zip` | Replace the `.app`, restart |
 | Windows (installer) | `RustDev-Host-setup.exe` | Silent installer |
 | Windows (zip) | `rd-host-windows-x86_64.zip` | Replace binaries |
-| Linux (deb) | `rustdev-host_<v>-1_amd64.deb` | `pkexec` (GUI) or `sudo` (CLI) |
-| Linux (tar.gz) | `RustDev-Host-linux-x86_64.tar.gz` | Replace binaries |
+| Linux (deb) | `rustdev-host_<v>-1_amd64.deb`, `rustdev-host_<v>-1_arm64.deb` | `pkexec` (GUI) or `sudo` (CLI) |
+| Linux (tar.gz) | `RustDev-Host-linux-x86_64.tar.gz`, `RustDev-Host-linux-aarch64.tar.gz` | Replace binaries |
 
 Command line: `rd-host update`, `rd-host-tui update`, `rd-cli update`.
 

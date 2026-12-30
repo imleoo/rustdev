@@ -8,7 +8,7 @@ rd-host stays running on the machine that runs the CLI tools (macOS or Ubuntu). 
 
 | Target | Artifacts | Build |
 |---|---|---|
-| Ubuntu 24.04 aarch64 (RK3588) | `dist/aarch64-linux/rd-host`, `rd-cli`, `rd-host-tui` (terminal UI, §3.3) | `./scripts/build-linux-arm64.sh` (needs Docker; builds in an Ubuntu 24.04 arm64 container so glibc matches the target; depends only on libc, libm, libgcc) |
+| Ubuntu 24.04 aarch64 (RK3588) | `dist/aarch64-linux/`: `rd-host`, `rd-cli`, `rd-host-tui` (terminal UI, §3.3), `rd-host-ui`, the arm64 deb and `RustDev-Host-linux-aarch64.tar.gz` | `./scripts/build-linux-arm64.sh` (needs Docker; builds in an Ubuntu 24.04 arm64 container so glibc matches the target; server address and keys as for the other packages, from `RD_SERVER` / `RD_PIN` / `RD_UPDATE_KEY` or `server.yaml`) |
 | macOS aarch64 | `dist/aarch64-darwin/`: `rd-host`, `rd-cli`, `rd-host-ui`, `RustDev Host.app`, `RustDev-Host-macos-arm64.zip` | `./scripts/package-macos-app.sh` (build and package, §3.1); command-line programs only: `PATH=$HOME/.cargo/bin:$PATH cargo build --release -p rd-host -p rd-cli` |
 | VPS x86_64 (server) | `dist/x86_64-linux/rd-server` | `./scripts/build-server-vps.sh` (amd64 build in Docker with glibc matching the VPS; **do not compile on the VPS**). Deployment in [VPS deployment](Deployment) §9 |
 

@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+### Added
+
+- **Linux arm64 packages with online update** (deb and tar.gz), for RK3588 and other aarch64 hosts on Ubuntu 24.04 or newer. Hosts copied there by hand need one manual install first.
+
 ## 0.4.10 (preview, 2026-12-30)
 
 Protocol 10.4, unchanged. No relay upgrade needed.

@@ -50,6 +50,14 @@ fn manifest(version: &str, dir: &str, key: &str, relay: &str) -> Result<()> {
             "linux-x86_64-tar",
             "RustDev-Host-linux-x86_64.tar.gz".into(),
         ),
+        (
+            "linux-arm64-deb",
+            format!("rustdev-host_{version}-1_arm64.deb"),
+        ),
+        (
+            "linux-arm64-tar",
+            "RustDev-Host-linux-aarch64.tar.gz".into(),
+        ),
     ];
     let mut artifacts = std::collections::BTreeMap::new();
     for (platform, file) in names {
@@ -84,5 +92,30 @@ fn main() -> Result<()> {
         ["keygen", path] => keygen(path),
         ["manifest", version, dir, key, relay] => manifest(version, dir, key, relay),
         _ => bail!("{USAGE}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_lists_the_linux_arm64_packages() {
+        let dir = std::env::temp_dir().join(format!("rd-release-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("rustdev-host_9.9.9-1_arm64.deb"), "deb").unwrap();
+        fs::write(dir.join("RustDev-Host-linux-aarch64.tar.gz"), "tar").unwrap();
+        let (path, key) = (dir.to_str().unwrap(), dir.join("key"));
+        let key = key.to_str().unwrap();
+        keygen(key).unwrap();
+        manifest("9.9.9", path, key, "relay.example").unwrap();
+        let written: Manifest =
+            serde_json::from_slice(&fs::read(dir.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(
+            written.artifacts.keys().collect::<Vec<_>>(),
+            ["linux-arm64-deb", "linux-arm64-tar"]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   package:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Install system dependencies
@@ -39,15 +43,13 @@ jobs:
           DIST="dist/${ARCH}-linux"
           mkdir -p release-assets
           cp "$DIST"/rustdev-host_*.deb release-assets/
-          tar -C "$DIST" -czf "release-assets/RustDev-Host-linux-${ARCH}.tar.gz" \
-            rd-host rd-host-ui rd-host-tui rd-cli SHA256SUMS \
-            LICENSE-APACHE THIRD-PARTY-NOTICES.md
+          cp "$DIST/RustDev-Host-linux-${ARCH}.tar.gz" release-assets/
           ( cd release-assets && sha256sum rustdev-host_*.deb "RustDev-Host-linux-${ARCH}.tar.gz" \
             > "RustDev-Host-linux-${ARCH}.SHA256SUMS" )
-          printf '%s\n' "$GITHUB_SHA" > release-assets/BUILD-COMMIT
+          printf '%s\n' "$GITHUB_SHA" > "release-assets/BUILD-COMMIT-${ARCH}"
           ls -l release-assets
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-release-assets
+          name: linux-release-assets-${{ matrix.runner }}
           path: release-assets/*
           retention-days: 7

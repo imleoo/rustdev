@@ -43,7 +43,8 @@ flutter build apk --release --target-platform android-arm64 \
 | Android | `RustDev-Android-<版本>.apk` |
 | macOS | `RustDev-Host-macos-arm64.zip` |
 | Windows | `RustDev-Host-setup.exe`、`rd-host-windows-x86_64.zip` |
-| Linux | `rustdev-host_<版本>-1_amd64.deb`、`RustDev-Host-linux-x86_64.tar.gz` |
+| Linux x86_64 | `rustdev-host_<版本>-1_amd64.deb`、`RustDev-Host-linux-x86_64.tar.gz` |
+| Linux arm64 | `rustdev-host_<版本>-1_arm64.deb`、`RustDev-Host-linux-aarch64.tar.gz` |
 
 4. 发布(**对外生效,执行前先问用户**):
 
