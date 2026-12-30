@@ -6,8 +6,10 @@ use flutter_rust_bridge::frb;
 use rd_core::{
     client::connect_host,
     noise::Identity,
+    proto::ProtoVersion,
     proto::{
         ClientMsg, HostMsg, MsgConn, ProjectRequest, ProjectResult, SessionInfo as WireSessionInfo,
+        ToolUsage as WireToolUsage,
     },
 };
 use std::{
@@ -120,6 +122,57 @@ impl From<WireSessionInfo> for SessionInfo {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct UsageWindow {
+    pub label: String,
+    pub used_pct: u8,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UsageAmount {
+    pub label: String,
+    pub credits: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolUsage {
+    pub tool: String,
+    pub plan: Option<String>,
+    pub windows: Vec<UsageWindow>,
+    pub consumed: Vec<UsageAmount>,
+    pub as_of: i64,
+    pub error: Option<String>,
+}
+
+impl From<WireToolUsage> for ToolUsage {
+    fn from(u: WireToolUsage) -> Self {
+        Self {
+            tool: u.tool,
+            plan: u.plan,
+            windows: u
+                .windows
+                .into_iter()
+                .map(|w| UsageWindow {
+                    label: w.label,
+                    used_pct: w.used_pct,
+                    resets_at: w.resets_at,
+                })
+                .collect(),
+            consumed: u
+                .consumed_tenths
+                .into_iter()
+                .map(|(label, v)| UsageAmount {
+                    label,
+                    credits: v as f64 / 10.0,
+                })
+                .collect(),
+            as_of: u.as_of,
+            error: u.error,
+        }
+    }
+}
+
 /// 本机进程里工具自己报告的状态。只有明确报告 `Idle` 才算空闲，其余一律按「可能正在工作」处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalStatus {
@@ -226,6 +279,10 @@ pub enum HostEvent {
     },
     Tools {
         names: Vec<String>,
+    },
+    /// 各 AI 工具的订阅用量（协议 10.5）。
+    Usage {
+        list: Vec<ToolUsage>,
     },
     Attached {
         session: i64,
@@ -467,6 +524,9 @@ fn to_event(m: HostMsg) -> Option<HostEvent> {
             list: l.into_iter().map(Into::into).collect(),
         },
         HostMsg::Tools(names) => HostEvent::Tools { names },
+        HostMsg::Usage(l) => HostEvent::Usage {
+            list: l.into_iter().map(Into::into).collect(),
+        },
         HostMsg::Exited { session, code } => HostEvent::Exited {
             session: session as i64,
             code,
@@ -659,6 +719,15 @@ impl RdClient {
     #[frb(sync)]
     pub fn list_sessions(&self) -> Result<()> {
         self.send(ClientMsg::ListSessions)
+    }
+
+    /// 问宿主机各 AI 工具的订阅用量。只在协议 10.5 起的宿主机上发：旧版读到不认识的消息会断开连接。
+    #[frb(sync)]
+    pub fn list_usage(&self) -> Result<()> {
+        if self.minor < ProtoVersion::MINOR_USAGE {
+            return Ok(());
+        }
+        self.send(ClientMsg::Usage)
     }
 
     /// 列出本机其他终端里正在运行、可以接管的 AI CLI（claude / codex / codebuddy / agy）。

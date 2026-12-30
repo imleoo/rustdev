@@ -295,6 +295,10 @@ pub struct App {
     pref_right_open: bool,
     /// 需要用户处理的 AI 会话，每帧更新
     attention: std::collections::HashSet<u64>,
+    /// 上一次布局里 AI 栏是否显示着：`logic` 里据此判断当前会话算不算“正看着”
+    ai_panel_shown: bool,
+    /// 发系统通知（标题、正文）。默认什么都不做，[`App::new`] 里换成真的，测试里换成记录器
+    system_notify: SystemNotify,
     pref_bottom_open: bool,
     bottom_maximized: bool,
     show_host: bool,
@@ -361,9 +365,13 @@ pub struct App {
 
 use crate::ai_panel::{ai_follow, AiFollow};
 
+type SystemNotify = Box<dyn Fn(&str, &str)>;
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = Self::with_dir(&cc.egui_ctx, settings::dir());
+        crate::sysnotify::init();
+        app.system_notify = Box::new(crate::sysnotify::send);
         let ctx = cc.egui_ctx.clone();
         app.quotas = Some(quota::Quotas::spawn(
             Arc::new(move || ctx.request_repaint()),
@@ -440,6 +448,8 @@ impl App {
             pref_left_open: true,
             pref_right_open: true,
             attention: Default::default(),
+            ai_panel_shown: false,
+            system_notify: Box::new(|_, _| {}),
             pref_bottom_open: false,
             bottom_maximized: false,
             show_host,
@@ -2580,7 +2590,7 @@ impl App {
         );
         let result = if on {
             std::env::current_exe()
-                .map_err(|e| e.to_string())
+                .map_err(|e| quota::Text::from(e.to_string()))
                 .and_then(|exe| quota::agy_bridge_enable(&settings_path, &script, &exe, &backup))
         } else {
             quota::agy_bridge_disable(&settings_path, &script, &backup)
@@ -2603,7 +2613,7 @@ impl App {
                 .to_string(),
                 false,
             ),
-            Err(e) => (e, true),
+            Err(e) => (e.pick(self.cjk).to_string(), true),
         });
     }
 
@@ -3909,6 +3919,8 @@ impl eframe::App for App {
             self.persist_projects();
             self.note_project_switch(&mut active_seen);
         }
+        // 窗口隐藏时没有 ui 帧，正是最需要系统通知的时候
+        self.update_attention(ctx);
         // 唤醒请求没有事件通知，隐藏时靠这个定时轮询
         ctx.request_repaint_after(Duration::from_secs(1));
     }
@@ -3970,6 +3982,43 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 哪些 AI 会话需要处理。窗口在前台且 AI 栏里正显示着的那个算看过；
+    /// 窗口不在前台时，新出现的每一个弹一条系统通知。
+    fn update_attention(&mut self, ctx: &egui::Context) {
+        let in_front = ctx.input(|i| {
+            let v = i.viewport();
+            i.focused && v.visible() != Some(false) && v.minimized != Some(true)
+        });
+        let watching = in_front && !self.remote_ui.is_active() && self.ai_panel_shown;
+        let watching = self.terms.active_id_in(TermSlot::Ai).filter(|_| watching);
+        let now = match self.running.as_ref() {
+            Some(r) => self.terms.attention(&r.state, watching),
+            None => Default::default(),
+        };
+        if !in_front && !now.is_subset(&self.attention) {
+            if let Some(r) = self.running.as_ref() {
+                for s in self.terms.sessions_for(&r.state, TermSlot::Ai) {
+                    if !now.contains(&s.id) || self.attention.contains(&s.id) {
+                        continue;
+                    }
+                    let name = self.terms.display_name(&s);
+                    let project = self.terms.meta(s.id).and_then(|m| m.project.clone());
+                    let body = match project {
+                        Some(p) => format!("{name} [{p}]"),
+                        None => name,
+                    };
+                    (self.system_notify)(self.t("AI 会话需要处理", "AI session needs you"), &body);
+                }
+            }
+        }
+        self.attention = now;
+        self.ui_state.attention_projects = self
+            .attention
+            .iter()
+            .filter_map(|id| self.terms.meta(*id)?.project_id.clone())
+            .collect();
     }
 
     fn layout(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
@@ -4052,20 +4101,9 @@ impl App {
             self.focus,
         );
 
-        // 哪些 AI 会话需要处理。窗口在前台且 AI 栏里正显示着的那个算看过
-        let watching = ctx.input(|i| i.focused)
-            && !self.remote_ui.is_active()
-            && (eff.show_right || (eff.compact && self.focus == DesktopFocus::RightAi));
-        let watching = self.terms.active_id_in(TermSlot::Ai).filter(|_| watching);
-        self.attention = match self.running.as_ref() {
-            Some(r) => self.terms.attention(&r.state, watching),
-            None => Default::default(),
-        };
-        self.ui_state.attention_projects = self
-            .attention
-            .iter()
-            .filter_map(|id| self.terms.meta(*id)?.project_id.clone())
-            .collect();
+        self.ai_panel_shown =
+            eff.show_right || (eff.compact && self.focus == DesktopFocus::RightAi);
+        self.update_attention(&ctx);
 
         egui::Panel::top("project_tabs")
             .frame(egui::Frame::NONE.fill(widgets::project_strip_fill(ui.visuals())))
@@ -4468,6 +4506,74 @@ mod tests {
                 .any(|p| p.path.ends_with("opened-by-phone")),
             "隐藏状态下打开的项目要落盘"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 窗口隐藏时会话干完活：发一条系统通知，且只发一条。
+    #[cfg(unix)]
+    #[test]
+    fn hidden_window_notifies_once_when_a_session_needs_attention() {
+        let dir = std::env::temp_dir().join(format!("rd-gui-{}-sysnotify", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        settings::Settings {
+            server: "ws://127.0.0.1:9/ws".into(),
+            auto_start: false,
+            ..settings::Settings::default()
+        }
+        .save(&dir)
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_dir(&ctx, dir.clone());
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        app.system_notify = Box::new(move |_, body| log.borrow_mut().push(body.to_string()));
+        app.start(&ctx);
+        let host = app.running.as_ref().expect("宿主机要启动").state.clone();
+        let spec = rd_host::session::SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "i=0; while [ $i -lt 8 ]; do echo working; i=$((i+1)); sleep 0.5; done; sleep 30"
+                    .into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+        };
+        let id = host.mgr.create("worker", spec).unwrap().id;
+        let mut input = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .occluded = Some(true);
+        let tick = |app: &mut App| {
+            let _ = ctx.run_logic(&input, |ctx| {
+                eframe::App::logic(app, ctx, &mut eframe::Frame::_new_kittest());
+            });
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        for _ in 0..200 {
+            tick(&mut app);
+            if !sent.borrow().is_empty() {
+                break;
+            }
+        }
+        for _ in 0..10 {
+            tick(&mut app);
+        }
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(
+            sent.borrow()[0].starts_with("worker#"),
+            "{:?}",
+            sent.borrow()
+        );
+        let _ = host.mgr.get(id).unwrap().kill();
+        app.stop();
         let _ = std::fs::remove_dir_all(dir);
     }
 

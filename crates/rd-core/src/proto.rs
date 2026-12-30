@@ -19,7 +19,7 @@ pub struct ProtoVersion {
 impl ProtoVersion {
     pub const CURRENT: Self = Self {
         major: 10,
-        minor: 4,
+        minor: 5,
     };
     /// 从这个小版本起认识手机贴图
     pub const MINOR_IMAGE_PASTE: u16 = 1;
@@ -30,6 +30,8 @@ impl ProtoVersion {
     pub const MINOR_HISTORY_PAGING: u16 = 3;
     /// 从这个小版本起认识 [`ProjectRequest::Format`]
     pub const MINOR_FORMAT: u16 = 4;
+    /// 从这个小版本起认识 [`ClientMsg::Usage`]
+    pub const MINOR_USAGE: u16 = 5;
 
     /// `Hello` 里的数字：`大版本 * 100 + 小版本`。10.0 与 10.1 发布时用的是 `10`、`11`，保持原样。
     pub const fn wire(self) -> u16 {
@@ -206,6 +208,33 @@ pub enum ClientMsg {
         before: u64,
         max_bytes: u32,
     },
+    /// 问各 AI 工具的订阅用量（协议 10.5）。应答 [`HostMsg::Usage`]。
+    Usage,
+}
+
+/// 一个用量窗口。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    /// `5h`、`7d`、`gemini 5h`
+    pub label: String,
+    /// 已用百分比（取整）
+    pub used_pct: u8,
+    /// 重置时间（Unix 秒）
+    pub resets_at: Option<i64>,
+}
+
+/// 一个工具的用量。只有数字和套餐名，登录令牌不出宿主机。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUsage {
+    pub tool: String,
+    pub plan: Option<String>,
+    pub windows: Vec<UsageWindow>,
+    /// 没有上限可比时的累计消耗：（窗口名，十分之一积分）
+    pub consumed_tenths: Vec<(String, u64)>,
+    /// 数据时间（Unix 秒），没有读数时为 0
+    pub as_of: i64,
+    /// 最近一次读取失败的原因
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -661,6 +690,8 @@ pub enum HostMsg {
         has_more: bool,
         snapshot: Option<Vec<u8>>,
     },
+    /// [`ClientMsg::Usage`] 的应答（协议 10.5）。
+    Usage(Vec<ToolUsage>),
 }
 
 impl HostMsg {
@@ -828,6 +859,19 @@ mod tests {
             session: 7,
             data: b"x".to_vec(),
         });
+        roundtrip(ClientMsg::Usage);
+        roundtrip(HostMsg::Usage(vec![ToolUsage {
+            tool: "claude".into(),
+            plan: Some("pro".into()),
+            windows: vec![UsageWindow {
+                label: "5h".into(),
+                used_pct: 43,
+                resets_at: Some(1),
+            }],
+            consumed_tenths: vec![("24h".into(), 13)],
+            as_of: 2,
+            error: None,
+        }]));
         roundtrip(ClientMsg::LoadHistory {
             session: u64::MAX,
             before: 1234567890123,

@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+Protocol 10.5. No relay upgrade needed; older hosts and apps keep working, without the new feature.
+
+### Added
+
+- The phone app shows AI tool usage (5-hour and weekly windows, reset times) at the top of the session list, for desktop and headless hosts. Sign-in tokens stay on the host.
+- The desktop host now sends a system notification (macOS, Windows, Linux) when an AI session stops and needs you while the window is not in front, including when it is closed to the tray. On macOS this works only from the `.app` bundle, and the system asks for permission on first launch.
+
 ## 0.4.11 (preview, 2026-12-30)
 
 Protocol 10.4, unchanged. No relay upgrade needed.

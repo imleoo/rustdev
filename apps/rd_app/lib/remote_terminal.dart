@@ -91,6 +91,9 @@ class RemoteTerminal {
   bool get canUploadOrClone => hostMinor.value >= 2;
   /// 10.3 起挂接只补发最近的滚动历史窗口，更早的历史向上翻页时再拉取
   bool get canPageHistory => hostMinor.value >= 3;
+  /// 10.5 起宿主机能回答订阅用量
+  bool get canShowUsage => hostMinor.value >= 5;
+  final ValueNotifier<List<ToolUsage>> usage = ValueNotifier(const []);
 
   /// 正在等待宿主机返回更早的一页历史
   final ValueNotifier<bool> historyLoading = ValueNotifier(false);
@@ -249,6 +252,11 @@ class RemoteTerminal {
       hostMinor.value = client.protocolMinor();
       client.listTools();
       client.listSessions();
+      if (canShowUsage) {
+        client.listUsage();
+      } else {
+        usage.value = const [];
+      }
     } catch (_) {
       // 初始化失败：这条连接没有发布出去，清理干净后交给重连调度（只有那里一处会重试）
       _gen++;
@@ -462,6 +470,8 @@ class RemoteTerminal {
         final watching = session != null && session == _flow.shown && isForeground();
         if (!watching) notifyWaiting(tool: tool);
         if (session != null) _markWaiting(session, !watching);
+      case HostEvent_Usage(:final list):
+        usage.value = list;
       case HostEvent_Externals(:final list):
         externals.value = list;
         externalsLoaded.value = true;
@@ -582,6 +592,11 @@ class RemoteTerminal {
   bool get inputReady => _flow.live;
 
   void refreshSessions() => _client?.listSessions();
+
+  /// 问一次订阅用量；旧宿主机不认识这条消息，不发。
+  void refreshUsage() {
+    if (canShowUsage) _client?.listUsage();
+  }
 
   void kill(int session) => _client?.kill(session: session);
 

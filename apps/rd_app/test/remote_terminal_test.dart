@@ -36,6 +36,8 @@ class FakeClient implements RdClient {
   @override
   void listExternal() => calls.add('listExternal');
   @override
+  void listUsage() => calls.add('listUsage');
+  @override
   void takeover({
     required int pid,
     required PlatformInt64 started,
