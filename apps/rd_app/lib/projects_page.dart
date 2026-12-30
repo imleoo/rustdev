@@ -11,6 +11,7 @@ import 'pdf_page.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
+import 'theme.dart';
 
 String _ago(int? unixSecs) {
   if (unixSecs == null) return '';
@@ -124,13 +125,13 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
             if (loading) const LinearProgressIndicator(minHeight: 2),
             if (error != null) Container(width: double.infinity, color: Colors.orange.shade900, padding: const EdgeInsets.all(8), child: Text('刷新失败：$error')),
             Expanded(
-              child: ListView.separated(
+              child: ListView.builder(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                 itemCount: list.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (_, i) {
                   final p = list[i];
-                  return ListTile(
-                    leading: Icon(Icons.folder_special, color: p.dirty ? Colors.orangeAccent : Colors.greenAccent),
+                  return Card(child: ListTile(
+                    leading: IconTile(Icons.folder_special, p.dirty ? AppColors.warning : AppColors.success),
                     title: Text(p.name),
                     subtitle: Text([
                       if (widget.pick && p.relPath != p.name && p.relPath != '.') p.relPath,
@@ -147,7 +148,7 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
                         Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProjectPage(remote: r, project: p)));
                       }
                     },
-                  );
+                  ));
                 },
               ),
             ),

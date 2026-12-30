@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'remote_terminal.dart';
 import 'projects_page.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
+import 'theme.dart';
 import 'usage_bar.dart';
 
 /// 会话所属项目名：启动目录的最后一段。宿主机可能是 Windows，两种分隔符都认。
@@ -30,12 +32,16 @@ class _SessionsPageState extends State<SessionsPage> {
   void initState() {
     super.initState();
     r.lastError.addListener(_showError);
+    r.listExternal(); // 应用栏图标上的数量
     // 宿主机不主动推送列表：会话在电脑上结束后，靠这里定时刷新让它消失
     _timer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
       r.refreshSessions();
       // 用量变得慢，一分钟问一次就够
-      if (_timer!.tick % 12 == 0) r.refreshUsage();
+      if (_timer!.tick % 12 == 0) {
+        r.refreshUsage();
+        r.listExternal();
+      }
     });
   }
 
@@ -177,19 +183,55 @@ class _SessionsPageState extends State<SessionsPage> {
     );
   }
 
+  int get _running => r.sessions.value.where((s) => s.running).length;
+
+  Widget _title() {
+    final theme = Theme.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([r.sessions, r.sessionsLoaded]),
+      builder: (_, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('会话', style: TextStyle(fontWeight: FontWeight.bold)),
+              if (r.sessionsLoaded.value) ...[
+                const SizedBox(width: 8),
+                _Pill(label: '${r.sessions.value.length}', color: AppColors.muted),
+              ],
+            ],
+          ),
+          if (r.sessionsLoaded.value)
+            Text('活跃会话 · $_running', style: theme.textTheme.bodySmall?.copyWith(color: AppColors.muted)),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('会话'),
+        toolbarHeight: 68,
+        title: _title(),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.devices_other),
-            tooltip: '本机其他终端里的 AI 工具',
-            onPressed: _showExternal,
+          ValueListenableBuilder<List<ExternalInfo>>(
+            valueListenable: r.externals,
+            builder: (_, list, _) => IconButton(
+              icon: Badge(
+                isLabelVisible: list.isNotEmpty,
+                label: Text('${list.length}'),
+                backgroundColor: AppColors.primary,
+                textColor: Colors.white,
+                child: const Icon(Icons.terminal),
+              ),
+              tooltip: '本机其他终端里的 AI 工具',
+              onPressed: _showExternal,
+            ),
           ),
           IconButton(
-            icon: const Icon(Icons.folder_copy_outlined),
+            icon: const Icon(Icons.folder_outlined),
             tooltip: '项目',
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProjectsPage(remote: r))),
           ),
@@ -199,16 +241,17 @@ class _SessionsPageState extends State<SessionsPage> {
             onPressed: () {
               r.refreshSessions();
               r.refreshUsage();
+              r.listExternal();
             },
           ),
           ValueListenableBuilder<LinkState>(
             valueListenable: r.state,
             builder: (_, st, _) {
               final (color, label) = switch (st) {
-                LinkState.connected => (Colors.greenAccent, '已连接'),
-                LinkState.reconnecting => (Colors.orangeAccent, '重连中…'),
-                LinkState.connecting => (Colors.orangeAccent, '连接中…'),
-                _ => (Colors.redAccent, '已断开'),
+                LinkState.connected => (AppColors.success, '已连接'),
+                LinkState.reconnecting => (AppColors.warning, '重连中…'),
+                LinkState.connecting => (AppColors.warning, '连接中…'),
+                _ => (AppColors.danger, '已断开'),
               };
               return Padding(
                 padding: const EdgeInsets.only(right: 12),
@@ -229,113 +272,214 @@ class _SessionsPageState extends State<SessionsPage> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          ValueListenableBuilder<List<ToolUsage>>(valueListenable: r.usage, builder: (_, list, _) => UsageBar(usage: list)),
-          Expanded(child: _sessionList()),
-        ],
-      ),
+      body: _body(),
       floatingActionButton: FloatingActionButton.extended(onPressed: _newSession, icon: const Icon(Icons.add), label: const Text('新建会话')),
     );
   }
 
-  Widget _sessionList() {
+  /// 用量卡片与会话卡片在同一个列表里滚动：卡片较高，固定在顶部会挤掉会话。
+  Widget _body() {
     return ListenableBuilder(
-        listenable: Listenable.merge([r.sessions, r.sessionsLoaded, r.waitingSessions]),
-        builder: (_, _) {
-          final list = r.sessions.value;
-          // 第一份列表到达之前，空只表示还没拿到，不能说“没有会话”
-          if (list.isEmpty && !r.sessionsLoaded.value) {
-            return const Center(child: Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(), SizedBox(height: 16), Text('正在读取会话…')]));
-          }
-          return RefreshIndicator(
-            onRefresh: () async => r.refreshSessions(),
-            child: list.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: const [
-                      Padding(
-                        padding: EdgeInsets.symmetric(vertical: 80, horizontal: 24),
-                        child: Text('宿主机上还没有会话\n点右下角新建', textAlign: TextAlign.center),
-                      ),
-                    ],
-                  )
-                : ListView.separated(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: list.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, i) {
-                      final s = list[i];
-                      final waiting = r.waitingSessions.value.contains(s.id);
-                      return ListTile(
-                        leading: Icon(s.running ? Icons.play_circle : Icons.stop_circle, color: s.running ? Colors.green : Colors.grey),
-                        title: Row(
-                          children: [
-                            Flexible(child: Text('${s.name}  #${s.id % 0x1000000}', overflow: TextOverflow.ellipsis)),
-                            if (waiting) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.amber.withValues(alpha: 0.18),
-                                  border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.notifications_active, size: 13, color: Colors.amberAccent),
-                                    SizedBox(width: 2),
-                                    Text('需要确认', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (s.cwd.isNotEmpty) ...[
-                              Text(projectName(s.cwd), style: TextStyle(fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary)),
-                              Text(s.cwd, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            ],
-                            Text(s.running ? '${s.cols}×${s.rows}　${s.attached} 个客户端已挂接' : '已结束，退出码 ${s.exitCode ?? '未知'}'),
-                          ],
-                        ),
-                        trailing: s.running
-                            ? IconButton(
-                                icon: const Icon(Icons.close),
-                                tooltip: '结束会话',
-                                onPressed: () => showDialog<void>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: Text('结束 ${s.name} #${s.id % 0x1000000}？'),
-                                    content: const Text('会话里的进程会被终止。'),
-                                    actions: [
-                                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-                                      TextButton(
-                                        style: TextButton.styleFrom(foregroundColor: Theme.of(ctx).colorScheme.error),
-                                        onPressed: () {
-                                          Navigator.pop(ctx);
-                                          r.kill(s.id);
-                                        },
-                                        child: const Text('结束'),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              )
-                            : null,
-                        onTap: () {
-                          r.attach(s.id);
-                          _open('${s.name} #${s.id % 0x1000000}');
-                        },
-                      );
-                    },
-                  ),
-          );
-        },
+      listenable: Listenable.merge([r.sessions, r.sessionsLoaded, r.waitingSessions, r.usage]),
+      builder: (context, _) {
+        final list = r.sessions.value;
+        // 第一份列表到达之前，空只表示还没拿到，不能说“没有会话”
+        final loading = list.isEmpty && !r.sessionsLoaded.value;
+        return RefreshIndicator(
+          onRefresh: () async => r.refreshSessions(),
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 96),
+            children: [
+              UsageBar(live: r.usage, onRefresh: r.refreshUsage),
+              if (loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 80),
+                  child: Column(children: [CircularProgressIndicator(), SizedBox(height: 16), Text('正在读取会话…')]),
+                )
+              else if (list.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 80, horizontal: 24),
+                  child: Text('宿主机上还没有会话\n点右下角新建', textAlign: TextAlign.center),
+                )
+              else ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 12, 2, 6),
+                  child: Text('活动会话 (${list.length})', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                ),
+                for (final s in list) _sessionCard(s, r.waitingSessions.value.contains(s.id)),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
+
+  void _confirmKill(SessionInfo s, String id) => showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('结束 ${s.name} $id？'),
+      content: const Text('会话里的进程会被终止。'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: Theme.of(ctx).colorScheme.error),
+          onPressed: () {
+            Navigator.pop(ctx);
+            r.kill(s.id);
+          },
+          child: const Text('结束'),
+        ),
+      ],
+    ),
+  );
+
+  Widget _sessionCard(SessionInfo s, bool waiting) {
+    final theme = Theme.of(context);
+    final id = '#${s.id % 0x1000000}';
+    final (status, color) = waiting
+        ? ('需要确认', Colors.amberAccent)
+        : !s.running
+        ? ('已结束', AppColors.muted)
+        : s.attached > 0
+        ? ('运行中', AppColors.success)
+        : ('无客户端挂接', AppColors.muted);
+    return Card(
+      key: ValueKey(s.id),
+      child: InkWell(
+        onTap: () {
+          r.attach(s.id);
+          _open('${s.name} $id');
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              color: AppColors.cardHeader,
+              padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(child: Text('${s.name} $id', style: const TextStyle(color: AppColors.muted), overflow: TextOverflow.ellipsis)),
+                  _Pill(label: status, color: color, dot: true),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 4, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(s.running ? Icons.play_circle : Icons.stop_circle, color: s.running ? AppColors.success : AppColors.muted),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                s.cwd.isEmpty ? s.name : projectName(s.cwd),
+                                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const Icon(Icons.terminal, size: 16, color: AppColors.muted),
+                          ],
+                        ),
+                      ),
+                      if (s.running)
+                        IconButton(icon: const Icon(Icons.close), tooltip: '结束会话', onPressed: () => _confirmKill(s, id))
+                      else
+                        const SizedBox(height: 48),
+                    ],
+                  ),
+                  if (s.cwd.isNotEmpty)
+                    Row(
+                      children: [
+                        const Icon(Icons.folder_outlined, size: 16, color: AppColors.muted),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            s.cwd,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, color: AppColors.muted),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy, size: 15, color: AppColors.muted),
+                          tooltip: '复制路径',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            await Clipboard.setData(ClipboardData(text: s.cwd));
+                            messenger.showSnackBar(const SnackBar(content: Text('已复制路径')));
+                          },
+                        ),
+                      ],
+                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      _Chip(Icons.aspect_ratio, '${s.cols} × ${s.rows}'),
+                      if (s.running)
+                        _Chip(Icons.people_outline, '${s.attached} 个客户端已挂接', color: s.attached > 0 ? AppColors.success : null)
+                      else
+                        _Chip(Icons.logout, '退出码 ${s.exitCode ?? '未知'}'),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 圆角状态标签。
+class _Pill extends StatelessWidget {
+  const _Pill({required this.label, required this.color, this.dot = false});
+  final String label;
+  final Color color;
+  final bool dot;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(20)),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (dot) ...[Icon(Icons.circle, size: 8, color: color), const SizedBox(width: 6)],
+        Text(label, style: TextStyle(fontSize: 12, color: color)),
+      ],
+    ),
+  );
+}
+
+class _Chip extends StatelessWidget {
+  const _Chip(this.icon, this.label, {this.color});
+  final IconData icon;
+  final String label;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+    decoration: BoxDecoration(color: color?.withValues(alpha: 0.14) ?? AppColors.chip, borderRadius: BorderRadius.circular(8)),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: color ?? AppColors.muted),
+        const SizedBox(width: 6),
+        Flexible(child: Text(label, style: TextStyle(fontSize: 12, color: color ?? AppColors.muted))),
+      ],
+    ),
+  );
 }

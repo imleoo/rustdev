@@ -60,14 +60,40 @@ void main() {
     expect(find.byIcon(Icons.chevron_right), findsNothing);
     net.current.emit(const HostEvent.usage(list: [claude]));
     await t.pump();
-    final line = find.textContaining('5h 43% · 7d 91%', findRichText: true);
+    final line = find.text('5h · 43%');
     expect(line, findsOneWidget);
+    expect(find.text('7d · 91%'), findsOneWidget);
+    expect(find.text('91%'), findsOneWidget);
+    expect(find.textContaining('10%'), findsNothing);
     await t.tap(line);
     await t.pump();
     await t.pump(const Duration(seconds: 1)); // 会话列表还在转圈，不能 pumpAndSettle
-    expect(find.text('claude（pro）'), findsOneWidget);
-    expect(find.textContaining('已用 91%'), findsOneWidget);
-    expect(find.text('old：窗口已重置'), findsOneWidget);
+    expect(find.text('模型用量详情'), findsOneWidget);
+    expect(find.text('pro'), findsOneWidget);
+    expect(find.text('已用 91%'), findsOneWidget);
+    expect(find.text('窗口已重置'), findsOneWidget);
+
+    // 面板开着时点刷新：发出请求，新数据直接换上
+    net.current.calls.clear();
+    await t.tap(find.byTooltip('刷新').last);
+    expect(net.current.calls, contains('listUsage'));
+    net.current.emit(
+      const HostEvent.usage(
+        list: [
+          ToolUsage(
+            tool: 'codebuddy',
+            windows: [],
+            consumed: [UsageAmount(label: '24h', credits: 27.3)],
+            asOf: 0,
+            error: '用量接口不可达：io: end of file',
+          ),
+        ],
+      ),
+    );
+    await t.pump();
+    expect(find.text('24h 已消耗'), findsOneWidget);
+    expect(find.text('读取失败：用量接口不可达'), findsOneWidget);
+    expect(find.text('io: end of file'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     r.close();
   });

@@ -11,6 +11,7 @@ import 'remote_terminal.dart';
 import 'self_update.dart';
 import 'src/rust/api/account.dart';
 import 'src/rust/frb_generated.dart';
+import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,7 +33,7 @@ class RustDevApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: 'RustDev',
         navigatorKey: SelfUpdate.instance.navigatorKey,
-        theme: ThemeData(colorSchemeSeed: Colors.indigo, brightness: Brightness.dark, useMaterial3: true),
+        theme: appTheme(),
         home: const BootPage(),
       );
 }
