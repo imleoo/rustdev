@@ -684,7 +684,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-rd_app_bridge 0.4.10, rd-core 0.4.10, rd-update 0.4.10, aws-lc-sys 0.47.0
+rd_app_bridge 0.4.11, rd-core 0.4.11, rd-update 0.4.11, aws-lc-sys 0.47.0
 
 Apache License
 Version 2.0, January 2004

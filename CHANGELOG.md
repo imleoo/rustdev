@@ -4,9 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+## 0.4.11 (preview, 2026-12-30)
+
+Protocol 10.4, unchanged. No relay upgrade needed.
+
 ### Added
 
 - **Linux arm64 packages with online update** (deb and tar.gz), for RK3588 and other aarch64 hosts on Ubuntu 24.04 or newer. Hosts copied there by hand need one manual install first.
+
+### Security
+
+- `zbus` 5.19.2 and `zvariant` 5.15.2 (RUSTSEC-2026-0740, RUSTSEC-2026-0741): a single D-Bus message could cut a Linux desktop host off from D-Bus or use up its memory.
 
 ## 0.4.10 (preview, 2026-12-30)
 
