@@ -2,55 +2,21 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
-## 0.4.18 (preview, 2026-12-30, test relay only, Android)
+## 0.4.18 (preview, 2026-12-30)
 
-Protocol 10.5, unchanged.
-
-### Changed
-
-- Switching language clears messages already on screen, reloads the account page and updates the background-connection notification. The protocol-version mismatch message is shown in English when the app is.
-- The sign-in code email is in both Chinese and English (needs a relay upgrade).
-
-## 0.4.17 (preview, 2026-12-30, test relay only, Android)
-
-Protocol 10.5, unchanged.
+Protocol 10.5. No relay upgrade needed; older hosts and apps keep working, without the new features. The versions 0.4.12 to 0.4.17 went to the test relay only and are included here.
 
 ### Added
 
-- The phone app has an English interface. Pick Follow system, 中文 or English from the account page or the sign-in page; host, account and update messages follow the same choice.
-
-## 0.4.16 (preview, 2026-12-30, test relay only, Android)
-
-Protocol 10.5, unchanged.
+- The phone app shows AI tool usage (5-hour and weekly windows, reset times) at the top of the session list, for desktop and headless hosts, with a details panel that shows plan, data age, credits and read errors. Sign-in tokens stay on the host.
+- The desktop host sends a system notification (macOS, Windows, Linux) when an AI session stops and needs you while the window is not in front, including when it is closed to the tray. On macOS this works only from the `.app` bundle, and the system asks for permission on first launch.
+- The phone app has an English interface. Pick Follow system, 中文 or English from the account page or the sign-in page; it follows the phone's language by default, and host, account and update messages follow the same choice.
 
 ### Changed
 
+- The phone app has a new dark card theme for the session, host and project lists.
 - The account and devices page shows each device as a card with a copyable fingerprint, and groups the relay key, software and account actions.
-
-## 0.4.15 (preview, 2026-12-30, test relay only)
-
-Protocol 10.5, unchanged.
-
-### Changed
-
-- The usage details panel shows one card per tool with plan, data age, reset times, credits and read errors, and can be refreshed in place.
-
-## 0.4.14 (preview, 2026-12-30, test relay only)
-
-Protocol 10.5, unchanged.
-
-### Changed
-
-- The phone app has a new dark card theme: the session list shows each session as a card with its status, a copyable path and size, and the usage summary scrolls with it. Host and project lists use the same cards.
-
-## 0.4.13 (preview, 2026-12-30, test relay only)
-
-Protocol 10.5. No relay upgrade needed; older hosts and apps keep working, without the new feature.
-
-### Added
-
-- The phone app shows AI tool usage (5-hour and weekly windows, reset times) at the top of the session list, for desktop and headless hosts, as a card with one row per tool and a meter per window. Sign-in tokens stay on the host.
-- The desktop host now sends a system notification (macOS, Windows, Linux) when an AI session stops and needs you while the window is not in front, including when it is closed to the tray. On macOS this works only from the `.app` bundle, and the system asks for permission on first launch.
+- The sign-in code email is in both Chinese and English.
 
 ## 0.4.11 (preview, 2026-12-30)
 
