@@ -17,6 +17,7 @@ mod quota;
 mod remote_ui;
 mod reveal;
 mod shell_panel;
+mod sysnotify;
 mod terminal;
 mod theme;
 mod tray;

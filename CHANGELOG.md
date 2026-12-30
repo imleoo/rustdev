@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## Unreleased
 
+### Added
+
+- The desktop host now sends a system notification (macOS, Windows, Linux) when an AI session stops and needs you while the window is not in front, including when it is closed to the tray. On macOS this works only from the `.app` bundle, and the system asks for permission on first launch.
+
 ## 0.4.11 (preview, 2026-12-30)
 
 Protocol 10.4, unchanged. No relay upgrade needed.
