@@ -291,7 +291,7 @@ class _SessionsPageState extends State<SessionsPage> {
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 96),
             children: [
-              UsageBar(usage: r.usage.value),
+              UsageBar(live: r.usage, onRefresh: r.refreshUsage),
               if (loading)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 80),
