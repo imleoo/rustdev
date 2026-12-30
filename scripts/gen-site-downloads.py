@@ -43,6 +43,11 @@ ROWS = [
      '<b>Ubuntu 24.04 or newer</b> (libc6 ≥ 2.39): <code>sudo apt install ./file</code>'),
     ('RustDev-Host-linux-x86_64.tar.gz', 'Linux x86_64（tar.gz）', 'Linux x86_64 (tar.gz)',
      '含 rd-host、rd-host-ui、rd-host-tui、rd-cli', 'Contains rd-host, rd-host-ui, rd-host-tui, rd-cli'),
+    ('rustdev-host_{ver}-1_arm64.deb', 'Linux arm64（deb）', 'Linux arm64 (deb)',
+     '<b>Ubuntu 24.04 及以上</b>，含 RK3588：<code>sudo apt install ./文件名</code>',
+     '<b>Ubuntu 24.04 or newer</b>, RK3588 included: <code>sudo apt install ./file</code>'),
+    ('RustDev-Host-linux-aarch64.tar.gz', 'Linux arm64（tar.gz）', 'Linux arm64 (tar.gz)',
+     '含 rd-host、rd-host-ui、rd-host-tui、rd-cli', 'Contains rd-host, rd-host-ui, rd-host-tui, rd-cli'),
 ]
 
 rows = [(name.format(ver=ver), pz, pe, nz, ne) for name, pz, pe, nz, ne in ROWS]

@@ -37,15 +37,16 @@ impl InstallKind {
             let app = dir.parent()?.parent()?;
             let bundled = dir.ends_with("Contents/MacOS") && app.extension()? == "app";
             (bundled && cfg!(target_arch = "aarch64")).then(|| InstallKind::MacApp(app.into()))
-        } else if cfg!(not(target_arch = "x86_64")) {
-            None
-        } else if cfg!(windows) {
+        } else if cfg!(all(windows, target_arch = "x86_64")) {
             Some(if dir.join("unins000.exe").is_file() {
                 InstallKind::WindowsSetup
             } else {
                 InstallKind::WindowsZip(dir.into())
             })
-        } else if cfg!(target_os = "linux") {
+        } else if cfg!(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )) {
             Some(if dir == Path::new("/usr/bin") {
                 InstallKind::LinuxDeb
             } else {
@@ -66,6 +67,8 @@ impl InstallKind {
             InstallKind::MacApp(_) => "macos-arm64",
             InstallKind::WindowsSetup => "windows-x86_64-setup",
             InstallKind::WindowsZip(_) => "windows-x86_64-zip",
+            InstallKind::LinuxDeb if cfg!(target_arch = "aarch64") => "linux-arm64-deb",
+            InstallKind::LinuxTar(_) if cfg!(target_arch = "aarch64") => "linux-arm64-tar",
             InstallKind::LinuxDeb => "linux-x86_64-deb",
             InstallKind::LinuxTar(_) => "linux-x86_64-tar",
         }
@@ -279,6 +282,22 @@ mod tests {
             InstallKind::detect(Path::new("/work/target/release/rd-host")),
             None
         );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn arm64_linux_asks_for_arm64_packages() {
+        let key = |exe: &str| InstallKind::detect(Path::new(exe)).map(|k| k.key());
+        assert_eq!(key("/usr/bin/rd-host"), Some("linux-arm64-deb"));
+        assert_eq!(key("/opt/rustdev/rd-host"), Some("linux-arm64-tar"));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn x86_64_linux_keeps_its_package_keys() {
+        let key = |exe: &str| InstallKind::detect(Path::new(exe)).map(|k| k.key());
+        assert_eq!(key("/usr/bin/rd-host"), Some("linux-x86_64-deb"));
+        assert_eq!(key("/opt/rustdev/rd-host"), Some("linux-x86_64-tar"));
     }
 
     #[cfg(target_os = "macos")]

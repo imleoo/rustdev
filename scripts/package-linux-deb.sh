@@ -18,7 +18,7 @@ export RD_UPDATE_KEY="${RD_UPDATE_KEY:-$(cfg server.update_key)}"
 
 ARCH="$(dpkg --print-architecture)"
 VERSION="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-OUT="$ROOT/dist/$(uname -m)-linux"
+OUT="${RD_DIST:-$ROOT/dist/$(uname -m)-linux}"
 DEB="rustdev-host_${VERSION}-1_${ARCH}.deb"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --release --locked --target-dir "$TARGET" -p rd-host -p rd-cli -p rd-host-tui -p rd-host-ui
@@ -90,4 +90,9 @@ EOF
 dpkg-deb --root-owner-group --build "$PKG" "$TMP/$DEB"
 mv "$TMP/$DEB" "$OUT/$DEB"
 ( cd "$OUT" && sha256sum "$DEB" rd-host rd-host-ui rd-host-tui rd-cli > SHA256SUMS )
+# 免安装包：发版与在线更新用的文件名按 uname -m 区分架构
+TARBALL="RustDev-Host-linux-$(uname -m).tar.gz"
+tar -C "$OUT" -czf "$OUT/$TARBALL" \
+  rd-host rd-host-ui rd-host-tui rd-cli SHA256SUMS LICENSE-APACHE THIRD-PARTY-NOTICES.md
+echo "已生成：$OUT/$TARBALL"
 echo "已生成：$OUT/$DEB（组件：rd-host / rd-host-ui / rd-host-tui / rd-cli）"
