@@ -9,6 +9,7 @@ import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
 import 'theme.dart';
 import 'usage_bar.dart';
+import 'i18n.dart';
 
 /// 会话所属项目名：启动目录的最后一段。宿主机可能是 Windows，两种分隔符都认。
 String projectName(String cwd) {
@@ -69,35 +70,35 @@ class _SessionsPageState extends State<SessionsPage> {
   /// 确认后发 Takeover，宿主机结束原进程、在 PTY 里 resume 并自动挂接，App 收到 Attached 后进入终端页。
   Future<void> _takeover(ExternalInfo info) async {
     final status = switch (info.status) {
-      ExternalStatus.idle => '空闲',
-      ExternalStatus.busy => '忙碌',
-      ExternalStatus.unknown => '未知',
+      ExternalStatus.idle => tr('空闲', 'Idle'),
+      ExternalStatus.busy => tr('忙碌', 'Busy'),
+      ExternalStatus.unknown => tr('未知', 'Unknown'),
     };
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('接管 ${info.tool}？'),
+        title: Text(tr('接管 ${info.tool}？', 'Take over ${info.tool}?')),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('工具：${info.tool}'),
-              Text('目录：${info.cwd}'),
-              if (info.sessionId != null) Text('会话：${info.sessionId}'),
-              Text('状态：$status${info.confirmed ? '' : '（会话 ID 是推测的）'}'),
+              Text(tr('工具：${info.tool}', 'Tool: ${info.tool}')),
+              Text(tr('目录：${info.cwd}', 'Folder: ${info.cwd}')),
+              if (info.sessionId != null) Text(tr('会话：${info.sessionId}', 'Session: ${info.sessionId}')),
+              Text(tr('状态：$status${info.confirmed ? '' : '（会话 ID 是推测的）'}', 'Status: $status${info.confirmed ? '' : ' (session ID is a guess)'}')),
               const SizedBox(height: 8),
-              const Text('接管会结束原进程，再在宿主机里用 resume 续上同一个对话。只延续对话，不延续屏幕。'),
+              Text(tr('接管会结束原进程，再在宿主机里用 resume 续上同一个对话。只延续对话，不延续屏幕。', 'Taking over ends the original process and resumes the same conversation on the host. The conversation carries over; the screen does not.')),
               if (info.status == ExternalStatus.busy)
-                const Text('它正在忙碌，接管会打断它。', style: TextStyle(color: Colors.amberAccent)),
+                Text(tr('它正在忙碌，接管会打断它。', 'It is busy; taking over interrupts it.'), style: TextStyle(color: Colors.amberAccent)),
             ],
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('取消', 'Cancel'))),
           FilledButton(
             onPressed: info.sessionId == null ? null : () => Navigator.pop(ctx, true),
-            child: const Text('接管'),
+            child: Text(tr('接管', 'Take over')),
           ),
         ],
       ),
@@ -105,11 +106,11 @@ class _SessionsPageState extends State<SessionsPage> {
     if (confirmed != true) return;
     if (!r.takeover(info, force: info.status == ExternalStatus.busy)) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('连接已断开，请等重新连上后再接管')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('连接已断开，请等重新连上后再接管', 'Disconnected. Wait until reconnected before taking over'))));
       }
       return;
     }
-    _open('${info.tool} 接管');
+    _open(tr('${info.tool} 接管', '${info.tool} takeover'));
   }
 
   /// 显示本机其他终端里正在运行、可以接管的 AI CLI。
@@ -125,19 +126,19 @@ class _SessionsPageState extends State<SessionsPage> {
             builder: (_, loaded, _) => ListView(
               shrinkWrap: true,
               children: [
-                const ListTile(title: Text('本机其他终端里的 AI 工具', style: TextStyle(fontWeight: FontWeight.bold))),
+                ListTile(title: Text(tr('本机其他终端里的 AI 工具', 'AI tools in other terminals'), style: TextStyle(fontWeight: FontWeight.bold))),
                 if (list.isEmpty && !loaded)
-                  const ListTile(leading: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('正在读取…')),
+                  ListTile(leading: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text(tr('正在读取…', 'Loading…'))),
                 if (list.isEmpty && loaded)
-                  const ListTile(title: Text('本机其他终端里没有在运行的、可接管的 AI CLI')),
+                  ListTile(title: Text(tr('本机其他终端里没有在运行的、可接管的 AI CLI', 'No AI CLI that can be taken over is running in other terminals'))),
                 for (final e in list)
                   ListTile(
                     leading: Icon(e.status == ExternalStatus.idle ? Icons.play_circle_outline : Icons.hourglass_top, color: e.status == ExternalStatus.idle ? Colors.green : Colors.orange),
                     title: Text('${e.tool}  #${e.pid}'),
-                    subtitle: Text('${e.cwd}\n${e.tty}　${e.status == ExternalStatus.idle ? '空闲' : e.status == ExternalStatus.busy ? '忙碌' : '未知'}${e.confirmed ? '' : '　会话 ID 是推测的'}'),
+                    subtitle: Text('${e.cwd}\n${e.tty}　${e.status == ExternalStatus.idle ? tr('空闲', 'Idle') : e.status == ExternalStatus.busy ? tr('忙碌', 'Busy') : tr('未知', 'Unknown')}${e.confirmed ? '' : '　会话 ID 是推测的'}'),
                     isThreeLine: true,
                     enabled: e.sessionId != null,
-                    trailing: e.sessionId == null ? const Text('不能接管') : const Icon(Icons.chevron_right),
+                    trailing: e.sessionId == null ? Text(tr('不能接管', 'Cannot take over')) : const Icon(Icons.chevron_right),
                     onTap: e.sessionId == null ? null : () {
                       Navigator.of(ctx).pop();
                       _takeover(e);
@@ -160,9 +161,9 @@ class _SessionsPageState extends State<SessionsPage> {
           builder: (_, tools, _) => ListView(
             shrinkWrap: true,
             children: [
-              const ListTile(title: Text('选择工具', style: TextStyle(fontWeight: FontWeight.bold))),
-              if (tools.isEmpty && !r.toolsLoaded.value) const ListTile(leading: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('正在读取工具…')),
-              if (tools.isEmpty && r.toolsLoaded.value) const ListTile(title: Text('宿主机没有登记任何工具')),
+              ListTile(title: Text(tr('选择工具', 'Choose a tool'), style: TextStyle(fontWeight: FontWeight.bold))),
+              if (tools.isEmpty && !r.toolsLoaded.value) ListTile(leading: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text(tr('正在读取工具…', 'Loading tools…'))),
+              if (tools.isEmpty && r.toolsLoaded.value) ListTile(title: Text(tr('宿主机没有登记任何工具', 'The host has no tools registered'))),
               for (final t in tools)
                 ListTile(
                   leading: const Icon(Icons.terminal),
@@ -170,7 +171,7 @@ class _SessionsPageState extends State<SessionsPage> {
                   onTap: () {
                     Navigator.of(ctx).pop();
                     if (!r.newSession(t)) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('连接已断开，请等重新连上后再新建会话')));
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('连接已断开，请等重新连上后再新建会话', 'Disconnected. Wait until reconnected before creating a session'))));
                       return;
                     }
                     _open(t);
@@ -195,7 +196,7 @@ class _SessionsPageState extends State<SessionsPage> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('会话', style: TextStyle(fontWeight: FontWeight.bold)),
+              Text(tr('会话', 'Sessions'), style: TextStyle(fontWeight: FontWeight.bold)),
               if (r.sessionsLoaded.value) ...[
                 const SizedBox(width: 8),
                 _Pill(label: '${r.sessions.value.length}', color: AppColors.muted),
@@ -203,7 +204,7 @@ class _SessionsPageState extends State<SessionsPage> {
             ],
           ),
           if (r.sessionsLoaded.value)
-            Text('活跃会话 · $_running', style: theme.textTheme.bodySmall?.copyWith(color: AppColors.muted)),
+            Text(tr('活跃会话 · $_running', 'Active sessions · $_running'), style: theme.textTheme.bodySmall?.copyWith(color: AppColors.muted)),
         ],
       ),
     );
@@ -226,18 +227,18 @@ class _SessionsPageState extends State<SessionsPage> {
                 textColor: Colors.white,
                 child: const Icon(Icons.terminal),
               ),
-              tooltip: '本机其他终端里的 AI 工具',
+              tooltip: tr('本机其他终端里的 AI 工具', 'AI tools in other terminals'),
               onPressed: _showExternal,
             ),
           ),
           IconButton(
             icon: const Icon(Icons.folder_outlined),
-            tooltip: '项目',
+            tooltip: tr('项目', 'Projects'),
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProjectsPage(remote: r))),
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: '刷新',
+            tooltip: tr('刷新', 'Refresh'),
             onPressed: () {
               r.refreshSessions();
               r.refreshUsage();
@@ -248,10 +249,10 @@ class _SessionsPageState extends State<SessionsPage> {
             valueListenable: r.state,
             builder: (_, st, _) {
               final (color, label) = switch (st) {
-                LinkState.connected => (AppColors.success, '已连接'),
-                LinkState.reconnecting => (AppColors.warning, '重连中…'),
-                LinkState.connecting => (AppColors.warning, '连接中…'),
-                _ => (AppColors.danger, '已断开'),
+                LinkState.connected => (AppColors.success, tr('已连接', 'Connected')),
+                LinkState.reconnecting => (AppColors.warning, tr('重连中…', 'Reconnecting…')),
+                LinkState.connecting => (AppColors.warning, tr('连接中…', 'Connecting…')),
+                _ => (AppColors.danger, tr('已断开', 'Disconnected')),
               };
               return Padding(
                 padding: const EdgeInsets.only(right: 12),
@@ -273,7 +274,7 @@ class _SessionsPageState extends State<SessionsPage> {
         ],
       ),
       body: _body(),
-      floatingActionButton: FloatingActionButton.extended(onPressed: _newSession, icon: const Icon(Icons.add), label: const Text('新建会话')),
+      floatingActionButton: FloatingActionButton.extended(onPressed: _newSession, icon: const Icon(Icons.add), label: Text(tr('新建会话', 'New session'))),
     );
   }
 
@@ -293,19 +294,19 @@ class _SessionsPageState extends State<SessionsPage> {
             children: [
               UsageBar(live: r.usage, onRefresh: r.refreshUsage),
               if (loading)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.symmetric(vertical: 80),
-                  child: Column(children: [CircularProgressIndicator(), SizedBox(height: 16), Text('正在读取会话…')]),
+                  child: Column(children: [CircularProgressIndicator(), SizedBox(height: 16), Text(tr('正在读取会话…', 'Loading sessions…'))]),
                 )
               else if (list.isEmpty)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.symmetric(vertical: 80, horizontal: 24),
-                  child: Text('宿主机上还没有会话\n点右下角新建', textAlign: TextAlign.center),
+                  child: Text(tr('宿主机上还没有会话\n点右下角新建', 'No sessions on the host yet\nTap the button below to create one'), textAlign: TextAlign.center),
                 )
               else ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(2, 12, 2, 6),
-                  child: Text('活动会话 (${list.length})', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                  child: Text(tr('活动会话 (${list.length})', 'Sessions (${list.length})'), style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
                 ),
                 for (final s in list) _sessionCard(s, r.waitingSessions.value.contains(s.id)),
               ],
@@ -319,17 +320,17 @@ class _SessionsPageState extends State<SessionsPage> {
   void _confirmKill(SessionInfo s, String id) => showDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: Text('结束 ${s.name} $id？'),
-      content: const Text('会话里的进程会被终止。'),
+      title: Text(tr('结束 ${s.name} $id？', 'End ${s.name} $id?')),
+      content: Text(tr('会话里的进程会被终止。', 'Processes in the session will be terminated.')),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('取消', 'Cancel'))),
         TextButton(
           style: TextButton.styleFrom(foregroundColor: Theme.of(ctx).colorScheme.error),
           onPressed: () {
             Navigator.pop(ctx);
             r.kill(s.id);
           },
-          child: const Text('结束'),
+          child: Text(tr('结束', 'End')),
         ),
       ],
     ),
@@ -339,12 +340,12 @@ class _SessionsPageState extends State<SessionsPage> {
     final theme = Theme.of(context);
     final id = '#${s.id % 0x1000000}';
     final (status, color) = waiting
-        ? ('需要确认', Colors.amberAccent)
+        ? (tr('需要确认', 'Needs approval'), Colors.amberAccent)
         : !s.running
-        ? ('已结束', AppColors.muted)
+        ? (tr('已结束', 'Ended'), AppColors.muted)
         : s.attached > 0
-        ? ('运行中', AppColors.success)
-        : ('无客户端挂接', AppColors.muted);
+        ? (tr('运行中', 'Running'), AppColors.success)
+        : (tr('无客户端挂接', 'No client attached'), AppColors.muted);
     return Card(
       key: ValueKey(s.id),
       child: InkWell(
@@ -391,7 +392,7 @@ class _SessionsPageState extends State<SessionsPage> {
                         ),
                       ),
                       if (s.running)
-                        IconButton(icon: const Icon(Icons.close), tooltip: '结束会话', onPressed: () => _confirmKill(s, id))
+                        IconButton(icon: const Icon(Icons.close), tooltip: tr('结束会话', 'End session'), onPressed: () => _confirmKill(s, id))
                       else
                         const SizedBox(height: 48),
                     ],
@@ -411,12 +412,12 @@ class _SessionsPageState extends State<SessionsPage> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.copy, size: 15, color: AppColors.muted),
-                          tooltip: '复制路径',
+                          tooltip: tr('复制路径', 'Copy path'),
                           visualDensity: VisualDensity.compact,
                           onPressed: () async {
                             final messenger = ScaffoldMessenger.of(context);
                             await Clipboard.setData(ClipboardData(text: s.cwd));
-                            messenger.showSnackBar(const SnackBar(content: Text('已复制路径')));
+                            messenger.showSnackBar(SnackBar(content: Text(tr('已复制路径', 'Path copied'))));
                           },
                         ),
                       ],
@@ -427,9 +428,9 @@ class _SessionsPageState extends State<SessionsPage> {
                     children: [
                       _Chip(Icons.aspect_ratio, '${s.cols} × ${s.rows}'),
                       if (s.running)
-                        _Chip(Icons.people_outline, '${s.attached} 个客户端已挂接', color: s.attached > 0 ? AppColors.success : null)
+                        _Chip(Icons.people_outline, tr('${s.attached} 个客户端已挂接', '${s.attached} clients attached'), color: s.attached > 0 ? AppColors.success : null)
                       else
-                        _Chip(Icons.logout, '退出码 ${s.exitCode ?? '未知'}'),
+                        _Chip(Icons.logout, tr('退出码 ${s.exitCode ?? '未知'}', 'Exit code ${s.exitCode ?? '?'}')),
                     ],
                   ),
                 ],

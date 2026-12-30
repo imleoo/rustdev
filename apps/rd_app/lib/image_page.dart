@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import 'remote_terminal.dart';
+import 'i18n.dart';
 
 /// 手机端能直接解码的位图格式。SVG 需要额外渲染库，暂不支持。
 bool isImageName(String name) {
@@ -113,7 +114,7 @@ class _ImagePageState extends State<ImagePage> {
             children: [
               Text(error, textAlign: TextAlign.center),
               const SizedBox(height: 12),
-              FilledButton(onPressed: _retry, child: const Text('重试')),
+              FilledButton(onPressed: _retry, child: Text(tr('重试', 'Retry'))),
             ],
           ),
         ),
@@ -147,7 +148,7 @@ class _ImagePageState extends State<ImagePage> {
               errorBuilder: (_, error, _) => Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
-                  child: Text('无法打开这张图片（文件可能已损坏或不是支持的格式）\n$error', textAlign: TextAlign.center),
+                  child: Text(tr('无法打开这张图片（文件可能已损坏或不是支持的格式）\n$error', 'Cannot open this image (it may be damaged or in an unsupported format)\n$error'), textAlign: TextAlign.center),
                 ),
               ),
             ),
@@ -161,7 +162,7 @@ class _ImagePageState extends State<ImagePage> {
         children: [
           CircularProgressIndicator(value: _total > 0 ? _got / _total : null),
           const SizedBox(height: 12),
-          Text(_total > 0 ? '已读取 ${_size(_got)} / ${_size(_total)}' : '正在读取…'),
+          Text(_total > 0 ? tr('已读取 ${_size(_got)} / ${_size(_total)}', 'Read ${_size(_got)} / ${_size(_total)}') : tr('正在读取…', 'Loading…')),
         ],
       ),
     );

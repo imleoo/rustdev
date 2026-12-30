@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'i18n.dart';
 
 /// 终端要宿主机做的一件“换会话”的事。
 enum FlowKind { attach, create, detach }
@@ -99,7 +100,7 @@ class SessionFlow {
             _queue.addFirst(op); // 留在队首，重连后重发
             return;
           case FlowKind.create:
-            _fail(op, '连接已断开，新会话没有创建');
+            _fail(op, tr('连接已断开，新会话没有创建', 'Disconnected; the new session was not created'));
           case FlowKind.detach:
             want = null; // 连接都断了，宿主机侧已经没有这条挂接，重连时也不要挂回去
         }
@@ -200,7 +201,7 @@ class SessionFlow {
         retry.attempts = c.attempts + 1;
         if (retry.attempts > 3) {
           want = null;
-          _fail(c, '多次重连后仍然无法挂接这个会话');
+          _fail(c, tr('多次重连后仍然无法挂接这个会话', 'Still cannot attach to this session after several reconnects'));
         } else {
           _queue.addFirst(retry);
         }
@@ -212,7 +213,7 @@ class SessionFlow {
             _queue.addFirst(reattach(want!)..id = c.id); // 会话已经创建出来了（收到过 Attached）：重连后挂回它
           }
         } else {
-          _fail(c, timedOut ? '宿主机没有应答，新会话是否创建未知，请回到列表确认' : '连接中断，新会话是否创建未知，请回到列表确认');
+          _fail(c, timedOut ? tr('宿主机没有应答，新会话是否创建未知，请回到列表确认', 'The host did not respond; check the list to see whether the session was created') : tr('连接中断，新会话是否创建未知，请回到列表确认', 'Connection lost; check the list to see whether the session was created'));
         }
       case FlowKind.detach:
         want = null;

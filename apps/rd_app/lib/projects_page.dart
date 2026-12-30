@@ -12,15 +12,16 @@ import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_page.dart';
 import 'theme.dart';
+import 'i18n.dart';
 
 String _ago(int? unixSecs) {
   if (unixSecs == null) return '';
   final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000));
-  if (d.inMinutes < 1) return '刚刚';
-  if (d.inHours < 1) return '${d.inMinutes} 分钟前';
-  if (d.inDays < 1) return '${d.inHours} 小时前';
-  if (d.inDays < 60) return '${d.inDays} 天前';
-  return '${d.inDays ~/ 30} 个月前';
+  if (d.inMinutes < 1) return tr('刚刚', 'just now');
+  if (d.inHours < 1) return tr('${d.inMinutes} 分钟前', '${d.inMinutes} min ago');
+  if (d.inDays < 1) return tr('${d.inHours} 小时前', '${d.inHours} h ago');
+  if (d.inDays < 60) return tr('${d.inDays} 天前', '${d.inDays} d ago');
+  return tr('${d.inDays ~/ 30} 个月前', '${d.inDays ~/ 30} mo ago');
 }
 
 String _size(int n) {
@@ -66,7 +67,7 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
     final r = widget.remote;
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.pick ? '选择会话项目' : '项目'),
+        title: Text(widget.pick ? tr('选择会话项目', 'Choose a project') : tr('项目', 'Projects')),
         actions: [
           if (!widget.pick)
             ValueListenableBuilder<int>(
@@ -74,14 +75,14 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
               builder: (_, _, _) => r.canUploadOrClone
                   ? IconButton(
                       icon: const Icon(Icons.download),
-                      tooltip: '克隆仓库',
+                      tooltip: tr('克隆仓库', 'Clone repository'),
                       onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ClonePage(remote: r))),
                     )
                   : const SizedBox.shrink(),
             ),
           ValueListenableBuilder<bool>(
             valueListenable: r.projectsLoading,
-            builder: (_, loading, _) => IconButton(icon: const Icon(Icons.refresh), tooltip: '重新读取', onPressed: loading ? null : r.refreshProjects),
+            builder: (_, loading, _) => IconButton(icon: const Icon(Icons.refresh), tooltip: tr('重新读取', 'Reload'), onPressed: loading ? null : r.refreshProjects),
           ),
         ],
       ),
@@ -93,13 +94,13 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
           final error = r.projectsError.value;
           // 先看是不是还在读：读完之前“空列表”只表示还没拿到，不能说“没有项目”
           if (list.isEmpty && loading) {
-            return const Center(
+            return Center(
               child: Padding(
                 padding: EdgeInsets.all(24),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   CircularProgressIndicator(),
                   SizedBox(height: 16),
-                  Text('正在读取项目…\n读取宿主机已打开和可发现的项目', textAlign: TextAlign.center),
+                  Text(tr('正在读取项目…\n读取宿主机已打开和可发现的项目', 'Loading projects…\nReading open and discoverable projects on the host'), textAlign: TextAlign.center),
                 ]),
               ),
             );
@@ -111,19 +112,19 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   const Icon(Icons.error_outline, size: 36),
                   const SizedBox(height: 12),
-                  Text('读取项目失败：$error', textAlign: TextAlign.center),
+                  Text(tr('读取项目失败：$error', 'Could not load projects: $error'), textAlign: TextAlign.center),
                   const SizedBox(height: 16),
-                  FilledButton(onPressed: r.refreshProjects, child: const Text('重试')),
+                  FilledButton(onPressed: r.refreshProjects, child: Text(tr('重试', 'Retry'))),
                 ]),
               ),
             );
           }
           if (list.isEmpty) {
-            return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('宿主机没有可显示的项目\n\n可在宿主机设置里开启家目录/添加可发现目录，或打开项目目录后点右上角刷新', textAlign: TextAlign.center)));
+            return Center(child: Padding(padding: EdgeInsets.all(24), child: Text(tr('宿主机没有可显示的项目\n\n可在宿主机设置里开启家目录/添加可发现目录，或打开项目目录后点右上角刷新', 'The host has no projects to show\n\nIn host settings, enable the home folder or add discoverable folders, or open a project folder and tap refresh at the top right'), textAlign: TextAlign.center)));
           }
           return Column(children: [
             if (loading) const LinearProgressIndicator(minHeight: 2),
-            if (error != null) Container(width: double.infinity, color: Colors.orange.shade900, padding: const EdgeInsets.all(8), child: Text('刷新失败：$error')),
+            if (error != null) Container(width: double.infinity, color: Colors.orange.shade900, padding: const EdgeInsets.all(8), child: Text(tr('刷新失败：$error', 'Refresh failed: $error'))),
             Expanded(
               child: ListView.builder(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -136,7 +137,7 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
                     subtitle: Text([
                       if (widget.pick && p.relPath != p.name && p.relPath != '.') p.relPath,
                       if (p.branch != null) p.branch!,
-                      if (p.dirty) '● 有改动',
+                      if (p.dirty) tr('● 有改动', '● Modified'),
                       if (p.lastCommit != null) p.lastCommit!,
                       if (p.lastCommitTime != null) _ago(p.lastCommitTime!.toInt()),
                     ].join('　')),
@@ -171,7 +172,7 @@ class ProjectPage extends StatelessWidget {
         child: ValueListenableBuilder<List<String>>(
           valueListenable: remote.tools,
           builder: (_, tools, _) => ListView(shrinkWrap: true, children: [
-            ListTile(title: Text('在 ${project.name} 里启动', style: const TextStyle(fontWeight: FontWeight.bold))),
+            ListTile(title: Text(tr('在 ${project.name} 里启动', 'Start in ${project.name}'), style: const TextStyle(fontWeight: FontWeight.bold))),
             for (final t in tools)
               ListTile(
                 leading: const Icon(Icons.terminal),
@@ -179,7 +180,7 @@ class ProjectPage extends StatelessWidget {
                 onTap: () {
                   Navigator.of(ctx).pop();
                   if (!remote.newSessionInProject(t, project.id)) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('连接已断开，请等重新连上后再新建会话')));
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('连接已断开，请等重新连上后再新建会话', 'Disconnected. Wait until reconnected before creating a session'))));
                     return;
                   }
                   Navigator.of(context)
@@ -200,13 +201,13 @@ class ProjectPage extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           title: Text(project.name),
-          bottom: const TabBar(tabs: [Tab(text: '文件'), Tab(text: '改动')]),
+          bottom: TabBar(tabs: [Tab(text: tr('文件', 'Files')), Tab(text: tr('改动', 'Changes'))]),
         ),
         body: TabBarView(children: [
           DirView(remote: remote, project: project.id, path: ''),
           ChangesView(remote: remote, project: project.id),
         ]),
-        floatingActionButton: FloatingActionButton.extended(onPressed: () => _launch(context), icon: const Icon(Icons.play_arrow), label: const Text('在此启动')),
+        floatingActionButton: FloatingActionButton.extended(onPressed: () => _launch(context), icon: const Icon(Icons.play_arrow), label: Text(tr('在此启动', 'Start here'))),
       ),
     );
   }
@@ -257,7 +258,7 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
                     onPressed: () => setState(() {
                       _entries = widget.remote.listDir(widget.project, widget.path);
                     }),
-                    child: const Text('重试'),
+                    child: Text(tr('重试', 'Retry')),
                   ),
                 ],
               ),
@@ -265,7 +266,7 @@ class _DirViewState extends State<DirView> with AutomaticKeepAliveClientMixin {
           );
         }
         final list = snap.data!;
-        if (list.isEmpty) return const Center(child: Text('空目录'));
+        if (list.isEmpty) return Center(child: Text(tr('空目录', 'Empty folder')));
         return ListView.builder(
           itemCount: list.length,
           itemBuilder: (_, i) {
@@ -343,7 +344,7 @@ class _FilePageState extends State<FilePage> {
       start = text.indexOf('\n', start) + 1;
       if (start == 0) {
         return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('显示的内容中没有第 $line 行', style: const TextStyle(color: Colors.orangeAccent)),
+          Text(tr('显示的内容中没有第 $line 行', 'Line $line is not in the shown content'), style: const TextStyle(color: Colors.orangeAccent)),
           SelectableText.rich(colored, style: style),
         ]);
       }
@@ -388,7 +389,7 @@ class _FilePageState extends State<FilePage> {
         actions: [
           if (widget.line != null) Padding(
             padding: const EdgeInsets.only(right: 16),
-            child: Text('第 ${widget.line} 行${widget.column == null ? '' : ' · 第 ${widget.column} 列'}'),
+            child: Text(tr('第 ${widget.line} 行${widget.column == null ? '' : ' · 第 ${widget.column} 列'}', 'Line ${widget.line}${widget.column == null ? '' : ' · column ${widget.column}'}')),
           ),
         ],
       ),
@@ -409,7 +410,7 @@ class _FilePageState extends State<FilePage> {
                       onPressed: () => setState(() {
                         _file = widget.remote.readFile(widget.project, widget.path);
                       }),
-                      child: const Text('重试'),
+                      child: Text(tr('重试', 'Retry')),
                     ),
                   ],
                 ),
@@ -417,11 +418,11 @@ class _FilePageState extends State<FilePage> {
             );
           }
           final f = snap.data!;
-          if (f.binary) return Center(child: Text('二进制文件，${_size(f.size.toInt())}，不显示内容'));
+          if (f.binary) return Center(child: Text(tr('二进制文件，${_size(f.size.toInt())}，不显示内容', 'Binary file, ${_size(f.size.toInt())}, content not shown')));
           final text = const Utf8Decoder(allowMalformed: true).convert(f.data);
           return Column(children: [
             if (f.truncated)
-              Container(width: double.infinity, color: Colors.orange.shade900, padding: const EdgeInsets.all(8), child: Text('文件共 ${_size(f.size.toInt())}，只显示前 ${_size(f.data.length)}')),
+              Container(width: double.infinity, color: Colors.orange.shade900, padding: const EdgeInsets.all(8), child: Text(tr('文件共 ${_size(f.size.toInt())}，只显示前 ${_size(f.data.length)}', 'File is ${_size(f.size.toInt())}; showing the first ${_size(f.data.length)}'))),
             Expanded(
               child: SingleChildScrollView(
                 child: SingleChildScrollView(
@@ -487,7 +488,7 @@ class _ChangesViewState extends State<ChangesView> with AutomaticKeepAliveClient
                   const SizedBox(height: 12),
                   OutlinedButton(
                     onPressed: () => setState(_load),
-                    child: const Text('重试'),
+                    child: Text(tr('重试', 'Retry')),
                   ),
                 ],
               ),
@@ -501,13 +502,13 @@ class _ChangesViewState extends State<ChangesView> with AutomaticKeepAliveClient
             await _data;
           },
           child: ListView(padding: const EdgeInsets.all(8), children: [
-            SelectableText(status.isEmpty ? '没有改动' : status, style: const TextStyle(fontFamily: 'monospace', fontSize: 13, color: Colors.lightGreenAccent)),
+            SelectableText(status.isEmpty ? tr('没有改动', 'No changes') : status, style: const TextStyle(fontFamily: 'monospace', fontSize: 13, color: Colors.lightGreenAccent)),
             const Divider(height: 24),
             if (diff.text.isEmpty)
-              Text(diff.truncated ? '改动的文件太多，宿主机没有给出 diff 正文；请缩小到单个文件' : '没有已跟踪文件的改动', style: diff.truncated ? const TextStyle(color: Colors.orangeAccent) : null)
+              Text(diff.truncated ? tr('改动的文件太多，宿主机没有给出 diff 正文；请缩小到单个文件', 'Too many changed files, so the host sent no diff; narrow it to a single file') : tr('没有已跟踪文件的改动', 'No changes in tracked files'), style: diff.truncated ? const TextStyle(color: Colors.orangeAccent) : null)
             else
               DiffText(diff.text),
-            if (diff.truncated) const Padding(padding: EdgeInsets.only(top: 8), child: Text('… diff 过长，已截断', style: TextStyle(color: Colors.orangeAccent))),
+            if (diff.truncated) Padding(padding: EdgeInsets.only(top: 8), child: Text(tr('… diff 过长，已截断', '… diff too long, truncated'), style: TextStyle(color: Colors.orangeAccent))),
           ]),
         );
       },

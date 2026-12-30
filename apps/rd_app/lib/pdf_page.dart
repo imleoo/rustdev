@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import 'remote_terminal.dart';
+import 'i18n.dart';
 
 bool isPdfName(String name) => name.toLowerCase().endsWith('.pdf');
 
@@ -32,7 +33,7 @@ class PdfPage extends StatefulWidget {
       errorBannerBuilder: (_, error, _, _) => Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text('无法打开这个 PDF（可能已损坏或设了密码）\n$error'),
+          child: Text(tr('无法打开这个 PDF（可能已损坏或设了密码）\n$error', 'Cannot open this PDF (it may be damaged or password-protected)\n$error')),
         ),
       ),
     ),
@@ -95,7 +96,7 @@ class _PdfPageState extends State<PdfPage> {
             children: [
               Text(error, textAlign: TextAlign.center),
               const SizedBox(height: 12),
-              FilledButton(onPressed: _retry, child: const Text('重试')),
+              FilledButton(onPressed: _retry, child: Text(tr('重试', 'Retry'))),
             ],
           ),
         ),
@@ -109,7 +110,7 @@ class _PdfPageState extends State<PdfPage> {
         children: [
           CircularProgressIndicator(value: _total > 0 ? _got / _total : null),
           const SizedBox(height: 12),
-          Text(_total > 0 ? '已读取 ${_size(_got)} / ${_size(_total)}' : '正在读取…'),
+          Text(_total > 0 ? tr('已读取 ${_size(_got)} / ${_size(_total)}', 'Read ${_size(_got)} / ${_size(_total)}') : tr('正在读取…', 'Loading…')),
         ],
       ),
     );

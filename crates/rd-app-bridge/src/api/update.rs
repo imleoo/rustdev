@@ -16,8 +16,13 @@ pub fn update_fetch(
     current_version: String,
     dir: String,
 ) -> Result<Option<DownloadedUpdate>> {
-    let source =
-        rd_update::Source::from_relay(&server_url, &key_hex).context("这个版本没有写入更新源")?;
+    let source = rd_update::Source::from_relay(&server_url, &key_hex).context(
+        if crate::api::simple::zh() {
+            "这个版本没有写入更新源"
+        } else {
+            "This build has no update source"
+        },
+    )?;
     let Some(update) = source.check("android-arm64", &current_version)? else {
         return Ok(None);
     };

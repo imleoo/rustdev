@@ -4,9 +4,12 @@
 //! 新连接会顶掉旧连接——所以**正在使用终端会话时不要调用本模块**，否则会话连接会被断开（重连后会话仍在）。
 
 use super::client::{load_identity_from_params, rt};
+use crate::api::simple::zh;
 use anyhow::{anyhow, bail, Context, Result};
 use rd_core::{
-    account::{ctl_call, describe_error, CtlError, CtlReply, CtlRequest, DeviceKind, DeviceView},
+    account::{
+        ctl_call, describe_error_in, CtlError, CtlReply, CtlRequest, DeviceKind, DeviceView,
+    },
     link::Link,
 };
 use std::time::Duration;
@@ -88,13 +91,20 @@ async fn call(p: AccountParams, req: CtlRequest) -> Result<CtlReply> {
             code,
             retry_after_secs,
             ..
-        } => Err(anyhow!("{}", describe_error(code, retry_after_secs))),
+        } => Err(anyhow!(
+            "{}",
+            describe_error_in(code, retry_after_secs, zh())
+        )),
         ok => Ok(ok),
     }
 }
 
 fn unexpected(r: CtlReply) -> anyhow::Error {
-    anyhow!("服务返回了意料之外的内容：{r:?}")
+    if zh() {
+        anyhow!("服务返回了意料之外的内容：{r:?}")
+    } else {
+        anyhow!("Unexpected reply from the service: {r:?}")
+    }
 }
 
 /// 中继服务器本次出示的公钥（hex）。填了 pin 而两者不一致时连接直接失败，走不到返回。
@@ -139,7 +149,7 @@ pub async fn account_status(params: AccountParams) -> Result<AccountStatus> {
 }
 
 async fn call_raw_status(p: AccountParams) -> Result<Option<AccountInfo>> {
-    let not_logged_in = describe_error(CtlError::NotLoggedIn, 0);
+    let not_logged_in = describe_error_in(CtlError::NotLoggedIn, 0, zh());
     match call(p, CtlRequest::Whoami).await {
         Ok(CtlReply::Account(a)) => Ok(Some(a.into())),
         Ok(other) => Err(unexpected(other)),

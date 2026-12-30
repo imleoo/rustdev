@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
+import 'i18n.dart';
 
 /// 在宿主机上克隆仓库：从 `gh` 账号的 GitHub 仓库里选，或直接填地址。
 class ClonePage extends StatefulWidget {
@@ -40,7 +41,7 @@ class _ClonePageState extends State<ClonePage> {
       final home = await widget.remote.browseDir('');
       if (mounted) setState(() => _parent ??= home.path);
     } catch (e) {
-      if (mounted) setState(() => _error = '读取宿主机目录失败：${shortError(e)}');
+      if (mounted) setState(() => _error = tr('读取宿主机目录失败：${shortError(e)}', 'Could not read the host folder: ${shortError(e)}'));
     }
   }
 
@@ -76,13 +77,13 @@ class _ClonePageState extends State<ClonePage> {
     try {
       final path = await widget.remote.cloneRepo(source, parent);
       widget.remote.refreshProjects();
-      messenger.showSnackBar(SnackBar(content: Text('已克隆到 $path')));
+      messenger.showSnackBar(SnackBar(content: Text(tr('已克隆到 $path', 'Cloned to $path'))));
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _cloning = false;
-        _error = '$e' == '连接已断开' ? '连接已断开。宿主机会继续克隆，完成后出现在项目列表里' : '$e';
+        _error = '$e' == tr('连接已断开', 'Disconnected') ? tr('连接已断开。宿主机会继续克隆，完成后出现在项目列表里', 'Disconnected. The host keeps cloning; the repository will show up in the project list when done') : '$e';
       });
     }
   }
@@ -93,7 +94,7 @@ class _ClonePageState extends State<ClonePage> {
     final shown = _repos?.where((r) => r.fullName.toLowerCase().contains(filter) || r.description.toLowerCase().contains(filter)).toList();
     final reposError = _reposError;
     return Scaffold(
-      appBar: AppBar(title: const Text('克隆仓库')),
+      appBar: AppBar(title: Text(tr('克隆仓库', 'Clone repository'))),
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -101,14 +102,14 @@ class _ClonePageState extends State<ClonePage> {
             controller: _source,
             enabled: !_cloning,
             autocorrect: false,
-            decoration: const InputDecoration(labelText: 'owner/name 或仓库地址', border: OutlineInputBorder()),
+            decoration: InputDecoration(labelText: tr('owner/name 或仓库地址', 'owner/name or repository URL'), border: OutlineInputBorder()),
             onChanged: (_) => setState(() {}),
           ),
         ),
         ListTile(
           leading: const Icon(Icons.folder_outlined),
-          title: const Text('克隆到'),
-          subtitle: Text(_parent ?? '读取中…'),
+          title: Text(tr('克隆到', 'Clone into')),
+          subtitle: Text(_parent ?? tr('读取中…', 'Loading…')),
           trailing: const Icon(Icons.chevron_right),
           enabled: !_cloning && _parent != null,
           onTap: _pickDir,
@@ -120,7 +121,7 @@ class _ClonePageState extends State<ClonePage> {
             width: double.infinity,
             child: FilledButton(
               onPressed: _cloning || _parent == null || _source.text.trim().isEmpty ? null : _clone,
-              child: Text(_cloning ? '正在克隆…' : '克隆'),
+              child: Text(_cloning ? tr('正在克隆…', 'Cloning…') : tr('克隆', 'Clone')),
             ),
           ),
         ),
@@ -134,7 +135,7 @@ class _ClonePageState extends State<ClonePage> {
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                       Text(reposError, textAlign: TextAlign.center),
                       const SizedBox(height: 12),
-                      OutlinedButton(onPressed: _loadRepos, child: const Text('重试')),
+                      OutlinedButton(onPressed: _loadRepos, child: Text(tr('重试', 'Retry'))),
                     ]),
                   ),
                 )
@@ -146,13 +147,13 @@ class _ClonePageState extends State<ClonePage> {
                         child: TextField(
                           controller: _filter,
                           autocorrect: false,
-                          decoration: const InputDecoration(hintText: '筛选 GitHub 仓库', prefixIcon: Icon(Icons.search), isDense: true),
+                          decoration: InputDecoration(hintText: tr('筛选 GitHub 仓库', 'Filter GitHub repositories'), prefixIcon: Icon(Icons.search), isDense: true),
                           onChanged: (_) => setState(() {}),
                         ),
                       ),
                       Expanded(
                         child: shown.isEmpty
-                            ? const Center(child: Text('没有匹配的仓库'))
+                            ? Center(child: Text(tr('没有匹配的仓库', 'No matching repositories')))
                             : ListView.builder(
                                 itemCount: shown.length,
                                 itemBuilder: (_, i) {
@@ -208,23 +209,23 @@ class _DirPickerPageState extends State<DirPickerPage> {
         final l = done ? snap.data : null;
         final parent = l?.parent;
         return Scaffold(
-          appBar: AppBar(title: const Text('选择目录')),
+          appBar: AppBar(title: Text(tr('选择目录', 'Choose folder'))),
           body: !done
               ? const Center(child: CircularProgressIndicator())
               : l == null
                   ? Center(
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
                         Padding(padding: const EdgeInsets.all(24), child: Text('${snap.error}')),
-                        OutlinedButton(onPressed: () => _open(''), child: const Text('回到主目录')),
+                        OutlinedButton(onPressed: () => _open(''), child: Text(tr('回到主目录', 'Go to home folder'))),
                       ]),
                     )
                   : ListView(children: [
                       ListTile(title: Text(l.path, style: const TextStyle(fontWeight: FontWeight.bold))),
-                      if (parent != null) ListTile(dense: true, leading: const Icon(Icons.arrow_upward), title: const Text('上一级'), onTap: () => _open(parent)),
+                      if (parent != null) ListTile(dense: true, leading: const Icon(Icons.arrow_upward), title: Text(tr('上一级', 'Up one level')), onTap: () => _open(parent)),
                       for (final name in l.dirs) ListTile(dense: true, leading: const Icon(Icons.folder, color: Colors.amberAccent), title: Text(name), onTap: () => _open(_child(l.path, name))),
-                      if (l.truncated) const ListTile(title: Text('目录太多，只列出前面一部分')),
+                      if (l.truncated) ListTile(title: Text(tr('目录太多，只列出前面一部分', 'Too many folders; only the first ones are listed'))),
                     ]),
-          floatingActionButton: l == null ? null : FloatingActionButton.extended(onPressed: () => Navigator.of(context).pop(l.path), icon: const Icon(Icons.check), label: const Text('选择此目录')),
+          floatingActionButton: l == null ? null : FloatingActionButton.extended(onPressed: () => Navigator.of(context).pop(l.path), icon: const Icon(Icons.check), label: Text(tr('选择此目录', 'Use this folder'))),
         );
       },
     );

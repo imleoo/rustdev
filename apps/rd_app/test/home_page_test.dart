@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/app_env.dart';
 import 'package:rd_app/account_page.dart';
@@ -151,4 +152,19 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('账号页点指纹即复制；没检查过版本时不声称已是最新', (t) async {
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await t.pumpWidget(MaterialApp(home: AccountPage(env: makeEnv())));
+    await t.pumpAndSettle();
+    expect(find.text('已是最新版本'), findsNothing);
+    await t.tap(find.text('指纹: f1'));
+    await t.pump();
+    expect(copied, 'f1');
+    await t.pumpWidget(const SizedBox());
+  });
 }

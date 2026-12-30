@@ -2,6 +2,31 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
+## 0.4.18 (preview, 2026-12-30, test relay only, Android)
+
+Protocol 10.5, unchanged.
+
+### Changed
+
+- Switching language clears messages already on screen, reloads the account page and updates the background-connection notification. The protocol-version mismatch message is shown in English when the app is.
+- The sign-in code email is in both Chinese and English (needs a relay upgrade).
+
+## 0.4.17 (preview, 2026-12-30, test relay only, Android)
+
+Protocol 10.5, unchanged.
+
+### Added
+
+- The phone app has an English interface. Pick Follow system, 中文 or English from the account page or the sign-in page; host, account and update messages follow the same choice.
+
+## 0.4.16 (preview, 2026-12-30, test relay only, Android)
+
+Protocol 10.5, unchanged.
+
+### Changed
+
+- The account and devices page shows each device as a card with a copyable fingerprint, and groups the relay key, software and account actions.
+
 ## 0.4.15 (preview, 2026-12-30, test relay only)
 
 Protocol 10.5, unchanged.

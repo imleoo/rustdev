@@ -10,6 +10,7 @@ pub mod install;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::BTreeMap,
     fs,
@@ -21,7 +22,31 @@ use std::{
 pub const MANIFEST: &str = "manifest.json";
 pub const SIGNATURE: &str = "manifest.json.sig";
 const MAX_MANIFEST: u64 = 64 * 1024;
-const NOT_PUBLISHED: &str = "中继上还没有发布更新清单";
+static ENGLISH: AtomicBool = AtomicBool::new(false);
+
+/// 之后的错误信息用英文。默认中文；目前只有手机端会改。
+pub fn set_english(english: bool) {
+    ENGLISH.store(english, Ordering::Relaxed);
+}
+
+pub fn english() -> bool {
+    ENGLISH.load(Ordering::Relaxed)
+}
+
+fn tr(zh: &'static str, en: &'static str) -> &'static str {
+    if english() {
+        en
+    } else {
+        zh
+    }
+}
+
+fn not_published() -> &'static str {
+    tr(
+        "中继上还没有发布更新清单",
+        "No update manifest is published on the relay yet",
+    )
+}
 /// 备用源。
 const GITHUB: &str = "https://github.com/imleoo/rustdev/releases/";
 
@@ -111,15 +136,25 @@ impl Source {
     ) -> Result<Option<Update>> {
         let body = fetch_small(dir, MANIFEST)?;
         let sig = fetch_small(dir, SIGNATURE)?;
-        let sig = hex::decode(String::from_utf8_lossy(&sig).trim()).context("签名不是十六进制")?;
+        let sig = hex::decode(String::from_utf8_lossy(&sig).trim())
+            .context(tr("签名不是十六进制", "The signature is not hexadecimal"))?;
         ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &self.key)
             .verify(&body, &sig)
-            .map_err(|_| anyhow::anyhow!("更新清单签名不对，已拒绝"))?;
-        let manifest: Manifest = serde_json::from_slice(&body).context("更新清单无法解析")?;
+            .map_err(|_| {
+                anyhow::anyhow!(tr(
+                    "更新清单签名不对，已拒绝",
+                    "Rejected: bad update manifest signature"
+                ))
+            })?;
+        let manifest: Manifest = serde_json::from_slice(&body)
+            .context(tr("更新清单无法解析", "Cannot parse the update manifest"))?;
         // 装了别的中继的包会换掉客户端内置的地址，登录随之失效
         ensure!(
             backup.is_none() || manifest.relay == self.relay,
-            "备用源的安装包属于另一个中继"
+            tr(
+                "备用源的安装包属于另一个中继",
+                "The fallback package belongs to another relay"
+            )
         );
         if !is_newer(&manifest.version, current)? {
             return Ok(None);
@@ -127,7 +162,10 @@ impl Source {
         let Some(artifact) = manifest.artifacts.get(platform) else {
             return Ok(None);
         };
-        ensure!(is_plain_name(&artifact.file), "安装包文件名不合法");
+        ensure!(
+            is_plain_name(&artifact.file),
+            tr("安装包文件名不合法", "Invalid package file name")
+        );
         // 按版本 tag 取，不受检查与下载之间发了新版影响
         let tagged =
             |github: &str| format!("{github}download/v{}/{}", manifest.version, artifact.file);
@@ -151,11 +189,14 @@ fn fetch_small(dir: &str, name: &str) -> Result<Vec<u8>> {
         .build()
         .into();
     let mut resp = match agent.get(format!("{dir}{name}")).call() {
-        Err(ureq::Error::StatusCode(404)) => bail!(NOT_PUBLISHED),
-        resp => resp.with_context(|| format!("读取 {name} 失败"))?,
+        Err(ureq::Error::StatusCode(404)) => bail!(not_published()),
+        resp => resp.with_context(|| format!("{} {name}", tr("读取失败", "Could not read")))?,
     };
     // 很多站点对不存在的路径回 200 和首页
-    ensure!(resp.body().mime_type() != Some("text/html"), NOT_PUBLISHED);
+    ensure!(
+        resp.body().mime_type() != Some("text/html"),
+        not_published()
+    );
     Ok(resp
         .body_mut()
         .with_config()
@@ -191,7 +232,7 @@ impl Update {
                 }
             }
         }
-        Err(first_error.context("没有下载地址")?)
+        Err(first_error.context(tr("没有下载地址", "No download address"))?)
     }
 
     fn fetch_to(&self, url: &str, path: &Path) -> Result<()> {
@@ -201,10 +242,14 @@ impl Update {
             .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
             .build()
             .into();
-        let mut resp = agent.get(url).call().context("下载安装包失败")?;
+        let mut resp = agent
+            .get(url)
+            .call()
+            .context(tr("下载安装包失败", "Could not download the package"))?;
         // 多读一个字节就能发现超长内容，又不会被无限长的响应写满磁盘
         let mut body = resp.body_mut().as_reader().take(self.artifact.size + 1);
-        std::io::copy(&mut body, &mut fs::File::create(path)?).context("下载中断")?;
+        std::io::copy(&mut body, &mut fs::File::create(path)?)
+            .context(tr("下载中断", "Download interrupted"))?;
         Ok(())
     }
 
@@ -222,10 +267,13 @@ impl Update {
             size += n as u64;
             hash.update(&buf[..n]);
         }
-        ensure!(size == self.artifact.size, "安装包大小不符");
+        ensure!(
+            size == self.artifact.size,
+            tr("安装包大小不符", "Package size does not match")
+        );
         ensure!(
             hex::encode(hash.finalize()).eq_ignore_ascii_case(&self.artifact.sha256),
-            "安装包 SHA-256 不符"
+            tr("安装包 SHA-256 不符", "Package SHA-256 does not match")
         );
         Ok(())
     }

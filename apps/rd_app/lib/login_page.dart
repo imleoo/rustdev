@@ -6,6 +6,8 @@ import 'app_env.dart';
 import 'home_page.dart';
 import 'remote_terminal.dart' show shortError;
 import 'src/rust/api/account.dart';
+import 'i18n.dart';
+import 'language_dialog.dart';
 
 /// 邮箱 + 验证码登录；新邮箱自动注册。
 class LoginPage extends StatefulWidget {
@@ -102,7 +104,7 @@ class _LoginPageState extends State<LoginPage> {
       _error = null;
     });
     try {
-      final name = env.deviceName.trim().isEmpty ? 'Android 设备' : env.deviceName.trim();
+      final name = env.deviceName.trim().isEmpty ? tr('Android 设备', 'Android device') : env.deviceName.trim();
       await env.ensureDeviceKey();
       await accountVerify(params: env.account, target: _target.text.trim(), code: _code.text.trim(), deviceName: name);
       if (!mounted) return;
@@ -118,13 +120,26 @@ class _LoginPageState extends State<LoginPage> {
   Widget build(BuildContext context) {
     final canSend = !_busy && _target.text.trim().contains('@') && _server.text.trim().isNotEmpty;
     return Scaffold(
-      appBar: AppBar(title: const Text('登录 RustDev')),
+      appBar: AppBar(
+        title: Text(tr('登录 RustDev', 'Sign in to RustDev')),
+        actions: [
+          IconButton(
+            tooltip: '语言 / Language',
+            icon: const Icon(Icons.language),
+            onPressed: () async {
+              final before = isZh;
+              await showLanguageDialog(context);
+              if (mounted && before != isZh) setState(() => _error = null);
+            },
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const Text('用邮箱登录', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          Text(tr('用邮箱登录', 'Sign in with email'), style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          const Text('第一次登录会自动创建账号。', style: TextStyle(fontSize: 12)),
+          Text(tr('第一次登录会自动创建账号。', 'An account is created on first sign-in.'), style: TextStyle(fontSize: 12)),
           const SizedBox(height: 16),
           TextField(
             controller: _target,
@@ -133,7 +148,7 @@ class _LoginPageState extends State<LoginPage> {
             textInputAction: TextInputAction.next,
             autocorrect: false,
             enableSuggestions: false, // 避免中文输入法把邮箱字母攒进候选条
-            decoration: const InputDecoration(labelText: '邮箱', border: OutlineInputBorder()),
+            decoration: InputDecoration(labelText: tr('邮箱', 'Email'), border: OutlineInputBorder()),
             onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 12),
@@ -145,7 +160,7 @@ class _LoginPageState extends State<LoginPage> {
               keyboardType: TextInputType.number,
               autofillHints: const [AutofillHints.oneTimeCode],
               maxLength: 6,
-              decoration: const InputDecoration(labelText: '6 位验证码', border: OutlineInputBorder(), counterText: ''),
+              decoration: InputDecoration(labelText: tr('6 位验证码', '6-digit code'), border: OutlineInputBorder(), counterText: ''),
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _code.text.trim().length == 6 ? _login() : null,
             ),
@@ -153,26 +168,26 @@ class _LoginPageState extends State<LoginPage> {
           Row(children: [
             Expanded(
               child: _codeSent
-                  ? FilledButton(onPressed: !_busy && _code.text.trim().length == 6 ? _login : null, child: const Text('登录'))
-                  : FilledButton(onPressed: canSend ? _sendCode : null, child: const Text('获取验证码')),
+                  ? FilledButton(onPressed: !_busy && _code.text.trim().length == 6 ? _login : null, child: Text(tr('登录', 'Sign in')))
+                  : FilledButton(onPressed: canSend ? _sendCode : null, child: Text(tr('获取验证码', 'Get code'))),
             ),
             if (_codeSent) ...[
               const SizedBox(width: 12),
-              OutlinedButton(onPressed: !_busy && _wait == 0 ? _sendCode : null, child: Text(_wait > 0 ? '重新发送（$_wait）' : '重新发送')),
+              OutlinedButton(onPressed: !_busy && _wait == 0 ? _sendCode : null, child: Text(_wait > 0 ? tr('重新发送（$_wait）', 'Resend ($_wait)') : tr('重新发送', 'Resend'))),
             ],
           ]),
           if (_busy) const Padding(padding: EdgeInsets.only(top: 12), child: LinearProgressIndicator()),
           if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
           const SizedBox(height: 24),
           if (widget.serverProblem != null)
-            Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(widget.env.insecureReason != null ? '${widget.serverProblem}\n请把服务地址改成 wss:// 开头的地址。' : '${widget.serverProblem}\n检查下面的服务地址和公钥是否正确。', style: TextStyle(color: Theme.of(context).colorScheme.error))),
+            Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(widget.env.insecureReason != null ? tr('${widget.env.insecureReason}\n请把服务地址改成 wss:// 开头的地址。', '${widget.env.insecureReason}\nChange the server address to one that starts with wss://.') : tr('${widget.serverProblem}\n检查下面的服务地址和公钥是否正确。', '${widget.serverProblem}\nCheck that the server address and public key below are correct.'), style: TextStyle(color: Theme.of(context).colorScheme.error))),
           ExpansionTile(
             initiallyExpanded: widget.serverProblem != null,
-            title: const Text('高级'),
+            title: Text(tr('高级', 'Advanced')),
             tilePadding: EdgeInsets.zero,
             children: [
-              TextField(controller: _server, enabled: !_busy, decoration: const InputDecoration(labelText: '服务地址（wss://…/ws）'), keyboardType: TextInputType.url, onChanged: (_) => setState(() {})),
-              TextField(controller: _pin, enabled: !_busy, decoration: const InputDecoration(labelText: '服务公钥（可选，用于钉扎）')),
+              TextField(controller: _server, enabled: !_busy, decoration: InputDecoration(labelText: tr('服务地址（wss://…/ws）', 'Server address (wss://…/ws)')), keyboardType: TextInputType.url, onChanged: (_) => setState(() {})),
+              TextField(controller: _pin, enabled: !_busy, decoration: InputDecoration(labelText: tr('服务公钥（可选，用于钉扎）', 'Server public key (optional, for pinning)'))),
             ],
           ),
         ],

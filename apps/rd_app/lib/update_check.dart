@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'app_env.dart';
+import 'i18n.dart';
 
 /// 检查新版本的结果。
 sealed class UpdateCheck {}
@@ -51,16 +52,16 @@ Future<UpdateCheck> checkLatestRelease() async {
     final resp = await req.close().timeout(const Duration(seconds: 15));
     final body = await resp.transform(utf8.decoder).join();
     if (resp.statusCode == 403) {
-      return UpdateCheckFailed('GitHub API 限流（未认证每小时 60 次），稍后再试');
+      return UpdateCheckFailed(tr('GitHub API 限流（未认证每小时 60 次），稍后再试', 'GitHub API rate limit (60 per hour unauthenticated); try again later'));
     }
     if (resp.statusCode != 200) {
-      return UpdateCheckFailed('GitHub 返回 ${resp.statusCode}');
+      return UpdateCheckFailed(tr('GitHub 返回 ${resp.statusCode}', 'GitHub returned ${resp.statusCode}'));
     }
     final json = jsonDecode(body) as Map<String, dynamic>;
     final tag = json['tag_name'] as String? ?? '';
     final url = json['html_url'] as String? ??
         'https://github.com/imleoo/rustdev/releases';
-    if (tag.isEmpty) return UpdateCheckFailed('GitHub 返回里没有 tag_name');
+    if (tag.isEmpty) return UpdateCheckFailed(tr('GitHub 返回里没有 tag_name', 'GitHub response has no tag_name'));
     final latest = stripTag(tag);
     if (compareVersions(latest, appVersion) > 0) {
       return UpdateCheckAvailable(tag, url);
