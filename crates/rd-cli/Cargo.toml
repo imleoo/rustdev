@@ -8,6 +8,6 @@ license.workspace = true
 anyhow = "1.0.105"
 futures-util = "0.3.34"
 hex = "0.4.3"
-rd-core = { version = "0.4.14", path = "../rd-core", features = ["tls"] }
-rd-update = { version = "0.4.14", path = "../rd-update" }
+rd-core = { version = "0.4.15", path = "../rd-core", features = ["tls"] }
+rd-update = { version = "0.4.15", path = "../rd-update" }
 tokio = { version = "1.54.1", features = ["full"] }
