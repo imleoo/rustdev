@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'src/rust/api/client.dart';
 
-/// 条上的一段：`5h 43%`。
+/// 条上的一项：`5h` + `43%`。
 class UsageSegment {
   const UsageSegment(this.label, this.value, this.percent);
   final String label;
@@ -65,63 +65,133 @@ class UsageBar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (usage.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
-    return Material(
-      color: theme.colorScheme.surfaceContainerHighest,
-      child: InkWell(
-        onTap: () => showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          builder: (_) => _UsageSheet(usage: usage),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [for (final u in usage) _line(theme, u)],
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      child: Material(
+        color: theme.colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => _UsageSheet(usage: usage),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    children: [for (final u in usage) _line(context, u)],
+                  ),
                 ),
-              ),
-              const Icon(Icons.chevron_right, size: 18),
-            ],
+                Icon(
+                  Icons.chevron_right,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _line(ThemeData theme, ToolUsage u) {
+  /// 一个工具一行：名称列定宽、数值列等宽，多个工具之间上下对齐。
+  Widget _line(BuildContext context, ToolUsage u) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.labelMedium!;
     final segments = usageSegments(u);
-    return Text.rich(
-      TextSpan(
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
         children: [
-          TextSpan(
-            text: '${u.tool}  ',
-            style: const TextStyle(fontWeight: FontWeight.bold),
+          SizedBox(
+            width: MediaQuery.textScalerOf(context).scale(84),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    u.tool,
+                    style: style.copyWith(fontWeight: FontWeight.bold),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                // 最近一次读取失败：数字可能是旧的
+                if (u.error != null) ...[
+                  const SizedBox(width: 2),
+                  const Icon(
+                    Icons.error_outline,
+                    size: 13,
+                    color: Colors.orangeAccent,
+                  ),
+                ],
+              ],
+            ),
           ),
-          if (segments.isEmpty) const TextSpan(text: '—'),
-          for (final (i, s) in segments.indexed) ...[
-            if (i > 0) const TextSpan(text: ' · '),
-            TextSpan(
-              text: '${s.label} ${s.value}',
-              style: TextStyle(color: usageColor(s.percent)),
+          // 不足两项时补空列，保持和其他行对齐
+          for (var i = 0; i < 2 || i < segments.length; i++) ...[
+            const SizedBox(width: 12),
+            Expanded(
+              child: i < segments.length
+                  ? _Meter(segments[i])
+                  : i == 0
+                  ? Text('—', style: style)
+                  : const SizedBox.shrink(),
             ),
           ],
-          // 最近一次读取失败：数字可能是旧的
-          if (u.error != null)
-            const TextSpan(
-              text: '  !',
-              style: TextStyle(
-                color: Colors.orangeAccent,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
         ],
       ),
-      style: theme.textTheme.bodySmall,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+/// 窗口名靠左、数值靠右，下面一条细进度条；累计消耗没有上限，不画条。
+class _Meter extends StatelessWidget {
+  const _Meter(this.segment);
+  final UsageSegment segment;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.labelSmall!;
+    final percent = segment.percent;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Text(
+              segment.label,
+              style: style.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                segment.value,
+                style: style.copyWith(color: usageColor(percent)),
+                textAlign: TextAlign.end,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        if (percent == null)
+          const SizedBox(height: 4)
+        else
+          LinearProgressIndicator(
+            value: (percent / 100).clamp(0, 1).toDouble(),
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(2),
+            color: usageColor(percent),
+            backgroundColor: theme.colorScheme.surfaceContainerHighest,
+          ),
+      ],
     );
   }
 }
