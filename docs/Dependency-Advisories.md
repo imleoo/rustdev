@@ -13,8 +13,16 @@ From `cargo tree -i <crate> -p <artifact> --target <platform>`: these are **depe
 | `rd-host` (command line, Linux) | None |
 | `rd-host-tui` (Linux) | bincode |
 | `rd-host-ui` (macOS, Windows) | bincode |
-| `rd-host-ui` (Linux) | bincode, proc-macro-error, ttf-parser, the three zvariant crates, glib |
+| `rd-host-ui` (Linux) | bincode, proc-macro-error, ttf-parser, the three zvariant crates, glib; also carries the temporarily ignored `zbus` vulnerability (below) |
 | In no shipped artifact | fxhash, rand 0.7.3 (only in wry's non-release platform combinations) |
+
+## Temporary audit ignores (`.cargo/audit.toml`)
+
+CI runs `cargo audit` from the repository root; `.cargo/audit.toml` tells it to ignore the advisories below. Keep this table in sync with that file — every entry must have a concrete removal condition.
+
+| Advisory | Crate | Ignored since | Why it is accepted for now | Removal condition |
+|---|---|---|---|---|
+| RUSTSEC-2026-0724 (medium, 5.5) | `zbus 5.19.0` | 2026-12-27 | No patched 5.x release; the fix is zbus >= 6.9.0. Checked on 2026-12-27: latest `accesskit_unix` 0.24.2 and `atspi` 0.30.0 still require zbus 5; latest `tray-icon` 0.29.0 pins `ksni 0.3.9` (zbus 5), while `ksni 0.4.0` already uses zbus 6. Only the Linux desktop D-Bus paths are affected (`eframe` → `accesskit_unix` accessibility and `tray-icon` → `ksni` tray); a local D-Bus peer sending an unknown header field could cut the app off the session bus | Upstream `tray-icon` allows `ksni 0.4` or `accesskit_unix` allows zbus >= 6.9.0: upgrade the dependency, then delete the entry from `.cargo/audit.toml` and this table |
 
 ## Disposition
 
