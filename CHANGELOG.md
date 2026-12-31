@@ -2,7 +2,13 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
-## Unreleased
+## 0.4.21 (test relay only, 2026-12-31)
+
+Protocol 10.5, unchanged.
+
+### Added
+
+- The model usage card in the phone app’s session list can be collapsed to one line showing each tool’s highest percentage. The choice is remembered.
 
 ### Changed
 
