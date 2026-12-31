@@ -364,6 +364,7 @@ pub struct App {
 }
 
 use crate::ai_panel::{ai_follow, AiFollow};
+use crate::cli_icon;
 
 type SystemNotify = Box<dyn Fn(&str, &str)>;
 
@@ -4021,6 +4022,33 @@ impl App {
             .collect();
     }
 
+    /// 各项目标签要显示的 AI 工具（规则见 [`cli_icon::pick`]）。宿主机没运行时都不显示。
+    fn update_project_cli(&mut self) {
+        let mut out = std::collections::HashMap::new();
+        if let Some(r) = self.running.as_ref() {
+            let list = self.terms.sessions_for(&r.state, TermSlot::Ai);
+            let sessions: Vec<cli_icon::Session> = list
+                .iter()
+                .map(|s| cli_icon::Session {
+                    id: s.id,
+                    project: self.terms.meta(s.id).and_then(|m| m.project_id.as_deref()),
+                    tool: &s.name,
+                    running: s.running,
+                })
+                .collect();
+            for (i, p) in self.wb.projects().iter().enumerate() {
+                let attached = (self.wb.selected() == Some(i))
+                    .then(|| self.terms.active_id_in(TermSlot::Ai))
+                    .flatten();
+                let remembered = self.terms.last_in(TermSlot::Ai, &p.id);
+                if let Some(tool) = cli_icon::pick(&sessions, &p.id, attached, remembered) {
+                    out.insert(p.id.clone(), tool.to_string());
+                }
+            }
+        }
+        self.ui_state.project_cli = out;
+    }
+
     fn layout(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
         #[cfg(target_os = "linux")]
         crate::preview::pump_gtk();
@@ -4105,6 +4133,7 @@ impl App {
             eff.show_right || (eff.compact && self.focus == DesktopFocus::RightAi);
         self.update_attention(&ctx);
 
+        self.update_project_cli();
         egui::Panel::top("project_tabs")
             .frame(egui::Frame::NONE.fill(widgets::project_strip_fill(ui.visuals())))
             .show(ui, |ui| {

@@ -399,7 +399,14 @@ fn exercise_remote_tab(multiple_projects: bool) {
     );
 
     // 切回本机：远程标签不再激活，连接放掉，本机界面照常（对端会话还在）
+    let cli = app.remote_ui.strip()[0].cli.clone();
+    assert!(cli.is_some(), "激活的远程标签带当前会话的工具名");
     app.remote_ui.deactivate();
+    assert_eq!(
+        app.remote_ui.strip()[0].cli,
+        cli,
+        "断开连接后标签保留最后看到的工具"
+    );
     frame(&ctx, &mut app, vec![]);
     assert!(!app.remote_ui.is_active());
     assert!(

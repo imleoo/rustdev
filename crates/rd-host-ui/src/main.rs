@@ -6,6 +6,7 @@
 mod ai_panel;
 mod app;
 mod autostart;
+mod cli_icon;
 mod clone_dialog;
 mod file_dialog;
 mod find_bar;
