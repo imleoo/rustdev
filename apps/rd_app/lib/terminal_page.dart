@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
@@ -8,6 +9,8 @@ import 'projects_page.dart';
 import 'remote_terminal.dart';
 import 'src/rust/api/client.dart';
 import 'terminal_link.dart';
+import 'terminal_text.dart';
+import 'terminal_text_page.dart';
 import 'theme.dart';
 import 'i18n.dart';
 
@@ -64,6 +67,26 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
       return;
     }
     _openFiles(link: hit);
+  }
+
+  Future<void> _copySelection() async {
+    final selection = _controller.selection;
+    if (selection == null) return;
+    final text = terminalText(widget.remote.terminal.buffer, selection);
+    _controller.clearSelection();
+    if (text.isEmpty) {
+      _snack(tr('选中的是空白内容', 'The selection is blank'));
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _snack(tr('已复制', 'Copied'));
+  }
+
+  Future<void> _openText() async {
+    _focus.unfocus();
+    _controller.clearSelection();
+    final text = terminalText(widget.remote.terminal.buffer);
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TerminalTextPage(text: text)));
   }
 
   Future<void> _openFiles({TerminalLink? link, bool switchProject = false}) async {
@@ -338,13 +361,16 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
             PopupMenuButton<int>(
               tooltip: tr('终端选项', 'Terminal options'),
               onSelected: (value) {
-                if (value == 0) {
+                if (value == 2) {
+                  _openText();
+                } else if (value == 0) {
                   _openFiles(switchProject: true);
                 } else {
                   _stepFontSize(value.toDouble());
                 }
               },
               itemBuilder: (_) => [
+                PopupMenuItem(value: 2, child: Text(tr('选择 / 复制文字', 'Select / copy text'))),
                 PopupMenuItem(value: -1, enabled: _fontSize > _minFontSize, child: Text(tr('缩小字号（增加列数）', 'Smaller text (more columns)'))),
                 PopupMenuItem(value: 1, enabled: _fontSize < _maxFontSize, child: Text(tr('放大字号', 'Larger text'))),
                 if (_project != null) PopupMenuItem(value: 0, child: Text(tr('切换文件浏览项目', 'Switch project for files'))),
@@ -363,26 +389,40 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
           child: Column(
             children: [
               Expanded(
-                child: Listener(
-                  onPointerDown: _pointerDown,
-                  onPointerMove: (event) {
-                    final down = _down;
-                    if (down != null && (event.position - down.position).distance > kTouchSlop) _down = null;
-                  },
-                  onPointerCancel: (_) => _down = null,
-                  onPointerUp: _pointerUp,
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: _onScrollNotification,
-                    child: TerminalView(
-                      r.terminal,
-                      key: _view,
-                      controller: _controller,
-                      scrollController: _scroll,
-                      focusNode: _focus,
-                      deleteDetection: true,
-                      textStyle: TerminalStyle(fontSize: _fontSize),
+                child: Stack(
+                  children: [
+                    Listener(
+                      onPointerDown: _pointerDown,
+                      onPointerMove: (event) {
+                        final down = _down;
+                        if (down != null && (event.position - down.position).distance > kTouchSlop) _down = null;
+                      },
+                      onPointerCancel: (_) => _down = null,
+                      onPointerUp: _pointerUp,
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _onScrollNotification,
+                        child: TerminalView(
+                          r.terminal,
+                          key: _view,
+                          controller: _controller,
+                          scrollController: _scroll,
+                          focusNode: _focus,
+                          deleteDetection: true,
+                          textStyle: TerminalStyle(fontSize: _fontSize),
+                        ),
+                      ),
                     ),
-                  ),
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: ListenableBuilder(
+                        listenable: _controller,
+                        builder: (_, _) => _controller.selection == null
+                            ? const SizedBox.shrink()
+                            : _SelectionBar(onCopy: _copySelection, onAll: _openText, onCancel: _controller.clearSelection),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               ValueListenableBuilder<int?>(
@@ -416,6 +456,28 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 长按选中文字后浮在终端上的操作条。
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({required this.onCopy, required this.onAll, required this.onCancel});
+  final VoidCallback onCopy;
+  final VoidCallback onAll;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.card,
+      elevation: 4,
+      borderRadius: BorderRadius.circular(8),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        TextButton.icon(onPressed: onCopy, icon: const Icon(Icons.copy, size: 18), label: Text(tr('复制', 'Copy'))),
+        TextButton(onPressed: onAll, child: Text(tr('全文选择', 'All text'))),
+        IconButton(onPressed: onCancel, icon: const Icon(Icons.close, size: 18), tooltip: tr('取消选择', 'Clear selection')),
+      ]),
     );
   }
 }

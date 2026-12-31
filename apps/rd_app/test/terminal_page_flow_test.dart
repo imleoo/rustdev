@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:rd_app/clipboard_image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xterm/xterm.dart';
 import 'package:rd_app/remote_terminal.dart';
 import 'package:rd_app/terminal_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -86,6 +87,38 @@ void main() {
     nav.pop(); // 关掉文件页，终端页重新成为最上层
     await t.pumpAndSettle();
     expect(onHome(t), isTrue, reason: '回到最上层后补做退出');
+    await finish(t);
+  });
+
+  testWidgets('长按选字后能复制；没写过的单元格复制成空格', (t) async {
+    final copied = <String>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+      return null;
+    });
+    await openFrom(t, attach: 3);
+    net.current.emit(attached(3));
+    await t.pump();
+    net.current.emit(snapshot());
+    await t.pump();
+    // 用光标右移代替空格，是 TUI 程序的常见写法
+    r.terminal.write('\x1b[2J\x1b[Hhello\x1b[1Cworld');
+    await t.pump();
+    final view = t.getTopLeft(find.byType(TerminalView));
+    await t.longPressAt(view + const Offset(8, 6));
+    await t.pump();
+    await t.tap(find.text('复制'));
+    await t.pump();
+    expect(copied, ['hello']);
+    expect(find.text('复制'), findsNothing, reason: '复制完收起操作条');
+
+    await t.longPressAt(view + const Offset(8, 6));
+    await t.pump();
+    await t.tap(find.text('全文选择'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('复制全部'));
+    await t.pump();
+    expect(copied.last, 'hello world');
     await finish(t);
   });
 

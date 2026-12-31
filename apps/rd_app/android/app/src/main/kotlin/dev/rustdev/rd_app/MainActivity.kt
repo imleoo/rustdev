@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import android.provider.MediaStore
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -48,6 +49,16 @@ class MainActivity : FlutterActivity() {
                     // 例如系统不允许此刻从后台启动前台服务
                     result.error("keep_alive", e.message, null)
                 }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rustdev/screen")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "keepOn") return@setMethodCallHandler result.notImplemented()
+                if (call.arguments == true) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                result.success(null)
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rustdev/update")
             .setMethodCallHandler { call, result ->

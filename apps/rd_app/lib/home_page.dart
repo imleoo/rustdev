@@ -7,6 +7,8 @@ import 'account_page.dart';
 import 'app_env.dart';
 import 'login_page.dart';
 import 'remote_terminal.dart';
+import 'screen.dart';
+import 'usage_saver.dart';
 import 'sessions_page.dart';
 import 'src/rust/api/account.dart';
 import 'theme.dart';
@@ -17,19 +19,24 @@ import 'i18n.dart';
 /// 账号请求与终端会话共用同一个设备密钥，server 上同一密钥只保留一条连接，所以
 /// 进入会话期间暂停自动刷新，回来后再刷新，避免把会话连接顶掉。
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.env});
+  const HomePage({super.key, required this.env, @visibleForTesting this.saverConnect});
   final AppEnv env;
+
+  /// 屏保连宿主机的方式；测试注入假连接。
+  final Future<RemoteTerminal> Function(AccountDevice host)? saverConnect;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with RouteAware {
   List<AccountDevice>? _devices;
   AccountInfo? _account;
   String? _error;
   bool _loading = false;
   bool _inSession = false;
+  /// 屏保连着宿主机时不发账号请求：同一设备密钥在服务端只保留一条连接
+  bool _saver = false;
   /// 正在连接的宿主机。首次连接要等电脑上确认（最长 60 秒），这段时间界面必须有说明。
   String? _connecting;
   Timer? _timer;
@@ -41,12 +48,30 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _refresh();
     _timer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!_inSession && mounted) _refresh(quiet: true);
+      if (!_inSession && !_saver && mounted) _refresh(quiet: true);
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute) routeObserver.subscribe(this, route);
+  }
+
+  @override
+  void didPush() => followSystemOrientation();
+
+  @override
+  void didPopNext() => followSystemOrientation();
+
+  @override
+  void didPushNext() => lockPortrait();
+
+  @override
   void dispose() {
+    routeObserver.unsubscribe(this);
+    lockPortrait();
     _timer?.cancel();
     super.dispose();
   }
@@ -122,6 +147,21 @@ class _HomePageState extends State<HomePage> {
       }
     }
     _refresh();
+  }
+
+  Future<RemoteTerminal> _saverConnect(AccountDevice h) async {
+    await env.ensureDeviceKey();
+    final remote = RemoteTerminal(params: env.hostParams(h.idHex), keepInBackground: false);
+    await remote.connect();
+    return remote;
+  }
+
+  void _saverClosed() {
+    _saver = false;
+    // dispose 期间不能 setState，等这一帧过去再刷新
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_inSession) _refresh(quiet: true);
+    });
   }
 
   Future<void> _addHost() async {
@@ -213,6 +253,18 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final hosts = (_devices ?? const <AccountDevice>[]).where((d) => d.isHost).toList();
+    // 只有这一页在最上层且列表拿到之后才进屏保；对话框开着时不打断输入
+    if (MediaQuery.orientationOf(context) == Orientation.landscape &&
+        _devices != null &&
+        !_inSession &&
+        (ModalRoute.of(context)?.isCurrent ?? true)) {
+      _saver = true;
+      return UsageSaver(
+        hosts: [for (final h in hosts) if (h.online) h],
+        connect: widget.saverConnect ?? _saverConnect,
+        onClosed: _saverClosed,
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(tr('我的宿主机', 'My hosts')),
