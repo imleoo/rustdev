@@ -2,9 +2,9 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
-## 0.4.21 (test relay only, 2026-12-31)
+## 0.4.21 (preview, 2026-12-31)
 
-Protocol 10.5, unchanged.
+Protocol 10.5, unchanged. No relay upgrade needed. Only the Android app changes; desktop and Linux packages are rebuilt with the new version number.
 
 ### Added
 
@@ -12,7 +12,7 @@ Protocol 10.5, unchanged.
 
 ### Changed
 
-- The operations console follows the browser language: Chinese or English.
+- The operations console follows the browser language: Chinese or English. This is part of the relay server and needs a relay upgrade to take effect.
 - The fingerprint label on “My hosts” is translated in the English phone app.
 
 ## 0.4.20 (preview, 2026-12-31)
