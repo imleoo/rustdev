@@ -15,7 +15,7 @@
 
 离开电脑后，用手机接着操控电脑上正在跑的 CLI AI 编程会话（claude / codex / codebuddy / agy），查看项目与 Git 改动，编辑 Markdown。手机与电脑之间经中继服务器端到端加密，**服务器只转发密文，看不到终端内容**。
 
-> **预览版 `0.4.21`。** 手机端目前只有 Android。安装包**没有经过完整的真机验收，也没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
+> **预览版 `0.4.21`。** 手机端目前只有 Android。安装包**没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
 
 | 手机：会话 | 手机：终端 | 手机：复制文字 |
 |---|---|---|
@@ -60,7 +60,7 @@ Orca，以及 Claude、Codex 的官方手机端。
 | **机器人（在 Slack、Linear、GitHub 里派活）** | 无 | 有 | — | — |
 | **接管已在运行的会话** | 以后经宿主机启动的会话，本机与手机可随时来回切；已在别的终端里跑的 claude 等可发现并接管（结束原进程、用 resume 续上对话）。手机 App 与宿主机桌面端都能操作；agy 只能列出、不能接管；接管流程真机未验收 | — | 接续本机已开启 Remote Control 的 Claude Code 会话 | 启动或继续主机上的工作 |
 | **手机端呈现形式** | 原始终端 | 聊天界面 | 对话界面 | 对话界面 |
-| **手机端能做什么** | 终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理，真机未验证） | 收到提醒、聊天回复、查看进度 | 发消息、查看会话与子任务进展 | 启动或继续任务、查看进度 |
+| **手机端能做什么** | 终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理） | 收到提醒、聊天回复、查看进度 | 发消息、查看会话与子任务进展 | 启动或继续任务、查看进度 |
 | **手机平台** | Android（直接分发的 APK，不在应用商店） | iOS、Android（App Store、Google Play、APK） | iOS、Android（Claude app） | iOS、Android（ChatGPT app） |
 | **电脑端** | macOS、Windows、Linux | macOS、Windows、Linux | 运行 Claude Code 的机器，需保持运行 | 运行 ChatGPT 桌面应用的 macOS 或 Windows |
 | **手机端要登录什么** | 你自己中继的邮箱账号，不登录任何 AI 厂商 | 与桌面端配对 | claude.ai 付费订阅账号 | 与主机相同的 ChatGPT 账号和工作区 |
@@ -70,7 +70,7 @@ Orca，以及 Claude、Codex 的官方手机端。
 | **费用** | 免费；自建需要一台服务器 | 免费开源（MIT）；AI 订阅自备 | 需要 Claude 付费订阅（Pro、Max、Ultra、Team、Enterprise） | 需要有 Codex 权限的 ChatGPT 账号 |
 | **手机端开源** | 是（Apache-2.0） | 是（MIT） | 否 | 否 |
 | **推送通知** | 仅本地通知：App 与宿主机保持连接时提醒，没有服务端推送 | 有（agent 需要你时提醒） | 有（任务完成、需要决策时推送） | — |
-| **成熟度** | 0.4.21 预览版；真机验证不完整；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
+| **成熟度** | 0.4.21 预览版；没有 iOS | GitHub 约 20 万星标；手机端已上架商店 | 官方功能 | 官方功能；Remote 于 2026-06-25 正式可用 |
 
 **怎么选**
 

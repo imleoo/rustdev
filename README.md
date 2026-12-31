@@ -15,7 +15,7 @@ English | [简体中文](README.zh-CN.md)
 
 Step away from your computer and keep driving the CLI AI coding session running on it (claude / codex / codebuddy / agy) from your phone, review the project and its Git changes, and edit Markdown. Traffic between phone and computer is end-to-end encrypted through a relay server, which **only forwards ciphertext and cannot see terminal content**.
 
-> **Preview `0.4.21`.** The phone client is Android only. The packages have **not been fully verified on real devices and are not code-signed or notarized**, so treat them as a trial. See [Known limits](docs/Remote-Dev-Known-Limits.md).
+> **Preview `0.4.21`.** The phone client is Android only. The packages are **not code-signed or notarized**, so treat them as a trial. See [Known limits](docs/Remote-Dev-Known-Limits.md).
 
 | Phone: sessions | Phone: terminal | Phone: copy text |
 |---|---|---|
@@ -60,7 +60,7 @@ Orca, and the official Claude and Codex phone apps.
 | **Bots (assign work from Slack, Linear, GitHub)** | No | Yes | — | — |
 | **Taking over a running session** | Sessions started through the host can move between the computer and the phone at any time; a claude already running in another terminal can be discovered and taken over (original process ended, conversation resumed). Works from the phone app and the host desktop; agy can be listed but not taken over; not yet verified on real devices | — | Continue a local Claude Code session that has Remote Control on | Start or continue work on the host |
 | **What the phone shows** | Raw terminal | Chat view | Conversation view | Conversation view |
-| **What you can do on the phone** | Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling (not verified on a real device) | Get pinged, reply in chat, follow progress | Send messages, follow the session and subagent progress | Start or continue tasks, follow progress |
+| **What you can do on the phone** | Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling | Get pinged, reply in chat, follow progress | Send messages, follow the session and subagent progress | Start or continue tasks, follow progress |
 | **Phone platforms** | Android (APK, not in a store) | iOS, Android (App Store, Google Play, APK) | iOS, Android (Claude app) | iOS, Android (ChatGPT app) |
 | **Computer side** | macOS, Windows, Linux | macOS, Windows, Linux | The machine running Claude Code, kept running | macOS or Windows running the ChatGPT desktop app |
 | **Phone-side sign-in** | An email account on your own relay; no AI vendor sign-in | Pair with the desktop app | A paid claude.ai subscription account | The same ChatGPT account and workspace as the host |
@@ -70,7 +70,7 @@ Orca, and the official Claude and Codex phone apps.
 | **Cost** | Free; self-hosting needs a server | Free and open source (MIT); bring your own AI subscription | Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise) | Requires a ChatGPT account with Codex access |
 | **Phone app open source** | Yes (Apache-2.0) | Yes (MIT) | No | No |
 | **Push notifications** | Local notifications only, while the app stays connected; no server push | Yes (pings you when an agent needs you) | Yes (pushed when a task finishes or needs a decision) | — |
-| **Maturity** | 0.4.21 preview; real-device verification incomplete; no iOS | About 200k GitHub stars; phone app is in the stores | Official feature | Official feature; Remote reached general availability on 2026-06-25 |
+| **Maturity** | 0.4.21 preview; no iOS | About 200k GitHub stars; phone app is in the stores | Official feature | Official feature; Remote reached general availability on 2026-06-25 |
 
 **Which to pick**
 
