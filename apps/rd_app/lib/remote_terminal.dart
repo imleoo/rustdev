@@ -41,6 +41,7 @@ class RemoteTerminal {
   RemoteTerminal({
     required this.params,
     int maxScrollback = 6000,
+    this.keepInBackground = true,
     /// 建立到宿主机的连接。默认走 Rust 桥；测试注入假连接，不需要原生库和网络。
     @visibleForTesting Future<RdClient> Function(ConnectParams)? connector,
   })  : terminal = Terminal(maxLines: maxScrollback),
@@ -87,6 +88,8 @@ class RemoteTerminal {
   bool Function() isForeground = () => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   final ConnectParams params;
+  /// 只在前台看一眼的连接（用量屏保）不启动保活服务
+  final bool keepInBackground;
   final Terminal terminal;
   final Future<RdClient> Function(ConnectParams) _connector;
 
@@ -278,7 +281,7 @@ class RemoteTerminal {
     _sub = sub;
     state.value = LinkState.connected;
     // 断线重连期间也保持登记，只有 close() 才放手
-    unawaited(keepAlive.acquire(this));
+    if (keepInBackground) unawaited(keepAlive.acquire(this));
     _backoff = const Duration(seconds: 1);
     lastError.value = null;
     // 重连：回到原会话，宿主机会下发整屏快照；用户在断线期间排下的请求接着做

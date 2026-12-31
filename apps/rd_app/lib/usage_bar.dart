@@ -8,12 +8,13 @@ import 'i18n.dart';
 
 /// 条上的一项：`5h` + `43%`。
 class UsageSegment {
-  const UsageSegment(this.label, this.value, this.percent);
+  const UsageSegment(this.label, this.value, this.percent, {this.resetsAt});
   final String label;
   final String value;
 
   /// 已用百分比；累计消耗没有上限可比，为 null
   final int? percent;
+  final int? resetsAt;
 }
 
 int _now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -32,7 +33,7 @@ List<UsageSegment> usageSegments(ToolUsage u, {int? now}) {
   for (final w in u.windows) {
     if (w.resetsAt != null && w.resetsAt! <= at) continue;
     final label = w.label.split(' ').last;
-    final segment = UsageSegment(label, '${w.usedPct}%', w.usedPct);
+    final segment = UsageSegment(label, '${w.usedPct}%', w.usedPct, resetsAt: w.resetsAt);
     final i = out.indexWhere((s) => s.label == label);
     if (i < 0) {
       out.add(segment);

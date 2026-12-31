@@ -53,6 +53,8 @@ Adding more phones or hosts to the same account never requires handling public k
 | Leave but keep the session | Just go back; the session keeps running on the host. Tap it in the session list later and the screen is fully restored |
 | Keyboard takes too much screen | The keyboard button at the top right of the terminal hides or shows it |
 | Check AI tool usage | The bar at the top of the session list shows each tool's 5-hour and weekly usage; tap it for reset times. Needs a host that speaks protocol 10.5 |
+| Keep usage on screen | Phone: on "My hosts", turn the phone to landscape. One dial per model subscription (outer ring: 5-hour window, inner ring: weekly); pick the host at the top right. The screen stays on, so leave it charging. Every other page stays in portrait |
+| Copy text from the terminal | Phone: long-press in the terminal, drag to select, then "Copy". To select across screens, tap "All text" (or "⋮" → "Select / copy text"). Only loaded history is included; full-screen programs give the current screen only |
 | End a session | Tap ✕ in the session list |
 
 Relative paths in the terminal resolve against the session's project directory and do not follow `cd`. Absolute paths and `file:///` links must match a project directory, and only files inside the selected project are read.

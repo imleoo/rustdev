@@ -10,6 +10,7 @@ import 'licenses.dart';
 import 'login_page.dart';
 import 'notify.dart';
 import 'remote_terminal.dart';
+import 'screen.dart';
 import 'self_update.dart';
 import 'src/rust/api/account.dart';
 import 'src/rust/api/simple.dart';
@@ -19,6 +20,7 @@ import 'i18n.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  lockPortrait();
   await RustLib.init();
   registerRustLicenses();
   await loadLanguage();
@@ -88,6 +90,7 @@ class _RustDevAppState extends State<RustDevApp> with WidgetsBindingObserver {
         title: 'RustDev',
         scaffoldMessengerKey: _messenger,
         navigatorKey: SelfUpdate.instance.navigatorKey,
+        navigatorObservers: [routeObserver],
         theme: appTheme(),
         locale: Locale(isZh ? 'zh' : 'en'),
         supportedLocales: const [Locale('zh'), Locale('en')],

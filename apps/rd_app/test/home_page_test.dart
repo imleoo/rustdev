@@ -4,9 +4,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:rd_app/app_env.dart';
 import 'package:rd_app/account_page.dart';
 import 'package:rd_app/home_page.dart';
+import 'package:rd_app/remote_terminal.dart';
+import 'package:rd_app/usage_saver.dart';
 import 'package:rd_app/src/rust/api/account.dart';
 import 'package:rd_app/src/rust/api/client.dart';
 import 'package:rd_app/src/rust/frb_generated.dart';
@@ -70,7 +73,15 @@ void main() {
       vault: MemoryVault()..data[_keyPath] = '${'a1' * 32}\n${'b2' * 32}\n',
     );
 
+  /// 测试默认窗口是横的，按手机竖屏跑
+  void portrait(WidgetTester t) {
+    t.view.physicalSize = const Size(1080, 2400);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+  }
+
   testWidgets('连接中有提示，重复点击只建一条连接；失败后恢复原状', (t) async {
+    portrait(t);
     api.connecting = Completer<RdClient>();
     await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
     await t.pump();
@@ -90,6 +101,7 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('离线宿主机收进折叠分组，展开后仍能看到', (t) async {
+    portrait(t);
     api.offlineHosts = const [AccountDevice(idHex: 'bb', name: 'old-pc', isHost: true, fingerprint: 'f2', online: false, isSelf: false, added: 0)];
     addTearDown(() => api.offlineHosts = []);
     await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
@@ -103,6 +115,7 @@ void main() {
   });
 
   testWidgets('添加宿主机可取消或提交，关闭动画期间输入框仍可用', (t) async {
+    portrait(t);
     await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
     await t.pumpAndSettle();
     final submit = find.widgetWithText(FilledButton, '添加');
@@ -128,6 +141,7 @@ void main() {
   });
 
   testWidgets('重命名设备可取消或保存，关闭动画期间输入框仍可用', (t) async {
+    portrait(t);
     await t.pumpWidget(MaterialApp(home: AccountPage(env: makeEnv())));
     await t.pumpAndSettle();
     Future<void> openRename() async {
@@ -153,6 +167,7 @@ void main() {
   });
 
   testWidgets('账号页点指纹即复制；没检查过版本时不声称已是最新', (t) async {
+    portrait(t);
     String? copied;
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
@@ -165,6 +180,32 @@ void main() {
     await t.tap(find.text('指纹: f1'));
     await t.pump();
     expect(copied, 'f1');
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('手机横过来进用量屏保，转回竖屏回到列表', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.physicalSize = const Size(2400, 1080);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+    final asked = <String>[];
+    await t.pumpWidget(MaterialApp(
+      home: HomePage(
+        env: makeEnv(),
+        saverConnect: (h) {
+          asked.add(h.idHex);
+          return Completer<RemoteTerminal>().future;
+        },
+      ),
+    ));
+    await t.pump();
+    await t.pump();
+    expect(find.byType(UsageSaver), findsOneWidget);
+    expect(asked, ['aa']);
+    portrait(t);
+    await t.pump();
+    await t.pump();
+    expect(find.byType(UsageSaver), findsNothing);
+    expect(find.text('my-mac'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 }

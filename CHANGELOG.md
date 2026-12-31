@@ -2,6 +2,19 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
+## 0.4.20 (preview, 2026-12-31)
+
+Protocol 10.5, unchanged. No relay upgrade needed. Only the Android app changes; desktop and Linux packages are rebuilt with the new version number. Version 0.4.19 went to the test relay only and is included here.
+
+### Added
+
+- **Copy terminal text on the phone**: long-press to select and copy, or open the full-text page to select across screens.
+- **Usage screensaver**: turn the phone to landscape on “My hosts” to see one dual-ring dial per model subscription (outer 5-hour, inner 7-day window). Pick which online host to show; the choice is remembered. Needs a host that speaks protocol 10.5.
+
+### Changed
+
+- Every page other than “My hosts” now stays in portrait.
+
 ## 0.4.18 (preview, 2026-12-30)
 
 Protocol 10.5. No relay upgrade needed; older hosts and apps keep working, without the new features. The versions 0.4.12 to 0.4.17 went to the test relay only and are included here.
