@@ -24,6 +24,8 @@ pub struct UiState {
     commits_seen: u64,
     /// 有 AI 会话需要处理的项目 id
     pub attention_projects: std::collections::HashSet<String>,
+    /// 项目 id → 标签上要显示的 AI 工具名
+    pub project_cli: std::collections::HashMap<String, String>,
     /// 源代码管理里的分支列表是否展开
     branches_open: bool,
     confirm: Option<Confirm>,
@@ -627,6 +629,10 @@ pub fn project_tabs(
             } else {
                 p.source.display().to_string()
             };
+            let tip = match st.project_cli.get(&id) {
+                Some(tool) => format!("{tip}\nAI: {tool}"),
+                None => tip,
+            };
             (
                 id.clone(),
                 p.name.clone(),
@@ -637,7 +643,12 @@ pub fn project_tabs(
             )
         })
         .collect();
-    let strip = remote.strip();
+    let mut strip = remote.strip();
+    for t in &mut strip {
+        if let Some(tool) = &t.cli {
+            t.tooltip = format!("{}\nAI: {tool}", t.tooltip);
+        }
+    }
     let mut specs: Vec<widgets::ProjectTab> = rows
         .iter()
         .map(
@@ -649,6 +660,7 @@ pub fn project_tabs(
                 missing: *missing,
                 remote: false,
                 attention: st.attention_projects.contains(id),
+                cli: st.project_cli.get(id).map(String::as_str),
             },
         )
         .collect();
@@ -660,6 +672,7 @@ pub fn project_tabs(
         missing: false,
         remote: true,
         attention: false,
+        cli: t.cli.as_deref(),
     }));
     let out = widgets::project_tabs(
         ui,

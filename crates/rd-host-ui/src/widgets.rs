@@ -738,6 +738,8 @@ pub fn quota_group(
 // ───────────── 项目标签栏（Chrome 风格） ─────────────
 
 pub const PROJECT_TAB_H: f32 = 36.0;
+/// 标签里 CLI 图标连同右侧间距占的宽度
+const CLI_ICON_W: f32 = crate::cli_icon::SIZE + 4.0;
 
 /// 标签栏的底色：浅色主题下比顶栏明显深一档，激活的标签（与顶栏同色）才一眼能看出来。
 pub fn project_strip_fill(v: &egui::Visuals) -> Color32 {
@@ -756,6 +758,8 @@ pub struct ProjectTab<'a> {
     pub remote: bool,
     /// 项目里有 AI 会话需要处理：标题前画橙点
     pub attention: bool,
+    /// 项目当前 AI 会话的工具名：标题前画它的图标
+    pub cli: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -808,7 +812,8 @@ pub fn project_tabs(
             .size()
             .x + 56.0
                 + if t.remote { 16.0 } else { 0.0 }
-                + if t.attention { 14.0 } else { 0.0 })
+                + if t.attention { 14.0 } else { 0.0 }
+                + if t.cli.is_some() { CLI_ICON_W } else { 0.0 })
             .clamp(110.0, 236.0)
         })
         .collect();
@@ -882,6 +887,14 @@ pub fn project_tabs(
             if t.attention {
                 painter.circle_filled(Pos2::new(text_left + 3.0, rect.center().y), 4.5, ATTENTION);
                 text_left += 14.0;
+            }
+            // 标签窄到放不下时不画，免得盖住 ×
+            if let Some(tool) = t.cli {
+                if text_left + crate::cli_icon::SIZE <= text_right {
+                    let c = Pos2::new(text_left + crate::cli_icon::SIZE / 2.0, rect.center().y);
+                    crate::cli_icon::paint(ui.ctx(), &painter, c, tool);
+                    text_left += CLI_ICON_W;
+                }
             }
             if t.remote {
                 paint_monitor(
@@ -1579,10 +1592,37 @@ mod tests {
                 missing: false,
                 remote: false,
                 attention: false,
+                cli: None,
             });
             project_tabs(ui, &specs, "+", "+", "r");
         });
         assert_eq!((editor, session, project), (4, 4, 4));
+    }
+
+    #[test]
+    fn a_project_tab_with_a_cli_icon_still_closes_by_the_x() {
+        let ctx = egui::Context::default();
+        let mut draw = |ui: &mut Ui| {
+            let _ = probe::take();
+            let specs = [ProjectTab {
+                title: "a-project-name-long-enough-to-reach-the-widest-tab",
+                tooltip: "p",
+                active: true,
+                dirty: false,
+                missing: false,
+                remote: false,
+                attention: true,
+                cli: Some("claude"),
+            }];
+            project_tabs(ui, &specs, "+", "+", "r")
+        };
+        uitest::frame(&ctx, vec![], &mut |ui| {
+            draw(ui);
+        });
+        let slot = probe::take()[0];
+        let x = Pos2::new(slot.right() - 16.0, slot.center().y + 2.0);
+        let out = uitest::click(&ctx, x, &mut draw);
+        assert_eq!((out.close, out.activate), (Some(0), None));
     }
 
     #[test]

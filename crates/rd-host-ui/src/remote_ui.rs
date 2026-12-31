@@ -186,6 +186,8 @@ struct RemoteTab {
     connection: u64,
     /// 项目名：断线或显示别的宿主机时标签上仍要能认出项目
     title: Option<String>,
+    /// 标签上显示的 AI 工具名；切走后没有实时连接，保留最后一次看到的
+    cli: Option<String>,
 }
 
 #[derive(Default)]
@@ -201,6 +203,7 @@ pub struct StripTab {
     pub tooltip: String,
     pub active: bool,
     pub dirty: bool,
+    pub cli: Option<String>,
 }
 
 pub struct RemoteUi {
@@ -436,11 +439,51 @@ impl RemoteUi {
                 .is_some_and(|t| t.st.takeover.is_some() || t.st.picker.is_some())
     }
 
-    pub fn strip(&self) -> Vec<StripTab> {
+    /// 把当前远程标签的 AI 工具记到标签上。连接或会话归属还没同步好时保留原值。
+    fn record_cli(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let Some(host) = self.host.as_ref().filter(|h| {
+            h.entry.id == tab.entry.id
+                && h.sessions_loaded
+                && !matches!(h.status, Status::Closed(_))
+        }) else {
+            return;
+        };
+        let Some(hs) = self.hosts.get(&tab.entry.id) else {
+            return;
+        };
+        let attached = host.attached_id(TermSlot::Ai).filter(|id| {
+            let owner = hs.session_projects.get(id);
+            owner.is_none_or(|p| Some(p) == tab.st.project.as_ref())
+        });
+        let exited = host.term(TermSlot::Ai).is_some_and(|t| t.exited.is_some());
+        let session = attached.and_then(|id| host.sessions.iter().find(|s| s.id == id));
+        match session {
+            Some(s) => {
+                tab.cli = (s.running && !exited && !is_shell_tool(&s.name)).then(|| s.name.clone());
+            }
+            // 没挂接：这个项目已经跟随过（或宿主机上根本没有在跑的 AI 会话）才能断定没有
+            None => {
+                let any_ai = host
+                    .sessions
+                    .iter()
+                    .any(|s| s.running && !is_shell_tool(&s.name));
+                if !any_ai || hs.followed_project == tab.st.project {
+                    tab.cli = None;
+                }
+            }
+        }
+    }
+
+    pub fn strip(&mut self) -> Vec<StripTab> {
+        self.record_cli();
         self.tabs
             .iter()
             .enumerate()
             .map(|(i, t)| StripTab {
+                cli: t.cli.clone(),
                 title: t.title.clone().unwrap_or_else(|| t.entry.name.clone()),
                 tooltip: match &t.title {
                     Some(p) => rd_workbench::tf!(
@@ -647,6 +690,7 @@ impl RemoteUi {
             view: UiState::new(),
             connection: 0,
             title: None,
+            cli: None,
         }
     }
 
