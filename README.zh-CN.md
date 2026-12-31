@@ -17,11 +17,15 @@
 
 > **预览版 `0.4.20`。** 手机端目前只有 Android。安装包**没有经过完整的真机验收，也没有代码签名或公证**，请当作体验版。已知限制见 [`docs/Remote-Dev-Known-Limits.md`](docs/Remote-Dev-Known-Limits.md)。
 
-| 手机：会话 | 手机：终端 | 桌面宿主机 |
+| 手机：会话 | 手机：终端 | 手机：复制文字 |
 |---|---|---|
-| <img src="website/assets/img/phone-sessions.webp" width="220"> | <img src="website/assets/img/phone-terminal.webp" width="220"> | <img src="website/assets/img/host-desktop.webp" width="420"> |
+| <img src="website/assets/img/phone-sessions.webp" width="220"> | <img src="website/assets/img/phone-terminal.webp" width="220"> | <img src="website/assets/img/phone-copy.webp" width="220"> |
 
-截图是演示数据；手机截图由 App 真实页面渲染而成，不是真机截屏。
+| 手机：用量屏保 | 桌面宿主机 |
+|---|---|
+| <img src="website/assets/img/phone-saver.webp" width="420"> | <img src="website/assets/img/host-desktop.webp" width="420"> |
+
+截图使用演示数据，用量数字与 AI 会话输出是为演示编写的；手机画面是 Android 真机截屏。
 
 ## 下载
 

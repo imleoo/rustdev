@@ -240,7 +240,7 @@ class _HomePageState extends State<HomePage> with RouteAware {
             leading: IconTile(h.online ? Icons.computer : Icons.computer_outlined, h.online ? AppColors.success : AppColors.muted),
             title: Text(h.name),
             subtitle: Text(
-                _connecting == h.idHex ? tr('正在连接…', 'Connecting…') : '${h.online ? tr('在线', 'Online') : tr('离线', 'Offline')}  ·  指纹 ${h.fingerprint}',
+                _connecting == h.idHex ? tr('正在连接…', 'Connecting…') : '${h.online ? tr('在线', 'Online') : tr('离线', 'Offline')}  ·  ${tr('指纹', 'Fingerprint')} ${h.fingerprint}',
                 style: const TextStyle(fontSize: 12)),
             trailing: _connecting == h.idHex
                 ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))

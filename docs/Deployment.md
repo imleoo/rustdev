@@ -331,7 +331,7 @@ The script's first run against production exited silently because of permissions
 | Source | `website/` in the repository (static HTML/CSS, English at the root and Chinese in `zh/`, no external scripts or fonts); publish with `./scripts/deploy-site.sh` |
 | Home page replacement | The previous home page was moved to `/tools/` (directory `/www/wwwroot/b517.com-tools/`; its GitHub repository `imleoo/b517.com` is unaffected); a full backup of the site before replacement is at `/root/backups/b517.com-site-<timestamp>.tar.gz` on the server |
 | BaoTa panel | Site config `html_b517.com.conf` unchanged, web root still `/www/wwwroot/b517.com`; do not change "site directory" in the panel or the promotional site stops working |
-| Screenshots | `website/assets/img/`, all demo data: the operations console (browser), terminal UI (pseudo terminal) and desktop UI (Linux build in Docker + Xvfb virtual display) are real runs; phone images are renderings of app pages (`apps/rd_app/tool/render_screenshots_test.dart`), labeled on the site as not from a device. A locked Mac cannot take screenshots, hence the container for the desktop UI |
+| Screenshots | `website/assets/img/`, all demo data: the operations console (browser), terminal UI (pseudo terminal) and desktop UI (Linux build in Docker + Xvfb virtual display) are real runs; phone images are real-device captures of a demo build (separate application id) connected over `adb reverse` to a local relay and containerised demo hosts, status bar cropped; `-en` files are the English set. A locked Mac cannot take screenshots, hence the container for the desktop UI |
 
 ### 10.4 Daily operations
 
