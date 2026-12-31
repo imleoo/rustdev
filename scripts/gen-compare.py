@@ -33,8 +33,8 @@ ROWS = [
   ['原始终端', '聊天界面', '对话界面', '对话界面'],
   ['Raw terminal', 'Chat view', 'Conversation view', 'Conversation view']),
  ('手机端能做什么', 'What you can do on the phone',
-  ['终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理，真机未验证）', '收到提醒、聊天回复、查看进度', '发消息、查看会话与子任务进展', '启动或继续任务、查看进度'],
-  ['Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling (not verified on a real device)', 'Get pinged, reply in chat, follow progress', 'Send messages, follow the session and subagent progress', 'Start or continue tasks, follow progress']),
+  ['终端输入输出；浏览项目文件；看 Git 改动与 diff；点终端里的路径跳到源码行；编辑 Markdown（带冲突处理）', '收到提醒、聊天回复、查看进度', '发消息、查看会话与子任务进展', '启动或继续任务、查看进度'],
+  ['Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling', 'Get pinged, reply in chat, follow progress', 'Send messages, follow the session and subagent progress', 'Start or continue tasks, follow progress']),
  ('手机平台', 'Phone platforms',
   ['Android（直接分发的 APK，不在应用商店）', 'iOS、Android（App Store、Google Play、APK）', 'iOS、Android（Claude app）', 'iOS、Android（ChatGPT app）'],
   ['Android (APK, not in a store)', 'iOS, Android (App Store, Google Play, APK)', 'iOS, Android (Claude app)', 'iOS, Android (ChatGPT app)']),
@@ -63,8 +63,8 @@ ROWS = [
   ['仅本地通知：App 与宿主机保持连接时提醒，没有服务端推送', '有（agent 需要你时提醒）', '有（任务完成、需要决策时推送）', '—'],
   ['Local notifications only, while the app stays connected; no server push', 'Yes (pings you when an agent needs you)', 'Yes (pushed when a task finishes or needs a decision)', '—']),
  ('成熟度', 'Maturity',
-  ['0.4.21 预览版；真机验证不完整；没有 iOS', 'GitHub 约 20 万星标；手机端已上架商店', '官方功能', '官方功能；Remote 于 2026-06-25 正式可用'],
-  ['0.4.21 preview; real-device verification incomplete; no iOS', 'About 200k GitHub stars; phone app is in the stores', 'Official feature', 'Official feature; Remote reached general availability on 2026-06-25']),
+  ['0.4.21 预览版；没有 iOS', 'GitHub 约 20 万星标；手机端已上架商店', '官方功能', '官方功能；Remote 于 2026-06-25 正式可用'],
+  ['0.4.21 preview; no iOS', 'About 200k GitHub stars; phone app is in the stores', 'Official feature', 'Official feature; Remote reached general availability on 2026-06-25']),
 ]
 
 SRC = [

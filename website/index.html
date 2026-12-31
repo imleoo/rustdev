@@ -129,7 +129,7 @@
         <tr><th scope="row">Bots (assign work from Slack, Linear, GitHub)</th><td data-label="RustDev">No</td><td data-label="Orca">Yes</td><td data-label="Claude (official Remote Control)">—</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
         <tr><th scope="row">Taking over a running session</th><td data-label="RustDev">Sessions started through the host can move between the computer and the phone at any time; a claude already running in another terminal can be discovered and taken over (original process ended, conversation resumed). Works from the phone app and the host desktop; agy can be listed but not taken over; not yet verified on real devices</td><td data-label="Orca">—</td><td data-label="Claude (official Remote Control)">Continue a local Claude Code session that has Remote Control on</td><td data-label="Codex (official, ChatGPT app)">Start or continue work on the host</td></tr>
         <tr><th scope="row">What the phone shows</th><td data-label="RustDev">Raw terminal</td><td data-label="Orca">Chat view</td><td data-label="Claude (official Remote Control)">Conversation view</td><td data-label="Codex (official, ChatGPT app)">Conversation view</td></tr>
-        <tr><th scope="row">What you can do on the phone</th><td data-label="RustDev">Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling (not verified on a real device)</td><td data-label="Orca">Get pinged, reply in chat, follow progress</td><td data-label="Claude (official Remote Control)">Send messages, follow the session and subagent progress</td><td data-label="Codex (official, ChatGPT app)">Start or continue tasks, follow progress</td></tr>
+        <tr><th scope="row">What you can do on the phone</th><td data-label="RustDev">Terminal input and output; browse project files; view Git changes and diffs; jump from a terminal path to the source line; edit Markdown with conflict handling</td><td data-label="Orca">Get pinged, reply in chat, follow progress</td><td data-label="Claude (official Remote Control)">Send messages, follow the session and subagent progress</td><td data-label="Codex (official, ChatGPT app)">Start or continue tasks, follow progress</td></tr>
         <tr><th scope="row">Phone platforms</th><td data-label="RustDev">Android (APK, not in a store)</td><td data-label="Orca">iOS, Android (App Store, Google Play, APK)</td><td data-label="Claude (official Remote Control)">iOS, Android (Claude app)</td><td data-label="Codex (official, ChatGPT app)">iOS, Android (ChatGPT app)</td></tr>
         <tr><th scope="row">Computer side</th><td data-label="RustDev">macOS, Windows, Linux</td><td data-label="Orca">macOS, Windows, Linux</td><td data-label="Claude (official Remote Control)">The machine running Claude Code, kept running</td><td data-label="Codex (official, ChatGPT app)">macOS or Windows running the ChatGPT desktop app</td></tr>
         <tr><th scope="row">Phone-side sign-in</th><td data-label="RustDev">An email account on your own relay; no AI vendor sign-in</td><td data-label="Orca">Pair with the desktop app</td><td data-label="Claude (official Remote Control)">A paid claude.ai subscription account</td><td data-label="Codex (official, ChatGPT app)">The same ChatGPT account and workspace as the host</td></tr>
@@ -139,7 +139,7 @@
         <tr><th scope="row">Cost</th><td data-label="RustDev">Free; self-hosting needs a server</td><td data-label="Orca">Free and open source (MIT); bring your own AI subscription</td><td data-label="Claude (official Remote Control)">Requires a paid Claude plan (Pro, Max, Ultra, Team, Enterprise)</td><td data-label="Codex (official, ChatGPT app)">Requires a ChatGPT account with Codex access</td></tr>
         <tr><th scope="row">Phone app open source</th><td data-label="RustDev">Yes (Apache-2.0)</td><td data-label="Orca">Yes (MIT)</td><td data-label="Claude (official Remote Control)">No</td><td data-label="Codex (official, ChatGPT app)">No</td></tr>
         <tr><th scope="row">Push notifications</th><td data-label="RustDev">Local notifications only, while the app stays connected; no server push</td><td data-label="Orca">Yes (pings you when an agent needs you)</td><td data-label="Claude (official Remote Control)">Yes (pushed when a task finishes or needs a decision)</td><td data-label="Codex (official, ChatGPT app)">—</td></tr>
-        <tr><th scope="row">Maturity</th><td data-label="RustDev">0.4.21 preview; real-device verification incomplete; no iOS</td><td data-label="Orca">About 200k GitHub stars; phone app is in the stores</td><td data-label="Claude (official Remote Control)">Official feature</td><td data-label="Codex (official, ChatGPT app)">Official feature; Remote reached general availability on 2026-06-25</td></tr>
+        <tr><th scope="row">Maturity</th><td data-label="RustDev">0.4.21 preview; no iOS</td><td data-label="Orca">About 200k GitHub stars; phone app is in the stores</td><td data-label="Claude (official Remote Control)">Official feature</td><td data-label="Codex (official, ChatGPT app)">Official feature; Remote reached general availability on 2026-06-25</td></tr>
       </tbody>
     </table></div>
     <h3 class="group">Which to pick</h3>
@@ -155,7 +155,7 @@
   <div class="wrap">
     <h2>Download v0.4.21</h2>
     <p class="sub">preview on GitHub Releases. See the <a href="https://github.com/imleoo/rustdev/releases/tag/v0.4.21">release page</a> for notes.</p>
-    <div class="warn">These packages are <b>not fully verified on real devices and are not code-signed or notarized</b>, so your OS will warn you. Download only from this page or GitHub Releases and compare the SHA-256 below.</div>
+    <div class="warn">These packages are <b>not code-signed or notarized</b>, so your OS will warn you. Download only from this page or GitHub Releases and compare the SHA-256 below.</div>
     <div class="dlwrap"><table class="dl">
       <thead><tr><th>Platform</th><th>File</th><th>SHA-256</th></tr></thead>
       <tbody>
@@ -212,7 +212,7 @@ cargo build --release -p rd-host-tui        # or -p rd-host-ui for the desktop U
     <p class="sub">What has been verified and what has not.</p>
     <div class="grid">
       <div class="card"><h3>Verified</h3><p>On a real Android device over the public internet: email login, adding a host by code, new sessions, terminal interaction, project browsing. macOS host. Relay accounts, rate limits and ops console. The full automated test suite.</p></div>
-      <div class="card"><h3>In progress</h3><p>Real-device acceptance of the Windows and Linux host UIs. Session takeover covers claude only. Markdown editing, landscape mode and the conflict dialog are not yet confirmed on a device.</p></div>
+      <div class="card"><h3>In progress</h3><p>Session takeover covers claude only.</p></div>
       <div class="card"><h3>Known limits</h3><p>No iOS app. No backward-compatibility promise for the protocol yet. Open sign-up has no CAPTCHA; it relies on rate limits and daily caps.</p></div>
     </div>
   </div>
