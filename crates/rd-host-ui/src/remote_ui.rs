@@ -446,6 +446,14 @@ impl RemoteUi {
         send_close(host, hs, &mut self.notices, id, end);
     }
 
+    /// 测试用：会话在当前宿主机上归属的项目。
+    #[cfg(test)]
+    pub fn session_project(&self, id: u64) -> Option<&str> {
+        let tab = self.tabs.get(self.active?)?;
+        let hs = self.hosts.get(&tab.entry.id)?;
+        hs.session_projects.get(&id).map(String::as_str)
+    }
+
     /// 测试用：当前远程标签正在等确认结束的会话。
     #[cfg(test)]
     pub fn kill_confirm(&self) -> Option<u64> {

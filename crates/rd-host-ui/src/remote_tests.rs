@@ -961,10 +961,12 @@ fn closing_a_remote_project_ends_its_sessions_only_when_asked() {
                     .is_some_and(|h| h.projects.len() == 2)
         });
         app.remote_ui.show_project(&other.id);
+        // 自动挂接可能早于按目录认领（要等项目根回来），两样都到了才算就绪
         frames_until(&ctx, &mut app, "挂上本项目的会话", |a| {
-            a.remote_ui
-                .host_mut()
-                .is_some_and(|h| h.attached_id(TermSlot::Ai) == Some(session.id))
+            a.remote_ui.session_project(session.id) == Some(other.id.as_str())
+                && a.remote_ui
+                    .host_mut()
+                    .is_some_and(|h| h.attached_id(TermSlot::Ai) == Some(session.id))
         });
 
         app.remote_ui.close_project_ending(&other.id, end);
