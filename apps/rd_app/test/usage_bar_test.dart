@@ -1,6 +1,7 @@
 // 订阅用量：旧宿主机不发请求、不显示；新宿主机的数据整理与桌面端一致。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:rd_app/remote_terminal.dart';
 import 'package:rd_app/sessions_page.dart';
 import 'package:rd_app/src/rust/api/client.dart';
@@ -21,6 +22,7 @@ const claude = ToolUsage(
 );
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('过期窗口不显示，同名窗口留最紧的', () {
     const u = ToolUsage(
       tool: 'agy',
@@ -50,6 +52,33 @@ void main() {
       );
       r.close();
     }
+  });
+
+  testWidgets('用量卡片可以收起，收起后显示最紧的百分比，下次打开仍是收起的', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final net = FakeNet()..minor = 5;
+    final r = RemoteTerminal(params: params, connector: net.connect);
+    await r.connect();
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    net.current.emit(const HostEvent.usage(list: [claude]));
+    await t.pump();
+    await t.tap(find.byTooltip('收起'));
+    await t.pump();
+    expect(find.text('5h · 43%'), findsNothing);
+    expect(find.textContaining('claude 91%'), findsOneWidget);
+    expect(find.text('模型用量详情'), findsNothing); // 收起按钮不顺带打开详情
+
+    // 重新进页面
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    await t.pump();
+    expect(find.textContaining('claude 91%'), findsOneWidget);
+    await t.tap(find.byTooltip('展开'));
+    await t.pump();
+    expect(find.text('5h · 43%'), findsOneWidget);
+    expect((await SharedPreferences.getInstance()).getBool('usage_bar_collapsed'), false);
+    await t.pumpWidget(const SizedBox());
+    r.close();
   });
 
   testWidgets('宿主机回了用量就显示在会话列表顶部，点开看详情', (t) async {

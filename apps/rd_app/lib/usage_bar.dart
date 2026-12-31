@@ -1,6 +1,7 @@
 // 会话列表顶部的订阅用量卡片与详情面板。数据来自宿主机（协议 10.5），这里只做显示。
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'src/rust/api/client.dart';
 import 'theme.dart';
@@ -69,13 +70,54 @@ String durationText(int seconds) {
   _ => (Icons.terminal, AppColors.muted),
 };
 
-class UsageBar extends StatelessWidget {
+class UsageBar extends StatefulWidget {
   const UsageBar({super.key, required this.live, this.onRefresh});
   final ValueListenable<List<ToolUsage>> live;
   final VoidCallback? onRefresh;
 
   @override
+  State<UsageBar> createState() => _UsageBarState();
+}
+
+class _UsageBarState extends State<UsageBar> {
+  static const _pref = 'usage_bar_collapsed';
+
+  /// 进程内共享：换一台宿主机或滚出屏幕再回来时，不会先展开再收起
+  static bool _collapsed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final saved = (await SharedPreferences.getInstance()).getBool(_pref) ?? false;
+    if (mounted && saved != _collapsed) setState(() => _collapsed = saved);
+  }
+
+  Future<void> _toggle() async {
+    setState(() => _collapsed = !_collapsed);
+    await (await SharedPreferences.getInstance()).setBool(_pref, _collapsed);
+  }
+
+  /// 收起时的一行：每个工具最紧的那个百分比
+  Widget _summary(BuildContext context, List<ToolUsage> usage) {
+    final style = Theme.of(context).textTheme.bodySmall!.copyWith(color: AppColors.muted);
+    final spans = <TextSpan>[];
+    for (final u in usage) {
+      final percents = usageSegments(u).map((s) => s.percent).whereType<int>();
+      final top = percents.isEmpty ? null : percents.reduce((a, b) => a > b ? a : b);
+      if (spans.isNotEmpty) spans.add(const TextSpan(text: '  ·  '));
+      spans.add(TextSpan(text: '${u.tool} ${top == null ? '—' : '$top%'}', style: TextStyle(color: usageColor(top))));
+    }
+    return Text.rich(TextSpan(children: spans), style: style);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final live = widget.live;
+    final onRefresh = widget.onRefresh;
     final usage = live.value; // 外层列表随 live 重建
     if (usage.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
@@ -105,21 +147,28 @@ class UsageBar extends StatelessWidget {
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        Text(
-                          tr('5小时 / 7天累计用量', '5-hour / 7-day usage'),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: AppColors.muted,
+                        if (_collapsed)
+                          _summary(context, usage)
+                        else
+                          Text(
+                            tr('5小时 / 7天累计用量', '5-hour / 7-day usage'),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: AppColors.muted,
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),
-                  const Icon(Icons.chevron_right, color: AppColors.muted),
+                  IconButton(
+                    icon: Icon(_collapsed ? Icons.expand_more : Icons.expand_less, color: AppColors.muted),
+                    tooltip: _collapsed ? tr('展开', 'Expand') : tr('收起', 'Collapse'),
+                    onPressed: _toggle,
+                  ),
                 ],
               ),
             ),
-            const Divider(height: 1),
-            Padding(
+            if (!_collapsed) const Divider(height: 1),
+            if (!_collapsed) Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Column(
                 children: [
