@@ -917,3 +917,98 @@ fn opening_a_project_attaches_the_session_running_in_its_folder() {
     }
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+#[test]
+fn closing_a_remote_project_ends_its_sessions_only_when_asked() {
+    for end in [false, true] {
+        let w = testkit::world(if end { "close-end" } else { "close-keep" });
+        let other = w.dir.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let other = w.host.projects.open(&other).unwrap();
+        let session = w.srv.block_on(async {
+            rd_host::handler::create_session(
+                &w.host.mgr,
+                &w.host.tools,
+                "ai",
+                Some(other.dir().to_path_buf()),
+                24,
+                80,
+            )
+            .unwrap()
+        });
+        let cfg = w.dir.join("cfg");
+        settings::Settings {
+            server: w.url.clone(),
+            pin: String::new(),
+            auto_start: false,
+            ..settings::Settings::default()
+        }
+        .save(&cfg)
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_dir(&ctx, cfg);
+        app.show_host = false;
+        frame(&ctx, &mut app, vec![]);
+        app.remote_ui.open_picker();
+        let r = app.remote_ui.remote().unwrap();
+        testkit::idle(r);
+        let entry = testkit::login(&w, r);
+        app.remote_ui.open_host(entry);
+        frames_until(&ctx, &mut app, "项目列表", |a| {
+            a.remote_ui.active_project().is_some()
+                && a.remote_ui
+                    .host_mut()
+                    .is_some_and(|h| h.projects.len() == 2)
+        });
+        app.remote_ui.show_project(&other.id);
+        // 自动挂接可能早于按目录认领（要等项目根回来），两样都到了才算就绪
+        frames_until(&ctx, &mut app, "挂上本项目的会话", |a| {
+            a.remote_ui.session_project(session.id) == Some(other.id.as_str())
+                && a.remote_ui
+                    .host_mut()
+                    .is_some_and(|h| h.attached_id(TermSlot::Ai) == Some(session.id))
+        });
+
+        app.remote_ui.close_project_ending(&other.id, end);
+        let running = || {
+            w.host
+                .mgr
+                .list()
+                .iter()
+                .any(|s| s.id == session.id && s.running)
+        };
+        frames_until(&ctx, &mut app, "项目关闭", |a| {
+            a.remote_ui
+                .host_mut()
+                .is_some_and(|h| h.projects.len() == 1)
+                && (!end || !running())
+        });
+        assert_eq!(running(), !end);
+
+        if !end {
+            // 重新打开换了项目 ID，原会话要回到它名下
+            let dir = other.dir().display().to_string();
+            app.remote_ui.host_mut().unwrap().open_project(&dir, false);
+            frames_until(&ctx, &mut app, "重开的项目列出", |a| {
+                a.remote_ui
+                    .host_mut()
+                    .is_some_and(|h| h.projects.len() == 2)
+            });
+            let again = w
+                .host
+                .projects
+                .list()
+                .into_iter()
+                .find(|p| p.dir() == other.dir())
+                .unwrap();
+            assert_ne!(again.id, other.id);
+            app.remote_ui.show_project(&again.id);
+            frames_until(&ctx, &mut app, "重开后挂回原会话", |a| {
+                a.remote_ui
+                    .host_mut()
+                    .is_some_and(|h| h.attached_id(TermSlot::Ai) == Some(session.id))
+            });
+        }
+        let _ = std::fs::remove_dir_all(&w.dir);
+    }
+}
