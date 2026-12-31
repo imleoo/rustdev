@@ -527,7 +527,9 @@ impl Terminals {
             })
             .collect();
         for s in host.mgr.list() {
-            if self.meta.get(&s.id).is_some_and(|m| m.project_id.is_some()) {
+            // 归属的项目还开着才算数：关掉再打开的项目会换一个 ID，旧归属要按目录重新认领
+            let owner = self.meta.get(&s.id).and_then(|m| m.project_id.as_deref());
+            if owner.is_some_and(|id| projects.iter().any(|p| p.id == id)) {
                 continue;
             }
             let roots = roots.iter().map(|(id, root)| (*id, root.as_str()));

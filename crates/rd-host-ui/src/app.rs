@@ -49,6 +49,11 @@ enum Confirm {
     CloseProject {
         id: String,
         name: String,
+        unsaved: bool,
+        /// 项目里正在运行的终端会话数
+        sessions: usize,
+        /// 有未保存修改时用复选框表达“同时结束会话”
+        end_sessions: bool,
     },
     /// 启用 agy 额度显示：会改 agy 的 settings.json，先说明再动
     EnableAgyQuota,
@@ -1403,21 +1408,38 @@ impl App {
                     format!("This edits agy's settings file:\n{}\nOnly statusLine changes (the old value is backed up) and a small script is added. agy writes its quota to a local file while running (no email or paths). Turn it off any time in Device → Settings; that restores the original.", quota::agy_settings_path().display())
                 },
             ),
-            Confirm::CloseProject { name, .. } => (
+            Confirm::CloseProject { name, unsaved, sessions, .. } => (
                 self.t("关闭项目？", "Close project?"),
-                if self.cjk {
-                    format!("项目「{name}」有未保存的修改。关闭项目只移除工作区，不会结束该项目里正在运行的终端会话。")
-                } else {
-                    format!("Project \"{name}\" has unsaved changes. Closing removes its workspace only; running terminal sessions keep running.")
+                match (self.cjk, *unsaved, *sessions) {
+                    (true, true, 0) => format!("项目「{name}」有未保存的修改。"),
+                    (false, true, 0) => format!("Project \"{name}\" has unsaved changes."),
+                    (true, true, n) => format!("项目「{name}」有未保存的修改，还有 {n} 个运行中的终端会话。"),
+                    (false, true, n) => format!("Project \"{name}\" has unsaved changes and {n} running terminal session(s)."),
+                    (true, false, n) => format!("项目「{name}」还有 {n} 个运行中的终端会话。只关闭项目时它们继续运行，重新打开项目即可看到。"),
+                    (false, false, n) => format!("Project \"{name}\" has {n} running terminal session(s). If you only close the project they keep running and show up when you reopen it."),
                 },
             ),
         };
         let mut action: Option<u8> = None; // 0 取消，1 确定/放弃并关闭，2 保存并关闭
+        let mut end_checked = None;
         widgets::dialog(ctx, "confirm", title, 420.0, |ui| {
             ui.label(body);
+            if let Confirm::CloseProject {
+                unsaved: true,
+                sessions: 1..,
+                end_sessions,
+                ..
+            } = &c
+            {
+                let mut checked = *end_sessions;
+                let label = self.t("同时结束这些会话", "Also end these sessions");
+                if ui.checkbox(&mut checked, label).changed() {
+                    end_checked = Some(checked);
+                }
+            }
             widgets::dialog_actions(ui, |ui| {
                 // 先加的在最右边：主要操作在前，取消在最后
-                if matches!(c, Confirm::CloseProject { .. }) {
+                if matches!(c, Confirm::CloseProject { unsaved: true, .. }) {
                     if widgets::primary_button(ui, self.t("保存并关闭", "Save & Close")).clicked()
                     {
                         action = Some(2);
@@ -1425,6 +1447,17 @@ impl App {
                     if widgets::danger_button(ui, self.t("放弃并关闭", "Discard & Close")).clicked()
                     {
                         action = Some(1);
+                    }
+                } else if matches!(c, Confirm::CloseProject { .. }) {
+                    if widgets::primary_button(ui, self.t("只关闭项目", "Close project only"))
+                        .clicked()
+                    {
+                        action = Some(1);
+                    }
+                    if widgets::danger_button(ui, self.t("结束会话并关闭", "End sessions & close"))
+                        .clicked()
+                    {
+                        action = Some(3);
                     }
                 } else if matches!(c, Confirm::EnableAgyQuota) {
                     if widgets::primary_button(ui, self.t("启用", "Enable")).clicked() {
@@ -1441,13 +1474,21 @@ impl App {
         if action.is_none() && widgets::escape_pressed(ctx) {
             action = Some(0);
         }
+        if let (Some(checked), Some(Confirm::CloseProject { end_sessions, .. })) =
+            (end_checked, self.confirm.as_mut())
+        {
+            *end_sessions = checked;
+        }
         match action {
             Some(2) => {
-                if let Confirm::CloseProject { id, .. } = &c {
+                if let Confirm::CloseProject {
+                    id, end_sessions, ..
+                } = &c
+                {
                     let failed = self.wb.save_project(id);
                     if failed.is_empty() {
                         self.confirm = None;
-                        self.do_close_project(id);
+                        self.finish_close_project(id, *end_sessions);
                     } else {
                         let detail = failed
                             .into_iter()
@@ -1496,8 +1537,16 @@ impl App {
                             }
                         }
                     }
-                    Confirm::CloseProject { id, .. } => self.do_close_project(&id),
+                    Confirm::CloseProject {
+                        id, end_sessions, ..
+                    } => self.finish_close_project(&id, end_sessions),
                     Confirm::EnableAgyQuota => self.toggle_agy_bridge(true),
+                }
+            }
+            Some(3) => {
+                self.confirm = None;
+                if let Confirm::CloseProject { id, .. } = &c {
+                    self.finish_close_project(id, true);
                 }
             }
             Some(0) | None => {
@@ -2895,13 +2944,64 @@ impl App {
         let Some(p) = self.wb.project_by_id(id).cloned() else {
             return;
         };
-        if self.wb.project_has_unsaved(id) {
+        // 别处刚启动的会话也要算进来
+        self.adopt_sessions();
+        let unsaved = self.wb.project_has_unsaved(id);
+        let sessions = self.running_sessions_in(id).len();
+        if unsaved || sessions > 0 {
             self.confirm = Some(Confirm::CloseProject {
                 id: id.to_string(),
                 name: p.name,
+                unsaved,
+                sessions,
+                end_sessions: false,
             });
         } else {
             self.do_close_project(id);
+        }
+    }
+
+    /// 归属该项目、还在运行的终端会话（AI 与 Shell）。
+    fn running_sessions_in(&self, project: &str) -> Vec<u64> {
+        let Some(r) = &self.running else {
+            return Vec::new();
+        };
+        r.state
+            .mgr
+            .list()
+            .into_iter()
+            .filter(|s| {
+                s.running
+                    && self
+                        .terms
+                        .meta(s.id)
+                        .is_some_and(|m| m.project_id.as_deref() == Some(project))
+            })
+            .map(|s| s.id)
+            .collect()
+    }
+
+    fn finish_close_project(&mut self, id: &str, end_sessions: bool) {
+        let ending = if end_sessions {
+            self.running_sessions_in(id)
+        } else {
+            Vec::new()
+        };
+        let mut failed = None;
+        if let Some(host) = self.running.as_ref().map(|r| r.state.clone()) {
+            for session in ending {
+                failed = self.terms.close(session, &host).or(failed);
+            }
+        }
+        self.do_close_project(id);
+        if let Some(e) = failed {
+            self.message = Some((
+                rd_workbench::tf!(
+                    "结束会话失败，记录已保留：{e}",
+                    "Failed to end the session, record kept: {e}"
+                ),
+                true,
+            ));
         }
     }
 
@@ -6085,6 +6185,80 @@ mod tests {
         app.on_project_switched();
         assert_eq!(app.terms.active_id_in(TermSlot::Ai), None);
         app.stop();
+    }
+
+    #[test]
+    fn reopening_a_closed_project_brings_its_sessions_back() {
+        let (ctx, mut app) = app_with_a_project("reopen");
+        app.start(&ctx);
+        let host = app.running.as_ref().unwrap().state.clone();
+        let first = app.wb.project_dir().unwrap();
+        let other = first.parent().unwrap().join("other");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        let other = other.canonicalize().unwrap();
+        let spec = rd_host::session::SpawnSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), "exec cat".into()],
+            cwd: Some(other.clone()),
+            env: vec![],
+            rows: 24,
+            cols: 80,
+        };
+        let ai = host.mgr.create("claude", spec).unwrap().id;
+        let old = app.wb.open_dir(&other).unwrap();
+        app.on_project_switched();
+        assert_eq!(app.terms.active_id_in(TermSlot::Ai), Some(ai));
+
+        app.do_close_project(&old.id);
+        let new = app.wb.open_dir(&other).unwrap();
+        app.on_project_switched();
+        assert_ne!(new.id, old.id);
+        assert_eq!(app.terms.active_id_in(TermSlot::Ai), Some(ai));
+        app.stop();
+    }
+
+    #[test]
+    fn closing_a_project_with_running_sessions_asks_before_ending_them() {
+        for end in [false, true] {
+            let (ctx, mut app) = app_with_a_project(if end { "close-end" } else { "close-keep" });
+            app.start(&ctx);
+            let host = app.running.as_ref().unwrap().state.clone();
+            let spec = rd_host::session::SpawnSpec {
+                program: "sh".into(),
+                args: vec!["-c".into(), "exec cat".into()],
+                cwd: app.wb.project_dir(),
+                env: vec![],
+                rows: 24,
+                cols: 80,
+            };
+            let ai = host.mgr.create("claude", spec).unwrap().id;
+            let running = |id| host.mgr.list().iter().any(|s| s.id == id && s.running);
+
+            app.request_close_project("test-project");
+            assert!(matches!(
+                app.confirm,
+                Some(Confirm::CloseProject {
+                    sessions: 1,
+                    unsaved: false,
+                    ..
+                })
+            ));
+            assert!(
+                app.wb.project_index("test-project").is_some(),
+                "确认之前不关闭"
+            );
+            frame(&ctx, &mut app, 1400.0, 900.0);
+
+            app.confirm = None;
+            app.finish_close_project("test-project", end);
+            assert!(app.wb.project_index("test-project").is_none());
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while end && running(ai) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(running(ai), !end);
+            app.stop();
+        }
     }
 
     /// 同一个项目开了两个会话、正在看较早的那个：打开新项目再切回来，AI 栏不能换成另一个会话。

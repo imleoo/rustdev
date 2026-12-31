@@ -29,6 +29,8 @@ const SLOTS: [TermSlot; 2] = [TermSlot::Ai, TermSlot::Shell];
 struct HostState {
     /// 远程会话 ID → 所属项目 ID（协议里不带项目归属，客户端在新建 / 接管 / 手动切换时记住）
     session_projects: HashMap<u64, String>,
+    /// “结束会话并关闭”：等项目确实从宿主机列表里消失才结束这些会话（宿主机可能拒绝关闭）
+    pending_end: Option<(String, Vec<u64>, Instant)>,
     /// 项目 ID → 该项目在 AI 栏最后挂接的会话 ID
     last_ai: HashMap<String, u64>,
     /// 用户主动关闭（点 ×）的已结束会话，避免 `ListSessions` 回来后又重新出现在页签条上
@@ -49,15 +51,36 @@ struct HostState {
 }
 
 impl HostState {
+    /// 项目关掉了才结束它的会话；迟迟没关（被宿主机拒绝）就作废，免得以后别处关闭时误杀。
+    fn end_closed_sessions(&mut self, host: &mut RemoteHost) {
+        let Some((project, ids, at)) = &self.pending_end else {
+            return;
+        };
+        if host.projects_loaded && !host.projects.iter().any(|p| &p.id == project) {
+            for id in ids {
+                host.kill_session(*id);
+            }
+            self.pending_end = None;
+        } else if at.elapsed() > Duration::from_secs(10) {
+            self.pending_end = None;
+        }
+    }
+
     /// 别处启动的会话没有归属记录：按工作目录认领。当前项目认领到了新的，就让两个面板重新跟随一次。
     fn adopt(
         &mut self,
         sessions: &[SessionInfo],
         roots: &[(String, String)],
+        open: &[String],
         current: Option<&str>,
     ) {
         for s in sessions {
-            if self.session_projects.contains_key(&s.id) {
+            // 归属的项目已经不在打开列表里（关掉再打开会换 ID）就按目录重新认领；列表还没到时不动
+            if self
+                .session_projects
+                .get(&s.id)
+                .is_some_and(|p| open.is_empty() || open.contains(p))
+            {
                 continue;
             }
             let roots = roots.iter().map(|(id, root)| (id.as_str(), root.as_str()));
@@ -79,6 +102,8 @@ struct TabState {
     project: Option<String>,
     tool: String,
     kill_confirm: Option<u64>,
+    /// 等用户确认要关闭的项目（里面还有运行中的会话）
+    close_confirm: Option<String>,
     takeover: Option<ExternalInfo>,
     picker: Option<Picker>,
     /// 最近一次 AI 面板可用的行列数：新建/挂接/接管时直接带上，避免先以 30×100 启动再重排
@@ -411,6 +436,16 @@ impl RemoteUi {
         }
     }
 
+    /// 测试用：等价于在确认框里选“结束会话并关闭”（`end`）或“只关闭项目”。
+    #[cfg(test)]
+    pub fn close_project_ending(&mut self, id: &str, end: bool) {
+        let (Some(i), Some(host)) = (self.active, self.host.as_mut()) else {
+            return;
+        };
+        let hs = self.hosts.entry(self.tabs[i].entry.id.clone()).or_default();
+        send_close(host, hs, &mut self.notices, id, end);
+    }
+
     /// 测试用：当前远程标签正在等确认结束的会话。
     #[cfg(test)]
     pub fn kill_confirm(&self) -> Option<u64> {
@@ -433,10 +468,9 @@ impl RemoteUi {
         }
         let ready = matches!(self.host.as_ref().map(|h| &h.status), Some(Status::Ready));
         ready
-            && self
-                .active
-                .and_then(|i| self.tabs.get(i))
-                .is_some_and(|t| t.st.takeover.is_some() || t.st.picker.is_some())
+            && self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| {
+                t.st.takeover.is_some() || t.st.picker.is_some() || t.st.close_confirm.is_some()
+            })
     }
 
     /// 把当前远程标签的 AI 工具记到标签上。连接或会话归属还没同步好时保留原值。
@@ -1217,11 +1251,10 @@ impl RemoteUi {
             .filter(|t| t.entry.id == host.entry.id)
             .filter_map(|t| Some((t.st.project.clone()?, t.wb.root_display()?)))
             .collect();
-        self.hosts.entry(host.entry.id.clone()).or_default().adopt(
-            &host.sessions,
-            &roots,
-            tabs[i].st.project.as_deref(),
-        );
+        let open: Vec<String> = host.projects.iter().map(|p| p.id.clone()).collect();
+        let hs = self.hosts.entry(host.entry.id.clone()).or_default();
+        hs.adopt(&host.sessions, &roots, &open, tabs[i].st.project.as_deref());
+        hs.end_closed_sessions(host);
         host.drop_events();
         if let Some(p) = goto {
             self.show_project(&p);
@@ -1668,6 +1701,37 @@ impl RemoteUi {
 
 // ───────────── 左栏 ─────────────
 
+fn running_sessions_in(host: &RemoteHost, hs: &HostState, project: &str) -> Vec<u64> {
+    host.sessions
+        .iter()
+        .filter(|s| s.running && hs.session_projects.get(&s.id).is_some_and(|p| p == project))
+        .map(|s| s.id)
+        .collect()
+}
+
+/// 只发请求：宿主机可能拒绝（本机有未保存的修改），等它的项目列表不再含这个项目时再收起标签。
+fn send_close(
+    host: &mut RemoteHost,
+    hs: &mut HostState,
+    notices: &mut Vec<(String, bool)>,
+    project: &str,
+    end_sessions: bool,
+) {
+    hs.pending_end = end_sessions.then(|| {
+        let ids = running_sessions_in(host, hs, project);
+        (project.to_string(), ids, Instant::now())
+    });
+    host.close_project(project);
+    notices.push((
+        rd_workbench::lang::t(
+            "已请求关闭项目；宿主机确认后会收起（目录和文件都还在）",
+            "Close requested; it disappears once the host confirms (files are kept)",
+        )
+        .into(),
+        false,
+    ));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn side_header(
     ui: &mut egui::Ui,
@@ -1794,16 +1858,51 @@ fn side_header(
         close_project = None;
     }
     if let Some(id) = close_project {
-        // 只发请求：宿主机可能拒绝（本机有未保存的修改），等它的项目列表不再含这个项目时再收起标签
-        host.close_project(&id);
-        notices.push((
-            rd_workbench::lang::t(
-                "已请求关闭项目；宿主机确认后会收起（目录和文件都还在）",
-                "Close requested; it disappears once the host confirms (files are kept)",
-            )
-            .into(),
-            false,
-        ));
+        if running_sessions_in(host, hs, &id).is_empty() {
+            send_close(host, hs, notices, &id, false);
+        } else {
+            st.close_confirm = Some(id);
+        }
+    }
+    if let Some(id) = st.close_confirm.clone() {
+        let count = running_sessions_in(host, hs, &id).len();
+        let mut choice = None;
+        widgets::dialog(
+            ui.ctx(),
+            "remote_close_project",
+            rd_workbench::lang::t("关闭项目？", "Close project?"),
+            420.0,
+            |ui| {
+                ui.label(rd_workbench::tf!(
+                    "这个项目还有 {count} 个运行中的终端会话。只关闭项目时它们继续运行，重新打开项目即可看到。",
+                    "This project has {count} running terminal session(s). If you only close the project they keep running and show up when you reopen it."
+                ));
+                widgets::dialog_actions(ui, |ui| {
+                    let t = rd_workbench::lang::t;
+                    if widgets::primary_button(ui, t("只关闭项目", "Close project only")).clicked()
+                    {
+                        choice = Some(Some(false));
+                    }
+                    if widgets::danger_button(ui, t("结束会话并关闭", "End sessions & close"))
+                        .clicked()
+                    {
+                        choice = Some(Some(true));
+                    }
+                    if widgets::secondary_button(ui, t("取消", "Cancel")).clicked() {
+                        choice = Some(None);
+                    }
+                });
+            },
+        );
+        if widgets::escape_pressed(ui.ctx()) {
+            choice = Some(None);
+        }
+        if let Some(choice) = choice {
+            st.close_confirm = None;
+            if let Some(end) = choice {
+                send_close(host, hs, notices, &id, end);
+            }
+        }
     }
     ui.separator();
 }
