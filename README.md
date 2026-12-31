@@ -17,11 +17,15 @@ Step away from your computer and keep driving the CLI AI coding session running 
 
 > **Preview `0.4.20`.** The phone client is Android only. The packages have **not been fully verified on real devices and are not code-signed or notarized**, so treat them as a trial. See [Known limits](docs/Remote-Dev-Known-Limits.md).
 
-| Phone: sessions | Phone: terminal | Desktop host |
+| Phone: sessions | Phone: terminal | Phone: copy text |
 |---|---|---|
-| <img src="website/assets/img/phone-sessions.webp" width="220"> | <img src="website/assets/img/phone-terminal.webp" width="220"> | <img src="website/assets/img/host-desktop.webp" width="420"> |
+| <img src="website/assets/img/phone-sessions-en.webp" width="220"> | <img src="website/assets/img/phone-terminal-en.webp" width="220"> | <img src="website/assets/img/phone-copy-en.webp" width="220"> |
 
-The screenshots show demo data. Phone screenshots are rendered from the real app pages rather than captured on a device.
+| Phone: usage screensaver | Desktop host |
+|---|---|
+| <img src="website/assets/img/phone-saver-en.webp" width="420"> | <img src="website/assets/img/host-desktop.webp" width="420"> |
+
+The screenshots use demo data; usage figures and AI session output are made up. Phone screenshots were captured on an Android phone.
 
 ## Download
 
