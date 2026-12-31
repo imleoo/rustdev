@@ -23,7 +23,7 @@ Step away from your computer and keep driving the CLI AI coding session running 
 
 | Phone: usage screensaver | Desktop host |
 |---|---|
-| <img src="website/assets/img/phone-saver-en.webp" width="420"> | <img src="website/assets/img/host-desktop.webp" width="420"> |
+| <img src="website/assets/img/phone-saver-en.webp" width="420"> | <img src="website/assets/img/host-desktop-en.webp" width="420"> |
 
 The screenshots use demo data; usage figures and AI session output are made up. Phone screenshots were captured on an Android phone.
 

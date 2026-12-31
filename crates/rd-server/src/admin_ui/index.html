@@ -49,18 +49,18 @@
 </head>
 <body>
 <div id="login" class="panel">
-  <h3>RustDev 运营后台</h3>
-  <label for="tok">访问令牌</label>
+  <h3 data-en="RustDev Ops Console">RustDev 运营后台</h3>
+  <label for="tok" data-en="Access token">访问令牌</label>
   <input id="tok" type="password" autocomplete="off" style="width:100%">
-  <div class="row" style="margin-top:12px"><button id="go" class="b">登录</button><span id="lerr" style="color:var(--bad)"></span></div>
-  <div style="color:var(--mute);font-size:12px">令牌在 server 所在机器的令牌文件里。令牌只保存在本标签页，关闭即失效。</div>
+  <div class="row" style="margin-top:12px"><button id="go" class="b" data-en="Sign in">登录</button><span id="lerr" style="color:var(--bad)"></span></div>
+  <div style="color:var(--mute);font-size:12px" data-en="The token is in the token file on the server machine. It is kept in this tab only and dropped when you close it.">令牌在 server 所在机器的令牌文件里。令牌只保存在本标签页，关闭即失效。</div>
 </div>
 <div id="app" class="hide">
   <header>
-    <h1>RustDev 运营后台</h1>
+    <h1 data-en="RustDev Ops Console">RustDev 运营后台</h1>
     <nav id="nav"></nav>
     <span style="flex:1"></span>
-    <button id="out" class="b">退出</button>
+    <button id="out" class="b" data-en="Sign out">退出</button>
   </header>
   <main id="view"></main>
 </div>
