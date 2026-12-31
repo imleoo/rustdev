@@ -9,6 +9,7 @@ import 'package:rd_app/app_env.dart';
 import 'package:rd_app/account_page.dart';
 import 'package:rd_app/home_page.dart';
 import 'package:rd_app/remote_terminal.dart';
+import 'package:rd_app/sessions_page.dart';
 import 'package:rd_app/usage_saver.dart';
 import 'package:rd_app/src/rust/api/account.dart';
 import 'package:rd_app/src/rust/api/client.dart';
@@ -58,6 +59,22 @@ class _FakeApi implements RustLibApi {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
+}
+
+class _FakeClient implements RdClient {
+  bool closed = false;
+
+  @override
+  Stream<HostEvent> events() => const Stream.empty();
+
+  @override
+  int protocolMinor() => 5;
+
+  @override
+  void close() => closed = true;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 void main() {
@@ -206,6 +223,34 @@ void main() {
     await t.pump();
     expect(find.byType(UsageSaver), findsNothing);
     expect(find.text('my-mac'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('从会话页返回：退场动画期间不显示“已断开”，动画结束后再关连接', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    portrait(t);
+    api.connecting = Completer<RdClient>();
+    final client = _FakeClient();
+    await t.pumpWidget(MaterialApp(home: HomePage(env: makeEnv())));
+    await t.pump();
+    await t.tap(find.text('my-mac'));
+    await t.pump();
+    api.connecting.complete(client);
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(SessionsPage), findsOneWidget);
+
+    t.state<NavigatorState>(find.byType(Navigator)).pop();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.byType(SessionsPage), findsOneWidget); // 还在退场
+    expect(find.text('已断开'), findsNothing);
+    expect(client.closed, isFalse);
+
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(SessionsPage), findsNothing);
+    expect(client.closed, isTrue);
     await t.pumpWidget(const SizedBox());
   });
 }

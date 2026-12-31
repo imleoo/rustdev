@@ -130,7 +130,10 @@ class _HomePageState extends State<HomePage> with RouteAware {
       await remote.connect();
       if (!mounted) return;
       setState(() => _connecting = null);
-      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SessionsPage(remote: remote!)));
+      final route = MaterialPageRoute<void>(builder: (_) => SessionsPage(remote: remote!));
+      unawaited(Navigator.of(context).push(route));
+      // push 的 Future 在 pop 时就完成，会话页还在退场；等它走完再关连接，否则页面上闪一下“已断开”
+      await route.completed;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
