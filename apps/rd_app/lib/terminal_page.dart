@@ -12,12 +12,15 @@ import 'terminal_link.dart';
 import 'terminal_text.dart';
 import 'terminal_text_page.dart';
 import 'theme.dart';
+import 'cli_icon.dart';
 import 'i18n.dart';
 
 class TerminalPage extends StatefulWidget {
-  const TerminalPage({super.key, required this.remote, required this.title, this.project});
+  const TerminalPage({super.key, required this.remote, required this.title, required this.tool, this.project});
   final RemoteTerminal remote;
   final String title;
+  /// 会话里启动的工具名，标题栏据此显示 logo
+  final String tool;
   final ProjectInfo? project;
 
   @override
@@ -332,7 +335,13 @@ class _TerminalPageState extends State<TerminalPage> with WidgetsBindingObserver
       child: Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
-          title: Text(widget.title, overflow: TextOverflow.ellipsis),
+          title: Row(
+            children: [
+              CliIcon(widget.tool, size: 22),
+              const SizedBox(width: 8),
+              Flexible(child: Text(widget.title, overflow: TextOverflow.ellipsis)),
+            ],
+          ),
           actions: [
             IconButton(
               icon: const Icon(Icons.folder_open_outlined),

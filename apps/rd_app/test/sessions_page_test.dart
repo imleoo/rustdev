@@ -1,9 +1,11 @@
 // 会话列表要能看出每个会话属于哪个项目。
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rd_app/remote_terminal.dart';
 import 'package:rd_app/sessions_page.dart';
 import 'package:rd_app/src/rust/api/client.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'remote_terminal_test.dart' show FakeNet, params;
 
@@ -57,5 +59,30 @@ void main() {
     await t.pump(const Duration(seconds: 10));
     expect(lists(), before + 1);
     r.close();
+  });
+
+  testWidgets('AI 会话在列表和终端页标题栏显示对应 logo，shell 不显示', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final r = RemoteTerminal(params: params, connector: FakeNet().connect);
+    r.sessions.value = [
+      for (final (i, name) in ['claude', 'codex', 'agy', 'codebuddy', 'shell'].indexed)
+        SessionInfo(id: i + 1, name: name, rows: 24, cols: 80, running: true, attached: 0, cwd: '/p/$name'),
+    ];
+    r.sessionsLoaded.value = true;
+    await t.binding.setSurfaceSize(const Size(400, 2000));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    Finder logo(String tool) => find.byWidgetPredicate(
+      (w) => w is Image && w.image is AssetImage && (w.image as AssetImage).assetName == 'assets/cli/$tool.png',
+    );
+    for (final tool in ['claude', 'codex', 'agy', 'codebuddy']) {
+      expect(logo(tool), findsOneWidget, reason: tool);
+      await rootBundle.load('assets/cli/$tool.png'); // 已登记进安装包
+    }
+    expect(logo('shell'), findsNothing);
+
+    await t.tap(find.text('codex #2'));
+    await t.pumpAndSettle();
+    expect(find.descendant(of: find.byType(AppBar), matching: logo('codex')), findsOneWidget);
   });
 }

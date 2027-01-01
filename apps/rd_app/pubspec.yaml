@@ -79,6 +79,7 @@ flutter:
   assets:
     - assets/licenses/rust-third-party.txt
     - assets/licenses/pdfium.txt
+    - assets/cli/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

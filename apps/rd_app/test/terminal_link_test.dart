@@ -112,7 +112,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
       MaterialApp(
-        home: TerminalPage(remote: remote, title: 'shell', project: bound ? project : null),
+        home: TerminalPage(remote: remote, title: 'shell', tool: 'shell', project: bound ? project : null),
       ),
     );
     await tester.pumpAndSettle();
