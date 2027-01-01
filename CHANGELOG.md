@@ -4,11 +4,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol 
 
 ## 0.4.22 (preview, 2027-01-01)
 
-Protocol 10.5, unchanged. No relay upgrade needed. Only the Android app changes.
+Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the desktop host change.
 
 ### Added
 
 - The phone app shows the logo of the running AI tool (claude, codex, agy, codebuddy) on session cards and in the terminal page title.
+- Desktop: each project tab shows the icon of the AI CLI running in its current AI session.
+- Desktop: reopening a local project offers to resume the claude, codex and codebuddy conversations that were ended when the project was closed.
+
+### Changed
+
+- Desktop: closing a project with running sessions now asks whether to end them.
+
+### Fixed
+
+- Desktop: sessions kept running after a project was closed show up again when the project is reopened.
+- The phone app no longer flashes “Disconnected” when leaving the sessions page.
+
+### Security
+
+- Upgraded `zbus` to 5.19.3 and 6.12.0 (RUSTSEC-2026-0752).
 
 ## 0.4.21 (preview, 2026-12-31)
 
