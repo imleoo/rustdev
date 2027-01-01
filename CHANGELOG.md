@@ -2,6 +2,19 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
+## 0.4.23 (preview, 2027-01-01)
+
+Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the desktop host change.
+
+### Added
+
+- The phone app asks for a project before creating a session from the sessions page; “No project” keeps the old behaviour.
+
+### Fixed
+
+- Desktop (remote hosts): a session's working directory now decides which project it belongs to, overriding an earlier guess.
+- Desktop (remote hosts): a session whose directory matches no open project can be linked to a project by clicking its tab there.
+
 ## 0.4.22 (preview, 2027-01-01)
 
 Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the desktop host change.
