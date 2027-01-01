@@ -220,7 +220,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final r = remote();
     r.attachedSession.value = 1;
-    await t.pumpWidget(app(TerminalPage(remote: r, title: 'claude')));
+    await t.pumpWidget(app(TerminalPage(tool: 'claude', remote: r, title: 'claude')));
     await t.pump(const Duration(milliseconds: 400));
     r.terminal.write(_ansi);
     await t.pump(const Duration(milliseconds: 400));

@@ -21,10 +21,10 @@ ammonia = "4"
 anyhow = "1.0.105"
 eframe = "0.37"
 pulldown-cmark = "0.13"
-rd-core = { version = "0.4.21", path = "../rd-core", features = ["tls"] }
-rd-update = { version = "0.4.21", path = "../rd-update" }
-rd-host = { version = "0.4.21", path = "../rd-host" }
-rd-workbench = { version = "0.4.21", path = "../rd-workbench" }
+rd-core = { version = "0.4.22", path = "../rd-core", features = ["tls"] }
+rd-update = { version = "0.4.22", path = "../rd-update" }
+rd-host = { version = "0.4.22", path = "../rd-host" }
+rd-workbench = { version = "0.4.22", path = "../rd-workbench" }
 rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

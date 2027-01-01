@@ -184,7 +184,7 @@ class ProjectPage extends StatelessWidget {
                     return;
                   }
                   Navigator.of(context)
-                      .push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}', project: project)))
+                      .push(MaterialPageRoute(builder: (_) => TerminalPage(remote: remote, title: '$t · ${project.name}', tool: t, project: project)))
                       .then((_) => remote.refreshSessions());
                 },
               ),

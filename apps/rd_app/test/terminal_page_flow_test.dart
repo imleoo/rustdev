@@ -31,7 +31,7 @@ void main() {
           body: TextButton(
             onPressed: () {
               r.attach(attach);
-              Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => TerminalPage(remote: r, title: 'shell')));
+              Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => TerminalPage(remote: r, title: 'shell', tool: 'shell')));
             },
             child: const Text('进入'),
           ),
@@ -157,7 +157,7 @@ void main() {
           body: TextButton(
             onPressed: () {
               r.attach(2);
-              Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => TerminalPage(remote: r, title: 'shell')));
+              Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => TerminalPage(remote: r, title: 'shell', tool: 'shell')));
             },
             child: const Text('进入'),
           ),

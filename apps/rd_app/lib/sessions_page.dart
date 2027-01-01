@@ -10,6 +10,7 @@ import 'terminal_page.dart';
 import 'theme.dart';
 import 'usage_bar.dart';
 import 'i18n.dart';
+import 'cli_icon.dart';
 
 /// 会话所属项目名：启动目录的最后一段。宿主机可能是 Windows，两种分隔符都认。
 String projectName(String cwd) {
@@ -62,8 +63,8 @@ class _SessionsPageState extends State<SessionsPage> {
       ..showSnackBar(SnackBar(content: Text(e), duration: const Duration(seconds: 4)));
   }
 
-  void _open(String title) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: r, title: title))).then((_) => r.refreshSessions());
+  void _open(String title, String tool) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: r, title: title, tool: tool))).then((_) => r.refreshSessions());
   }
 
   /// 接管一个本机进程：先弹确认对话框（工具、目录、会话 ID、状态、将结束原进程、busy 提示），
@@ -110,7 +111,7 @@ class _SessionsPageState extends State<SessionsPage> {
       }
       return;
     }
-    _open(tr('${info.tool} 接管', '${info.tool} takeover'));
+    _open(tr('${info.tool} 接管', '${info.tool} takeover'), info.tool);
   }
 
   /// 显示本机其他终端里正在运行、可以接管的 AI CLI。
@@ -174,7 +175,7 @@ class _SessionsPageState extends State<SessionsPage> {
                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('连接已断开，请等重新连上后再新建会话', 'Disconnected. Wait until reconnected before creating a session'))));
                       return;
                     }
-                    _open(t);
+                    _open(t, t);
                   },
                 ),
             ],
@@ -351,7 +352,7 @@ class _SessionsPageState extends State<SessionsPage> {
       child: InkWell(
         onTap: () {
           r.attach(s.id);
-          _open('${s.name} $id');
+          _open('${s.name} $id', s.name);
         },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -387,7 +388,7 @@ class _SessionsPageState extends State<SessionsPage> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            const Icon(Icons.terminal, size: 16, color: AppColors.muted),
+                            CliIcon(s.name),
                           ],
                         ),
                       ),
