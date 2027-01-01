@@ -15,6 +15,10 @@ Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the 
 - Desktop (remote hosts): a session's working directory now decides which project it belongs to, overriding an earlier guess.
 - Desktop (remote hosts): a session whose directory matches no open project can be linked to a project by clicking its tab there.
 
+### Security
+
+- Upgraded `ammonia` to 4.2.9 (RUSTSEC-2026-0756).
+
 ## 0.4.22 (preview, 2027-01-01)
 
 Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the desktop host change.
