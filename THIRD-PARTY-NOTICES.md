@@ -3304,7 +3304,7 @@ Apache License
 
 ### Apache License 2.0
 
-Used by: rd_app_bridge 0.4.20, rd-cli 0.4.20, rd-core 0.4.20, rd-host 0.4.20, rd-host-tui 0.4.20, rd-host-ui 0.4.20, rd-server 0.4.20, rd-update 0.4.20, rd-workbench 0.4.20, ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.3, aws-lc-sys 0.47.0, dunce 1.0.5, owned_ttf_parser 0.25.3, ryu 1.0.23, serial2 0.2.39, spirv 0.4.0+sdk-1.4.341.0, sync_wrapper 1.0.3
+Used by: rd_app_bridge 0.4.23, rd-cli 0.4.23, rd-core 0.4.23, rd-host 0.4.23, rd-host-tui 0.4.23, rd-host-ui 0.4.23, rd-server 0.4.23, rd-update 0.4.23, rd-workbench 0.4.23, ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.3, aws-lc-sys 0.47.0, dunce 1.0.5, owned_ttf_parser 0.25.3, ryu 1.0.23, serial2 0.2.39, spirv 0.4.0+sdk-1.4.341.0, sync_wrapper 1.0.3
 
 ````text
 Apache License
@@ -5550,7 +5550,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: ammonia 4.2.7
+Used by: ammonia 4.2.9
 
 ````text
 Copyright (c) 2015-2022 The ammonia Developers
@@ -8670,7 +8670,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: zbus 5.19.2, zbus 6.11.0, zbus_macros 5.19.2, zbus_macros 6.11.0, zbus_names 4.3.5, zbus_utils 6.2.1, zbus_xml 5.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
+Used by: zbus 5.19.3, zbus 6.12.0, zbus_macros 5.19.3, zbus_macros 6.12.0, zbus_names 4.3.5, zbus_utils 6.3.0, zbus_xml 5.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
 
 ````text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors

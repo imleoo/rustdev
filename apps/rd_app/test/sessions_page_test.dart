@@ -85,4 +85,62 @@ void main() {
     await t.pumpAndSettle();
     expect(find.descendant(of: find.byType(AppBar), matching: logo('codex')), findsOneWidget);
   });
+
+  Future<FakeNet> openNewSession(WidgetTester t, RemoteTerminal Function(FakeNet) make, List<ProjectInfo> projects) async {
+    SharedPreferences.setMockInitialValues({});
+    final net = FakeNet();
+    final r = make(net);
+    await r.connect();
+    r.tools.value = ['claude'];
+    r.toolsLoaded.value = true;
+    r.sessionsLoaded.value = true;
+    await t.pumpWidget(MaterialApp(home: SessionsPage(remote: r)));
+    await t.tap(find.text('新建会话'));
+    await t.pump();
+    net.current.emit(HostEvent.projects(list: projects));
+    await t.pumpAndSettle();
+    return net;
+  }
+
+  const temp = ProjectInfo(id: 'p1', name: 'temp', relPath: 'temp', dirty: false);
+
+  testWidgets('新建会话先选项目，会话建在所选项目里', (t) async {
+    late RemoteTerminal r;
+    final net = await openNewSession(t, (n) => r = RemoteTerminal(params: params, connector: n.connect), [temp]);
+    await t.tap(find.text('temp'));
+    await t.pumpAndSettle();
+    expect(find.text('在 temp 里启动'), findsOneWidget);
+    await t.tap(find.text('claude'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(net.current.calls, contains('newIn:p1:claude'));
+    expect(net.current.calls, isNot(contains('new:claude')));
+    expect(find.text('claude · temp'), findsOneWidget);
+    r.close();
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('没有项目时仍能不指定项目新建会话', (t) async {
+    late RemoteTerminal r;
+    final net = await openNewSession(t, (n) => r = RemoteTerminal(params: params, connector: n.connect), const []);
+    await t.tap(find.text('不指定项目'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('claude'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(net.current.calls, contains('new:claude'));
+    r.close();
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('在选项目页返回就不新建会话', (t) async {
+    late RemoteTerminal r;
+    final net = await openNewSession(t, (n) => r = RemoteTerminal(params: params, connector: n.connect), [temp]);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.text('claude'), findsNothing);
+    expect(net.current.calls.where((c) => c.startsWith('new')), isEmpty);
+    r.close();
+    await t.pumpWidget(const SizedBox());
+  });
 }
