@@ -5048,6 +5048,7 @@ dependencies = [
  "rd-update",
  "rd-workbench",
  "rfd",
+ "serde",
  "serde_json",
  "tokio",
  "tracing-subscriber",

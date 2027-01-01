@@ -9,6 +9,7 @@ fn workspace_dialog() -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new().add_filter("VS Code Workspace", &[rd_host::workspace::EXTENSION])
 }
 
+use rd_host::external::Resumable;
 #[cfg(test)]
 use rd_host::projects::SavedProject;
 use rd_host::projects::{Project, ProjectRegistry};
@@ -23,6 +24,7 @@ use rd_workbench::{
     Notify,
 };
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{
         mpsc::{self, Receiver},
@@ -54,6 +56,12 @@ enum Confirm {
         sessions: usize,
         /// 有未保存修改时用复选框表达“同时结束会话”
         end_sessions: bool,
+    },
+    /// 重开的项目有上次结束掉的 AI 对话：问要不要接回
+    ResumeAi {
+        project: String,
+        name: String,
+        count: usize,
     },
     /// 启用 agy 额度显示：会改 agy 的 settings.json，先说明再动
     EnableAgyQuota,
@@ -268,6 +276,12 @@ pub struct App {
     /// 正在打开着的系统对话框；同一时间只开一个
     picking: Option<(Picking, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
     dir: PathBuf,
+    /// 关项目时结束掉、还能接回的 AI 对话
+    ended_ai: Vec<ended_ai::Ended>,
+    /// 本次运行里选了“以后再说”的项目路径
+    ended_ai_later: HashSet<String>,
+    /// 认出一个会话里可接回的对话；测试里换成假的
+    resumable_of: fn(&rd_host::HostState, &rd_host::session::Session) -> Vec<Resumable>,
     /// 已保存的、当前运行所用的配置
     saved: Settings,
     /// 设置面板里正在编辑的
@@ -370,6 +384,7 @@ pub struct App {
 
 use crate::ai_panel::{ai_follow, AiFollow};
 use crate::cli_icon;
+use crate::ended_ai;
 
 type SystemNotify = Box<dyn Fn(&str, &str)>;
 
@@ -427,6 +442,9 @@ impl App {
         let wb = Workbench::new(registry.clone(), cjk, notify.clone());
         let show_host = saved.server.is_empty(); // 第一次使用：先去填服务器地址
         let mut app = Self {
+            ended_ai: ended_ai::load(&dir),
+            ended_ai_later: HashSet::new(),
+            resumable_of: |host, session| host.external.resumable(&host.tools, session),
             dir,
             draft: saved.clone(),
             saved,
@@ -1417,6 +1435,21 @@ impl App {
                     (false, true, n) => format!("Project \"{name}\" has unsaved changes and {n} running terminal session(s)."),
                     (true, false, n) => format!("项目「{name}」还有 {n} 个运行中的终端会话。只关闭项目时它们继续运行，重新打开项目即可看到。"),
                     (false, false, n) => format!("Project \"{name}\" has {n} running terminal session(s). If you only close the project they keep running and show up when you reopen it."),
+                } + if *sessions == 0 {
+                    ""
+                } else {
+                    self.t(
+                        "\n结束后，claude / codex / codebuddy 的对话可在重开项目时接回；普通终端和 agy 不能。",
+                        "\nEnded claude / codex / codebuddy conversations can be resumed when you reopen the project; plain terminals and agy cannot.",
+                    )
+                },
+            ),
+            Confirm::ResumeAi { name, count, .. } => (
+                self.t("接回 AI 对话？", "Resume AI conversations?"),
+                if self.cjk {
+                    format!("上次关闭项目「{name}」时结束了 {count} 个 AI 对话。")
+                } else {
+                    format!("{count} AI conversation(s) were ended when project \"{name}\" was closed.")
                 },
             ),
         };
@@ -1459,6 +1492,13 @@ impl App {
                     {
                         action = Some(3);
                     }
+                } else if matches!(c, Confirm::ResumeAi { .. }) {
+                    if widgets::primary_button(ui, self.t("接回对话", "Resume")).clicked() {
+                        action = Some(1);
+                    }
+                    if widgets::danger_button(ui, self.t("丢弃记录", "Forget them")).clicked() {
+                        action = Some(3);
+                    }
                 } else if matches!(c, Confirm::EnableAgyQuota) {
                     if widgets::primary_button(ui, self.t("启用", "Enable")).clicked() {
                         action = Some(1);
@@ -1466,7 +1506,12 @@ impl App {
                 } else if widgets::danger_button(ui, self.t("确定", "OK")).clicked() {
                     action = Some(1);
                 }
-                if widgets::secondary_button(ui, self.t("取消", "Cancel")).clicked() {
+                let cancel = if matches!(c, Confirm::ResumeAi { .. }) {
+                    self.t("以后再说", "Later")
+                } else {
+                    self.t("取消", "Cancel")
+                };
+                if widgets::secondary_button(ui, cancel).clicked() {
                     action = Some(0);
                 }
             });
@@ -1540,17 +1585,23 @@ impl App {
                     Confirm::CloseProject {
                         id, end_sessions, ..
                     } => self.finish_close_project(&id, end_sessions),
+                    Confirm::ResumeAi { project, .. } => self.resume_ended_ai(&project),
                     Confirm::EnableAgyQuota => self.toggle_agy_bridge(true),
                 }
             }
             Some(3) => {
                 self.confirm = None;
-                if let Confirm::CloseProject { id, .. } = &c {
-                    self.finish_close_project(id, true);
+                match &c {
+                    Confirm::CloseProject { id, .. } => self.finish_close_project(id, true),
+                    Confirm::ResumeAi { project, .. } => self.forget_ended_ai(project),
+                    _ => {}
                 }
             }
             Some(0) | None => {
                 if action == Some(0) {
+                    if let Confirm::ResumeAi { project, .. } = &c {
+                        self.ended_ai_later.insert(project.clone());
+                    }
                     self.confirm = None;
                 }
             }
@@ -2987,11 +3038,31 @@ impl App {
         } else {
             Vec::new()
         };
+        let path = self.project_path(id);
         let mut failed = None;
+        let mut ended = Vec::new();
         if let Some(host) = self.running.as_ref().map(|r| r.state.clone()) {
             for session in ending {
-                failed = self.terms.close(session, &host).or(failed);
+                // 进程一结束就认不出来了，先记下来
+                let found = host
+                    .mgr
+                    .get(session)
+                    .map(|s| (self.resumable_of)(&host, &s))
+                    .unwrap_or_default();
+                match self.terms.close(session, &host) {
+                    Some(e) => failed = Some(e),
+                    None => ended.extend(found),
+                }
             }
+        }
+        if let Some(path) = path {
+            self.ended_ai_later.remove(&path);
+            self.ended_ai
+                .extend(ended.into_iter().map(|conversation| ended_ai::Ended {
+                    project: path.clone(),
+                    conversation,
+                }));
+            self.save_ended_ai();
         }
         self.do_close_project(id);
         if let Some(e) = failed {
@@ -2999,6 +3070,111 @@ impl App {
                 rd_workbench::tf!(
                     "结束会话失败，记录已保留：{e}",
                     "Failed to end the session, record kept: {e}"
+                ),
+                true,
+            ));
+        }
+    }
+
+    fn project_path(&self, id: &str) -> Option<String> {
+        self.wb
+            .saved_projects()
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| p.path)
+    }
+
+    fn save_ended_ai(&mut self) {
+        if let Err(e) = ended_ai::save(&self.dir, &self.ended_ai) {
+            self.message = Some((format!("{e:#}"), true));
+        }
+    }
+
+    /// 当前项目有上次结束掉的对话就问一次。宿主机没在运行时接不回来，等它起来再问。
+    fn offer_ended_ai(&mut self) {
+        if self.confirm.is_some() || self.running.is_none() || self.ended_ai.is_empty() {
+            return;
+        }
+        let Some(p) = self
+            .wb
+            .active_project_id()
+            .and_then(|id| self.wb.project_by_id(id))
+        else {
+            return;
+        };
+        let (id, name) = (p.id.clone(), p.name.clone());
+        let Some(project) = self.project_path(&id) else {
+            return;
+        };
+        let count = self
+            .ended_ai
+            .iter()
+            .filter(|e| e.project == project)
+            .count();
+        if count > 0 && !self.ended_ai_later.contains(&project) {
+            self.confirm = Some(Confirm::ResumeAi {
+                project,
+                name,
+                count,
+            });
+        }
+    }
+
+    fn forget_ended_ai(&mut self, project: &str) {
+        self.ended_ai.retain(|e| e.project != project);
+        self.save_ended_ai();
+    }
+
+    /// 接回这个项目结束掉的对话；接不起来的留着记录，并说明原因。
+    fn resume_ended_ai(&mut self, project: &str) {
+        let Some(host) = self.running.as_ref().map(|r| r.state.clone()) else {
+            return;
+        };
+        let Some(p) = self
+            .wb
+            .saved_projects()
+            .into_iter()
+            .find(|p| p.path == project)
+            .and_then(|p| self.wb.project_by_id(&p.id).cloned())
+        else {
+            return;
+        };
+        let (mut kept, mut failed, mut last) = (Vec::new(), None, None);
+        for e in std::mem::take(&mut self.ended_ai) {
+            if e.project != project {
+                kept.push(e);
+                continue;
+            }
+            match host
+                .external
+                .resume(&host.mgr, &host.tools, &e.conversation, 30, 100)
+            {
+                Ok(s) => {
+                    self.terms.bind_project(
+                        s.id,
+                        p.id.clone(),
+                        p.name.clone(),
+                        PathBuf::from(&e.conversation.cwd),
+                    );
+                    last = Some(s.id);
+                }
+                Err(why) => {
+                    failed = Some(why);
+                    kept.push(e);
+                }
+            }
+        }
+        self.ended_ai = kept;
+        self.save_ended_ai();
+        if let Some(id) = last {
+            self.terms.attach_in(TermSlot::Ai, id, &host);
+        }
+        if let Some(why) = failed {
+            self.ended_ai_later.insert(project.to_string());
+            self.message = Some((
+                format!(
+                    "{}：{why}",
+                    self.t("接回失败，记录已保留", "Could not resume; record kept")
                 ),
                 true,
             ));
@@ -4541,6 +4717,7 @@ impl App {
         self.remote_ui.dialog(&ctx);
         self.remote_ui.overlays(&ctx);
         self.remote_file_dialog(&ctx);
+        self.offer_ended_ai();
         self.confirm_dialog(&ctx);
         if let Some(n) = self.view().1.notice.take() {
             self.message = Some(n);
@@ -6259,6 +6436,59 @@ mod tests {
             assert_eq!(running(ai), !end);
             app.stop();
         }
+    }
+
+    #[test]
+    fn conversations_ended_with_a_project_are_offered_when_it_is_reopened() {
+        let (ctx, mut app) = app_with_a_project("resume-offer");
+        app.start(&ctx);
+        app.resumable_of = |_, s| {
+            vec![Resumable {
+                tool: "claude".into(),
+                session_id: format!("conv-{}", s.id),
+                cwd: "/nowhere".into(),
+            }]
+        };
+        let host = app.running.as_ref().unwrap().state.clone();
+        let dir = app.wb.project_dir().unwrap();
+        let spec = rd_host::session::SpawnSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), "exec cat".into()],
+            cwd: Some(dir.clone()),
+            env: vec![],
+            rows: 24,
+            cols: 80,
+        };
+        let ai = host.mgr.create("claude", spec).unwrap().id;
+        app.adopt_sessions();
+
+        app.finish_close_project("test-project", true);
+        let saved = ended_ai::load(&app.dir);
+        assert_eq!(saved.len(), 1, "记录要落盘，重启后还在");
+        assert_eq!(saved[0].conversation.session_id, format!("conv-{ai}"));
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        assert!(app.confirm.is_none(), "项目还关着，不问");
+
+        app.wb.open_dir(&dir).unwrap();
+        app.on_project_switched();
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        assert!(matches!(
+            app.confirm,
+            Some(Confirm::ResumeAi { count: 1, .. })
+        ));
+
+        // 接不回来（目录不存在）时记录保留，并且本次不再反复弹
+        let project = saved[0].project.clone();
+        app.confirm = None;
+        app.resume_ended_ai(&project);
+        assert_eq!(ended_ai::load(&app.dir), saved);
+        assert!(app.message.as_ref().is_some_and(|(_, error)| *error));
+        frame(&ctx, &mut app, 1400.0, 900.0);
+        assert!(app.confirm.is_none());
+
+        app.forget_ended_ai(&project);
+        assert!(ended_ai::load(&app.dir).is_empty());
+        app.stop();
     }
 
     /// 同一个项目开了两个会话、正在看较早的那个：打开新项目再切回来，AI 栏不能换成另一个会话。
