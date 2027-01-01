@@ -19,7 +19,7 @@ use crate::{
     session::{Session, SessionManager},
 };
 use rd_core::proto::{ExternalInfo, ExternalStatus};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::{Error, ErrorKind},
     path::{Path, PathBuf},
@@ -464,6 +464,14 @@ fn find_codex_session(root: &Path, cwd: &Path, started: i64) -> Option<String> {
     best_new.map(|(_, id)| id).or(newest)
 }
 
+/// 一段可以用 `resume` 接回来的对话。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resumable {
+    pub tool: String,
+    pub session_id: String,
+    pub cwd: String,
+}
+
 /// 现在读到的 `cur` 还是接管要结束并恢复的那个对象 `want`（工具、目录、会话都没变），并且没有比确认时风险更高
 /// （未带 `force` 时必须仍是已确认的会话且空闲）。
 /// 用户确认接管时看到的恢复对象。
@@ -557,6 +565,65 @@ impl External {
     pub fn with_codex(mut self, sessions: PathBuf) -> Self {
         self.codex_sessions = Some(sessions);
         self
+    }
+
+    /// 宿主机自己的会话 `s` 里正在跑、结束后能用 `resume` 接回来的对话。要在结束会话**之前**调用。会读进程表，阻塞调用线程。
+    pub fn resumable(&self, tools: &ToolRegistry, s: &Session) -> Vec<Resumable> {
+        self.resumable_in(&tools.names(), s.tty.as_deref(), &s.job_pids())
+    }
+
+    /// 会话里的进程：Unix 按终端名认，Windows 按 Job 里的 PID 认。
+    fn resumable_in(&self, names: &[String], tty: Option<&str>, pids: &[u32]) -> Vec<Resumable> {
+        let mut out: Vec<Resumable> = Vec::new();
+        for p in self.sys.processes() {
+            if !(tty == Some(p.tty.as_str()) || pids.contains(&p.pid)) {
+                continue;
+            }
+            let Some(info) = detect_tool(&p, names).and_then(|t| self.describe_tool(&p, &t)) else {
+                continue;
+            };
+            let Some(id) = info.session_id.filter(|id| valid_session_id(id)) else {
+                continue;
+            };
+            if resume_args(&info.tool, &id).is_some() && !out.iter().any(|r| r.session_id == id) {
+                out.push(Resumable {
+                    tool: info.tool,
+                    session_id: id,
+                    cwd: info.cwd,
+                });
+            }
+        }
+        out
+    }
+
+    /// 在宿主机的新会话里接回之前结束的对话。
+    pub fn resume(
+        &self,
+        mgr: &SessionManager,
+        tools: &ToolRegistry,
+        r: &Resumable,
+        rows: u16,
+        cols: u16,
+    ) -> Result<Arc<Session>, String> {
+        // 记录来自磁盘文件：和接管一样按固定模板拼参数，ID 不合规就拒绝
+        let args = resume_args(&r.tool, &r.session_id)
+            .filter(|_| valid_session_id(&r.session_id))
+            .ok_or_else(|| rd_core::msg!(TakeUnsupported).to_string())?;
+        let cwd = PathBuf::from(&r.cwd);
+        if !cwd.is_dir() {
+            return Err(rd_core::msg!(TakeCwdMissing, r.cwd).to_string());
+        }
+        let reservation = reserve_session(mgr, tools, &r.tool)?;
+        create_session_reserved(
+            mgr,
+            reservation,
+            tools,
+            &r.tool,
+            &args,
+            Some(cwd),
+            rows,
+            cols,
+        )
     }
 
     /// 列出可接管的进程。只含工具注册表里登记过的工具；拿不到可靠会话信息的进程不会出现。
@@ -1737,6 +1804,44 @@ mod tests {
             fake,
             dir,
         )
+    }
+
+    #[tokio::test]
+    async fn only_conversations_inside_the_given_session_can_be_resumed_later() {
+        // setup 预置了一个 PID 100、终端 ttys001 的 claude
+        let (ext, _, dir) = setup("resumable", true, 100);
+        let names = registry().names();
+        let got = ext.resumable_in(&names, Some("ttys001"), &[]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].tool.as_str(), got[0].session_id.as_str()),
+            ("claude", SID)
+        );
+        assert!(ext.resumable_in(&names, Some("ttys999"), &[]).is_empty());
+        assert!(ext.resumable_in(&names, None, &[]).is_empty());
+        assert_eq!(ext.resumable_in(&names, None, &[100]), got);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_conversation_is_resumed_with_fixed_arguments_in_its_folder() {
+        let (ext, _, dir) = setup("resume-later", true, 100);
+        let mgr = SessionManager::new();
+        let tools = registry();
+        let mut r = Resumable {
+            tool: "claude".into(),
+            session_id: SID.into(),
+            cwd: dir.to_string_lossy().into_owned(),
+        };
+        let s = ext.resume(&mgr, &tools, &r, 24, 80).expect("resume");
+        assert_eq!(s.info().name, "claude");
+        let _ = s.kill();
+        r.session_id = "--dangerous".into();
+        assert!(ext.resume(&mgr, &tools, &r, 24, 80).is_err());
+        r.session_id = SID.into();
+        r.cwd = "/no/such/dir".into();
+        assert!(ext.resume(&mgr, &tools, &r, 24, 80).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod app;
 mod autostart;
 mod cli_icon;
 mod clone_dialog;
+mod ended_ai;
 mod file_dialog;
 mod find_bar;
 mod fonts;

@@ -1882,8 +1882,8 @@ fn side_header(
             420.0,
             |ui| {
                 ui.label(rd_workbench::tf!(
-                    "这个项目还有 {count} 个运行中的终端会话。只关闭项目时它们继续运行，重新打开项目即可看到。",
-                    "This project has {count} running terminal session(s). If you only close the project they keep running and show up when you reopen it."
+                    "这个项目还有 {count} 个运行中的终端会话。只关闭项目时它们继续运行，重新打开项目即可看到。\n远程宿主机上结束的对话不会提示接回。",
+                    "This project has {count} running terminal session(s). If you only close the project they keep running and show up when you reopen it.\nConversations ended on a remote host are not offered for resume."
                 ));
                 widgets::dialog_actions(ui, |ui| {
                     let t = rd_workbench::lang::t;
