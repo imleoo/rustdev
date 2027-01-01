@@ -30,11 +30,16 @@ String _size(int n) {
   return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
 }
 
+/// 选项目时表示“不指定项目”：区别于直接返回（取消）
+const noProject = ProjectInfo(id: '', name: '', relPath: '', dirty: false);
+
 /// 宿主机上可用的项目：显式打开的目录，以及可发现根目录下的 Git 仓库。
 class ProjectsPage extends StatefulWidget {
-  const ProjectsPage({super.key, required this.remote, this.pick = false});
+  const ProjectsPage({super.key, required this.remote, this.pick = false, this.allowNone = false});
   final RemoteTerminal remote;
   final bool pick;
+  /// 选择时是否给出“不指定项目”；它固定在列表上方，项目读不出来时也能点
+  final bool allowNone;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -86,7 +91,15 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
           ),
         ],
       ),
-      body: ListenableBuilder(
+      body: Column(children: [
+        if (widget.allowNone)
+          ListTile(
+            leading: const Icon(Icons.home_outlined),
+            title: Text(tr('不指定项目', 'No project')),
+            subtitle: Text(tr('在宿主机默认目录启动，会话不归属任何项目', "Starts in the host's default folder; the session belongs to no project")),
+            onTap: () => Navigator.pop(context, noProject),
+          ),
+        Expanded(child: ListenableBuilder(
         listenable: Listenable.merge([r.projects, r.projectsLoading, r.projectsError]),
         builder: (_, _) {
           final list = r.projects.value;
@@ -155,7 +168,8 @@ class _ProjectsPageState extends State<ProjectsPage> with WidgetsBindingObserver
             ),
           ]);
         },
-      ),
+        )),
+      ]),
     );
   }
 }

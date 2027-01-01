@@ -63,8 +63,8 @@ class _SessionsPageState extends State<SessionsPage> {
       ..showSnackBar(SnackBar(content: Text(e), duration: const Duration(seconds: 4)));
   }
 
-  void _open(String title, String tool) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: r, title: title, tool: tool))).then((_) => r.refreshSessions());
+  void _open(String title, String tool, {ProjectInfo? project}) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => TerminalPage(remote: r, title: title, tool: tool, project: project))).then((_) => r.refreshSessions());
   }
 
   /// 接管一个本机进程：先弹确认对话框（工具、目录、会话 ID、状态、将结束原进程、busy 提示），
@@ -153,7 +153,11 @@ class _SessionsPageState extends State<SessionsPage> {
     );
   }
 
-  void _newSession() {
+  /// 先选项目再选工具：会话的归属靠启动目录认定，不带项目建出来的会话对不上任何项目
+  Future<void> _newSession() async {
+    final picked = await Navigator.of(context).push<ProjectInfo>(MaterialPageRoute(builder: (_) => ProjectsPage(remote: r, pick: true, allowNone: true)));
+    if (!mounted || picked == null) return;
+    final project = identical(picked, noProject) ? null : picked;
     showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -162,7 +166,7 @@ class _SessionsPageState extends State<SessionsPage> {
           builder: (_, tools, _) => ListView(
             shrinkWrap: true,
             children: [
-              ListTile(title: Text(tr('选择工具', 'Choose a tool'), style: TextStyle(fontWeight: FontWeight.bold))),
+              ListTile(title: Text(project == null ? tr('选择工具', 'Choose a tool') : tr('在 ${project.name} 里启动', 'Start in ${project.name}'), style: const TextStyle(fontWeight: FontWeight.bold))),
               if (tools.isEmpty && !r.toolsLoaded.value) ListTile(leading: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text(tr('正在读取工具…', 'Loading tools…'))),
               if (tools.isEmpty && r.toolsLoaded.value) ListTile(title: Text(tr('宿主机没有登记任何工具', 'The host has no tools registered'))),
               for (final t in tools)
@@ -171,11 +175,11 @@ class _SessionsPageState extends State<SessionsPage> {
                   title: Text(t),
                   onTap: () {
                     Navigator.of(ctx).pop();
-                    if (!r.newSession(t)) {
+                    if (!(project == null ? r.newSession(t) : r.newSessionInProject(t, project.id))) {
                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('连接已断开，请等重新连上后再新建会话', 'Disconnected. Wait until reconnected before creating a session'))));
                       return;
                     }
-                    _open(t, t);
+                    _open(project == null ? t : '$t · ${project.name}', t, project: project);
                   },
                 ),
             ],

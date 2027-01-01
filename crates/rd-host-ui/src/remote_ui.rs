@@ -29,6 +29,8 @@ const SLOTS: [TermSlot; 2] = [TermSlot::Ai, TermSlot::Shell];
 struct HostState {
     /// 远程会话 ID → 所属项目 ID（协议里不带项目归属，客户端在新建 / 接管 / 手动切换时记住）
     session_projects: HashMap<u64, String>,
+    /// 归属由工作目录确定的会话；手动点标签改不动它们
+    by_cwd: HashSet<u64>,
     /// “结束会话并关闭”：等项目确实从宿主机列表里消失才结束这些会话（宿主机可能拒绝关闭）
     pending_end: Option<(String, Vec<u64>, Instant)>,
     /// 项目 ID → 该项目在 AI 栏最后挂接的会话 ID
@@ -66,7 +68,7 @@ impl HostState {
         }
     }
 
-    /// 别处启动的会话没有归属记录：按工作目录认领。当前项目认领到了新的，就让两个面板重新跟随一次。
+    /// 按工作目录认领会话，认领结果盖过此前猜的归属。当前项目的归属有增减，就让两个面板重新跟随一次。
     fn adopt(
         &mut self,
         sessions: &[SessionInfo],
@@ -75,24 +77,32 @@ impl HostState {
         current: Option<&str>,
     ) {
         for s in sessions {
-            // 归属的项目已经不在打开列表里（关掉再打开会换 ID）就按目录重新认领；列表还没到时不动
-            if self
-                .session_projects
-                .get(&s.id)
-                .is_some_and(|p| open.is_empty() || open.contains(p))
-            {
-                continue;
-            }
             let roots = roots.iter().map(|(id, root)| (id.as_str(), root.as_str()));
             let Some(id) = owner_by_cwd(&s.cwd, roots) else {
+                self.by_cwd.remove(&s.id);
                 continue;
             };
-            self.session_projects.insert(s.id, id.to_string());
-            if current == Some(id) {
+            // 项目刚关掉、它的标签还在时，不认领到不在打开列表里的项目；列表还没到时不拦
+            if !open.is_empty() && !open.iter().any(|p| p == id) {
+                continue;
+            }
+            self.by_cwd.insert(s.id);
+            let old = self.session_projects.insert(s.id, id.to_string());
+            if old.as_deref() != Some(id)
+                && current.is_some_and(|c| c == id || old.as_deref() == Some(c))
+            {
                 self.followed_project = None;
                 self.followed_shell_project = None;
             }
         }
+    }
+
+    /// 用户在 `project` 里点了会话标签：目录认不出归属的会话记到这个项目下。
+    fn pick(&mut self, id: u64, project: &str) {
+        if !self.by_cwd.contains(&id) {
+            self.session_projects.insert(id, project.to_string());
+        }
+        self.last_ai.insert(project.to_string(), id);
     }
 }
 
@@ -2398,8 +2408,7 @@ fn ai_pane(
     if let Some(id) = ev.pick {
         if !host.is_switching() {
             if let Some(p) = pid.as_ref() {
-                hs.session_projects.entry(id).or_insert_with(|| p.clone());
-                hs.last_ai.insert(p.clone(), id);
+                hs.pick(id, p);
             }
             hs.pending_new_project = None;
             hs.followed_project = pid.clone();
@@ -2652,6 +2661,63 @@ mod tests {
             entering: None,
             waiting_since: None,
         }
+    }
+
+    fn session(id: u64, cwd: &str) -> SessionInfo {
+        SessionInfo {
+            id,
+            name: "codebuddy".into(),
+            rows: 24,
+            cols: 80,
+            running: true,
+            exit_code: None,
+            attached: 0,
+            cwd: cwd.into(),
+        }
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    /// 先前记错的归属（点过别的项目的标签、父目录项目先认领）要被工作目录纠正。
+    #[test]
+    fn the_working_directory_overrides_an_earlier_guess() {
+        let open = ["temp".to_string(), "other".to_string()];
+        let mut hs = HostState::default();
+        hs.pick(1, "other");
+        hs.followed_project = Some("temp".into());
+        hs.adopt(
+            &[session(1, "/w/temp/sub")],
+            &pairs(&[("temp", "/w/temp"), ("other", "/w/other")]),
+            &open,
+            Some("temp"),
+        );
+        assert_eq!(hs.session_projects[&1], "temp");
+        assert_eq!(
+            hs.followed_project, None,
+            "当前项目认领到了会话，要重新跟随"
+        );
+        // 认定之后，在别的项目里点它只是查看
+        hs.pick(1, "other");
+        assert_eq!(hs.session_projects[&1], "temp");
+    }
+
+    /// 目录认不出归属的会话，在哪个项目里点就关联到哪个项目。
+    #[test]
+    fn picking_an_unmatched_session_moves_it_to_the_current_project() {
+        let mut hs = HostState::default();
+        hs.adopt(
+            &[session(1, "")],
+            &pairs(&[("temp", "/w/temp")]),
+            &["temp".to_string()],
+            Some("temp"),
+        );
+        hs.pick(1, "other");
+        hs.pick(1, "temp");
+        assert_eq!(hs.session_projects[&1], "temp");
     }
 
     /// 目录选择器里为上一个目录写的草稿（新文件夹名、“初始化 git”勾选）不能带到别的目录里去创建 / 初始化。

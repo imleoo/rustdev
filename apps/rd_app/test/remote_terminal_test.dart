@@ -56,6 +56,10 @@ class FakeClient implements RdClient {
   @override
   void newSession({required String tool, String? cwd, required int rows, required int cols}) => calls.add('new:$tool');
   @override
+  void newSessionInProject({required String tool, required String project, required int rows, required int cols}) => calls.add('newIn:$project:$tool');
+  @override
+  void listProjects() => calls.add('listProjects');
+  @override
   void detach() => calls.add('detach');
   @override
   void readFile({required String project, required String path}) => calls.add('readFile:$path');
