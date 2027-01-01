@@ -2,6 +2,14 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
+## 0.4.22 (preview, 2027-01-01)
+
+Protocol 10.5, unchanged. No relay upgrade needed. Only the Android app changes.
+
+### Added
+
+- The phone app shows the logo of the running AI tool (claude, codex, agy, codebuddy) on session cards and in the terminal page title.
+
 ## 0.4.21 (preview, 2026-12-31)
 
 Protocol 10.5, unchanged. No relay upgrade needed. Only the Android app changes; desktop and Linux packages are rebuilt with the new version number.
