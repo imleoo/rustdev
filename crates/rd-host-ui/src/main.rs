@@ -63,6 +63,10 @@ fn main() -> eframe::Result {
     if wake::wake_running_host() {
         return Ok(());
     }
+    // 状态栏脚本里写死了程序路径：换过安装位置后指回现在这个
+    if let Ok(exe) = std::env::current_exe() {
+        quota::agy_bridge_refresh(&quota::agy_settings_path(), &quota::agy_script_path(), &exe);
+    }
     // 从 Finder 启动时 PATH 很短，先补全，宿主机才找得到 claude、codex（Windows 的桌面程序继承的就是用户 PATH，不需要）
     #[cfg(unix)]
     rd_workbench::env_path::extend_from_login_shell();

@@ -480,3 +480,40 @@ async fn screen_mode_follows_the_program_into_and_out_of_the_alternate_screen() 
         t.text()
     );
 }
+
+/// 工具自己报告的状态优先于输出判断：不到 3 秒的一轮也提醒，刚打开就空闲的不提醒，看过后不再提醒。
+#[cfg(unix)]
+#[test]
+fn a_reported_state_decides_whether_a_session_needs_attention() {
+    use rd_host::agent_state::AgentState::{Active, Busy, Waiting};
+    let m = SessionManager::new();
+    let s = m
+        .create(
+            "agy",
+            rd_host::session::SpawnSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "sleep 30".into()],
+                cwd: None,
+                env: Vec::new(),
+                rows: 24,
+                cols: 80,
+            },
+        )
+        .unwrap();
+    s.report(Waiting, 1);
+    assert!(!s.needs_attention(None), "第一次就是空闲：还没干过活");
+    s.report(Busy, 2);
+    assert!(!s.needs_attention(None));
+    s.report(Waiting, 3);
+    assert!(s.needs_attention(None));
+    let seen = std::time::Instant::now();
+    assert!(!s.needs_attention(Some(seen)), "看过了");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    s.report(Waiting, 3);
+    assert!(!s.needs_attention(Some(seen)), "同一次不重复提醒");
+    s.report(Waiting, 4);
+    assert!(s.needs_attention(Some(seen)), "两次轮询之间又跑完一轮");
+    s.report(Active, 5);
+    assert!(!s.needs_attention(None), "没有输出时按输出判断是不提醒");
+    let _ = s.kill();
+}

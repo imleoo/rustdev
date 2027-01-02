@@ -670,6 +670,9 @@ pub fn agy_statusline_main(cfg_dir: &Path) -> i32 {
     {
         return 0;
     }
+    if let Some(file) = std::env::var_os(crate::agent_state::STATE_FILE_ENV) {
+        crate::agent_state::record_agy(&input, Path::new(&file));
+    }
     if let Some(cache) = extract_agy_cache(&input, now_secs()) {
         let _ = write_private(&agy_cache_path(cfg_dir), cache.as_bytes());
     }
@@ -903,22 +906,39 @@ pub fn agy_bridge_enable(
         };
         cmd
     } else {
-        let exe_quoted = exe.to_string_lossy().replace('\'', "'\\''");
-        write_private(
-            script,
-            format!("#!/bin/sh\nexec '{exe_quoted}' --agy-statusline\n").as_bytes(),
-        )
-        .map_err(|e| text!("写入脚本失败：{e}", "Failed to write the script: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
-        }
+        write_script(script, &agy_script(exe))
+            .map_err(|e| text!("写入脚本失败：{e}", "Failed to write the script: {e}"))?;
         script.to_string_lossy().into_owned()
     };
     m.insert("statusLine".into(), serde_json::json!({ "type": "command", "command": command, "enabled": true, "stack_with_default": true }));
     write_agy_settings(settings, m)
+}
+
+/// 已启用时让脚本指向当前程序：程序换了位置或来自别处的旧版本，状态栏仍会调用旧的。
+/// Windows 直接写命令行、不经脚本，这里不动。
+pub fn agy_bridge_refresh(settings: &Path, script: &Path, exe: &Path) {
+    if cfg!(windows) || agy_bridge_state(settings, script) != AgyBridge::Enabled {
+        return;
+    }
+    let want = agy_script(exe);
+    if std::fs::read_to_string(script).ok().as_deref() != Some(want.as_str()) {
+        let _ = write_script(script, &want);
+    }
+}
+
+fn agy_script(exe: &Path) -> String {
+    let exe = exe.to_string_lossy().replace('\'', "'\\''");
+    format!("#!/bin/sh\nexec '{exe}' --agy-statusline\n")
+}
+
+fn write_script(script: &Path, text: &str) -> std::io::Result<()> {
+    write_private(script, text.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// 关闭：把 `statusLine` 还原成启用前的样子，删除脚本和备份（不删已采集的额度文件）。

@@ -1,3 +1,4 @@
+pub mod agent_state;
 pub mod browse;
 pub mod clone;
 pub mod config;
@@ -709,6 +710,7 @@ pub async fn run_forever(server: String, pin: Option<Vec<u8>>, state: Arc<HostSt
     // “会话在等你”检测器（推送第 0 步）：常驻，扫描本机各工具的 pid 文件，检测 busy→idle。
     // 与是否连上 server 无关，放这里覆盖所有宿主机形态（CLI 经 run_until、桌面经 workbench）。
     notify::spawn_watcher(std::time::Duration::from_secs(2));
+    agent_state::spawn(state.mgr.clone());
     // 本地 IPC 入口（单实例唤醒、rd-spawn）：CLI 与界面两个宿主机形态都走这里，单点覆盖。
     // 起不来只告警，不影响与 server 的连接。
     match ipc::spawn(state.clone()) {
