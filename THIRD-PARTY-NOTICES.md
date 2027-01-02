@@ -3304,7 +3304,7 @@ Apache License
 
 ### Apache License 2.0
 
-Used by: rd_app_bridge 0.4.24, rd-cli 0.4.24, rd-core 0.4.24, rd-host 0.4.24, rd-host-tui 0.4.24, rd-host-ui 0.4.24, rd-server 0.4.24, rd-update 0.4.24, rd-workbench 0.4.24, ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.3, aws-lc-sys 0.47.0, dunce 1.0.5, owned_ttf_parser 0.25.3, ryu 1.0.23, serial2 0.2.39, spirv 0.4.0+sdk-1.4.341.0, sync_wrapper 1.0.3
+Used by: rd_app_bridge 0.4.25, rd-cli 0.4.25, rd-core 0.4.25, rd-host 0.4.25, rd-host-tui 0.4.25, rd-host-ui 0.4.25, rd-server 0.4.25, rd-update 0.4.25, rd-workbench 0.4.25, ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.3, aws-lc-sys 0.47.0, dunce 1.0.5, owned_ttf_parser 0.25.3, ryu 1.0.23, serial2 0.2.39, spirv 0.4.0+sdk-1.4.341.0, sync_wrapper 1.0.3
 
 ````text
 Apache License
