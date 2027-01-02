@@ -2790,6 +2790,10 @@ impl App {
             d.hidden = false;
             return;
         }
+        if self.remote_ui.is_active() {
+            self.open_remote_clone_dialog();
+            return;
+        }
         let parent = self
             .wb
             .project_dir()
@@ -2803,6 +2807,35 @@ impl App {
         self.clone_dialog = Some(clone_dialog::CloneDialog::new(parent));
     }
 
+    /// 远程标签上的「克隆仓库…」：克隆到那台宿主机，不动本机。
+    fn open_remote_clone_dialog(&mut self) {
+        let Some(host) = self
+            .remote_ui
+            .host_mut()
+            .filter(|h| h.status == rd_workbench::remote::Status::Ready)
+        else {
+            let msg = self.t("远程宿主机还没连上", "The remote host is not connected");
+            self.message = Some((msg.into(), true));
+            return;
+        };
+        if !host.supports_clone() {
+            let msg = self.t(
+                "远程宿主机版本太旧，不支持克隆，请升级",
+                "The remote host is too old to clone; upgrade it",
+            );
+            self.message = Some((msg.into(), true));
+            return;
+        }
+        host.browse = None;
+        host.browse_dir("", false);
+        self.clone_dialog = Some(clone_dialog::CloneDialog::new_remote(
+            clone_dialog::RemoteTarget {
+                host_id: host.entry.id.clone(),
+                host_name: host.entry.name.clone(),
+            },
+        ));
+    }
+
     fn poll_clone(&mut self) {
         let Some(dialog) = &mut self.clone_dialog else {
             return;
@@ -2811,15 +2844,30 @@ impl App {
             return;
         };
         let hidden = dialog.hidden;
+        let remote = dialog.remote.is_some();
         match result {
-            Ok(dir) if !hidden => {
+            // 远程：仓库在对端，本机项目列表不能动
+            Ok(repo) if remote => {
                 self.clone_dialog = None;
-                self.open_picked_folder(dir);
+                match self.remote_ui.host_mut() {
+                    // 和「打开远程目录」一样：项目列表到了就新开标签
+                    Some(host) if !hidden => host.opened = Some(repo.project),
+                    _ => {
+                        self.message = Some((
+                            format!("{}：{}", self.t("克隆完成", "Cloned"), repo.path),
+                            false,
+                        ))
+                    }
+                }
+            }
+            Ok(repo) if !hidden => {
+                self.clone_dialog = None;
+                self.open_picked_folder(PathBuf::from(repo.path));
             }
             // 在后台完成：只加进项目列表，不打断手头的工作
-            Ok(dir) => {
+            Ok(repo) => {
                 self.clone_dialog = None;
-                self.message = Some(match self.projects.open(&dir) {
+                self.message = Some(match self.projects.open(std::path::Path::new(&repo.path)) {
                     Ok(p) => {
                         self.persist_projects();
                         (
@@ -2843,8 +2891,37 @@ impl App {
         let Some(dialog) = self.clone_dialog.as_mut().filter(|d| !d.hidden) else {
             return;
         };
+        // 远程请求只发给发起时的那台宿主机
+        let mut host = dialog.remote.as_ref().and_then(|r| {
+            self.remote_ui
+                .host_mut()
+                .filter(|h| h.entry.id == r.host_id)
+        });
+        dialog.listing = host.as_ref().and_then(|h| h.browse.clone());
+        let lost = || {
+            rd_workbench::lang::t(
+                "已经不在和这台宿主机的连接上，请重新打开克隆",
+                "No longer connected to this host; open Clone again",
+            )
+            .to_string()
+        };
         match dialog.show(ctx) {
             clone_dialog::CloneAction::None => {}
+            clone_dialog::CloneAction::Start => match (host.as_mut(), dialog.request()) {
+                (Some(h), Some((source, parent))) => {
+                    dialog.set_clone_job(h.clone_repo(&source, &parent))
+                }
+                (None, _) => dialog.fail(lost()),
+                _ => {}
+            },
+            clone_dialog::CloneAction::FetchRepos => match host.as_mut() {
+                Some(h) => dialog.set_repos_job(h.github_repos()),
+                None => dialog.fail(lost()),
+            },
+            clone_dialog::CloneAction::BrowseRemote(path) => match host.as_ref() {
+                Some(h) => h.browse_dir(&path, false),
+                None => dialog.fail(lost()),
+            },
             clone_dialog::CloneAction::Close => self.clone_dialog = None,
             clone_dialog::CloneAction::Browse => {
                 let dialog = rfd::AsyncFileDialog::new().pick_folder();
@@ -3628,7 +3705,7 @@ impl App {
         ("打开文件…", "Open File…", 7),
         ("打开文件夹…", "Open Folder…", 8),
         ("打开工作区文件…", "Open Workspace File…", 11),
-        ("克隆仓库到本机…", "Clone Repository…", 12),
+        ("克隆仓库…", "Clone Repository…", 12),
         ("另存为…", "Save As…", 9),
         ("切换自动保存", "Toggle Auto Save", 10),
     ];
@@ -4543,7 +4620,7 @@ impl App {
                 .frame(egui::Frame::NONE.fill(bar_fill))
                 .show(ui, |ui| {
                     let wb = self.remote_ui.view().map_or(&self.wb, |v| v.0);
-                    activity_act = panes::activity_bar(wb, &mut self.side, ui);
+                    activity_act = panes::activity_bar(wb, remote_on, &mut self.side, ui);
                 });
             match activity_act {
                 panes::ActivityAction::Clone => self.open_clone_dialog(),

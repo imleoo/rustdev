@@ -1012,3 +1012,89 @@ fn closing_a_remote_project_ends_its_sessions_only_when_asked() {
         let _ = std::fs::remove_dir_all(&w.dir);
     }
 }
+
+/// 远程标签上的「克隆仓库…」要克隆到那台宿主机：父目录默认是对端主目录，
+/// 完成后新开对端项目的标签，本机项目列表不动。
+#[test]
+fn cloning_on_a_remote_tab_clones_on_that_host() {
+    let w = testkit::world("clone-remote");
+    let origin = w.dir.join("origin-repo");
+    std::fs::create_dir(&origin).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&origin)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let into = w.dir.join("into");
+    std::fs::create_dir(&into).unwrap();
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+    frames_until(&ctx, &mut app, "项目列表", |a| {
+        a.remote_ui.active_project().is_some()
+    });
+    let local_projects = app.saved.projects.clone();
+
+    app.run_palette_command(&ctx, 12);
+    assert!(
+        app.clone_dialog.as_ref().unwrap().remote.is_some(),
+        "远程标签上打开的必须是远程克隆"
+    );
+    frames_until(&ctx, &mut app, "父目录默认为对端主目录", |a| {
+        !a.clone_dialog.as_ref().unwrap().parent.is_empty()
+    });
+    let d = app.clone_dialog.as_mut().unwrap();
+    let path = origin.display().to_string().replace('\\', "/");
+    d.source = format!("file:///{}", path.trim_start_matches('/'));
+    d.parent = into.display().to_string();
+    frame(&ctx, &mut app, vec![]);
+    frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    frames_until(&ctx, &mut app, "克隆完成并新开标签", |a| {
+        a.clone_dialog.is_none() && a.remote_ui.strip().len() == 2
+    });
+    assert_eq!(app.remote_ui.strip()[1].title, "origin-repo");
+    assert!(into.join("origin-repo").join(".git").is_dir());
+    assert_eq!(app.saved.projects, local_projects, "本机项目列表不能变");
+    app.stop();
+}
