@@ -2,6 +2,18 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
+## 0.4.24 (preview, 2027-01-02)
+
+Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the desktop host change.
+
+### Added
+
+- Desktop (remote hosts): the clone button on a remote tab now clones on that host, with its own GitHub repositories and folders.
+
+### Fixed
+
+- Android: swiping scrolls full-screen programs such as Claude Code again.
+
 ## 0.4.23 (preview, 2027-01-01)
 
 Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the desktop host change.
