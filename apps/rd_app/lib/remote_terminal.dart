@@ -11,6 +11,7 @@ import 'notify.dart';
 import 'session_flow.dart';
 import 'src/rust/api/client.dart';
 import 'i18n.dart';
+import 'wheel_mouse.dart';
 
 enum LinkState { idle, connecting, connected, reconnecting, closed }
 
@@ -44,7 +45,7 @@ class RemoteTerminal {
     this.keepInBackground = true,
     /// 建立到宿主机的连接。默认走 Rust 桥；测试注入假连接，不需要原生库和网络。
     @visibleForTesting Future<RdClient> Function(ConnectParams)? connector,
-  })  : terminal = Terminal(maxLines: maxScrollback),
+  })  : terminal = Terminal(maxLines: maxScrollback, mouseHandler: const WheelMouseHandler()),
         _connector = connector ?? ((p) => RdClient.connect(params: p)) {
     terminal.onOutput = (data) {
       // 回放历史、快照时终端模型对里面查询序列的自动应答：不是用户输入，查询也早已过时，静默丢弃
