@@ -326,7 +326,7 @@ impl RemoteUi {
         self.dialog.as_ref().and_then(|d| d.error.clone())
     }
 
-    #[cfg(test)]
+    /// 当前远程标签对应的连接。
     pub(crate) fn host_mut(&mut self) -> Option<&mut RemoteHost> {
         self.host.as_mut()
     }

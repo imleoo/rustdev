@@ -22,7 +22,10 @@ use rd_core::{
     client::connect_host,
     link::Link,
     noise::Identity,
-    proto::{BrowseListing, ClientMsg, ExternalInfo, HostMsg, ProjectInfo, SessionInfo},
+    proto::{
+        BrowseListing, ClientMsg, ClonedRepo, ExternalInfo, GithubRepo, HostMsg, ProjectInfo,
+        ProtoVersion, SessionInfo,
+    },
 };
 use rd_host::session::SessionEvent;
 use std::{
@@ -630,6 +633,10 @@ pub struct RemoteHost {
     events: Vec<(String, RemoteEvent)>,
     next_request: u64,
     pending_requests: HashMap<u64, rd_core::proto::ProjectRequest>,
+    /// 等“GitHub 仓库列表”应答的界面
+    repo_waiters: HashMap<u64, mpsc::Sender<Result<Vec<GithubRepo>, String>>>,
+    /// 等“克隆完成”应答的界面
+    clone_waiters: HashMap<u64, mpsc::Sender<Result<ClonedRepo, String>>>,
 }
 
 impl RemoteHost {
@@ -658,6 +665,8 @@ impl RemoteHost {
             events: Vec::new(),
             next_request: 0,
             pending_requests: HashMap::new(),
+            repo_waiters: HashMap::new(),
+            clone_waiters: HashMap::new(),
         }
     }
 
@@ -722,6 +731,54 @@ impl RemoteHost {
                 rows,
                 cols,
             }),
+        }
+    }
+
+    /// 对端是否认识仓库克隆（协议 10.2 起）。
+    pub fn supports_clone(&self) -> bool {
+        self.minor >= ProtoVersion::MINOR_UPLOAD_AND_CLONE
+    }
+
+    /// 向对端要它的 `gh` 账号能访问的仓库。
+    pub fn github_repos(&mut self) -> mpsc::Receiver<Result<Vec<GithubRepo>, String>> {
+        let (tx, rx) = mpsc::channel();
+        self.next_request += 1;
+        self.repo_waiters.insert(self.next_request, tx);
+        self.send(ClientMsg::GithubRepos {
+            id: self.next_request,
+        });
+        rx
+    }
+
+    /// 让对端把仓库克隆到它自己的 `parent` 目录下，并作为项目打开。
+    pub fn clone_repo(
+        &mut self,
+        source: &str,
+        parent: &str,
+    ) -> mpsc::Receiver<Result<ClonedRepo, String>> {
+        let (tx, rx) = mpsc::channel();
+        self.next_request += 1;
+        self.clone_waiters.insert(self.next_request, tx);
+        self.send(ClientMsg::CloneRepo {
+            id: self.next_request,
+            source: source.into(),
+            parent: parent.into(),
+        });
+        rx
+    }
+
+    /// 连接断了：在途的仓库请求不会再有应答。
+    fn fail_clone_waiters(&mut self) {
+        let lost: String = crate::lang::t(
+            "连接已断开。远程宿主机会继续克隆，完成后出现在它的项目列表里",
+            "Disconnected. The remote host keeps cloning; the repository will show up in its project list",
+        )
+        .into();
+        for (_, tx) in self.repo_waiters.drain() {
+            let _ = tx.send(Err(lost.clone()));
+        }
+        for (_, tx) in self.clone_waiters.drain() {
+            let _ = tx.send(Err(lost.clone()));
         }
     }
 
@@ -902,6 +959,7 @@ impl RemoteHost {
                         p.pending_attach = None;
                     }
                     self.switching = None;
+                    self.fail_clone_waiters();
                 }
                 ConnEvent::Msg(m) => self.apply(*m),
             }
@@ -1018,10 +1076,22 @@ impl RemoteHost {
             // 传图只有手机端发起
             HostMsg::Hello { .. }
             | HostMsg::ImageUploaded { .. }
-            | HostMsg::GithubRepos { .. }
-            | HostMsg::Cloned { .. }
             // 桌面端看的是自己这台的额度
             | HostMsg::Usage(_) => {}
+            HostMsg::GithubRepos { id, result } => {
+                if let Some(tx) = self.repo_waiters.remove(&id) {
+                    let _ = tx.send(result);
+                }
+            }
+            HostMsg::Cloned { id, result } => {
+                if result.is_ok() {
+                    // 对端打开了新项目但不会主动推列表
+                    self.send(ClientMsg::ListProjects);
+                }
+                if let Some(tx) = self.clone_waiters.remove(&id) {
+                    let _ = tx.send(result);
+                }
+            }
             HostMsg::Tools(t) => self.tools = crate::order_tools(t),
             HostMsg::Sessions(s) => {
                 // 宿主机偶尔会不请自来地推一份列表（结束会话失败时），不能让序号跑到请求数前面。

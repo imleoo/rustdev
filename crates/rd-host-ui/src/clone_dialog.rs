@@ -2,19 +2,30 @@
 
 use crate::{panes, widgets};
 use eframe::egui::{self, RichText};
-use rd_core::proto::GithubRepo;
+use rd_core::proto::{BrowseListing, ClonedRepo, GithubRepo};
 use rd_workbench::lang::t;
 use std::{
     future::Future,
-    path::PathBuf,
     sync::mpsc::{Receiver, TryRecvError},
 };
 
 pub(crate) enum CloneAction {
     None,
-    /// 用系统对话框选“克隆到”的目录
+    /// 用系统对话框选“克隆到”的目录（仅本机）
     Browse,
     Close,
+    /// 远程：让界面向宿主机发克隆请求
+    Start,
+    /// 远程：向宿主机要仓库列表
+    FetchRepos,
+    /// 远程：列出宿主机上的目录
+    BrowseRemote(String),
+}
+
+/// 克隆到哪台远程宿主机。
+pub(crate) struct RemoteTarget {
+    pub host_id: Vec<u8>,
+    pub host_name: String,
 }
 
 pub(crate) struct CloneDialog {
@@ -22,7 +33,14 @@ pub(crate) struct CloneDialog {
     pub parent: String,
     /// 克隆中点了“后台继续”：不再显示，完成后只加进项目列表、不切换
     pub hidden: bool,
-    job: Option<Receiver<Result<PathBuf, String>>>,
+    /// `None` 克隆到本机
+    pub remote: Option<RemoteTarget>,
+    /// 远程目录选择器用的最近一次列表，界面每帧写入
+    pub listing: Option<BrowseListing>,
+    browsing: bool,
+    want_repos: bool,
+    /// 本机克隆没有项目 ID，`project` 为空串
+    job: Option<Receiver<Result<ClonedRepo, String>>>,
     repos_job: Option<Receiver<Result<Vec<GithubRepo>, String>>>,
     repos: Vec<GithubRepo>,
     filter: Option<String>,
@@ -67,6 +85,10 @@ impl CloneDialog {
             source: String::new(),
             parent,
             hidden: false,
+            remote: None,
+            listing: None,
+            browsing: false,
+            want_repos: false,
             job: None,
             repos_job: None,
             repos: Vec::new(),
@@ -77,6 +99,35 @@ impl CloneDialog {
         }
     }
 
+    /// 克隆到远程宿主机；父目录默认是对端主目录，由第一份目录列表填上。
+    pub fn new_remote(target: RemoteTarget) -> Self {
+        Self {
+            remote: Some(target),
+            ..Self::new(String::new())
+        }
+    }
+
+    /// 远程请求发出后，界面把等应答的通道交回来。
+    pub fn set_clone_job(&mut self, job: Receiver<Result<ClonedRepo, String>>) {
+        self.job = Some(job);
+    }
+
+    pub fn set_repos_job(&mut self, job: Receiver<Result<Vec<GithubRepo>, String>>) {
+        self.repos_job = Some(job);
+    }
+
+    pub fn fail(&mut self, error: String) {
+        self.filter = None;
+        self.error = Some(error);
+    }
+
+    /// 可以提交时返回去掉首尾空白的（仓库地址，父目录）。
+    pub fn request(&self) -> Option<(String, String)> {
+        let (source, parent) = (self.source.trim(), self.parent.trim());
+        (self.job.is_none() && !source.is_empty() && !parent.is_empty())
+            .then(|| (source.to_string(), parent.to_string()))
+    }
+
     pub fn set_parent(&mut self, path: String) {
         if self.parent != path {
             self.parent = path;
@@ -85,21 +136,26 @@ impl CloneDialog {
     }
 
     pub fn start(&mut self, ctx: &egui::Context) {
-        let (source, parent) = (
-            self.source.trim().to_string(),
-            self.parent.trim().to_string(),
-        );
-        if self.job.is_some() || source.is_empty() || parent.is_empty() {
+        let Some((source, parent)) = self.request() else {
             return;
-        }
+        };
         self.error = None;
         self.job = Some(spawn(ctx, async move {
-            rd_host::clone::clone(&source, &parent).await
+            let dir = rd_host::clone::clone(&source, &parent).await?;
+            Ok(ClonedRepo {
+                project: String::new(),
+                path: dir.to_string_lossy().into_owned(),
+            })
         }));
     }
 
     /// 克隆结束时返回结果（只返回一次）。失败原因同时留在对话框里。
-    pub fn poll(&mut self) -> Option<Result<PathBuf, String>> {
+    pub fn poll(&mut self) -> Option<Result<ClonedRepo, String>> {
+        if self.remote.is_some() && self.parent.is_empty() {
+            if let Some(l) = &self.listing {
+                self.parent = l.path.clone();
+            }
+        }
         match take(&mut self.repos_job) {
             Some(Err(_)) if self.filter.is_none() => {}
             Some(Ok(repos)) if self.filter.is_none() => self.repos = repos,
@@ -137,6 +193,12 @@ impl CloneDialog {
             [0.0, 0.0],
             |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
+                if self.browsing {
+                    if let Some(path) = self.folder_picker(ui) {
+                        action = CloneAction::BrowseRemote(path);
+                    }
+                    return;
+                }
                 if self.filter.is_some() {
                     self.repo_picker(ui);
                     return;
@@ -147,11 +209,13 @@ impl CloneDialog {
                     let accent = ui.visuals().selection;
                     ui.painter().rect_filled(icon, 8, accent.bg_fill);
                     widgets::paint_clone_icon(ui.painter(), icon.center(), accent.stroke.color);
-                    ui.label(
-                        RichText::new(t("克隆仓库", "Clone repository"))
-                            .size(18.0)
-                            .strong(),
-                    );
+                    let title = match &self.remote {
+                        Some(r) => {
+                            rd_workbench::tf!("克隆到「{}」", "Clone to “{}”", r.host_name)
+                        }
+                        None => t("克隆仓库", "Clone repository").into(),
+                    };
+                    ui.add(egui::Label::new(RichText::new(title).size(18.0).strong()).truncate());
                 });
                 ui.add_space(6.0);
                 ui.add_enabled_ui(!running, |ui| {
@@ -160,7 +224,14 @@ impl CloneDialog {
                     let has_source = !self.source.trim().is_empty();
                     let valid = rd_host::clone::valid_source(&self.source);
                     ui.add_space(8.0);
-                    section(ui, t("本地父目录", "Local parent folder"));
+                    section(
+                        ui,
+                        if self.remote.is_some() {
+                            t("远程父目录", "Remote parent folder")
+                        } else {
+                            t("本地父目录", "Local parent folder")
+                        },
+                    );
                     let parent = ui
                         .horizontal(|ui| {
                             let width =
@@ -175,7 +246,12 @@ impl CloneDialog {
                             let browse = egui::Button::new(t("浏览…", "Browse…"))
                                 .min_size(egui::vec2(BROWSE_W, FIELD_H));
                             if ui.add(browse).clicked() {
-                                action = CloneAction::Browse;
+                                if self.remote.is_some() {
+                                    self.browsing = true;
+                                    action = CloneAction::BrowseRemote(self.parent.clone());
+                                } else {
+                                    action = CloneAction::Browse;
+                                }
                             }
                             parent
                         })
@@ -253,6 +329,8 @@ impl CloneDialog {
         if widgets::escape_pressed(ctx) {
             if running {
                 self.hidden = true;
+            } else if self.browsing {
+                self.browsing = false;
             } else if self.filter.is_some() {
                 self.filter = None;
                 self.focus_input = true;
@@ -261,7 +339,15 @@ impl CloneDialog {
             }
         }
         if start && ready {
-            self.start(ctx);
+            if self.remote.is_some() {
+                self.error = None;
+                action = CloneAction::Start;
+            } else {
+                self.start(ctx);
+            }
+        }
+        if std::mem::take(&mut self.want_repos) {
+            action = CloneAction::FetchRepos;
         }
         action
     }
@@ -281,7 +367,11 @@ impl CloneDialog {
                     self.highlight = 0;
                     self.error = None;
                     if self.repos.is_empty() && self.repos_job.is_none() {
-                        self.repos_job = Some(spawn(ui.ctx(), rd_host::clone::github_repos()));
+                        if self.remote.is_some() {
+                            self.want_repos = true;
+                        } else {
+                            self.repos_job = Some(spawn(ui.ctx(), rd_host::clone::github_repos()));
+                        }
                     }
                     ui.ctx().request_repaint();
                 }
@@ -305,6 +395,90 @@ impl CloneDialog {
             self.error = None;
         }
         submitted
+    }
+
+    /// 远程宿主机上的目录选择；返回要列出的下一个目录。
+    fn folder_picker(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        let mut go = None;
+        let (_, back) = egui::containers::Sides::new().show(
+            ui,
+            |ui| {
+                ui.label(
+                    RichText::new(t("选择远程文件夹", "Choose a remote folder"))
+                        .size(17.0)
+                        .strong(),
+                );
+            },
+            |ui| ui.button(t("返回", "Back")).clicked(),
+        );
+        if back {
+            self.browsing = false;
+            ui.ctx().request_repaint();
+        }
+        let listing = self.listing.as_ref();
+        let parent = listing.and_then(|l| l.parent.clone());
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(parent.is_some(), egui::Button::new("↑"))
+                .on_hover_text(t("上一级", "Up"))
+                .clicked()
+            {
+                go = parent.clone();
+            }
+            if ui
+                .add_enabled(listing.is_some(), egui::Button::new("⌂"))
+                .on_hover_text(t("主目录", "Home"))
+                .clicked()
+            {
+                go = listing.map(|l| l.home.clone());
+            }
+            let path = listing.map_or("", |l| l.path.as_str());
+            ui.add(egui::Label::new(path).truncate())
+                .on_hover_text(path);
+        });
+        let height = (ui.ctx().content_rect().height() - 230.0).clamp(ROW_H, LIST_H);
+        boxed(ui, false).inner_margin(4).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("clone-folders")
+                .max_height(height)
+                .min_scrolled_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let Some(l) = listing else {
+                        ui.spinner();
+                        return;
+                    };
+                    for d in &l.dirs {
+                        let mut row = widgets::Row::new(&d.name);
+                        row.tree_entry = true;
+                        row.chevron = Some(false);
+                        row.guides = false;
+                        if widgets::row(ui, &row, &[]).response.clicked() {
+                            go = Some(
+                                std::path::Path::new(&l.path)
+                                    .join(&d.name)
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            );
+                        }
+                    }
+                });
+        });
+        let mut chosen = None;
+        widgets::dialog_actions(ui, |ui| {
+            ui.add_enabled_ui(listing.is_some(), |ui| {
+                if widgets::primary_button(ui, t("选择此目录", "Use this folder")).clicked() {
+                    chosen = listing.map(|l| l.path.clone());
+                }
+            });
+        });
+        if let Some(path) = chosen {
+            self.set_parent(path);
+            self.browsing = false;
+            ui.ctx().request_repaint();
+        }
+        go
     }
 
     /// 选择仓库只回填地址，提交克隆始终留在主表单。

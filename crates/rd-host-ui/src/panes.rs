@@ -451,7 +451,12 @@ pub enum ActivityAction {
 }
 
 /// 最左边的图标栏：资源管理器、源代码管理（带改动数角标）、克隆仓库，底部放设置入口。
-pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> ActivityAction {
+pub fn activity_bar(
+    wb: &Workbench,
+    remote: bool,
+    side: &mut Side,
+    ui: &mut egui::Ui,
+) -> ActivityAction {
     let mut act = ActivityAction::None;
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(4.0);
@@ -470,7 +475,14 @@ pub fn activity_bar(wb: &Workbench, side: &mut Side, ui: &mut egui::Ui) -> Activ
         ui,
         false,
         0,
-        wb.t("克隆仓库到本机…", "Clone repository…"),
+        if remote {
+            wb.t(
+                "克隆仓库到远程宿主机…",
+                "Clone repository to the remote host…",
+            )
+        } else {
+            wb.t("克隆仓库到本机…", "Clone repository…")
+        },
         widgets::paint_clone_icon,
     )
     .clicked()
