@@ -2,6 +2,18 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/). Protocol versions are `major.minor` since 10.2: ends with the same major work together (`docs/Protocol-Compatibility.md`).
 
+## 0.4.25 (preview, 2027-01-02)
+
+Protocol 10.5, unchanged. No relay upgrade needed. The desktop host changes; remote hosts need the update too.
+
+### Added
+
+- agy, codex and codebuddy sessions report their own state for reminders where possible; terminal output remains the fallback.
+
+### Fixed
+
+- Desktop: remote sessions that finish or wait get the orange dot and a system notification, also after switching to a local tab.
+
 ## 0.4.24 (preview, 2027-01-02)
 
 Protocol 10.5, unchanged. No relay upgrade needed. Both the Android app and the desktop host change.
