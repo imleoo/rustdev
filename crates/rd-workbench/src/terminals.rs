@@ -67,12 +67,7 @@ pub fn owner_by_cwd<'a>(
         .map(|(id, _)| id)
 }
 
-pub fn is_shell_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "shell" | "sh" | "bash" | "zsh" | "fish" | "powershell" | "pwsh" | "cmd"
-    )
-}
+pub use rd_host::notify::is_shell_tool;
 
 /// 多久重新找一次别的终端里的 AI 工具（要跑 `ps` 与 `lsof`，不能太勤）。
 const EXTERNAL_POLL: Duration = Duration::from_secs(5);

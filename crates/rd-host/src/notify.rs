@@ -149,6 +149,63 @@ impl Watcher {
     }
 }
 
+/// 是不是普通 shell：它的输出停下来不算“在等你”。
+pub fn is_shell_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "shell" | "sh" | "bash" | "zsh" | "fish" | "powershell" | "pwsh" | "cmd"
+    )
+}
+
+/// pid 文件检测器报过的会话，这段时间内不再按输出重复报。
+const REPORTED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 一条连接上按终端输出判断宿主机自己的 AI 会话是否在等人，和界面版本机提醒同一套判断。
+#[derive(Default)]
+pub struct SessionWatch {
+    waiting: HashMap<u64, bool>,
+    reported: HashMap<u64, std::time::Instant>,
+    primed: bool,
+}
+
+impl SessionWatch {
+    /// 别的检测器刚为这个会话发过通知。
+    pub fn reported(&mut self, session: u64) {
+        self.reported.insert(session, std::time::Instant::now());
+    }
+
+    /// 刚变成“在等你”的会话。第一次只记现状：重连不把早就停着的会话再报一遍。
+    pub fn poll(
+        &mut self,
+        mgr: &crate::session::SessionManager,
+    ) -> Vec<crate::session::SessionInfo> {
+        let mut out = Vec::new();
+        let mut now = HashMap::new();
+        for info in mgr.list() {
+            if !info.running || is_shell_tool(&info.name) {
+                continue;
+            }
+            let Some(session) = mgr.get(info.id) else {
+                continue;
+            };
+            let waiting = session.needs_attention(None);
+            now.insert(info.id, waiting);
+            let fresh = waiting && !self.waiting.get(&info.id).copied().unwrap_or(false);
+            let told = self
+                .reported
+                .get(&info.id)
+                .is_some_and(|t| t.elapsed() < REPORTED_FOR);
+            if self.primed && fresh && !told {
+                out.push(info);
+            }
+        }
+        self.waiting = now;
+        self.reported.retain(|_, t| t.elapsed() < REPORTED_FOR);
+        self.primed = true;
+        out
+    }
+}
+
 /// 全局的“会话在等你”广播通道。检测器往里发，各连接的 `loop_messages` 订阅它，
 /// 收到就推 `HostMsg::SessionWaiting` 给 App。用广播而不是点对点：一个事件要通知所有在线连接。
 static BUS: std::sync::OnceLock<tokio::sync::broadcast::Sender<NotifyEvent>> =

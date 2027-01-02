@@ -5,6 +5,7 @@
 //! - 全屏 TUI（claude / codex / vim）重连后立刻正确显示，不依赖程序响应 resize；
 //! - 慢客户端只需断开重连，不会因丢帧而失步。
 
+use crate::agent_state::AgentState;
 #[cfg(unix)]
 use crate::ptyio;
 use anyhow::{anyhow, Context, Result};
@@ -163,6 +164,11 @@ struct State {
     last_output: Instant,
     /// 最近一段连续输出（间隔不超过 [`ATTENTION_QUIET`]）的起点
     burst_start: Instant,
+    /// AI 工具自己报告的状态，见 [`crate::agent_state`]
+    report: Option<AgentState>,
+    report_mark: u64,
+    /// 最近一次转为“等你”的时刻
+    waiting_since: Option<Instant>,
     /// 写 PTY 的有界队列的发送端，由独立的写线程消费：程序不读输入、内核缓冲写满时 `write_all` 会一直阻塞，
     /// 不能让它卡住连接的消息循环（输出、摘除、结束会话、文件回执都在那里）。读取线程的启动查询代答也走这里。
     /// 进程退出时置空（[`record_exit`]）：之后拒绝输入，发送端释放，写线程随之结束，已结束但仍保留历史的会话不占线程。
@@ -347,6 +353,9 @@ pub struct Session {
     pub name: String,
     /// 这个会话的 PTY 在进程表里显示的终端名（如 `ttys012`、`pts/3`）。会话里的进程不能被当成“别的终端里的工具”去接管。
     pub tty: Option<String>,
+    /// 启动时刻，用来认出本会话写下的日志
+    pub(crate) started: std::time::SystemTime,
+    state_file: Option<std::path::PathBuf>,
     state: Arc<Mutex<State>>,
 }
 
@@ -459,6 +468,13 @@ impl Session {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        // 覆盖从外层会话继承来的值
+        let state_file = crate::agent_state::state_file(id);
+        if let Some(f) = &state_file {
+            let _ = std::fs::remove_file(f);
+            cmd.env(crate::agent_state::STATE_FILE_ENV, f);
+            cmd.args(crate::agent_state::extra_args(&spec.program, &spec.args, f));
+        }
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -527,6 +543,9 @@ impl Session {
             size: (rows, cols),
             last_output: Instant::now(),
             burst_start: Instant::now(),
+            report: None,
+            report_mark: 0,
+            waiting_since: None,
             input: Some(input),
             queued: queued.clone(),
             refused: None,
@@ -689,6 +708,8 @@ impl Session {
             .map(|p| crate::simplified_path(p.clone()).display().to_string())
             .unwrap_or_default();
         Ok(Arc::new(Session {
+            started: std::time::SystemTime::now(),
+            state_file,
             cwd,
             id,
             name: name.to_string(),
@@ -753,7 +774,46 @@ impl Session {
     /// 这个会话干完一段活停下来了，而用户在 `seen` 之后还没看过。
     pub fn needs_attention(&self, seen: Option<Instant>) -> bool {
         let s = self.state.lock().unwrap();
-        needs_attention(s.burst_start, s.last_output, seen, Instant::now())
+        match s.report {
+            Some(AgentState::Busy) => false,
+            Some(AgentState::Waiting) => s
+                .waiting_since
+                .is_some_and(|t| seen.is_none_or(|seen| seen < t)),
+            _ => needs_attention(s.burst_start, s.last_output, seen, Instant::now()),
+        }
+    }
+
+    /// 记下工具报告的状态。`mark` 区分两次“等你”；第一次报告就是“等你”不算（刚打开，还没干过活）。
+    pub fn report(&self, state: AgentState, mark: u64) {
+        let mut s = self.state.lock().unwrap();
+        let turned = match s.report {
+            None => false,
+            Some(old) => old != AgentState::Waiting || s.report_mark != mark,
+        };
+        if state == AgentState::Waiting && turned {
+            s.waiting_since = Some(Instant::now());
+        }
+        s.report = Some(state);
+        s.report_mark = mark;
+    }
+
+    /// 读不到工具的状态了：回到按输出判断。
+    pub(crate) fn clear_report(&self) {
+        self.state.lock().unwrap().report = None;
+    }
+
+    /// 这个会话里的进程写状态用的文件。
+    pub fn state_file(&self) -> Option<&std::path::Path> {
+        self.state_file.as_deref()
+    }
+
+    /// 实际的工作目录：没指定时沿用宿主机程序的。
+    pub(crate) fn work_dir(&self) -> std::path::PathBuf {
+        if self.cwd.is_empty() {
+            std::env::current_dir().unwrap_or_default()
+        } else {
+            self.cwd.clone().into()
+        }
     }
 
     pub fn detach(&self, sub_id: u64) {
@@ -1744,6 +1804,9 @@ mod tests {
             size: (24, 80),
             last_output: Instant::now(),
             burst_start: Instant::now(),
+            report: None,
+            report_mark: 0,
+            waiting_since: None,
             input: None,
             queued: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             refused: None,
@@ -1770,6 +1833,8 @@ mod tests {
         let state = bare_state(None);
         state.lock().unwrap().input = Some(tx);
         let s = Session {
+            started: std::time::SystemTime::now(),
+            state_file: None,
             id: 1,
             name: "input-refusal-test".into(),
             cwd: String::new(),

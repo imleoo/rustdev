@@ -683,7 +683,7 @@ pub fn project_tabs(
         dirty: t.dirty,
         missing: false,
         remote: true,
-        attention: false,
+        attention: t.attention,
         cli: t.cli.as_deref(),
     }));
     let out = widgets::project_tabs(
@@ -696,9 +696,9 @@ pub fn project_tabs(
     let local = rows.len();
     if let Some(i) = out.activate {
         if i < local {
-            // 从远程切回本机：先断开远程连接，再选中这个项目
+            // 从远程切回本机：远程连接留在后台，再选中这个项目
             if remote_on {
-                remote.deactivate();
+                remote.background();
                 wb.select(Some(i));
             } else if wb.selected() != Some(i) {
                 wb.select(Some(i));

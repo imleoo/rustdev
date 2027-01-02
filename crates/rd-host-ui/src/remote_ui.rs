@@ -239,6 +239,8 @@ pub struct StripTab {
     pub active: bool,
     pub dirty: bool,
     pub cli: Option<String>,
+    /// 这个项目里有会话停下来等人
+    pub attention: bool,
 }
 
 pub struct RemoteUi {
@@ -547,12 +549,37 @@ impl RemoteUi {
                 },
                 active: self.active == Some(i),
                 dirty: t.wb.has_unsaved(),
+                attention: self.tab_attention(t),
             })
             .collect()
     }
 
     pub fn take_notices(&mut self) -> Vec<(String, bool)> {
         std::mem::take(&mut self.notices)
+    }
+
+    fn tab_attention(&self, tab: &RemoteTab) -> bool {
+        let connected = self.host.as_ref().filter(|h| h.entry.id == tab.entry.id);
+        let (Some(host), Some(hs)) = (connected, self.hosts.get(&tab.entry.id)) else {
+            return false;
+        };
+        host.waiting
+            .iter()
+            .any(|id| hs.session_projects.get(id) == tab.st.project.as_ref())
+    }
+
+    /// 新到的“在等你”，返回通知正文。`ai_visible`：窗口在前台且 AI 栏显示着。
+    pub fn take_waiting(&mut self, ai_visible: bool) -> Vec<String> {
+        let visible = ai_visible && self.active.is_some();
+        let Some(host) = self.host.as_mut() else {
+            return Vec::new();
+        };
+        let watching = host.attached_id(TermSlot::Ai).filter(|_| visible);
+        let name = host.entry.name.clone();
+        host.take_waiting(watching)
+            .into_iter()
+            .map(|tool| format!("{tool} [{name}]"))
+            .collect()
     }
 
     fn ensure_remote(&mut self) -> bool {
@@ -600,6 +627,11 @@ impl RemoteUi {
         if idle && v.busy.is_none() {
             r.refresh();
         }
+    }
+
+    /// 切回本机标签：连接留着，远程会话停下来等人时照样提醒。
+    pub fn background(&mut self) {
+        self.active = None;
     }
 
     pub fn deactivate(&mut self) {
@@ -663,6 +695,14 @@ impl RemoteUi {
             }
             Some(a) if a > i => self.active = Some(a - 1),
             _ => {}
+        }
+        // 这台宿主机的标签关光了：后台保留着的连接也断开
+        let orphaned = self
+            .host
+            .as_ref()
+            .is_some_and(|h| !self.tabs.iter().any(|t| t.entry.id == h.entry.id));
+        if orphaned {
+            self.host = None;
         }
     }
 
@@ -2270,7 +2310,7 @@ fn ai_pane(
         .map(|s| {
             let running = s.running && !(active == Some(s.id) && active_exited);
             ai_panel::AiTab {
-                attention: false,
+                attention: host.waiting.contains(&s.id),
                 id: s.id,
                 title: if s.attached > 0 {
                     format!("{} +{}", s.name, s.attached)
