@@ -1098,3 +1098,85 @@ fn cloning_on_a_remote_tab_clones_on_that_host() {
     assert_eq!(app.saved.projects, local_projects, "本机项目列表不能变");
     app.stop();
 }
+
+/// 远程标签上的 AI 会话干完活，要和本机一样提醒：项目标签亮橙点，窗口不在前台时弹系统通知。
+#[cfg(unix)]
+#[test]
+fn a_remote_session_that_stops_after_working_is_flagged_and_notified() {
+    let w = testkit::world("attention");
+    let cfg = w.dir.join("cfg");
+    settings::Settings {
+        server: w.url.clone(),
+        pin: String::new(),
+        auto_start: false,
+        ..settings::Settings::default()
+    }
+    .save(&cfg)
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::with_dir(&ctx, cfg);
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = sent.clone();
+    app.system_notify = Box::new(move |_, body| log.borrow_mut().push(body.to_string()));
+    app.show_host = false;
+    frame(&ctx, &mut app, vec![]);
+    app.remote_ui.open_picker();
+    let r = app.remote_ui.remote().unwrap();
+    testkit::idle(r);
+    let entry = testkit::login(&w, r);
+    app.remote_ui.open_host(entry);
+    frames_until(&ctx, &mut app, "项目列表", |a| {
+        a.remote_ui.active_project().is_some()
+    });
+    app.remote_ui.new_session_in_tab("ai");
+    frames_until(&ctx, &mut app, "终端出现", |a| {
+        a.remote_ui.host_mut().unwrap().term(TermSlot::Ai).is_some()
+    });
+    // 持续输出约 4 秒后安静下来
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .term_mut(TermSlot::Ai)
+        .unwrap()
+        .send(b"i=0; while [ $i -lt 8 ]; do echo working; i=$((i+1)); sleep 0.5; done\n");
+
+    // 切回本机：远程会话不在眼前了
+    app.remote_ui.background();
+    frames_until(&ctx, &mut app, "远程项目标签亮橙点", |a| {
+        a.remote_ui.strip()[0].attention
+    });
+
+    // 窗口隐藏时只跑 logic；再干一次活，要弹系统通知
+    app.remote_ui
+        .host_mut()
+        .unwrap()
+        .term_mut(TermSlot::Ai)
+        .unwrap()
+        .send(b"i=0; while [ $i -lt 8 ]; do echo working; i=$((i+1)); sleep 0.5; done\n");
+    sent.borrow_mut().clear();
+    let end = Instant::now() + TMO;
+    while sent.borrow().is_empty() {
+        let mut input = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .occluded = Some(true);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(input, |u| eframe::App::logic(&mut app, u.ctx(), &mut frame));
+        out.textures_delta.clear();
+        assert!(Instant::now() < end, "窗口隐藏时没有系统通知");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(sent.borrow()[0].contains("ai"), "{:?}", sent.borrow());
+
+    // 点回那个标签、正看着会话：橙点消失
+    app.remote_ui.activate(0);
+    frames_until(&ctx, &mut app, "看过之后橙点消失", |a| {
+        !a.remote_ui.strip()[0].attention
+    });
+    app.stop();
+}

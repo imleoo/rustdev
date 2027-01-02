@@ -130,6 +130,10 @@ async fn loop_messages(
     // “会话在等你”广播（推送第 0 步）：检测器检测到外部 claude busy→idle 时广播，
     // 这条连接收到就推 SessionWaiting 给 App。
     let mut notify_rx = notify::subscribe();
+    // 宿主机自己的会话另按终端输出判断：pid 文件只有 claude 有状态
+    let mut watch = notify::SessionWatch::default();
+    let mut watch_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    watch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // 项目写操作单独排队：push 可能要几十秒，不能堵住读取；断线时也不中途掐掉正在执行的 git
     let (write_tx, mut write_rx) = tokio::sync::mpsc::channel::<(u64, ProjectRequest)>(16);
     tokio::spawn({
@@ -283,6 +287,16 @@ async fn loop_messages(
                         None => resync_or_finish(conn, attached, session, mgr, &notices).await?,
                     }
                 }
+                _ = watch_tick.tick() => {
+                    for s in watch.poll(mgr) {
+                        conn.send(&HostMsg::SessionWaiting {
+                            session: Some(s.id),
+                            tool: s.name,
+                            cwd: s.cwd,
+                        })
+                        .await?;
+                    }
+                }
                 res = notify_rx.recv() => {
                     // “会话在等你”：推给 App，它弹本地通知。
                     // 不在宿主机会话里的进程（外部终端里的）：session 为 None（还没被接管）。
@@ -290,8 +304,12 @@ async fn loop_messages(
                     // 通知丢一两个无所谓，检测器是常驻的，下一个事件还会来。
                     if let Ok(event) = res {
                         // 进程在宿主机自己的某个会话里就带上会话号，App 据此判断是不是正在看的那个
+                        let session = mgr.session_of_pid(event.pid);
+                        if let Some(id) = session {
+                            watch.reported(id);
+                        }
                         conn.send(&HostMsg::SessionWaiting {
-                            session: mgr.session_of_pid(event.pid),
+                            session,
                             tool: event.tool,
                             cwd: event.cwd,
                         })

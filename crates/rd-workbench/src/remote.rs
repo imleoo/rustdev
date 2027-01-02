@@ -29,7 +29,7 @@ use rd_core::{
 };
 use rd_host::session::SessionEvent;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -625,6 +625,10 @@ pub struct RemoteHost {
     dead: bool,
     /// 待界面显示的提示 `(内容, 是否错误)`，`take_notices` 取走
     notices: Vec<(String, bool)>,
+    /// 停下来等人、用户还没看过的会话
+    pub waiting: HashSet<u64>,
+    /// 新收到、界面还没处理的“在等你”：（会话，工具）
+    waiting_events: Vec<(Option<u64>, String)>,
     /// 最近一次目录浏览（选项目目录用）的结果
     pub browse: Option<BrowseListing>,
     /// 刚在对端打开的项目 ID，界面取走后选中它
@@ -660,6 +664,8 @@ impl RemoteHost {
             switching: None,
             dead: false,
             notices: vec![],
+            waiting: Default::default(),
+            waiting_events: vec![],
             browse: None,
             opened: None,
             events: Vec::new(),
@@ -675,6 +681,21 @@ impl RemoteHost {
             self.lists_sent.fetch_add(1, Ordering::SeqCst);
         }
         let _ = self.conn.tx.send(m);
+    }
+
+    /// 取走新到的“在等你”。`watching` 是用户此刻正看着的会话，它记为已看过。
+    pub fn take_waiting(&mut self, watching: Option<u64>) -> Vec<String> {
+        if let Some(id) = watching {
+            self.waiting.remove(&id);
+        }
+        std::mem::take(&mut self.waiting_events)
+            .into_iter()
+            .filter(|(id, _)| id.is_none() || *id != watching)
+            .map(|(id, tool)| {
+                self.waiting.extend(id);
+                tool
+            })
+            .collect()
     }
 
     pub fn take_notices(&mut self) -> Vec<(String, bool)> {
@@ -1252,11 +1273,15 @@ impl RemoteHost {
             HostMsg::Browse(l) => self.browse = Some(l),
             HostMsg::Opened { project } => self.opened = Some(project),
             // “会话在等你”（推送第 0 步）：桌面端先记一条提示，系统通知后续接
-            HostMsg::SessionWaiting { tool, .. } => {
-                self.notices.push((
-                    crate::tf!("{tool} 会话在等你", "{tool} session is waiting for you"),
-                    false,
-                ));
+            HostMsg::SessionWaiting { session, tool, .. } => {
+                // 不在宿主机会话里的进程没有标签可以亮点，留一条文字提示
+                if session.is_none() {
+                    self.notices.push((
+                        crate::tf!("{tool} 会话在等你", "{tool} session is waiting for you"),
+                        false,
+                    ));
+                }
+                self.waiting_events.push((session, tool));
             }
             HostMsg::Error(e) => self.notices.push((e, true)),
             HostMsg::ProjectReply { id, result } => self.on_project_reply(id, result),

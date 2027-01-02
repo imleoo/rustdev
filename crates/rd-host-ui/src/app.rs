@@ -4274,6 +4274,7 @@ impl eframe::App for App {
             self.note_project_switch(&mut active_seen);
         }
         // 窗口隐藏时没有 ui 帧，正是最需要系统通知的时候
+        self.remote_ui.pump();
         self.update_attention(ctx);
         // 唤醒请求没有事件通知，隐藏时靠这个定时轮询
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -4368,6 +4369,11 @@ impl App {
             }
         }
         self.attention = now;
+        for body in self.remote_ui.take_waiting(in_front && self.ai_panel_shown) {
+            if !in_front {
+                (self.system_notify)(self.t("AI 会话需要处理", "AI session needs you"), &body);
+            }
+        }
         self.ui_state.attention_projects = self
             .attention
             .iter()
